@@ -34,7 +34,8 @@ jobs:
               re.I,
           )
           trailer = re.compile(r"^\s*(co-authored-by|signed-off-by)\s*:(.*)$", re.I | re.M)
-          banner = re.compile(r"^.*generated (with|by) .*$", re.I | re.M)
+          # Only lines that start with the banner (after an emoji or bullet), so prose that mentions it passes.
+          banner = re.compile(r"^[^\w\n]*generated (with|by) .*$", re.I | re.M)
 
           problems = []
 
