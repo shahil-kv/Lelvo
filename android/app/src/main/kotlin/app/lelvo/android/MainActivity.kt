@@ -71,19 +71,24 @@ import app.lelvo.android.shell.Tab
 import app.lelvo.android.backup.BackupScreen
 import app.lelvo.android.search.SearchScreen
 import app.lelvo.android.library.UnlockScreen
+import app.lelvo.android.signin.DriveSignInScreen
 import app.lelvo.android.signin.SignInScreen
 import app.lelvo.android.onboarding.IntroScreen
+import app.lelvo.android.onboarding.StorageChooserSheet
 import app.lelvo.android.timeline.TimelineScreen
 import app.lelvo.android.ui.theme.LelvoTheme
 import app.lelvo.android.viewer.ViewerScreen
 import app.lelvo.core.crypto.RecoveryKey
 import app.lelvo.core.index.GalleryEntry
+import app.lelvo.core.onboarding.OnboardingCopy
+import app.lelvo.core.onboarding.StorageKind
 import app.lelvo.telegram.AuthStep
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val introPreview = mutableStateOf<Int?>(null)
+    private val onboardingCopyOverride = mutableStateOf<OnboardingCopy?>(null)
     private val signInPreview = mutableStateOf<AuthStep?>(null)
     private val libraryPreview = mutableStateOf<String?>(null)
     private val mapPreview = mutableStateOf(false)
@@ -146,6 +151,10 @@ class MainActivity : ComponentActivity() {
             val app = application as LelvoApp
             if (!app.library.isConfigured) lifecycleScope.launch { app.demo.enter() } else AppLog.info("Debug: demo refused, signed in")
             return
+        }
+        // `--es lelvo.storageKinds telegram,ownCloud`: debug override to test the 4-page intro and multi-provider chooser.
+        intent.getStringExtra("lelvo.storageKinds")?.let {
+            onboardingCopyOverride.value = OnboardingCopy.fromDebugSpec(it)
         }
         if (intent.hasExtra("lelvo.intro")) { introPreview.value = intent.getIntExtra("lelvo.intro", 0); return }
         // `--es lelvo.signin code-telegram|code-sms|password` shows that sign-in step without signing out (nothing is sent).
@@ -226,15 +235,26 @@ class MainActivity : ComponentActivity() {
                 val demo by app.demo.active.collectAsState()
                 val resetting by app.model.resetting.collectAsState()
                 val session by app.model.sessionId.collectAsState()
+                val driveSignedIn by app.model.driveSignedIn.collectAsState()
+                val copy = if (BuildConfig.DEBUG) {
+                    onboardingCopyOverride.value ?: if (app.drive.isAvailable) {
+                        OnboardingCopy(listOf(StorageKind.Telegram, StorageKind.OwnCloud))
+                    } else {
+                        OnboardingCopy.release
+                    }
+                } else {
+                    OnboardingCopy.release
+                }
                 // A new session id rebuilds everything below, so nothing of the old account stays in memory.
                 key(session) {
+                    val hasDriveLibrary = !app.library.usesTelegram && app.library.isConfigured
                     when {
-                        // Sign-in shows at once while the wipe finishes; it waits there until Telegram is ready again.
+                        // Sign-in shows at once while the wipe finishes; it waits there until reset finishes.
                         resetting -> SignInScreen(app.telegram, AuthStep.LoggingOut, app.demo)
                         // In the demo nothing talks to Telegram, so its sign-in state doesn't matter.
                         demo -> Library(app)
-                        step == AuthStep.Ready -> LibraryFlow(app)
-                        else -> SignedOut(app, step)
+                        step == AuthStep.Ready || driveSignedIn || hasDriveLibrary -> LibraryFlow(app)
+                        else -> SignedOut(app, step, copy)
                     }
                 }
                 if (BuildConfig.DEBUG) signInPreview.value?.let { st -> key(st) {
@@ -245,22 +265,96 @@ class MainActivity : ComponentActivity() {
                     LibraryPreview(app, k) { libraryPreview.value = null }
                 } }
                 if (BuildConfig.DEBUG && mapPreview.value) MapPreview(app) { mapPreview.value = false }
-                if (BuildConfig.DEBUG) introPreview.value?.let { p -> key(p) {
-                    IntroScreen(app.photos, p, onPage = {}, onFinish = { introPreview.value = null })
+                if (BuildConfig.DEBUG) introPreview.value?.let { p -> key(p, copy) {
+                    IntroScreen(app.photos, p, copy = copy, onPage = {}, onFinish = { introPreview.value = null })
                 } }
             } }
         }
     }
 }
 
-/** Not signed in: the intro first, then sign-in; Back from the phone step returns to the intro page left. */
+/**
+ * Not signed in: intro first, then the local timeline with no sign-in (D-008).
+ * Tapping "Turn on backup" opens the storage chooser; choosing Telegram opens sign-in, and Back returns to the timeline.
+ */
 @Composable
-private fun SignedOut(app: LelvoApp, step: AuthStep) {
+private fun SignedOut(app: LelvoApp, step: AuthStep, copy: OnboardingCopy) {
     var page by rememberSaveable { mutableIntStateOf(0) }
-    var intro by rememberSaveable { mutableStateOf(true) }
-    val atPhone = step == AuthStep.WaitPhone || step == AuthStep.NeedsCredentials
-    if (intro && atPhone) IntroScreen(app.photos, page, onPage = { page = it }, onFinish = { intro = false })
-    else SignInScreen(app.telegram, step, app.demo, onIntro = { intro = true })
+    var showChooser by rememberSaveable { mutableStateOf(false) }
+    val introDone by app.model.introFinished.collectAsState()
+    val signingIn by app.model.telegramSignInRequested.collectAsState()
+    val driveSigningIn by app.model.driveSignInRequested.collectAsState()
+    val midSignIn = step is AuthStep.WaitCode ||
+        step is AuthStep.WaitPassword ||
+        step == AuthStep.WaitEmail ||
+        step is AuthStep.WaitOtherDevice ||
+        step == AuthStep.WaitRegistration ||
+        step == AuthStep.LoggingOut
+
+    when {
+        driveSigningIn -> {
+            DriveSignInScreen(
+                drive = app.drive,
+                copy = copy.driveSetup,
+                onSignedIn = {
+                    app.model.librarySetup.forDrive = true
+                    app.model.driveSignInRequested.value = false
+                    app.model.driveSignedIn.value = true
+                },
+                onBack = { app.model.driveSignInRequested.value = false },
+            )
+        }
+        midSignIn || signingIn -> {
+            androidx.activity.compose.BackHandler(enabled = !midSignIn && signingIn) {
+                app.model.telegramSignInRequested.value = false
+            }
+            SignInScreen(app.telegram, step, app.demo, onIntro = {
+                app.model.telegramSignInRequested.value = false
+            })
+        }
+        !introDone -> IntroScreen(
+            photos = app.photos,
+            start = page,
+            copy = copy,
+            onPage = { page = it },
+            onFinish = { app.model.finishIntro() },
+        )
+        else -> {
+            Library(
+                app = app,
+                real = false,
+                onboardingCopy = copy,
+                onTurnOnBackup = { showChooser = true },
+            )
+            if (showChooser) {
+                StorageChooserSheet(
+                    copy = copy,
+                    driveAvailable = app.drive.isAvailable,
+                    onSelect = { kind ->
+                        showChooser = false
+                        when (kind) {
+                            StorageKind.Telegram -> {
+                                app.model.librarySetup.forDrive = false
+                                app.telegram.start()
+                                app.model.telegramSignInRequested.value = true
+                            }
+                            StorageKind.OwnCloud -> {
+                                if (app.drive.isAvailable) {
+                                    app.model.driveSignInRequested.value = true
+                                } else {
+                                    Messages.show(Messages.Style.Info, "Not available in this build yet")
+                                }
+                            }
+                            StorageKind.LelvoCloud -> {
+                                Messages.show(Messages.Style.Info, "Not available in this build yet")
+                            }
+                        }
+                    },
+                    onDismiss = { showChooser = false },
+                )
+            }
+        }
+    }
 }
 
 /** Signed in: choose or create the library, unlock it or save the new one's recovery key, then the app. */
@@ -269,7 +363,19 @@ private fun LibraryFlow(app: LelvoApp) {
     var changes by remember { mutableIntStateOf(0) }
     val setup = app.model.librarySetup
     val recovery by app.model.pendingRecoveryKey
-    val signOut: () -> Unit = { app.model.reset() }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val signOut: () -> Unit = {
+        if (setup.forDrive) {
+            // "Use a different Google account": forget token on this device only (Q13), return to Google step.
+            scope.launch {
+                runCatching { app.drive.signOutDeviceOnly() }
+                app.model.driveSignedIn.value = false
+                app.model.driveSignInRequested.value = true
+            }
+        } else {
+            app.model.reset()
+        }
+    }
     changes.let {
         val key = recovery
         when {
@@ -282,7 +388,7 @@ private fun LibraryFlow(app: LelvoApp) {
                 app.library.forget(); setup.passphrase = ""; setup.error = null; changes++
             })
             !app.library.setupFinished && !setup.scanDone -> ScanningScreen(setup)
-            !app.library.setupFinished -> PhotosStepScreen(setup, app.photos, onFinish = { app.library.setupFinished = true; changes++ })
+            !app.library.setupFinished -> PhotosStepScreen(setup, app.photos, onFinish = { app.model.finishSetup(); changes++ })
             else -> Library(app, real = true)
         }
     }
@@ -307,7 +413,12 @@ private fun LibraryPreview(app: LelvoApp, kind: String, onClose: () -> Unit) {
 
 /** The four tabs, with the viewer, Settings and the core check over them. */
 @Composable
-private fun Library(app: LelvoApp, real: Boolean = false) {
+private fun Library(
+    app: LelvoApp,
+    real: Boolean = false,
+    onboardingCopy: OnboardingCopy = OnboardingCopy.release,
+    onTurnOnBackup: (() -> Unit)? = null,
+) {
     var open by remember { mutableStateOf<Pair<List<GalleryEntry>, Int>?>(null) }
     var settings by rememberSaveable { mutableStateOf(false) }
     var checking by rememberSaveable { mutableStateOf(false) }
@@ -334,14 +445,34 @@ private fun Library(app: LelvoApp, real: Boolean = false) {
         }
     }
     PhoneFavoritePrompt(app)
-    CommunityNote(app)
+    if (real) CommunityNote(app)
     Box(Modifier.fillMaxSize()) {
         AppShell(app.model.tab) { tab, modifier ->
             when (tab) {
-                Tab.Photos -> TimelineScreen(app.store, app.photos, app.demo, app.prefs, onOpen = { list, index -> open = list to index }, onSettings = openSettings, modifier = modifier)
+                Tab.Photos -> TimelineScreen(
+                    app.store, app.photos, app.demo, app.prefs,
+                    onOpen = { list, index -> open = list to index },
+                    onSettings = openSettings,
+                    modifier = modifier,
+                    onboardingCopy = onboardingCopy,
+                    onTurnOnBackup = onTurnOnBackup,
+                )
                 Tab.Collections -> CollectionsScreen(app, onOpen = openPage, onSettings = openSettings, modifier = modifier)
-                Tab.Search -> SearchScreen(app, onOpen = { list, index -> open = list to index }, onSettings = openSettings, modifier = modifier)
-                Tab.Backup -> BackupScreen(app, onSettings = openSettings, modifier = modifier, onLibrary = { settings = true; libraries = true })
+                Tab.Search -> SearchScreen(
+                    app,
+                    onOpen = { list, index -> open = list to index },
+                    onSettings = openSettings,
+                    modifier = modifier,
+                    onTurnOnBackup = onTurnOnBackup,
+                )
+                Tab.Backup -> BackupScreen(
+                    app,
+                    onSettings = openSettings,
+                    modifier = modifier,
+                    onLibrary = { settings = true; libraries = true },
+                    onboardingCopy = onboardingCopy,
+                    onTurnOnBackup = onTurnOnBackup,
+                )
             }
         }
         pages.forEachIndexed { i, page ->
@@ -355,7 +486,7 @@ private fun Library(app: LelvoApp, real: Boolean = false) {
                             androidx.activity.compose.BackHandler(enabled = i == pages.lastIndex, onBack = closePage)
                             TimelineScreen(
                                 app.store, app.photos, app.demo, app.prefs, onOpen = { list, index -> open = list to index }, onSettings = openSettings,
-                                collection = page.filter, onBack = closePage,
+                                collection = page.filter, onBack = closePage, onTurnOnBackup = onTurnOnBackup,
                             )
                         }
                         is CollectionPage.All -> AllCollectionsScreen(app, page, onOpen = openPage, onBack = closePage)
@@ -391,6 +522,7 @@ private fun Library(app: LelvoApp, real: Boolean = false) {
                 onScrollLab = if (BuildConfig.DEBUG) ({ scrollLab = true }) else null,
                 onLibrary = if (real) ({ libraries = true }) else null,
                 onBackupRulesChanged = { rules -> BackupScheduler.schedule(app, app.prefs, rulesChanged = rules) },
+                onTurnOnBackup = onTurnOnBackup,
             )
             if (libraries) LibrariesScreen(app, onClose = { libraries = false })
         }

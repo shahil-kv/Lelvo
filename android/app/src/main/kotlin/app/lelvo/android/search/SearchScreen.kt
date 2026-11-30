@@ -112,7 +112,13 @@ private const val SHOWN = 4
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun SearchScreen(app: LelvoApp, onOpen: (List<GalleryEntry>, Int) -> Unit, onSettings: () -> Unit, modifier: Modifier = Modifier) {
+fun SearchScreen(
+    app: LelvoApp,
+    onOpen: (List<GalleryEntry>, Int) -> Unit,
+    onSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+    onTurnOnBackup: (() -> Unit)? = null,
+) {
     val isDemo by app.demo.active.collectAsState()
     val isPro by app.pro.isPro.collectAsState()
     val data by produceState(lastData?.takeIf { it.first == isDemo }?.second ?: blankSearch(), isDemo) {
@@ -207,6 +213,7 @@ fun SearchScreen(app: LelvoApp, onOpen: (List<GalleryEntry>, Int) -> Unit, onSet
                 onSettings = onSettings,
                 modifier = Modifier.padding(top = padding.calculateTopPadding()),
                 collection = GalleryFilter.Matching(f.query.trim(), f.ids), embedded = true,
+                onTurnOnBackup = onTurnOnBackup,
             )
         }
     }

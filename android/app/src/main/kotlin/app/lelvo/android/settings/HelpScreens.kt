@@ -260,7 +260,7 @@ internal fun AboutScreen(onFeedback: (Feedback.Kind) -> Unit, onAcknowledgements
     SettingsPage("About", onBack) {
         SettingRow("Version", displayVersion)
         Text(
-            "Lelvo backs up your photos to a private channel in your own Telegram account. No servers, no analytics, no ads.",
+            "Lelvo backs up your photos to your own private storage, end-to-end encrypted. No servers, no analytics, no ads.",
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
         SectionDivider()

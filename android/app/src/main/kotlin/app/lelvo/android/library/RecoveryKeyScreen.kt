@@ -137,7 +137,7 @@ fun RecoveryKeyScreen(key: RecoveryKey, onDone: () -> Unit) {
                     Spacer(Modifier.width(10.dp))
                     Text(buildAnnotatedString {
                         withStyle(SpanStyle(color = Lelvo.colors.orange, fontWeight = FontWeight.SemiBold)) { append("Lose both and your photos are gone. ") }
-                        append("Nobody can recover them. Not Lelvo, not Telegram.")
+                        append("Nobody can recover them. Not Lelvo, not your storage provider.")
                     }, style = MaterialTheme.typography.bodyMedium)
                 }
             }

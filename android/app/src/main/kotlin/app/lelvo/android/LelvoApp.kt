@@ -37,6 +37,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
     private val io = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
     lateinit var secrets: SecretStore private set
     lateinit var telegram: TdClient private set
+    lateinit var drive: app.lelvo.data.storage.DriveBridge private set
     lateinit var library: LibraryService private set
     lateinit var store: LibraryStore private set
     lateinit var demo: DemoMode private set
@@ -57,6 +58,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
     lateinit var motion: app.lelvo.data.media.MotionVideos private set
     lateinit var search: app.lelvo.data.search.SearchService private set
     lateinit var uploads: app.lelvo.telegram.TdUploads private set
+    lateinit var storage: app.lelvo.data.storage.ActiveStorage private set
     lateinit var backup: app.lelvo.data.backup.BackupEngine private set
     lateinit var freeUpSpace: app.lelvo.data.backup.FreeUpSpaceService private set
     lateinit var duplicates: app.lelvo.data.backup.Duplicates private set
@@ -102,8 +104,10 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             )
         }
         telegram = TdClient(config, secrets.telegramDatabaseKeys())
-        telegram.start()
-        library = LibraryService(this, telegram, secrets)
+        drive = app.lelvo.data.storage.DriveBridgeFactory.create(this, noBackupFilesDir)
+        library = LibraryService(this, telegram, secrets, drive)
+        // Nothing talks to Telegram before a Telegram library is set up (D-008, bug #2).
+        if (library.isConfigured && library.usesTelegram) telegram.start()
         store = LibraryStore(IndexDatabase.open(this))
         demo = DemoMode(this, store)
         prefs = Prefs(this)
@@ -112,7 +116,19 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         pro = app.lelvo.data.ProStore(this)
         lockedFolder = app.lelvo.data.LockedFolderStore(this).also { it.reloadForLibrary(library.chatId) }
         files = TdFiles(telegram)
-        scanner = LibraryScanner(files, library, store, telegram).also { scanner ->
+        uploads = app.lelvo.telegram.TdUploads(telegram, files)
+        val pacer = app.lelvo.data.storage.TelegramUploadPacer(beforeSend = { backup.waitForFlood() })
+        storage = app.lelvo.data.storage.ActiveStorage(
+            td = telegram,
+            files = files,
+            uploads = uploads,
+            library = library,
+            pacer = pacer,
+            drive = drive,
+            // Bug #9: one COUNT query; if the index can't say, assume it had items so an empty listing never wipes it.
+            hadItems = { kotlinx.coroutines.runBlocking { runCatching { store.hasBackedUpOrTrashed() }.getOrDefault(true) } },
+        )
+        scanner = LibraryScanner(files, library, store, telegram, storage).also { scanner ->
             scanner.onMetaApplied = {
                 kotlinx.coroutines.MainScope().launch(Dispatchers.IO) {
                     lockedFolder.refreshSynced(store)
@@ -126,23 +142,22 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         coreCheck = CoreCheck(files, library, scanner, store)
         photos = app.lelvo.data.media.PhotoAccess(this)
         linker = app.lelvo.data.media.PhotoLinker(store, photos)
-        reader = app.lelvo.data.media.MediaReader(files, library, telegram)
+        reader = app.lelvo.data.media.MediaReader(files, library, telegram, storage)
         media = app.lelvo.data.media.CloudMedia(this, reader, prefs)
         positions = app.lelvo.data.media.PlaybackPositions(this)
         saver = app.lelvo.data.media.PhoneSaver(this, reader, store)
         details = app.lelvo.data.media.MediaDetailsReader(this)
         motion = app.lelvo.data.media.MotionVideos(this)
         search = app.lelvo.data.search.SearchService(this, store, photos)
-        uploads = app.lelvo.telegram.TdUploads(telegram, files)
-        backup = app.lelvo.data.backup.BackupEngine(this, store, library, scanner, uploads, photos, linker, prefs, reader)
-        freeUpSpace = app.lelvo.data.backup.FreeUpSpaceService(store, library, scanner, uploads, backup.phone)
-        duplicates = app.lelvo.data.backup.Duplicates(store, library, scanner, uploads, backup.phone)
+        backup = app.lelvo.data.backup.BackupEngine(this, store, library, scanner, uploads, storage, photos, linker, prefs, reader)
+        freeUpSpace = app.lelvo.data.backup.FreeUpSpaceService(store, scanner, storage, backup.phone)
+        duplicates = app.lelvo.data.backup.Duplicates(store, scanner, storage, backup.phone)
         similar = app.lelvo.data.backup.SimilarPhotosService(this, store, photos, media)
         smartCleanup = app.lelvo.data.backup.SmartCleanupService(this)
         secondCopy = app.lelvo.data.backup.SecondCopyService(this, store, reader)
         choices = app.lelvo.data.sync.LibraryChoices(java.io.File(noBackupFilesDir, "choices"))
         scanner.choices = choices
-        sync = app.lelvo.data.sync.NoteSync(this, store, library, scanner, files, uploads, backup, telegram, photos, isDemo = { demo.active.value })
+        sync = app.lelvo.data.sync.NoteSync(this, store, library, scanner, storage, backup, telegram, photos, isDemo = { demo.active.value })
         backup.onItemBackedUp = { item ->
             kotlinx.coroutines.MainScope().launch(Dispatchers.IO) {
                 lockedFolder.promotePendingAfterBackup(item, sync, store)
@@ -186,9 +201,11 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             backup.activity.map { Triple(it.isRunning, it.done, it.total) }.distinctUntilChanged().collect { BackupTileService.update(this@LelvoApp) }
         }
         if (library.isConfigured && library.setupFinished) BackupScheduler.schedule(this, prefs)
-        // Every cache within its limit once Telegram is up, TDLib's files too (iOS does this at launch).
+        // Every cache within its limit once storage is up (wait for TDLib only on Telegram libraries).
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
-            telegram.auth.first { it == AuthStep.Ready }
+            if (library.usesTelegram) {
+                telegram.auth.first { it == AuthStep.Ready }
+            }
             media.enforceLimits()
         }
     }
@@ -222,8 +239,12 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         BackupScheduler.cancelAll(this)
         AppLog.info("Reset this phone: signing out and removing Lelvo's local data${if (keepingChoices) " (session ended elsewhere)" else ""}")
         demo.exit()
-        // Telegram is asked only when a session or a sign-in is under way; in the demo it usually isn't.
-        if (telegram.auth.value !in listOf(AuthStep.WaitPhone, AuthStep.NeedsCredentials, AuthStep.Closed)) telegram.logOut()
+        // Sign out of the active provider only: Drive forgets this device's token without revoking (Q13).
+        if (!library.usesTelegram) {
+            runCatching { drive.signOutDeviceOnly() }
+        } else if (telegram.auth.value !in listOf(AuthStep.WaitPhone, AuthStep.NeedsCredentials, AuthStep.Closed)) {
+            telegram.logOut()
+        }
         withContext(Dispatchers.IO) {
             // Signing in again after the session ended elsewhere must not undo deletes or back up deleted photos again.
             val chat = library.chatId
@@ -257,8 +278,11 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             .imageDecoderEnabled(false)
             .build()
 
-    /** "First Last" of the signed-in account, as Settings shows it; empty when Telegram can't say. */
+    /** Signed-in account name as Settings shows it (Google display name for Drive, Telegram name for Telegram). */
     suspend fun accountName(): String = runCatching {
+        if (!library.usesTelegram) {
+            return@runCatching storage.current()?.account()?.displayName.orEmpty()
+        }
         val me = telegram.send(org.drinkless.tdlib.TdApi.GetMe())
         listOf(me.firstName, me.lastName).filter { it.isNotBlank() }.joinToString(" ")
     }.getOrDefault("")
@@ -267,8 +291,11 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
     fun isMetered(): Boolean =
         runCatching { getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered }.getOrDefault(true)
 
-    /** The library channel's name. */
+    /** The library's current name (Drive folder's current name, or Telegram channel title). */
     suspend fun libraryTitle(): String = runCatching {
+        if (!library.usesTelegram) {
+            return@runCatching storage.current()?.title().orEmpty()
+        }
         val chatId = library.chatId ?: return ""
         // After a restart TDLib knows the channel only once it's loaded.
         files.ensureChat(chatId)

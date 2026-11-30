@@ -128,8 +128,8 @@ fun SaveAllScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Modifi
     }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding)) {
             item("intro") {
-                Note("Save every photo and video that's only in your Telegram library back to this phone, with their dates. Nothing is removed from Telegram.")
-                ValueRow("Only in your Telegram library", items?.size?.let { "%,d".format(it) } ?: "…")
+                Note("Save every photo and video that's only in ${app.library.words.yourLibrary} back to this phone, with their dates. Nothing is removed from ${app.library.words.name}.")
+                ValueRow("Only in ${app.library.words.yourLibrary}", items?.size?.let { "%,d".format(it) } ?: "…")
                 ValueRow("Space needed", Formatter.formatShortFileSize(context, needed))
                 if (needed > free) Note("Not enough space: free up ${Formatter.formatShortFileSize(context, needed - free)} more first, or save a few at a time from the grid.")
             }
@@ -156,7 +156,7 @@ fun SaveAllScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Modifi
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
         title = { Text("Save ${"%,d".format(list.size)} items to this phone?") },
-        text = { Text("They download from your Telegram library, ${Formatter.formatShortFileSize(context, needed)} in all.") },
+        text = { Text("They download from ${app.library.words.yourLibrary}, ${Formatter.formatShortFileSize(context, needed)} in all.") },
         confirmButton = { TextButton(onClick = { confirm = false; run() }) { Text("Save") } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
     )

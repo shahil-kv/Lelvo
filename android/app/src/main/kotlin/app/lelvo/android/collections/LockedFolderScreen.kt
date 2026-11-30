@@ -101,7 +101,7 @@ fun LockedFolderScreen(app: LelvoApp, onBack: () -> Unit, onOpenPro: () -> Unit)
         GateScaffold(onBack) {
             Text("Locked folder", style = MaterialTheme.typography.titleLarge)
             Text(
-                "Photos you move here stay hidden in Lelvo on every device signed into this library. Unlock with your phone lock. Your Telegram library still holds the files.",
+                "Photos you move here stay hidden in Lelvo on every device signed into this library. Unlock with your phone lock. ${app.library.words.YourLibrary} still holds the files.",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 8.dp, bottom = 16.dp),
             )

@@ -1,5 +1,6 @@
 package app.lelvo.android
 
+import app.lelvo.android.background.AutoStart
 import app.lelvo.android.background.BackupScheduler
 import androidx.compose.runtime.mutableStateOf
 import app.lelvo.android.library.LibrarySetup
@@ -42,34 +43,65 @@ class AppModel(private val app: LelvoApp) {
     /** True while a reset wipes; sign-in shows at once instead of waiting for Telegram to answer. */
     val resetting: StateFlow<Boolean> = _resetting
 
+    /** True once the user has completed the welcome intro and entered the app without sign-in. */
+    val introFinished = MutableStateFlow(app.prefs.introFinished)
+
+    /** True after the user chooses Telegram from "Turn on backup" until sign-in completes or is cancelled. */
+    val telegramSignInRequested = MutableStateFlow(false)
+
+    /** True after the user chooses Google Drive from "Turn on backup" until consent finishes or is cancelled. */
+    val driveSignInRequested = MutableStateFlow(false)
+
+    /** True once Google Drive consent succeeded in this setup flow (before a Drive library is chosen/created). */
+    val driveSignedIn = MutableStateFlow(false)
+
+    fun finishIntro() {
+        app.prefs.introFinished = true
+        introFinished.value = true
+    }
+
     private var resetJob: Job? = null
 
     /**
      * The library step's state. Kept here, not in a screen, so turning the phone neither loses the typed passphrase
      * nor cancels a library half-way through being created. A reset starts it afresh.
      */
-    var librarySetup = LibrarySetup(app.library, scope, app.scanner, relink = { app.linker.relink() })
+    var librarySetup = newLibrarySetup()
         private set
+
+    private fun newLibrarySetup() = LibrarySetup(
+        library = app.library,
+        scope = scope,
+        scanner = app.scanner,
+        relink = { app.linker.relink() },
+        staging = java.io.File(app.noBackupFilesDir, "staging"),
+        beforeCreate = {
+            // Bug #10: never inherit an earlier library's or demo's backed-up rows when creating a new library.
+            withContext(Dispatchers.IO) { app.store.deleteAll() }
+        },
+        beforeChoose = {
+            withContext(Dispatchers.IO) { app.store.deleteAll() }
+        },
+    )
 
     /** A new library's recovery key until the user says it's saved. Memory only, never written anywhere. */
     val pendingRecoveryKey = mutableStateOf<RecoveryKey?>(null)
 
     init {
-        // Without a session nothing can reach the library, so this works like Sign out and reset. The channel and the
-        // photos on this phone aren't touched; signing in again brings the library back.
+        // Bug #2: Telegram's session ending only resets Telegram libraries, NEVER a Drive library.
         scope.launch {
             app.telegram.sessionEndedElsewhere.collect {
-                if (!app.demo.active.value) reset(keepingChoices = true)
+                if (!app.demo.active.value && app.library.usesTelegram && app.library.chatId != null) {
+                    reset(keepingChoices = true)
+                }
             }
         }
         catchUpWhenReady()
-        // Telegram asks for a phone number while a library is still set up here: the session went without the reset
-        // that signing out does, and without TDLib reporting it as ended (seen on the emulator, 2026-11-11). Wipe as
-        // if it had ended elsewhere, so signing in asks for the library and its passphrase again and nothing of the
-        // old account stays for the next one. The channel isn't touched; the passphrase brings the library back.
+        // Bug #2: TDLib reporting WaitPhone must NEVER reset a Drive library.
         scope.launch {
             app.telegram.auth.collect { step ->
-                if (step == AuthStep.WaitPhone && app.library.chatId != null && !_resetting.value && !app.demo.active.value) {
+                if (step == AuthStep.Ready) telegramSignInRequested.value = false
+                if (step == AuthStep.WaitPhone && app.library.usesTelegram && app.library.chatId != null && !_resetting.value && !app.demo.active.value) {
                     AppLog.warn("Signed out of Telegram but a library was still set up; removing it from this phone")
                     reset(keepingChoices = true)
                 }
@@ -78,20 +110,35 @@ class AppModel(private val app: LelvoApp) {
     }
 
     /**
-     * Brings the index up to date each time Telegram is ready with a library open (launch, sign-in, a reconnect): what
-     * other devices backed up, deleted or favorited meanwhile. The first scan after choosing a library runs on its own
-     * screen instead.
+     * Brings the index up to date on launch / reconnect: for Telegram when TDLib is ready; for Drive directly
+     * without waiting for TDLib (bug #2).
      */
-    private fun catchUpWhenReady() = scope.launch {
-        app.telegram.auth.collect { step ->
-            if (step != AuthStep.Ready || app.demo.active.value) return@collect
-            val library = app.library
-            if (!library.isConfigured || !library.isUnlocked || !library.setupFinished) return@collect
-            // Background backups start once a library is ready (after sign-in, or the first scan of a new library).
+    private fun catchUpWhenReady() {
+        val library = app.library
+        if (!library.usesTelegram && library.isConfigured && library.isUnlocked && library.setupFinished && !app.demo.active.value) {
             BackupScheduler.schedule(app, app.prefs)
-            // Catches up, then follows Recently Deleted, sends waiting notes and matches favorites with the phone.
             app.sync.onOpen(force = true) { app.linker.relink() }
         }
+        scope.launch {
+            app.telegram.auth.collect { step ->
+                if (step != AuthStep.Ready || app.demo.active.value || !app.library.usesTelegram) return@collect
+                if (!library.isConfigured || !library.isUnlocked || !library.setupFinished) return@collect
+                BackupScheduler.schedule(app, app.prefs)
+                app.sync.onOpen(force = true) { app.linker.relink() }
+            }
+        }
+    }
+
+    /** Called when library setup finishes: schedules background backups, runs initial sync, and starts auto-backup if enabled. */
+    fun finishSetup() {
+        app.library.setupFinished = true
+        app.lockedFolder.reloadForLibrary(app.library.chatId)
+        if (app.demo.active.value) return
+        BackupScheduler.schedule(app, app.prefs)
+        scope.launch {
+            app.sync.onOpen(force = true) { app.linker.relink() }
+        }
+        AutoStart.onForeground(app)
     }
 
     /** Stops any running backup and flushes pending notes before switching or creating a library, without setting backupPaused (I12). */
@@ -107,8 +154,18 @@ class AppModel(private val app: LelvoApp) {
      */
     suspend fun switchLibrary(chatId: Long, secret: String) {
         val opened = app.library.open(chatId, secret)
+        switchToOpened(opened)
+    }
+
+    suspend fun switchDriveLibrary(lib: app.lelvo.data.storage.DriveLibraryChoice, secret: String) {
+        val opened = app.library.openDrive(lib, secret)
+        switchToOpened(opened)
+    }
+
+    private suspend fun switchToOpened(opened: app.lelvo.data.LibraryService.Opened) {
         // Waiting changes belong to the library being left: stop uploads and let notes go first.
         prepareForLibraryChange()
+        withContext(Dispatchers.IO) { app.store.deleteAll() }
         app.library.switchTo(opened)
         app.backup.clearLastSummary()
         app.lockedFolder.reloadForLibrary(opened.chatId)
@@ -144,7 +201,7 @@ class AppModel(private val app: LelvoApp) {
                 app.library.chatId?.let { app.choices.save(it, app.store) }
                 app.store.deleteAll(); app.library.forget()
             }
-            librarySetup = LibrarySetup(app.library, scope, app.scanner, relink = { app.linker.relink() })
+            librarySetup = newLibrarySetup()
             pendingRecoveryKey.value = null
             _sessionId.value++
         }
@@ -172,7 +229,11 @@ class AppModel(private val app: LelvoApp) {
         // Nothing of the old account stays in memory.
         synchronized(galleries) { galleries.clear() }
         tab.value = Tab.Photos
-        librarySetup = LibrarySetup(app.library, scope, app.scanner, relink = { app.linker.relink() })
+        introFinished.value = false
+        telegramSignInRequested.value = false
+        driveSignInRequested.value = false
+        driveSignedIn.value = false
+        librarySetup = newLibrarySetup()
         pendingRecoveryKey.value = null
         _sessionId.value++
         _resetting.value = true

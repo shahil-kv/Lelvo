@@ -250,7 +250,8 @@ private fun WelcomeBack(total: Int, photos: List<Recent>) {
             NumberFormat.getIntegerInstance().format(shown),
             style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.ExtraBold), color = Lelvo.colors.accent,
         )
-        Text("photos and videos are in your Telegram library", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val words = (androidx.compose.ui.platform.LocalContext.current.applicationContext as LelvoApp).library.words
+        Text("photos and videos are in ${words.yourLibrary}", color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     PhotoGrid(photos, null, onPick = null)
     Row(verticalAlignment = Alignment.Top) {

@@ -119,6 +119,7 @@ fun SignInScreen(td: TdClient, step: AuthStep, demo: DemoMode, onIntro: (() -> U
         if (step is AuthStep.WaitOtherDevice) reset = scope.launch { td.switchAccount() }
         editing = true
     }
+    LaunchedEffect(Unit) { td.start() }
     LaunchedEffect(step) { if (step == AuthStep.WaitPhone || step == AuthStep.Ready) editing = false }
     when {
         demoCode -> {

@@ -16,6 +16,7 @@ android {
         // The release workflow passes the build number and the beta suffix; local builds stay 1 / 0.1.0.
         versionCode = (findProperty("lelvo.versionCode") as String?)?.toInt() ?: 1
         versionName = (findProperty("lelvo.versionName") as String?) ?: "0.1.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // Telegram app keys come from local.properties (ignored by git), never from the repository.
         val local = Properties().apply {
@@ -65,6 +66,8 @@ android {
     }
     // The review demo's sample files, shared with the iPhone app: one copy in the repository.
     sourceSets.getByName("main").assets.directories.add("../../iOS/DemoLibrary")
+    // Shared storage conformance vectors for the Debug-only live Drive check.
+    sourceSets.getByName("androidTest").assets.directories.add("../../docs/test-vectors")
     buildFeatures {
         compose = true
         buildConfig = true
@@ -98,8 +101,14 @@ dependencies {
     implementation(libs.maplibre)
     implementation(libs.work.runtime)
     debugImplementation(libs.compose.ui.tooling)
+    debugImplementation(libs.compose.ui.test.manifest)
 
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.launcher)
+
+    androidTestImplementation(platform(libs.compose.bom))
+    androidTestImplementation(libs.compose.ui.test.junit4)
+    androidTestImplementation(libs.androidx.test.junit)
+    androidTestImplementation(libs.androidx.test.runner)
 }

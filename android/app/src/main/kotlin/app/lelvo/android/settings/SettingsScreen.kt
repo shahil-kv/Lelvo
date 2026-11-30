@@ -67,12 +67,13 @@ fun SettingsScreen(
     app: LelvoApp, real: Boolean, info: SettingsInfo, onClose: () -> Unit, onSignOut: () -> Unit,
     onCoreCheck: (() -> Unit)?, onBackgroundLab: (() -> Unit)?, onScrollLab: (() -> Unit)?,
     onLibrary: (() -> Unit)?, onBackupRulesChanged: (rules: Boolean) -> Unit,
+    onTurnOnBackup: (() -> Unit)? = null,
 ) {
     var pages by remember { mutableStateOf(emptyList<Page>()) }
     val open = { p: Page -> pages = pages + p }
     val back = { pages = pages.dropLast(1) }
 
-    Main(app, real, info, onClose, onSignOut, onCoreCheck, onBackgroundLab, onScrollLab, onLibrary, onBackupRulesChanged, open, visible = pages.isEmpty())
+    Main(app, real, info, onClose, onSignOut, onCoreCheck, onBackgroundLab, onScrollLab, onLibrary, onBackupRulesChanged, onTurnOnBackup, open, visible = pages.isEmpty())
     pages.forEachIndexed { i, page ->
         // Each page stays composed under the next, so Back returns to the same place.
         key(i, page) {
@@ -101,6 +102,7 @@ private fun Main(
     app: LelvoApp, real: Boolean, info: SettingsInfo, onClose: () -> Unit, onSignOut: () -> Unit,
     onCoreCheck: (() -> Unit)?, onBackgroundLab: (() -> Unit)?, onScrollLab: (() -> Unit)?,
     onLibrary: (() -> Unit)?, onBackupRulesChanged: (rules: Boolean) -> Unit,
+    onTurnOnBackup: (() -> Unit)?,
     open: (Page) -> Unit, visible: Boolean,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -110,18 +112,29 @@ private fun Main(
     // Read again on coming back, so a change in Backup options shows in the summary.
     val summary = remember(visible) { backupSummary(app.prefs) }
     val storage = if (visible) storageTotal(app) else "…"
-    LaunchedEffect(real) { if (real) ttl = app.telegram.accountTtlDays() }
+    val words = app.library.words
+    LaunchedEffect(real) { if (real && app.library.usesTelegram) ttl = app.telegram.accountTtlDays() }
 
     // Back: SettingsPage closes Settings; a page composed above it takes Back first.
     SettingsPage("Settings", onClose) {
-        SectionHeader("Telegram")
-        SettingRow("Signed in as", info.account, icon = R.drawable.ic_account_circle)
-        SettingRow("Library", info.library, icon = R.drawable.ic_photo_library, onClick = onLibrary)
-        SettingRow(
-            "Encryption", if (real && app.library.needsHeaderUpgrade) "End-to-end · add a recovery key" else "End-to-end",
-            icon = R.drawable.ic_lock, onClick = if (real) ({ open(Page.Encryption) }) else null,
-        )
-        ttl?.let { AccountKept(app, it) { ttl = MAX_TTL_DAYS } }
+        if (!real && onTurnOnBackup != null) {
+            SectionHeader("Backup")
+            SettingRow("Turn on backup", "Choose where to keep your photos", icon = R.drawable.ic_cloud_upload) {
+                onClose()
+                onTurnOnBackup()
+            }
+        } else {
+            SectionHeader(words.name)
+            SettingRow("Signed in as", info.account, icon = R.drawable.ic_account_circle)
+            SettingRow("Library", info.library, icon = R.drawable.ic_photo_library, onClick = onLibrary)
+            SettingRow(
+                "Encryption", if (real && app.library.needsHeaderUpgrade) "End-to-end · add a recovery key" else "End-to-end",
+                icon = R.drawable.ic_lock, onClick = if (real) ({ open(Page.Encryption) }) else null,
+            )
+            if (app.library.usesTelegram) {
+                ttl?.let { AccountKept(app, it) { ttl = MAX_TTL_DAYS } }
+            }
+        }
 
         if (real) {
             SectionDivider()
@@ -170,16 +183,18 @@ private fun Main(
             if (onScrollLab != null) SettingRow("Scroll library", "Load 10k or 40k fake items to measure scrolling", onClick = onScrollLab)
         }
 
-        SectionDivider()
-        SettingRow("Sign out and reset this phone", icon = R.drawable.ic_logout, destructive = true) { confirmSignOut = true }
-        Footnote("Signs out of Telegram on this phone and removes local data. Your Telegram library is not touched; sign in again to restore it.")
+        if (real || onTurnOnBackup == null) {
+            SectionDivider()
+            SettingRow("Sign out and reset this phone", icon = R.drawable.ic_logout, destructive = true) { confirmSignOut = true }
+            Footnote("Signs out of ${words.name} on this phone and removes local data. ${words.YourLibrary} is not touched; sign in again to restore it.")
+        }
     }
     if (confirmSignOut) {
         AlertDialog(
             onDismissRequest = { confirmSignOut = false },
             title = { Text("Sign out of Lelvo?") },
             text = {
-                Text("This phone is signed out of Telegram and Lelvo's local data is removed. Your backup in Telegram isn't touched; sign in again to get it back.")
+                Text("This phone is signed out of ${words.name} and Lelvo's local data is removed. Your backup in ${words.name} isn't touched; sign in again to get it back.")
             },
             confirmButton = {
                 TextButton(onClick = { confirmSignOut = false; onSignOut() }) { Text("Sign out", color = Lelvo.colors.red) }

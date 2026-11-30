@@ -60,11 +60,15 @@ import app.lelvo.android.ui.theme.Lelvo
 import app.lelvo.core.crypto.Passphrase
 import app.lelvo.core.crypto.RecoveryKey
 import app.lelvo.core.format.LibraryNames
+import app.lelvo.core.onboarding.StorageKind
+import app.lelvo.core.storage.StorageError
+import app.lelvo.core.support.StorageWords
 import app.lelvo.data.LibraryException
 import app.lelvo.data.LibraryScanner
 import app.lelvo.data.LibraryService
 import app.lelvo.data.LibraryService.ChannelChoice
 import app.lelvo.telegram.TelegramException
+import java.io.File
 import java.text.NumberFormat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -74,13 +78,14 @@ import kotlinx.coroutines.launch
 
 private fun Throwable.sentence(): String = when (this) {
     is LibraryException -> message.orEmpty()
+    is StorageError -> userMessage
     is TelegramException -> friendly
     else -> "Something went wrong. Try again."
 }
 
 /**
- * The library half of iOS `OnboardingModel`: the channel search, choosing, renaming, creating and unlocking. With no
- * [library] it's the debug preview: sample libraries, and nothing reaches Telegram.
+ * The library half of iOS `OnboardingModel`: searching, choosing, renaming, creating and unlocking for either
+ * Telegram or Google Drive. With no [library] it's the debug preview.
  */
 @Stable
 class LibrarySetup(
@@ -89,9 +94,16 @@ class LibrarySetup(
     private val scanner: LibraryScanner? = null,
     /** Links what the scan found to the photos on this phone (iOS `relinkRestoredItems` after the restore scan). */
     val relink: suspend () -> Unit = {},
-    /** Runs before creating a new library from Settings (stops active backup and flushes notes for the old library). */
+    /** Runs before creating a new library (stops active backup, flushes notes, clears old index rows). */
     private val beforeCreate: suspend () -> Unit = {},
+    /** Runs before switching to an existing library (clears old index rows). */
+    private val beforeChoose: suspend () -> Unit = {},
+    private val staging: File = File(System.getProperty("java.io.tmpdir", "/tmp"), "lelvo-staging"),
 ) {
+    /** True when setting up or opening a Google Drive library; false for Telegram. */
+    var forDrive by mutableStateOf(library?.usesTelegram == false)
+    val words: StorageWords get() = StorageWords(if (forDrive) StorageKind.OwnCloud else StorageKind.Telegram)
+
     var channels by mutableStateOf<List<ChannelChoice>>(emptyList())
         private set
     var loading by mutableStateOf(false)
@@ -132,16 +144,25 @@ class LibrarySetup(
         loading = true
         busy = false
         scope.launch {
-            // Right after sign-in Telegram may still be syncing the chat list: retry before concluding there's no library.
-            for (attempt in 0..2) {
+            if (forDrive) {
                 try {
-                    found(library.candidateChannels())
+                    found(library.driveChoices())
                     error = null
-                    if (channels.any { it.isLibrary } || attempt == 2) break
                 } catch (e: Exception) {
                     error = e.sentence()
                 }
-                delay(2_000)
+            } else {
+                // Right after sign-in Telegram may still be syncing the chat list: retry before concluding there's no library.
+                for (attempt in 0..2) {
+                    try {
+                        found(library.candidateChannels())
+                        error = null
+                        if (channels.any { it.isLibrary } || attempt == 2) break
+                    } catch (e: Exception) {
+                        error = e.sentence()
+                    }
+                    delay(2_000)
+                }
             }
             loading = false
         }
@@ -157,7 +178,15 @@ class LibrarySetup(
     }
 
     fun choose(c: ChannelChoice, then: () -> Unit) = run {
-        library?.useExisting(c.id) ?: delay(600)
+        beforeChoose()
+        val driveLib = c.drive
+        if (library == null) {
+            delay(600)
+        } else if (driveLib != null) {
+            library.useExistingDrive(driveLib)
+        } else {
+            library.useExisting(c.id)
+        }
         then()
     }
 
@@ -166,15 +195,25 @@ class LibrarySetup(
         if (library == null) {
             found(channels.map { if (it.id == c.id) it.copy(title = title.trim().take(128)) else it })
         } else {
-            library.rename(c.id, title)
-            found(library.candidateChannels())
+            val driveLib = c.drive
+            if (driveLib != null) {
+                library.renameDrive(driveLib.folderId, title)
+                found(library.driveChoices())
+            } else {
+                library.rename(c.id, title)
+                found(library.candidateChannels())
+            }
         }
     }
 
     fun create(then: (RecoveryKey) -> Unit) = run {
         beforeCreate()
         val name = newName.trim().take(128).ifEmpty { LibraryNames.DEFAULT }
-        val key = library?.createLibrary(name, passphrase) ?: RecoveryKey.random().also { delay(1_500) }
+        val key = when {
+            library == null -> RecoveryKey.random().also { delay(1_500) }
+            forDrive -> library.createDriveLibrary(name, passphrase, staging)
+            else -> library.createLibrary(name, passphrase)
+        }
         passphrase = ""; confirm = ""; acknowledged = false
         // A new library is empty: nothing to scan.
         scanDone = true
@@ -246,19 +285,26 @@ fun LibraryScreen(setup: LibrarySetup, onChosen: () -> Unit, onCreated: (Recover
 
     when {
         creating -> NewLibraryPage(setup, onBack = { creating = false }, onCreated = { creating = false; onCreated(it) })
-        setup.loading && setup.channels.isEmpty() -> Searching()
+        setup.loading && setup.channels.isEmpty() -> Searching(setup.forDrive)
         setup.error != null && setup.channels.isEmpty() -> OnboardingPage(
-            icon = R.drawable.ic_wifi_off, title = "Couldn't check your channels",
+            icon = R.drawable.ic_wifi_off,
+            title = if (setup.forDrive) "Couldn't check your Google Drive" else "Couldn't check your channels",
             subtitle = "We need to look for an existing library before creating a new one.",
             error = setup.error,
             button = PrimaryButton("Try again", enabled = true) { setup.load() },
         ) { SecondaryLinks(setup, showCreate = false, onCreate = {}, onSignOut = onSignOut) }
         libraries.isNotEmpty() -> {
             val chosen = libraries.firstOrNull { it.id == setup.selectedId } ?: libraries[0]
+            val foundSubtitle = if (setup.forDrive) {
+                if (libraries.size == 1) "We found your library in your Google Drive. Restore it to see everything you've backed up."
+                else "We found ${libraries.size} libraries in your Google Drive. Choose the one to use on this phone."
+            } else {
+                if (libraries.size == 1) "We found your library in Telegram. Restore it to see everything you've backed up."
+                else "We found ${libraries.size} libraries in your Telegram. Choose the one to use on this phone."
+            }
             OnboardingPage(
                 icon = R.drawable.ic_cloud_done, title = "Welcome back",
-                subtitle = if (libraries.size == 1) "We found your library in Telegram. Restore it to see everything you've backed up."
-                else "We found ${libraries.size} libraries in your Telegram. Choose the one to use on this phone.",
+                subtitle = foundSubtitle,
                 error = setup.error, busy = setup.busy,
                 button = PrimaryButton("Restore “${chosen.title}”", enabled = true) { setup.choose(chosen, onChosen) },
             ) {
@@ -277,7 +323,11 @@ fun LibraryScreen(setup: LibrarySetup, onChosen: () -> Unit, onCreated: (Recover
         // First time: one library is made for you. Every new library is end-to-end encrypted.
         else -> OnboardingPage(
             icon = R.drawable.ic_verified_user, title = "Your library",
-            subtitle = "Lelvo makes a private, encrypted channel in your Telegram. Only you can open what's in it.",
+            subtitle = if (setup.forDrive) {
+                "Lelvo makes a folder named Lelvo in your Google Drive, with your library inside. Everything in it is end-to-end encrypted."
+            } else {
+                "Lelvo makes a private, encrypted channel in your Telegram. Only you can open what's in it."
+            },
             error = setup.error, busy = setup.busy,
             button = PrimaryButton(
                 "Create my library", enabled = setup.newPassphraseProblem == null && setup.newName.isNotBlank(),
@@ -316,7 +366,7 @@ internal fun NewLibraryPage(setup: LibrarySetup, onBack: () -> Unit, onCreated: 
 }
 
 @Composable
-private fun Searching() {
+private fun Searching(forDrive: Boolean) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
             Modifier.fillMaxSize().padding(24.dp),
@@ -325,7 +375,11 @@ private fun Searching() {
         ) {
             CircularProgressIndicator(Modifier.size(40.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("Looking for your library…", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold))
-            Text("Checking your Telegram channels", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                if (forDrive) "Checking your Google Drive" else "Checking your Telegram channels",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -355,7 +409,12 @@ private fun NameRow(setup: LibrarySetup) {
 private fun SecondaryLinks(setup: LibrarySetup, showCreate: Boolean, onCreate: () -> Unit, onSignOut: () -> Unit) {
     Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (showCreate) LinkRow(R.drawable.ic_add_circle, "Start a new library instead", !setup.busy, onCreate)
-        LinkRow(R.drawable.ic_account_circle, "Use a different Telegram account", !setup.busy, onSignOut)
+        LinkRow(
+            R.drawable.ic_account_circle,
+            if (setup.forDrive) "Use a different Google account" else "Use a different Telegram account",
+            !setup.busy,
+            onSignOut,
+        )
     }
 }
 
@@ -493,7 +552,7 @@ private fun RiskWarning(acknowledged: Boolean, onChange: (Boolean) -> Unit) {
             Point(R.drawable.ic_password, buildAnnotatedString { append("Next you'll get a recovery key, for when you forget it.") })
             Point(R.drawable.ic_warning, buildAnnotatedString {
                 withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("Lose both, and your photos are gone for good.") }
-                append(" Nobody can reset them. Not Lelvo, not Telegram.")
+                append(" Nobody can reset them. Not Lelvo, not your storage provider.")
             })
         }
         Row(

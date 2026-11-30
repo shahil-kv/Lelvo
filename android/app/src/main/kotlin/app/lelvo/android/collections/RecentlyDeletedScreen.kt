@@ -157,7 +157,7 @@ fun RecentlyDeletedScreen(app: LelvoApp, onBack: () -> Unit) {
                 Icon(painterResource(R.drawable.ic_delete), null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("No recently deleted items", style = MaterialTheme.typography.titleLarge)
                 Text(
-                    "Items you delete from your backup stay here for 30 days before they're removed from your Telegram library.",
+                    "Items you delete from your backup stay here for 30 days before they're removed from ${app.library.words.yourLibrary}.",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -172,7 +172,7 @@ fun RecentlyDeletedScreen(app: LelvoApp, onBack: () -> Unit) {
             ) {
                 item(span = { GridItemSpan(maxLineSpan) }, key = "note") {
                     Text(
-                        "Items stay here for 30 days, then they're removed from your Telegram library. Photos still on this phone aren't affected.",
+                        "Items stay here for 30 days, then they're removed from ${app.library.words.yourLibrary}. Photos still on this phone aren't affected.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                     )
@@ -220,16 +220,16 @@ fun RecentlyDeletedScreen(app: LelvoApp, onBack: () -> Unit) {
     confirmDelete?.let { targets ->
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
-            title = { Text(if (targets.size == 1) "Delete this item from your Telegram library?" else "Delete ${targets.size} items from your Telegram library?") },
+            title = { Text(if (targets.size == 1) "Delete this item from ${app.library.words.yourLibrary}?" else "Delete ${targets.size} items from ${app.library.words.yourLibrary}?") },
             text = { Text("This can't be undone. Photos still on this phone aren't affected.") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = null
                     run({
                         withContext(Dispatchers.IO) { app.sync.deletePermanently(targets) }
-                        Messages.show(Messages.Style.Success, "Deleted from your Telegram library")
+                        Messages.show(Messages.Style.Success, "Deleted from ${app.library.words.yourLibrary}")
                     }, "Couldn't delete")
-                }) { Text("Delete from Telegram", color = Lelvo.colors.red) }
+                }) { Text("Delete from ${app.library.words.name}", color = Lelvo.colors.red) }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } },
         )

@@ -168,7 +168,7 @@ fun FreeUpSpaceScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mo
                         Text("Free up space on this phone", style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
                     }
                     Text(
-                        if (f != null) "Freed from ${"%,d".format(f.first)} item${if (f.first == 1) "" else "s"}. They're still in your Telegram library and in Lelvo. Empty the trash in your gallery app to get the space back now."
+                        if (f != null) "Freed from ${"%,d".format(f.first)} item${if (f.first == 1) "" else "s"}. They're still in ${app.library.words.yourLibrary} and in Lelvo. Empty the trash in your gallery app to get the space back now."
                         else "Remove photos and videos from this phone that are already safely backed up, to get storage back. They stay in Lelvo, and you can save any of them back anytime.",
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
                     )
@@ -179,7 +179,7 @@ fun FreeUpSpaceScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mo
                 ValueRow("Backed up and on this phone", list?.size?.let { "%,d".format(it) } ?: "…")
                 ValueRow("Checked, safe to remove", "%,d".format(verified.size))
                 ValueRow("Space you can free", Formatter.formatShortFileSize(context, FreeUpSpace.bytes(verified)))
-                Note("Before anything is offered, Lelvo checks in Telegram that every part of it is really there. Items not fully backed up, or changed after their backup, are never offered.")
+                Note("Before anything is offered, Lelvo checks in ${app.library.words.name} that every part of it is really there. Items not fully backed up, or changed after their backup, are never offered.")
             }
             item("actions") {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -68,6 +68,7 @@ import app.lelvo.android.shell.Messages
 import app.lelvo.android.ui.theme.Lelvo
 import app.lelvo.core.backup.BackupCounts
 import app.lelvo.core.backup.RunStopCause
+import app.lelvo.core.onboarding.OnboardingCopy
 import app.lelvo.core.index.LibraryItem
 import app.lelvo.data.backup.BackupActivity
 import app.lelvo.data.index.IgnoredAssetRow
@@ -94,10 +95,51 @@ private data class Stats(
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BackupScreen(app: LelvoApp, onSettings: () -> Unit, modifier: Modifier = Modifier, onLibrary: () -> Unit = onSettings) {
+fun BackupScreen(
+    app: LelvoApp,
+    onSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+    onLibrary: () -> Unit = onSettings,
+    onboardingCopy: OnboardingCopy = OnboardingCopy.release,
+    onTurnOnBackup: (() -> Unit)? = null,
+) {
+    val isDemo by app.demo.active.collectAsState()
+    if (!isDemo && onTurnOnBackup != null) {
+        Scaffold(modifier, topBar = { LelvoTopBar("Backup", app.demo, onSettings) }) { padding ->
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(horizontal = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_cloud_upload),
+                    contentDescription = null,
+                    modifier = Modifier.size(44.dp),
+                    tint = Lelvo.colors.accent,
+                )
+                Text(
+                    onboardingCopy.backupCardTitle,
+                    style = MaterialTheme.typography.headlineSmall,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    onboardingCopy.backupCardBody,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                Button(onClick = onTurnOnBackup, modifier = Modifier.padding(top = 8.dp)) {
+                    Text(onboardingCopy.backupCardButton)
+                }
+            }
+        }
+        return
+    }
     val engine = app.backup
     val activity by engine.activity.collectAsState()
-    val isDemo by app.demo.active.collectAsState()
     val scope = rememberCoroutineScope()
     var page by rememberSaveable { mutableStateOf(Page.Main) }
     // The Free up space shortcut opens that page.
@@ -181,7 +223,7 @@ fun BackupScreen(app: LelvoApp, onSettings: () -> Unit, modifier: Modifier = Mod
     var hideForceStop by remember { mutableStateOf(app.prefs.forceStopNoteDismissed) }
     Scaffold(modifier, topBar = { LelvoTopBar("Backup", app.demo, onSettings) }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding)) {
-            item("header") { StatusHeader(shown, stats, app.prefs.lastBackupAt, photoUri = { app.photos.uris(listOf(it)).firstOrNull() }) }
+            item("header") { StatusHeader(shown, stats, app.prefs.lastBackupAt, app.library.words, photoUri = { app.photos.uris(listOf(it)).firstOrNull() }) }
             if (backgroundIssue != BackgroundIssue.None &&
                 !(backgroundIssue == BackgroundIssue.ForceStopped && hideForceStop)
             ) item("blocked") {
@@ -318,7 +360,7 @@ fun BackupScreen(app: LelvoApp, onSettings: () -> Unit, modifier: Modifier = Mod
                     ToolRow("Extra copies and duplicates", R.drawable.ic_collections) { page = Page.Duplicates }
                     ToolRow("Second copy to a folder", R.drawable.ic_folder) { page = Page.SecondCopy }
                 }
-                ToolRow("Re-scan the Telegram library", R.drawable.ic_sync) {
+                ToolRow("Re-scan ${app.library.words.theLibrary}", R.drawable.ic_sync) {
                     scope.launch {
                         Messages.progress("Re-scanning…")
                         try {
@@ -337,7 +379,13 @@ fun BackupScreen(app: LelvoApp, onSettings: () -> Unit, modifier: Modifier = Mod
 }
 
 @Composable
-private fun StatusHeader(activity: BackupActivity, stats: Stats, lastBackupAt: Long?, photoUri: suspend (String) -> android.net.Uri?) {
+private fun StatusHeader(
+    activity: BackupActivity,
+    stats: Stats,
+    lastBackupAt: Long?,
+    words: app.lelvo.core.support.StorageWords,
+    photoUri: suspend (String) -> android.net.Uri?,
+) {
     val c = stats.counts
     val pending = c.pending(autoBackup = false).coerceAtLeast(c.activeQueue)
     // A run that is still listing its photos has no total yet: the new photos it's about to queue count, not "0 left".
@@ -348,25 +396,28 @@ private fun StatusHeader(activity: BackupActivity, stats: Stats, lastBackupAt: L
     }
     // A run that hit an error every file would hit (signed out, channel gone, disk full) says why, not "complete".
     val stopReason = activity.lastSummary?.error?.takeIf { !activity.isRunning }
+    val emptyPhone = stats.ready && stats.onPhone == 0
     val (icon, tint, title) = when {
         !stats.ready -> Triple(R.drawable.ic_cloud_upload, Lelvo.colors.accent, "Checking this phone…")
         stopReason != null -> Triple(R.drawable.ic_error, Lelvo.colors.orange, "Backup stopped")
         activity.isRunning || pending > 0 -> Triple(R.drawable.ic_cloud_upload, Lelvo.colors.accent, "${"%,d".format(left)} item${if (left == 1) "" else "s"} left to back up")
         c.notQueued > 0 -> Triple(R.drawable.ic_cloud_off, MaterialTheme.colorScheme.onSurfaceVariant, "${"%,d".format(c.notQueued)} item${if (c.notQueued == 1) "" else "s"} not in the cloud")
         c.failed > 0 -> Triple(R.drawable.ic_error, Lelvo.colors.orange, BackupCounts.failedHeadline(c.failed, stats.missingFromCloud))
+        emptyPhone -> Triple(R.drawable.ic_photo_library, MaterialTheme.colorScheme.onSurfaceVariant, "No photos on this phone")
         else -> Triple(R.drawable.ic_cloud_done, Lelvo.colors.green, "Backup complete")
     }
     val subtitle = when {
         !stats.ready -> "Counting photos. A large library takes a moment."
         stopReason != null -> stopReason
-        activity.isRunning || pending > 0 -> "To your Telegram library"
+        activity.isRunning || pending > 0 -> "To ${words.yourLibrary}"
         c.notQueued > 0 -> "Back up now uploads them all, or choose photos in Photos and tap Back up."
+        emptyPhone -> "New photos and videos go to ${words.yourLibrary} as you add them."
         // Photos deleted from the library on another device stay here and aren't sent again. Say so: "Everything else"
         // alone read like a bug next to their crossed-out cloud badges in the grid.
         stats.removed > 0 -> {
             val n = stats.removed
-            "Everything else on this phone is backed up. ${"%,d".format(n)} ${if (n == 1) "photo" else "photos"} deleted from your " +
-                "Telegram library ${if (n == 1) "stays" else "stay"} on this phone and ${if (n == 1) "isn't" else "aren't"} backed up again. See Removed from backup."
+            "Everything else on this phone is backed up. ${"%,d".format(n)} ${if (n == 1) "photo" else "photos"} deleted from " +
+                "${words.yourLibrary} ${if (n == 1) "stays" else "stay"} on this phone and ${if (n == 1) "isn't" else "aren't"} backed up again. See Removed from backup."
         }
         else -> "Everything on this phone is backed up"
     }
@@ -476,7 +527,7 @@ private fun FailedScreen(app: LelvoApp, items: List<LibraryItem>, onBack: () -> 
     if (confirmStranded) AlertDialog(
         onDismissRequest = { confirmStranded = false },
         title = { Text("Move ${stranded.size} incomplete item${if (stranded.size == 1) "" else "s"} to Recently Deleted?") },
-        text = { Text("What's left of them stays there for 30 days, then it's deleted from your Telegram library.") },
+        text = { Text("What's left of them stays there for 30 days, then it's deleted from ${app.library.words.yourLibrary}.") },
         confirmButton = {
             TextButton(onClick = {
                 confirmStranded = false
@@ -506,7 +557,7 @@ private fun FailedScreen(app: LelvoApp, items: List<LibraryItem>, onBack: () -> 
                 OutlinedButton(onClick = onRetry, modifier = Modifier.fillMaxWidth().padding(16.dp)) { Text("Retry all failed") }
             }
             if (stranded.isNotEmpty()) item("stranded") {
-                Note("Part of ${if (stranded.size == 1) "this item is" else "these ${stranded.size} items are"} missing from your Telegram library, and ${if (stranded.size == 1) "it isn't" else "they aren't"} on this phone. Back up from the device that has ${if (stranded.size == 1) "it" else "them"}, or move what's left to Recently Deleted.")
+                Note("Part of ${if (stranded.size == 1) "this item is" else "these ${stranded.size} items are"} missing from ${app.library.words.yourLibrary}, and ${if (stranded.size == 1) "it isn't" else "they aren't"} on this phone. Back up from the device that has ${if (stranded.size == 1) "it" else "them"}, or move what's left to Recently Deleted.")
                 TextButton(onClick = { confirmStranded = true }, modifier = Modifier.padding(horizontal = 8.dp)) {
                     Text("Move ${stranded.size} to Recently Deleted", color = Lelvo.colors.red)
                 }
@@ -522,7 +573,7 @@ private fun FailedScreen(app: LelvoApp, items: List<LibraryItem>, onBack: () -> 
                     headlineContent = { Text(item.filename, maxLines = 1) },
                     supportingContent = {
                         Column {
-                            Text(if (item.isStrandedInCloud) "Incomplete in your Telegram library" else item.lastError ?: "Unknown error", color = Lelvo.colors.red)
+                            Text(if (item.isStrandedInCloud) "Incomplete in ${app.library.words.yourLibrary}" else item.lastError ?: "Unknown error", color = Lelvo.colors.red)
                             Text("${item.createdAt?.let { format.format(java.util.Date(it)) } ?: "No date"} · ${item.attempts} attempt(s)",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }

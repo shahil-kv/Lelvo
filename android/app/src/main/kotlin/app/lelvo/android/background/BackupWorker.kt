@@ -48,7 +48,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 postReminder()
                 return Result.success()
             }
-            if (!ready()) {
+            if (!ready(kind)) {
                 AppLog.info("Background $kind: Telegram or the library isn't ready; trying later")
                 result = if (kind == BackupScheduler.USER) Result.success() else Result.retry()
                 return result
@@ -250,9 +250,12 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
     }
 
     /** Signed in, Telegram connected (up to 25 s after a cold start, like iOS `waitUntilReady`), and a library unlocked. */
-    private suspend fun ready(): Boolean {
+    private suspend fun ready(kind: String): Boolean {
         val lib = app.library
-        if (!lib.isConfigured || !lib.isUnlocked || !lib.setupFinished) return false
+        // USER runs can start from FirstBackupScreen right before setupFinished is flipped on.
+        if (!lib.isConfigured || !lib.isUnlocked) return false
+        if (kind != BackupScheduler.USER && !lib.setupFinished) return false
+        if (!lib.usesTelegram) return true
         return withTimeoutOrNull(25_000) { app.telegram.auth.first { it == AuthStep.Ready } } != null
     }
 

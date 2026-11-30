@@ -2,7 +2,9 @@ package app.lelvo.android.timeline
 
 import app.lelvo.core.index.ScrubberMark
 import androidx.compose.foundation.shape.RoundedCornerShape
+import app.lelvo.android.onboarding.TurnOnBackupCard
 import app.lelvo.android.onboarding.appSettings
+import app.lelvo.core.onboarding.OnboardingCopy
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import app.lelvo.android.ui.theme.Lelvo
 import androidx.compose.ui.semantics.selected
@@ -120,6 +122,9 @@ fun TimelineScreen(
     onBack: () -> Unit = {},
     /** Inside another screen (Search results): no top bar of its own, except while selecting. */
     embedded: Boolean = false,
+    onboardingCopy: OnboardingCopy = OnboardingCopy.release,
+    /** Set when the user entered the app without configuring storage yet. */
+    onTurnOnBackup: (() -> Unit)? = null,
 ) {
     var level by rememberSaveable {
         mutableIntStateOf(zoomLevels.indexOfFirst { it.first == prefs.gridColumns }.takeIf { it >= 0 } ?: 1)
@@ -273,6 +278,9 @@ fun TimelineScreen(
                 }
                 // This branch is only when `collection == null` (see topBar when above).
                 if (filter == null && !isDemo && partialAccess) LimitedAccessBanner()
+                if (filter == null && !isDemo && onTurnOnBackup != null) {
+                    TurnOnBackupCard(onboardingCopy, onTurnOnBackup, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                }
                 backup?.takeIf { it.running }?.let { BackupProgress(it) }
             }
         },
@@ -320,6 +328,7 @@ fun TimelineScreen(
                     onDone = { selection = emptySet() },
                     album = (collection as? GalleryFilter.Album)?.name,
                     inLockedFolder = collection is GalleryFilter.Locked,
+                    onTurnOnBackup = onTurnOnBackup,
                 )
             }
         }
@@ -496,8 +505,9 @@ private fun EmptyState(modifier: Modifier) {
     ) {
         Icon(painterResource(R.drawable.ic_photos), contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Text("No photos yet", style = MaterialTheme.typography.titleLarge)
+        val words = (androidx.compose.ui.platform.LocalContext.current.applicationContext as LelvoApp).library.words
         Text(
-            "Photos and videos on this phone, and everything in your Telegram backup, show up here.",
+            "Photos and videos on this phone, and everything in ${words.yourLibrary}, show up here.",
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
