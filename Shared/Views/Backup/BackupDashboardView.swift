@@ -9,6 +9,8 @@ final class BackupStatsModel: ObservableObject {
     @Published var failed = 0
     @Published var cloudOnly = 0
     @Published var onDevice = 0
+    /// True once the counts were read: before that, 0 photos means "not known yet", not "none".
+    @Published var loaded = false
     @Published var notQueued = 0
     /// Everything "Back Up Now" would upload.
     @Published var left = 0
@@ -100,6 +102,7 @@ final class BackupStatsModel: ObservableObject {
                 self.missingFromCloud = result.missingFromCloud
                 self.cloudOnly = cloudOnlyCount
                 self.onDevice = onDeviceCount
+                self.loaded = true
                 self.notQueued = result.notQueued
                 self.left = result.left
                 self.removedFromBackup = removedCount
@@ -160,11 +163,12 @@ struct BackupDashboardView: View {
                 Section {
                     statusHeader
                     if !activity.isRunning && !activity.isStarting,
-                       let cause = activity.lastSummary?.stopCause, let label = cause.actionLabel {
+                       let cause = activity.lastSummary?.stopCause, let label = cause.actionLabel(for: StorageWords.current.kind) {
                         switch cause {
                         case .sessionEnded:
                             Button {
-                                app.reset(keepingChoices: true)
+                                // Drive: sign in to Google again, never a reset (that would remove this library here).
+                                if AppEnvironment.shared.usesTelegram { app.reset(keepingChoices: true) } else { GoogleReconnect.start() }
                             } label: {
                                 Label(label, systemImage: "person.crop.circle.badge.exclamationmark").frame(maxWidth: .infinity)
                             }
@@ -178,7 +182,7 @@ struct BackupDashboardView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .listRowSeparator(.hidden)
-                        case .deviceStorageFull:
+                        case .deviceStorageFull, .storageFull:
                             EmptyView()
                         }
                     }
@@ -203,7 +207,7 @@ struct BackupDashboardView: View {
                         .disabled(true)
                         .listRowSeparator(.hidden)
                     } else if stats.pending > 0 || stats.notQueued > 0 {
-                        let hasStopAction = activity.lastSummary?.stopCause?.actionLabel != nil
+                        let hasStopAction = activity.lastSummary?.stopCause?.actionLabel(for: StorageWords.current.kind) != nil
                         Button {
                             Haptics.start()
                             ContinuedBackup.start(everything: true)
@@ -307,6 +311,7 @@ struct BackupDashboardView: View {
                     statRow("Backed up (verified)", stats.backedUp, BackupBadge.backedUp.symbol, BackupBadge.backedUp.tint)
                     statRow("Only in the cloud", stats.cloudOnly, BackupBadge.cloudOnly.symbol, BackupBadge.cloudOnly.tint)
                     statRow("Waiting to upload", stats.pending, BackupBadge.waiting.symbol, .secondary)
+                    CloudSpaceRow()
                     NavigationLink { FailedItemsView() } label: {
                         statRow("Failed", stats.failed, "exclamationmark.icloud.fill", stats.failed > 0 ? .red : .secondary)
                     }
@@ -335,7 +340,7 @@ struct BackupDashboardView: View {
                             await LibraryRescan.run()
                             stats.refresh()
                         }
-                    } label: { Label("Re-scan the Telegram library", systemImage: "arrow.triangle.2.circlepath") }
+                    } label: { Label("Re-scan \(StorageWords.current.theLibrary)", systemImage: "arrow.triangle.2.circlepath") }
                 }
             }
             .navigationTitle("Backup")
@@ -381,7 +386,7 @@ struct BackupDashboardView: View {
 
     /// Shared with the Mac card: the photos deleted from the library that stay on this device.
     static func removedLine(_ n: Int, device: String) -> String {
-        "\(n.formatted()) \(n == 1 ? "photo" : "photos") deleted from your Telegram library \(n == 1 ? "stays" : "stay") on this \(device) and \(n == 1 ? "isn't" : "aren't") backed up again. See Removed from backup."
+        "\(n.formatted()) \(n == 1 ? "photo" : "photos") deleted from \(StorageWords.current.yourLibrary) \(n == 1 ? "stays" : "stay") on this \(device) and \(n == 1 ? "isn't" : "aren't") backed up again. See Removed from backup."
     }
 
     /// Mirrors Google Photos: "Backup complete" when nothing is left, failures called out separately.
@@ -393,6 +398,9 @@ struct BackupDashboardView: View {
         let state = headerState
         let icon: String, tint: Color, title: String
         switch state {
+        case .complete where stats.loaded && stats.onDevice == 0:
+            // Nothing in Photos at all: "complete" would claim photos are safe that don't exist.
+            (icon, tint, title) = ("photo.on.rectangle", .secondary, "No photos on this \(Device.name)")
         case .complete:
             (icon, tint, title) = ("checkmark.icloud.fill", .green, "Backup complete")
         case .completeWithFailures:
@@ -426,12 +434,14 @@ struct BackupDashboardView: View {
             }
             // Photos deleted from the library on another device stay here and aren't sent again. Say so: "Everything else"
             // alone read like a bug next to their crossed-out cloud badges in the grid.
-            Text(state == .complete ? (stats.removedFromBackup > 0
+            Text(state == .complete && stats.loaded && stats.onDevice == 0
+                    ? "New photos and videos go to \(StorageWords.current.yourLibrary) as you add them."
+                 : state == .complete ? (stats.removedFromBackup > 0
                     ? "Everything else on this \(Device.name) is backed up. \(Self.removedLine(stats.removedFromBackup, device: Device.name))"
                     : "Everything on this \(Device.name) is backed up")
                  : state == .stopped ? (activity.lastSummary?.error ?? "")
                  : state == .notBackedUp ? "Back up now uploads them all, or choose photos in Photos and tap Back up."
-                 : "To your Telegram library")
+                 : "To \(StorageWords.current.yourLibrary)")
                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
             if let last = UserDefaults.standard.object(forKey: Prefs.Key.lastBackupAt) as? Date {
                 Text("Last upload \(Format.relative(last))").font(.caption).foregroundStyle(.secondary)
@@ -489,7 +499,7 @@ struct FailedItemsView: View {
                             Label("Move \(stranded.count) to Recently Deleted", systemImage: "trash")
                         }
                     } footer: {
-                        Text("Part of \(stranded.count == 1 ? "this item is" : "these items are") missing from your Telegram library, and \(stranded.count == 1 ? "it isn't" : "they aren't") on this \(Device.name). Back up from the device that has \(stranded.count == 1 ? "it" : "them"), or delete what's left.")
+                        Text("Part of \(stranded.count == 1 ? "this item is" : "these items are") missing from \(StorageWords.current.yourLibrary), and \(stranded.count == 1 ? "it isn't" : "they aren't") on this \(Device.name). Back up from the device that has \(stranded.count == 1 ? "it" : "them"), or delete what's left.")
                     }
                 }
                 Section("\(items.count) failed") {
@@ -498,7 +508,7 @@ struct FailedItemsView: View {
                             FailedThumbnail(localIdentifier: item.localIdentifier)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(item.filename).lineLimit(1)
-                                Text(item.isStrandedInCloud ? "Incomplete in your Telegram library" : item.lastError ?? "Unknown error").font(.caption).foregroundStyle(.red)
+                                Text(item.isStrandedInCloud ? "Incomplete in \(StorageWords.current.yourLibrary)" : item.lastError ?? "Unknown error").font(.caption).foregroundStyle(.red)
                                 Text("\(Format.date(item.creationDate, style: .medium, time: .none)) · \(item.attempts) attempt(s)")
                                     .font(.caption2).foregroundStyle(.secondary)
                             }
@@ -548,7 +558,7 @@ struct FailedItemsView: View {
                 }
             }
         } message: {
-            Text("What's left of them stays there for 30 days, then it's deleted from your Telegram library.")
+            Text("What's left of them stays there for 30 days, then it's deleted from \(StorageWords.current.yourLibrary).")
         }
         .alert(item: $alert) { Alert(title: Text($0.title), message: Text($0.message)) }
     }
@@ -636,7 +646,7 @@ struct DuplicatesView: View {
             if telegramExtraBytes > 0 || !phoneGroups.isEmpty || proEstimateBytes > 0 || !smart.isEmpty {
                 Section {
                     if telegramExtraBytes > 0 {
-                        LabeledContent("Extra copies in Telegram", value: Format.bytes(telegramExtraBytes))
+                        LabeledContent("Extra copies in \(StorageWords.current.name)", value: Format.bytes(telegramExtraBytes))
                     }
                     if !phoneGroups.isEmpty {
                         LabeledContent("Identical copies on this \(Device.name)", value: "\(phoneGroups.flatMap(\.copies).count)")
@@ -674,9 +684,9 @@ struct DuplicatesView: View {
                         }
                     }
                     Button(role: .destructive) { confirmCloud = true } label: {
-                        Label("Remove extra copies from Telegram", systemImage: "trash")
+                        Label("Remove extra copies from \(StorageWords.current.name)", systemImage: "trash")
                     }
-                } header: { Text("In your Telegram library") } footer: {
+                } header: { Text("In \(StorageWords.current.yourLibrary)") } footer: {
                     Text("One copy of each always stays, and photos on this \(Device.name) stay linked to it.")
                 }
             }
@@ -758,7 +768,7 @@ struct DuplicatesView: View {
             let unsafe = chosen.filter { $0.asset != nil && $0.item?.status != .backedUp }.count
             Text(unsafe > 0
                  ? "\(unsafe) of these are not backed up yet and are lost once Recently Deleted in Photos is emptied."
-                 : "Photos on this \(Device.name) go to Recently Deleted in Photos; photos only in your Telegram library go to Recently Deleted in Lelvo.")
+                 : "Photos on this \(Device.name) go to Recently Deleted in Photos; photos only in \(StorageWords.current.yourLibrary) go to Recently Deleted in Lelvo.")
         }
         .alert("Delete \(selectedIds(in: confirmSmart).count) \(confirmSmart?.title ?? "items") from Photos?", isPresented: Binding(
             get: { confirmSmart != nil },
@@ -767,7 +777,7 @@ struct DuplicatesView: View {
             Button("Cancel", role: .cancel) { confirmSmart = nil }
             Button("Delete from Photos", role: .destructive) { deleteSmart() }
         } message: {
-            Text("They move to Recently Deleted in Photos. Your Telegram library is not changed.")
+            Text("They move to Recently Deleted in Photos. \(StorageWords.current.YourLibrary) is not changed.")
         }
         .alert("Remove extra copies?", isPresented: $confirmCloud) {
             Button("Cancel", role: .cancel) {}
@@ -847,7 +857,7 @@ struct DuplicatesView: View {
             } header: {
                 HStack { Text("Similar Photos"); ProBadge() }
             } footer: {
-                Text("Photos taken moments apart that look almost the same. The suggested one to keep is marked Best. Photos on this \(Device.name) go to Recently Deleted in Photos; photos only in your Telegram library go to Recently Deleted in Lelvo.")
+                Text("Photos taken moments apart that look almost the same. The suggested one to keep is marked Best. Photos on this \(Device.name) go to Recently Deleted in Photos; photos only in \(StorageWords.current.yourLibrary) go to Recently Deleted in Lelvo.")
             }
         }
     }
@@ -923,7 +933,7 @@ struct DuplicatesView: View {
         case .screenshots:
             return "Screenshots on this \(Device.name). Deleting moves them to Recently Deleted in Photos."
         case .largeVideos:
-            return "Videos over \(Int(SmartCleanupService.largeVideoSeconds / 60)) minutes or \(Format.bytes(SmartCleanupService.largeVideoBytes)). Your Telegram library is not changed."
+            return "Videos over \(Int(SmartCleanupService.largeVideoSeconds / 60)) minutes or \(Format.bytes(SmartCleanupService.largeVideoBytes)). \(StorageWords.current.YourLibrary) is not changed."
         case .blurry:
             return "Photos Vision marked as low quality on this \(Device.name). Available after Search has read them."
         }

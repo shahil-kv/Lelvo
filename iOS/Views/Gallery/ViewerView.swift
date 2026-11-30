@@ -90,7 +90,7 @@ struct ViewerView: View {
             Button("Cancel", role: .cancel) {}
             Button("Delete from Backup", role: .destructive) { Task { await deleteCurrent() } }
         } message: {
-            Text("It moves to Recently Deleted in Lelvo and is removed from your Telegram library after 30 days. If it's still on this iPhone, it stays there.")
+            Text("It moves to Recently Deleted in Lelvo and is removed from \(StorageWords.current.yourLibrary) after 30 days. If it's still on this iPhone, it stays there.")
         }
     }
 
@@ -219,6 +219,12 @@ struct ViewerView: View {
     }
 
     private func backUp(_ localIdentifier: String) {
+        if !AppModel.shared.onboardingComplete {
+            // ViewerView is presented modally over RootView, so dismiss it before RootView opens the storage chooser sheet.
+            close()
+            Task { try? await Task.sleep(for: .milliseconds(350)); AppModel.shared.showStorageChooser = true }
+            return
+        }
         Task {
             _ = await Task.detached { AppEnvironment.shared.engine.enqueue(localIdentifiers: [localIdentifier]) }.value
             Haptics.success()
@@ -559,7 +565,7 @@ struct ViewerPage: View {
         if session != nil { return }
         content = .loading(thumb)
         guard item.isViewableFromCloud else {
-            content = .unavailable("This item isn't fully in your Telegram library yet.", thumb)
+            content = .unavailable("This item isn't fully in \(StorageWords.current.yourLibrary) yet.", thumb)
             return
         }
         do {

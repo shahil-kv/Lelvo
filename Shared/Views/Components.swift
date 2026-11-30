@@ -64,13 +64,13 @@ enum BackupBadge: Equatable, CaseIterable {
     /// One-line explanation for the legend.
     var explanation: String {
         switch self {
-        case .backedUp: return "Safe: on this \(Device.name) and verified in your Telegram library."
+        case .backedUp: return "Safe: on this \(Device.name) and verified in \(StorageWords.current.yourLibrary)."
         case .phoneOnly: return "Not backed up. It isn't in your backup selection (Settings) or isn't queued yet."
-        case .cloudOnly: return "Not on this \(Device.name) (deleted here or from another device). Opens from Telegram."
+        case .cloudOnly: return "Not on this \(Device.name) (deleted here or from another device). Opens from \(StorageWords.current.name)."
         case .waiting: return "Queued. It uploads on the next backup run."
         case .uploading: return "Being uploaded right now."
         case .failed: return "The upload didn't go through. Backup → Failed shows why; tap Retry."
-        case .tooLarge: return "Larger than Telegram allows, so it stays on this \(Device.name) only."
+        case .tooLarge: return "Larger than \(StorageWords.current.name) allows, so it stays on this \(Device.name) only."
         case .viewNeedsV2: return "Uploaded by the first 1.0 version (bot); it stays in the old channel."
         }
     }

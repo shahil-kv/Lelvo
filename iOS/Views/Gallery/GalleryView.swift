@@ -8,6 +8,7 @@ struct GalleryView: View {
     var embedInNavigation = true
 
     @EnvironmentObject private var model: GalleryModel
+    @EnvironmentObject private var app: AppModel
     @AppStorage(Prefs.Key.gridColumns) private var columns = 4
     @State private var selecting = false
     @State private var selection = Set<String>()
@@ -66,6 +67,14 @@ struct GalleryView: View {
                 }
             } else {
                 grid
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            // No storage yet: the photos are this iPhone's, and this is how backup starts (D-008).
+            if !app.onboardingComplete && filter == nil && !selecting {
+                TurnOnBackupCard { app.showStorageChooser = true }
+                    .padding(.horizontal)
+                    .padding(.vertical, 8)
             }
         }
         .navigationTitle(selecting ? selectionTitle : (filter?.title ?? "Photos"))
@@ -167,7 +176,7 @@ struct GalleryView: View {
             }
             Button("Cancel", role: .cancel) { pendingMoveToLocked = nil }
         } message: {
-            Text("They’ll leave your library, search and memories on every Lelvo device. Unlock Locked Folder with \(BiometricGate.biometryTitle) to see them again. Files stay in your Telegram library.")
+            Text("They’ll leave your library, search and memories on every Lelvo device. Unlock Locked Folder with \(BiometricGate.biometryTitle) to see them again. Files stay in \(StorageWords.current.yourLibrary).")
         }
         .sheet(isPresented: Binding(
             get: { pendingRemoveFromPhone != nil },
@@ -294,9 +303,16 @@ struct GalleryView: View {
                     await model.reload()
                 }
             }
+        case .limited:
+            // Limited access with nothing picked looked like an empty phone.
+            EmptyStateView(systemImage: "photo.badge.plus", title: "No photos picked",
+                           message: "Lelvo can see only the photos you pick. Pick some, or allow full access in Settings.",
+                           actionTitle: "Select Photos") { presentLimitedPicker() }
         default:
             EmptyStateView(systemImage: "photo.on.rectangle", title: "No photos yet",
-                           message: "Photos and videos on this iPhone, and everything in your Telegram backup, show up here.")
+                           message: app.onboardingComplete
+                               ? "Photos and videos on this iPhone, and everything in \(StorageWords.current.yourLibrary), show up here."
+                               : "Photos and videos on this iPhone show up here.")
         }
     }
 
@@ -401,7 +417,7 @@ struct GalleryView: View {
                             .background(Color.accentColor, in: Capsule())
                             .contentShape(Capsule())
                     }
-                    .accessibilityLabel("Back up \(notBackedUp.count) to your Telegram library")
+                    .accessibilityLabel("Back up \(notBackedUp.count) to \(StorageWords.current.yourLibrary)")
                 }
                 Spacer(minLength: 12)
                 Button(role: .destructive) { confirmDelete = true } label: {
@@ -510,6 +526,8 @@ struct GalleryView: View {
 
     private func moveToLocked(_ entries: [GalleryEntry]) async {
         guard ProStore.shared.isPro else { showProPaywall = true; return }
+        // Locking backs the photos up first; with no storage that would queue them for a library that doesn't exist.
+        guard AppModel.shared.storageReadyForBackup() else { return }
         pendingMoveToLocked = nil
         do {
             try await BiometricGate.unlock(reason: "Move to Locked folder")
@@ -537,10 +555,10 @@ struct GalleryView: View {
             let gone = try await AppEnvironment.shared.freeUpSpace.delete(items)
             if gone.isEmpty {
                 ToastCenter.shared.show(.info, "Nothing deleted from Photos",
-                                        detail: "Couldn’t confirm every file in Telegram. Try Free Up Space later.")
+                                        detail: "Couldn’t confirm every file in \(StorageWords.current.name). Try Free Up Space later.")
             } else {
                 ToastCenter.shared.show(.success, "Deleted from Photos on this \(Device.name)",
-                                        detail: "Still in Locked Folder and Telegram.")
+                                        detail: "Still in Locked Folder and \(StorageWords.current.name).")
                 await model.reload()
             }
             Haptics.success()
@@ -648,6 +666,7 @@ struct GalleryView: View {
     }
 
     private func backUp(_ chosen: [GalleryEntry]) {
+        guard AppModel.shared.storageReadyForBackup() else { return }
         let ids = chosen.compactMap { $0.asset?.localIdentifier }
         Task {
             let n = await Task.detached { AppEnvironment.shared.engine.enqueue(localIdentifiers: ids) }.value
@@ -666,7 +685,7 @@ struct GalleryView: View {
             Haptics.success()
             endSelecting()
             alert = GalleryAlert(title: "Removed from this iPhone",
-                                 message: "Backed-up items are still in your Telegram library. Empty Recently Deleted in Photos to free the space now.")
+                                 message: "Backed-up items are still in \(StorageWords.current.yourLibrary). Empty Recently Deleted in Photos to free the space now.")
         } catch let error as NSError where error.domain == PHPhotosErrorDomain && error.code == PHPhotosError.userCancelled.rawValue {
             // Cancelled in iOS's own confirmation: nothing happened.
         } catch {
@@ -719,15 +738,15 @@ struct GalleryView: View {
             guard result.added > 0 else {
                 Haptics.error()
                 alert = GalleryAlert(title: "Nothing was added",
-                                     message: "These items are still backing up. Add them to the album once they're in your Telegram library.")
+                                     message: "These items are still backing up. Add them to the album once they're in \(StorageWords.current.yourLibrary).")
                 return
             }
             Haptics.success()
             endSelecting()
             alert = GalleryAlert(title: "Added \(result.added.formatted()) to “\(title)”",
                                  message: result.failed > 0
-                                    ? "\(result.failed.formatted()) are still backing up and weren't added. Add them once they're in your Telegram library."
-                                    : "Items in your Telegram library join the album in Photos when you save them to this iPhone.")
+                                    ? "\(result.failed.formatted()) are still backing up and weren't added. Add them once they're in \(StorageWords.current.yourLibrary)."
+                                    : "Items in \(StorageWords.current.yourLibrary) join the album in Photos when you save them to this iPhone.")
         } catch is CancellationError {
         } catch {
             Haptics.error()
@@ -747,7 +766,7 @@ struct GalleryView: View {
             takenOut.formUnion(chosen.filter { e in e.asset != nil || name.map { e.item?.albums?.contains($0) == true } == true }.map(\.id))
             if removed < chosen.count {
                 alert = GalleryAlert(title: "Removed \(removed.formatted()) from “\(title)”",
-                                     message: "The others are still backing up. Remove them once they're in your Telegram library.")
+                                     message: "The others are still backing up. Remove them once they're in \(StorageWords.current.yourLibrary).")
             }
         } catch is CancellationError {
         } catch {

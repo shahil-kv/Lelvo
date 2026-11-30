@@ -362,8 +362,8 @@ struct TakeoutImportView: View {
     private var finishedText: String {
         let imported = model.importedPhotos + model.importedVideos
         var text = imported == 1
-            ? "1 photo or video is in your Telegram library."
-            : "\(imported.formatted()) photos and videos are in your Telegram library."
+            ? "1 photo or video is in \(StorageWords.current.yourLibrary)."
+            : "\(imported.formatted()) photos and videos are in \(StorageWords.current.yourLibrary)."
         if model.already > 0 {
             text += " \(model.already.formatted()) \(model.already == 1 ? "was" : "were") already there."
         }
@@ -564,7 +564,7 @@ struct TakeoutImportView: View {
 
     /// The question, then every entry in this zip that was not imported as part of a photo or video.
     private var deleteMessage: String {
-        var lines = ["Every photo and video in it is in your Telegram library."]
+        var lines = ["Every photo and video in it is in \(StorageWords.current.yourLibrary)."]
         if !deleteNotMedia.isEmpty {
             lines.append("")
             lines.append("Not a photo or video:")

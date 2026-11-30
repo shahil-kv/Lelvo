@@ -12,20 +12,24 @@ struct MacSettingsView: View {
             Tab("Backup", systemImage: "icloud.and.arrow.up") {
                 NavigationStack { BackupOptionsView().formStyle(.grouped) }
             }
-            Tab("Libraries", systemImage: "photo.stack") {
-                NavigationStack { LibrarySettingsView() }
+            // Libraries and Export are about a library; they appear once storage is connected.
+            if app.onboardingComplete {
+                Tab("Libraries", systemImage: "photo.stack") {
+                    NavigationStack { LibrarySettingsView() }
+                }
             }
             Tab("Memories", systemImage: "sparkles") { MemoriesSettingsView() }
             if ProStore.offered { Tab("Locked", systemImage: "lock.fill") { LockedFolderSettingsView().formStyle(.grouped) } }
             Tab("Storage", systemImage: "internaldrive") { StorageSettingsView().formStyle(.grouped) }
             if ProStore.offered { Tab("Second Copy", systemImage: "externaldrive.badge.checkmark") { MacSecondCopyView() } }
-            Tab("Export", systemImage: "square.and.arrow.down.on.square") { ExportLibraryView().formStyle(.grouped) }
+            if app.onboardingComplete {
+                Tab("Export", systemImage: "square.and.arrow.down.on.square") { ExportLibraryView().formStyle(.grouped) }
+            }
             Tab("Logs", systemImage: "doc.text.magnifyingglass") { NavigationStack { LogsView() } }
             Tab("About", systemImage: "info.circle") { NavigationStack { AboutView() } }
         }
         // Wide enough for all ten tabs: at 620 pt the last ones (About) went into an overflow menu.
         .frame(width: 860, height: 520)
-        .disabled(!app.onboardingComplete)
     }
 }
 
@@ -58,48 +62,70 @@ private struct MacGeneralSettings: View {
 
     var body: some View {
         Form {
-            Section("Telegram") {
-                LabeledContent("Signed in as", value: accountName)
-                LabeledContent("Library", value: libraryName)
-                LabeledContent("Encryption", value: env.library.isEncrypted ? "End-to-end" : "Standard")
-                if let days = accountTtl {
-                    if days >= 730 {
-                        Label("Account kept for 2 years without use", systemImage: "checkmark.shield.fill").foregroundStyle(.green)
-                    } else {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Label("Telegram deletes inactive accounts after \(days >= 365 ? "\(days / 365) year" : "\(days / 30) months"), and your library with them.",
-                                  systemImage: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                            Button("Change to 2 years (the maximum)") {
-                                Task {
-                                    do { try await env.td.setAccountTtl(days: 730); accountTtl = 730 }
-                                    catch { self.error = error.localizedDescription }
+            if !app.onboardingComplete {
+                Section {
+                    LabeledContent("Storage", value: "Not connected")
+                    Button(OnboardingCopy.current.backupCardButton) {
+                        dismiss()
+                        openWindow(id: MacNavigation.mainWindowId)
+                        app.showStorageChooser = true
+                    }
+                } header: { Text("Backup") } footer: { Text(OnboardingCopy.current.noStorageBackupBody) }
+            } else {
+                Section(StorageWords.current.name) {
+                    LabeledContent("Signed in as", value: accountName)
+                    LabeledContent("Library", value: libraryName)
+                    LabeledContent("Encryption", value: env.library.isEncrypted ? "End-to-end" : "Standard")
+                    if let days = accountTtl {
+                        if days >= 730 {
+                            Label("Account kept for 2 years without use", systemImage: "checkmark.shield.fill").foregroundStyle(.green)
+                        } else {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Label("Telegram deletes inactive accounts after \(days >= 365 ? "\(days / 365) year" : "\(days / 30) months"), and your library with them.",
+                                      systemImage: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                                Button("Change to 2 years (the maximum)") {
+                                    Task {
+                                        do { try await env.td.setAccountTtl(days: 730); accountTtl = 730 }
+                                        catch { self.error = error.localizedDescription }
+                                    }
                                 }
                             }
                         }
                     }
-                }
+            }
             }
             Section {
-                Toggle("Back up new photos automatically", isOn: $autoBackup)
+                // Does nothing without storage, so it comes with it, as on iPhone and Android.
+                if app.onboardingComplete { Toggle("Back up new photos automatically", isOn: $autoBackup) }
                 Toggle("Show Lelvo in the menu bar", isOn: $showMenuBarExtra)
                 Toggle("Open at login", isOn: Binding(get: { openAtLogin }, set: setOpenAtLogin))
-            } header: { Text("Backup") } footer: {
-                Text(autoBackup ? "While Lelvo is open (even with its window closed), new photos are backed up about a minute after they reach Photos. Turn on Open at login so this continues after a restart."
-                                : "Nothing uploads on its own: use Back Up Now, or Back Up on the photos you choose.")
+            } header: { Text(app.onboardingComplete ? "Backup" : "App") } footer: {
+                if app.onboardingComplete {
+                    Text(autoBackup ? "While Lelvo is open (even with its window closed), new photos are backed up about a minute after they reach Photos. Turn on Open at login so this continues after a restart."
+                                    : "Nothing uploads on its own: use Back Up Now, or Back Up on the photos you choose.")
+                }
             }
-            Section {
-                Button("Sign Out and Reset This Mac…", role: .destructive) { confirmReset = true }
-            } footer: {
-                Text("Signs this Mac out of Telegram and removes Lelvo's local data. Your Telegram library isn't touched.")
+            if app.onboardingComplete {
+                Section {
+                    Button("Sign Out and Reset This Mac…", role: .destructive) { confirmReset = true }
+                } footer: {
+                    Text("Signs this Mac out of \(StorageWords.current.name) and removes Lelvo's local data. \(StorageWords.current.YourLibrary) isn't touched.")
+                }
             }
             if let error { Text(error).foregroundStyle(.red).font(.callout) }
         }
         .formStyle(.grouped)
         .task {
-            accountName = await env.td.displayName() ?? (env.td.isReady ? "—" : "Not connected")
+            guard app.onboardingComplete else { return }
+            if env.usesTelegram {
+                accountName = await env.td.displayName() ?? (env.td.isReady ? "—" : "Not connected")
+            } else {
+                // The Google account's name, from Drive; never Telegram's state for a Drive library.
+                accountName = (try? await env.storage?.account().displayName).flatMap { $0.isEmpty ? nil : $0 } ?? "Not connected"
+            }
             libraryName = await env.library.title()
-            accountTtl = await env.td.accountTtlDays()
+            if env.usesTelegram { accountTtl = await env.td.accountTtlDays() }
         }
         .alert("Sign out of Lelvo?", isPresented: $confirmReset) {
             Button("Cancel", role: .cancel) {}
@@ -110,7 +136,7 @@ private struct MacGeneralSettings: View {
                 openWindow(id: MacNavigation.mainWindowId)
             }
         } message: {
-            Text("This Mac is signed out of Telegram and Lelvo's local data is removed. Your backup in Telegram isn't touched; sign in again to get it back.")
+            Text("This Mac is signed out of \(StorageWords.current.name) and Lelvo's local data is removed. Your backup in \(StorageWords.current.name) isn't touched; sign in again to get it back.")
         }
     }
 }
@@ -136,12 +162,12 @@ struct MenuBarStatusView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                Image(systemName: activity.isRunning ? "icloud.and.arrow.up.fill" : "checkmark.icloud.fill")
+                Image(systemName: !app.onboardingComplete ? "icloud.slash" : (activity.isRunning ? "icloud.and.arrow.up.fill" : "checkmark.icloud.fill"))
                     .font(.title2)
-                    .foregroundStyle(activity.isRunning ? Color.accentColor : .green)
+                    .foregroundStyle(!app.onboardingComplete ? Color.secondary : (activity.isRunning ? Color.accentColor : .green))
                     .symbolEffect(.pulse, isActive: activity.isRunning)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(activity.isRunning ? "Backing up" : (paused ? "Backup paused" : "Lelvo"))
+                    Text(!app.onboardingComplete ? "Backup off" : (activity.isRunning ? "Backing up" : (paused ? "Backup paused" : "Lelvo")))
                         .font(.headline)
                     Text(statusText).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
@@ -188,12 +214,13 @@ struct MenuBarStatusView: View {
     }
 
     private var statusText: String {
+        if !app.onboardingComplete { return "Open Lelvo to turn on backup." }
         if activity.isRunning {
             if let notice = activity.notice { return notice }
             return activity.total > 0 ? "\(activity.done) of \(activity.total) done · \(activity.remaining) left" : "Preparing…"
         }
         if let summary = activity.lastSummary { return summary.text }
         if let last = UserDefaults.standard.object(forKey: Prefs.Key.lastBackupAt) as? Date { return "Last upload \(Format.relative(last))" }
-        return "Your photos, in your own Telegram."
+        return "Your photos, in your own \(StorageWords.current.name)."
     }
 }

@@ -160,6 +160,9 @@ final class MacLibraryIndex: ObservableObject {
 
 struct MainWindowView: View {
     @EnvironmentObject private var navigation: MacNavigation
+    @EnvironmentObject private var model: AppModel
+    /// Telegram was picked in the chooser; its sign-in opens once the chooser sheet has gone.
+    @State private var signInAfterChooser = false
     @StateObject private var gallery = GalleryModel()
     @StateObject private var index = MacLibraryIndex()
     @State private var columnVisibility = NavigationSplitViewVisibility.all
@@ -177,13 +180,29 @@ struct MainWindowView: View {
         .frame(minWidth: 900, minHeight: 600)
         .task { if !gallery.loaded { await gallery.reload() } }
         .task(id: gallery.revision) { await index.refresh(entries: gallery.entries, revision: gallery.revision) }
+        .sheet(isPresented: $model.showStorageChooser, onDismiss: {
+            if signInAfterChooser { signInAfterChooser = false; model.turningOnBackup = true }
+        }) {
+            StorageChooserSheet { kind in
+                model.chosenStorage = kind
+                signInAfterChooser = kind == .telegram || kind == .drive
+                model.showStorageChooser = false
+            }
+        }
+        .sheet(isPresented: $model.turningOnBackup) {
+            OnboardingView(signInOnly: true) { model.turningOnBackup = false }
+                .environmentObject(model)
+                .frame(minWidth: 820, minHeight: 640)
+        }
     }
 
     @ViewBuilder private var detail: some View {
         switch navigation.selection ?? .library {
         case .backup:
-            NavigationStack { MacBackupView() }
-                .toastHost()
+            NavigationStack {
+                if model.onboardingComplete { MacBackupView() } else { MacNoStorageBackupView() }
+            }
+            .toastHost()
         case .recentlyDeleted:
             NavigationStack { RecentlyDeletedView() }
         case .locked:
@@ -199,8 +218,19 @@ struct MainWindowView: View {
         case .memories:
             NavigationStack { MemoriesView(model: memories) { filter in MacGalleryView(item: .memories, filter: filter) } }
         case let item:
-            MacGalleryView(item: item, filter: index.filter(for: item))
-                .id(item)
+            // Above the grid, not an inset: the grid is an AppKit collection view and would scroll under it.
+            VStack(spacing: 0) {
+                if !model.onboardingComplete && item == .library {
+                    TurnOnBackupCard { model.showStorageChooser = true }
+                        .frame(maxWidth: 560)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 12)
+                        .frame(maxWidth: .infinity)
+                    Divider()
+                }
+                MacGalleryView(item: item, filter: index.filter(for: item))
+                    .id(item)
+            }
         }
     }
 }
@@ -225,7 +255,7 @@ struct MacSidebar: View {
                 row(.videos)
                 row(.livePhotos)
             }
-            Section("Telegram Backup") {
+            Section(StorageWords.current.kind.map { "\(StorageWords(kind: $0).name) Backup" } ?? "Backup") {
                 row(.notBackedUp)
                 row(.cloudOnly)
                 row(.backup)
@@ -278,6 +308,7 @@ struct MacSidebar: View {
 
 /// Always-visible backup status at the bottom of the sidebar, like Google Drive's and Photos' sync footer.
 struct SidebarBackupCard: View {
+    @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var activity: BackupActivity
     @EnvironmentObject private var navigation: MacNavigation
     @EnvironmentObject private var index: MacLibraryIndex
@@ -323,18 +354,21 @@ struct SidebarBackupCard: View {
     }
 
     private var icon: String {
+        if !model.onboardingComplete { return "icloud.slash" }
         if activity.isRunning { return "arrow.up" }
         if paused && notBackedUp > 0 { return "pause.fill" }
         return notBackedUp > 0 ? "icloud.slash" : "checkmark"
     }
 
     private var tint: Color {
+        if !model.onboardingComplete { return .secondary }
         if activity.isRunning { return .accentColor }
         if activity.lastSummary?.error != nil { return .orange }
         return notBackedUp > 0 ? .orange : .green
     }
 
     private var title: String {
+        if !model.onboardingComplete { return "Backup off" }
         if activity.isRunning { return "Backing up" }
         if activity.lastSummary?.error != nil { return "Backup stopped" }
         if paused && notBackedUp > 0 { return "Backup paused" }
@@ -342,6 +376,7 @@ struct SidebarBackupCard: View {
     }
 
     private var subtitle: String {
+        if !model.onboardingComplete { return OnboardingCopy.current.backupCardButton }
         if activity.isRunning {
             if let notice = activity.notice { return notice }
             return activity.total > 0 ? "\(activity.remaining.formatted()) left" : "Preparing…"
@@ -350,6 +385,27 @@ struct SidebarBackupCard: View {
         if let last = UserDefaults.standard.object(forKey: Prefs.Key.lastBackupAt) as? Date {
             return "Last upload \(Format.relative(last))"
         }
-        return "To your Telegram library"
+        return "To \(StorageWords.current.yourLibrary)"
+    }
+}
+
+/// The Backup page while no storage is connected: the one step that starts backup.
+struct MacNoStorageBackupView: View {
+    @EnvironmentObject private var model: AppModel
+    private let copy = OnboardingCopy.current
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            TurnOnBackupCard { model.showStorageChooser = true }
+            Text(copy.noStorageBackupBody)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer()
+        }
+        .frame(maxWidth: 560)
+        .padding(24)
+        .frame(maxWidth: .infinity, alignment: .top)
+        .navigationTitle("Backup")
     }
 }

@@ -17,8 +17,11 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
         DebugHooks.install()
         #endif
         BackgroundTasks.register()
-        AppEnvironment.shared.td.start()
-        if Prefs.onboardingComplete { BackgroundTasks.scheduleAll() }
+        // Nothing talks to Telegram before a library is set up (D-008); sign-in starts TDLib itself.
+        if Prefs.onboardingComplete {
+            if AppEnvironment.shared.usesTelegram { AppEnvironment.shared.td.start() }
+            BackgroundTasks.scheduleAll()
+        }
         AppEnvironment.shared.secondCopy.start()
     }
 
@@ -49,7 +52,14 @@ struct LelvoMacApp: App {
 
     var body: some Scene {
         Window("Lelvo", id: MacNavigation.mainWindowId) {
-            MacRootView()
+            Group {
+                #if DEBUG
+                // Debug only: the live Drive check (phase-3-drive.md, 3.4).
+                if ProcessInfo.processInfo.arguments.contains("-driveConformance") { DriveConformanceView().frame(minWidth: 560, minHeight: 640) } else { MacRootView() }
+                #else
+                MacRootView()
+                #endif
+            }
                 .environmentObject(model)
                 .environmentObject(navigation)
                 .environmentObject(BackupActivity.shared)
@@ -90,7 +100,7 @@ struct LelvoMacApp: App {
         case .active:
             LockedFolderStore.shared.noteBecameActive()
             guard model.onboardingComplete else { return }
-            env.td.start()
+            if env.usesTelegram { env.td.start() }
             Task { await env.enforceCacheLimits() }
             // Files from a Copy before Lelvo last quit stay while they're on the clipboard: a paste still needs them.
             let onClipboard = Set((NSPasteboard.general.readObjects(forClasses: [NSURL.self]) as? [URL]) ?? [])
@@ -102,7 +112,7 @@ struct LelvoMacApp: App {
             }
             env.search.indexInForeground()
             Task.detached(priority: .utility) {
-                guard env.library.needsRepairScan, (try? await env.td.waitUntilReady(timeout: 30)) != nil else { return }
+                guard env.library.needsRepairScan, (try? await env.waitForStorage(timeout: 30)) != nil else { return }
                 _ = try? await env.library.scan(full: true)
             }
             Task.detached(priority: .userInitiated) { env.engine.relinkRestoredItems() }
@@ -161,12 +171,14 @@ struct MacRootView: View {
 
     var body: some View {
         Group {
-            if model.onboardingComplete && !model.needsSignIn {
+            // The whole app, with or without storage: with none yet, the library shows this Mac's photos under a
+            // "Turn on backup" card and nothing signs in, uploads or syncs until a storage kind is chosen (D-008).
+            if (model.onboardingComplete || model.introDone) && !model.needsSignIn {
                 MainWindowView()
                     .transition(.opacity)
             } else {
-                OnboardingView()
-                    .frame(minWidth: 820, minHeight: 640)
+                // Each step sets its own size: the intro is a 640 × 760 window, sign-in steps at least 820 × 640.
+                OnboardingView(signInOnly: model.needsSignIn)
                     .toolbar(removing: .title)
                     .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
                     .ignoresSafeArea()
@@ -174,6 +186,28 @@ struct MacRootView: View {
             }
         }
         .animation(.easeInOut(duration: 0.35), value: model.onboardingComplete && !model.needsSignIn)
+        // The intro is a small 640 × 760 window (spec, "macOS"); the library gets its usual size once it opens.
+        .animation(.easeInOut(duration: 0.35), value: model.introDone)
+        .onAppear {
+            guard showsIntro else { return }
+            DispatchQueue.main.async { Self.resizeMainWindow(to: CGSize(width: 640, height: 760), animate: false) }
+        }
+        .onChange(of: showsIntro) { _, intro in
+            guard !intro else { return }
+            Self.resizeMainWindow(to: CGSize(width: 1320, height: 860), animate: true)
+        }
+    }
+
+    /// The welcome pages are up (not the photos, and not a sign-in that a session ending brought back).
+    private var showsIntro: Bool { !model.onboardingComplete && !model.introDone }
+
+    /// Resizes the main window around its centre, kept on screen.
+    private static func resizeMainWindow(to size: CGSize, animate: Bool) {
+        guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix(MacNavigation.mainWindowId) == true })
+                ?? NSApp.keyWindow else { return }
+        var frame = window.frameRect(forContentRect: CGRect(origin: .zero, size: size))
+        frame.origin = CGPoint(x: window.frame.midX - frame.width / 2, y: window.frame.midY - frame.height / 2)
+        window.setFrame(window.constrainFrameRect(frame, to: window.screen), display: true, animate: animate)
     }
 }
 

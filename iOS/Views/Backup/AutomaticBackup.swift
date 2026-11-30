@@ -99,7 +99,7 @@ struct AutomaticBackupExplainerView: View {
             }
             Section {
                 DisclosureGroup("Why does iPhone need this?") {
-                    Text("Your photos are encrypted on this iPhone and go straight to your Telegram library. There is no Lelvo server. iPhone pauses apps soon after you leave them, which closes the connection to Telegram, so Lelvo backs up at the moments above instead.")
+                    Text("Your photos are encrypted on this iPhone and go straight to \(StorageWords.current.yourLibrary). There is no Lelvo server. iPhone pauses apps soon after you leave them, which closes the connection to \(StorageWords.current.name), so Lelvo backs up at the moments above instead.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
             }
@@ -140,7 +140,7 @@ struct BackupTimingComparison: View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("You take a photo at \(Self.clock(Self.start))").font(.headline)
-                Text("When is it safe in your Telegram library?").font(.subheadline).foregroundStyle(.secondary)
+                Text("When is it safe in \(StorageWords.current.yourLibrary)?").font(.subheadline).foregroundStyle(.secondary)
             }
             lane(title: "Today", minutes: todayMinutes, fill: todayFill, color: .orange,
                  done: todayMinutes == Self.opened, when: "when you open Lelvo")

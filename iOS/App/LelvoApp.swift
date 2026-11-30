@@ -9,7 +9,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         let env = AppEnvironment.shared
         BackgroundTasks.register()
         UNUserNotificationCenter.current().delegate = NotificationRouter.shared
-        env.td.start()
+        // Nothing talks to Telegram before a library is set up (D-008); sign-in starts TDLib itself.
+        if Prefs.onboardingComplete, env.usesTelegram { env.td.start() }
         return true
     }
 
@@ -37,7 +38,14 @@ struct LelvoApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            Group {
+                #if DEBUG
+                // Debug only: the live Drive check (phase-3-drive.md, 3.4).
+                if ProcessInfo.processInfo.arguments.contains("-driveConformance") { DriveConformanceView() } else { RootView() }
+                #else
+                RootView()
+                #endif
+            }
                 .id(model.sessionId)
                 .environmentObject(model)
                 .environmentObject(BackupActivity.shared)
@@ -50,7 +58,7 @@ struct LelvoApp: App {
             case .active:
                 LockedFolderStore.shared.noteBecameActive()
                 guard model.onboardingComplete else { return }
-                env.td.start()
+                if env.usesTelegram { env.td.start() }
                 Task { await env.enforceCacheLimits() }
                 Task.detached(priority: .utility) { HandOffFiles.shared.clearLeftoversOnce() }
                 Task.detached(priority: .utility) {
@@ -60,14 +68,14 @@ struct LelvoApp: App {
                 }
                 env.search.indexInForeground()
                 Task.detached(priority: .utility) {
-                    guard env.library.needsRepairScan, (try? await env.td.waitUntilReady(timeout: 30)) != nil else { return }
+                    guard env.library.needsRepairScan, (try? await env.waitForStorage(timeout: 30)) != nil else { return }
                     _ = try? await env.library.scan(full: true)
                 }
                 #if DEBUG
                 CloudReadCheck.runIfRequested()
                 if ProcessInfo.processInfo.arguments.contains("-clearCacheTest") {
                     Task.detached {
-                        try? await env.td.waitUntilReady(timeout: 30)
+                        try? await env.waitForStorage(timeout: 30)
                         let before = env.media.cacheUsage
                         appLog("Clear test: before \(Format.bytes(before.total)) (thumbnails \(Format.bytes(before.thumbnails)), viewed \(Format.bytes(before.originals)), Telegram \(Format.bytes(before.telegram)))")
                         await env.media.clearCaches()
@@ -118,7 +126,7 @@ enum CloudReadCheck {
         started = true
         Task.detached(priority: .utility) {
             let env = AppEnvironment.shared
-            try? await env.td.waitUntilReady(timeout: 60)
+            try? await env.waitForStorage(timeout: 60)
             // Optional `-verifyCloudReadsName <filename>` limits the check to one file.
             let args = ProcessInfo.processInfo.arguments
             let only = args.firstIndex(of: "-verifyCloudReadsName").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }

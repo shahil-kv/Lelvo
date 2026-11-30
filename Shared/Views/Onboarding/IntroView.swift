@@ -3,11 +3,14 @@ import Photos
 import ImageIO
 import LelvoCore
 
-/// The first-run story before Telegram sign-in: what Lelvo is, the problem it solves, what you get, who can see your
-/// photos, honest answers, and your own library in numbers. Nothing here talks to Telegram or reads the library.
+/// The first-run story (`docs/phase2/phase-1-onboarding.md`): one app for every photo, how it compares, what it does,
+/// why it's private, and the person's own library. Five pages, no sign-in (D-008); every line comes from
+/// `OnboardingCopy`, so storage kinds and paid plans appear only once they ship. Nothing here talks to a storage
+/// provider or uploads anything.
+///
+/// Motion: one motion per page, played once, transforms and opacity only. Low Power Mode shortens it, Reduce Motion
+/// shows the final frame. No `TimelineView`, blur, per-tile shadow or loop (spec, "Performance findings").
 struct IntroView: View {
-    enum Page: Int, CaseIterable { case hook, pain, features, privacy, questions, numbers }
-
     @Binding var page: Int
     @Binding var photoStatus: PHAuthorizationStatus
     let finish: () -> Void
@@ -15,270 +18,492 @@ struct IntroView: View {
     @StateObject private var photos = IntroPhotos()
     @StateObject private var stats = LibraryStats()
     @StateObject private var recent = RecentPhotos()
-    @State private var forward = true
+    /// The page the pager rests on; follows `page` both ways.
+    @State private var scrolled: Int?
+    /// Pages whose motion has played; going back shows them still.
+    @State private var played: Set<IntroStep> = []
+    @State private var sheet: IntroSheet?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Accessibility text sizes: one column, no photos behind text, the fine print scrolls with the page.
+    @Environment(\.dynamicTypeSize) private var typeSize
 
-    private var current: Page { Page(rawValue: page) ?? .hook }
+    private let copy = OnboardingCopy.current
+    private var current: IntroStep { IntroStep(rawValue: page) ?? .hook }
+    private var motion: IntroMotion { IntroMotion(reduceMotion: reduceMotion) }
+    private var hasAccess: Bool { photoStatus == .authorized || photoStatus == .limited }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                if current != .hook {
-                    Button { go(-1) } label: {
-                        Image(systemName: "chevron.left").font(.body.weight(.semibold))
-                            .frame(width: 40, height: 40).background(Color.primary.opacity(0.1), in: Circle())
-                    }
-                    .foregroundStyle(.primary)
-                    .accessibilityLabel("Back")
-                }
-                Spacer()
-            }
-            .frame(height: 44)
-            .padding(.horizontal, 20)
-
-            ZStack {
-                pageView(current)
-                    .id(current)
-                    .transition(.asymmetric(
-                        insertion: .move(edge: forward ? .trailing : .leading).combined(with: .opacity),
-                        removal: .move(edge: forward ? .leading : .trailing).combined(with: .opacity)))
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
-
+            topBar
+            pager
             footer
         }
-        .frame(maxWidth: 560)
+        .frame(maxWidth: Device.isMac ? 520 : 560)
         .frame(maxWidth: .infinity)
-        .background {
-            ZStack {
-                if current == .hook {
-                    PhotoWall(images: photos.images).transition(.opacity)
-                } else {
-                    RadialGradient(colors: [Color.accentColor.opacity(0.24), .clear], center: .top, startRadius: 0, endRadius: 460)
-                        .transition(.opacity)
-                }
-            }
-            .ignoresSafeArea()
-            .animation(.easeInOut(duration: 0.6), value: current == .hook)
-        }
-        .contentShape(Rectangle())
-        // Simultaneous, so the vertical ScrollView inside a page (and its rows) doesn't swallow a sideways swipe.
-        .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { value in
-            guard abs(value.translation.width) > abs(value.translation.height) else { return }
-            if value.translation.width < -60, current != .numbers { go(1) }
-            if value.translation.width > 60 { go(-1) }
+        .background { background }
+        .background { arrowKeys }
+        .tint(Color.brandAccent)
+        .sheet(item: $sheet) { IntroSheetView(sheet: $0, copy: copy) }
+        .environment(\.openURL, OpenURLAction { url in
+            guard url.scheme == IntroSheet.linkScheme else { return .systemAction }
+            sheet = .learnMore
+            return .handled
         })
-        .task { photos.load() }
+        .macWindowSize(width: 640, height: 760)
+        .task {
+            photos.load()
+            #if DEBUG
+            // Screenshots: `-introSheet learnMore|compare|everything|questions|tile3` opens that sheet.
+            if let debug = IntroSheet(debugName: UserDefaults.standard.string(forKey: "introSheet")) {
+                try? await Task.sleep(for: .seconds(1))
+                sheet = debug
+            }
+            #endif
+        }
         .task(id: photoStatus) {
-            if photoStatus == .authorized || photoStatus == .limited { stats.load(); recent.load(limit: 5, checkLibrary: false) }
+            guard hasAccess else { return }
+            stats.load()
+            recent.load(limit: 3, checkLibrary: false, skipScreenshots: true)
         }
     }
 
-    // MARK: - Navigation
+    // MARK: - Chrome
 
-    private func go(_ delta: Int) {
-        let next = page + delta
-        guard Page(rawValue: next) != nil else { return }
-        forward = delta > 0
-        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.1)) { page = next }
+    private var topBar: some View {
+        HStack {
+            // On the Mac, Back sits next to Continue; the window's buttons are up here.
+            if current != .hook, !Device.isMac {
+                Button { go(-1) } label: {
+                    Image(systemName: "chevron.left").font(.body.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.primary)
+                .accessibilityLabel("Back")
+            }
+            Spacer()
+        }
+        .frame(height: 44)
+        .padding(.horizontal, 12)
+        .padding(.top, Device.isMac ? 28 : 0)
     }
 
-    private var buttonTitle: String {
-        switch current {
-        case .hook: return "Get started"
-        case .questions: return "Continue to Lelvo"
-        case .numbers:
-            if photoStatus == .notDetermined { return "Continue" }
-            return "Continue with Telegram"
-        default: return "Continue"
+    @ViewBuilder private var background: some View {
+        ZStack(alignment: .top) {
+            Color.screenBackground
+            if current == .hook, !typeSize.isAccessibilitySize {
+                GeometryReader { geo in
+                    PhotoWall(images: photos.images, motion: played.contains(.hook) ? .still : motion)
+                        .frame(height: geo.size.height * 0.6)
+                }
+                .transition(.opacity)
+            }
         }
-    }
-
-    private func primary() {
-        guard current == .numbers else { go(1); return }
-        if photoStatus == .notDetermined {
-            // The system prompt always follows this page; whatever the answer, carry on to sign-in.
-            Task { photoStatus = await PhotoLibraryService.requestAuthorization(); finish() }
-        } else {
-            finish()
-        }
+        .ignoresSafeArea()
+        .animation(.easeInOut(duration: 0.3), value: current == .hook)
     }
 
     private var footer: some View {
-        VStack(spacing: 14) {
-            HStack(spacing: 7) {
-                ForEach(Page.allCases, id: \.self) { p in
-                    Capsule().fill(p == current ? Color.accentColor : Color.primary.opacity(0.2))
-                        .frame(width: p == current ? 20 : 7, height: 7)
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                ForEach(IntroStep.allCases, id: \.self) { step in
+                    Circle().fill(step == current ? Color.primary : Color.secondary.opacity(0.4))
+                        .frame(width: 7, height: 7)
                 }
             }
-            .animation(.spring(duration: 0.3), value: current)
             .accessibilityElement()
-            .accessibilityLabel("Page \(page + 1) of \(Page.allCases.count)")
+            .accessibilityLabel("Page \(page + 1) of \(IntroStep.allCases.count)")
+            .padding(.bottom, 16)
 
-            PrimaryCapsuleButton(title: buttonTitle, action: primary)
+            HStack(spacing: 12) {
+                if Device.isMac, current != .hook {
+                    IntroButton(title: "Back", style: .secondary) { go(-1) }
+                        .frame(maxWidth: 140)
+                }
+                // App Review 5.1.1(iv): the Photos pre-prompt has this one button and no way to skip it.
+                IntroButton(title: buttonTitle, style: .primary, action: primary)
+                    .keyboardShortcut(.defaultAction)
+            }
 
-            // App Review 5.1.1(iv): no way to skip past the Photos prompt, and the button says "Continue".
-
-            if current == .hook {
-                // Telegram API terms 2.2 ask for this to be prominent in the intro, so it can't be small tertiary text.
-                Text("Lelvo uses the Telegram API and is part of the Telegram ecosystem. Not affiliated with Telegram.")
-                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            if current == .hook, !typeSize.isAccessibilitySize {
+                // Telegram API terms 2.2: shown in the intro while Telegram is offered, readable, not tertiary.
+                Text(footnote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 12)
             }
         }
         .padding(.horizontal, 24)
         .padding(.top, 12)
-        .padding(.bottom, 12)
+        .padding(.bottom, Device.isMac ? 24 : 8)
+    }
+
+    private var footnote: AttributedString {
+        var text = AttributedString(copy.hookFootnote + " ")
+        // No-break space: "Learn more" never splits across lines.
+        var link = AttributedString(copy.learnMore.replacingOccurrences(of: " ", with: "\u{00A0}"))
+        link.link = IntroSheet.learnMoreURL
+        link.foregroundColor = Color.brandAccent
+        link.font = .caption.weight(.semibold)
+        text.append(link)
+        return text
+    }
+
+    /// ← and → move between pages on the Mac (and an iPad keyboard); Return is the primary button.
+    private var arrowKeys: some View {
+        ZStack {
+            Button("") { go(-1) }.keyboardShortcut(.leftArrow, modifiers: [])
+            Button("") { if current != .memories { go(1) } }.keyboardShortcut(.rightArrow, modifiers: [])
+        }
+        .opacity(0)
+        .accessibilityHidden(true)
+    }
+
+    // MARK: - Navigation
+
+    /// A system paging scroll view: the page follows the finger, and a swipe that starts on a tile or row never
+    /// counts as a tap on it (a drag gesture over buttons did). Mac trackpads page it the same way.
+    private var pager: some View {
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: 0) {
+                ForEach(IntroStep.allCases, id: \.self) { step in
+                    pageView(step)
+                        .environment(\.introPageActive, step == current)
+                        .containerRelativeFrame(.horizontal)
+                        .id(step.rawValue)
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollTargetBehavior(.paging)
+        .scrollPosition(id: $scrolled)
+        .scrollIndicators(.hidden)
+        .onAppear { scrolled = page }
+        .onChange(of: scrolled) { _, new in
+            guard let new, new != page else { return }
+            played.insert(current)
+            page = new
+        }
+        .onChange(of: page) { _, new in
+            guard scrolled != new else { return }
+            // No bounce: a spring that overshoots the page leaves the paging scroll view off its page, and the next
+            // swipe only settles it back instead of turning the page (UI test `testSwipeOnRowsTurnsPage`).
+            withAnimation(motion == .still ? nil : .smooth(duration: 0.4)) { scrolled = new }
+        }
+    }
+
+    private func go(_ delta: Int) {
+        guard let next = IntroStep(rawValue: page + delta) else { return }
+        played.insert(current)
+        page = next.rawValue
+    }
+
+    private var buttonTitle: String {
+        switch current {
+        case .hook: copy.hookButton
+        case .memories: photoStatus == .notDetermined ? copy.continueButton : copy.finishButton
+        default: copy.continueButton
+        }
+    }
+
+    private func primary() {
+        switch current {
+        case .hook:
+            Haptics.land()
+            go(1)
+        case .memories:
+            guard photoStatus == .notDetermined else { finish(); return }
+            // Whatever the answer, the person stays here: their numbers, or the no-access state. Both lead on to
+            // the app (store-policy finding F7).
+            Task {
+                let status = await PhotoLibraryService.requestAuthorization()
+                if status == .authorized || status == .limited { Haptics.land() }
+                photoStatus = status
+            }
+        default:
+            go(1)
+        }
     }
 
     // MARK: - Pages
 
-    @ViewBuilder private func pageView(_ p: Page) -> some View {
-        switch p {
+    @ViewBuilder private func pageView(_ step: IntroStep) -> some View {
+        let motion = played.contains(step) ? .still : self.motion
+        switch step {
         case .hook:
-            HookPage()
-        case .pain:
-            IntroPage(title: "Storage full again? Keep every photo without a monthly bill.",
-                      subtitle: "Your library uses an account you already have, so there's no storage plan to buy.") {
-                PainArt()
-            }
+            HookPage(copy: copy, motion: motion, footnote: typeSize.isAccessibilitySize ? footnote : nil)
+        case .compare:
+            ComparePage(copy: copy, motion: motion) { sheet = .compare }
         case .features:
-            FeaturesPage()
+            FeaturesPage(copy: copy, motion: motion) { sheet = $0 }
         case .privacy:
-            PrivacyPage()
-        case .questions:
-            QuestionsPage()
-        case .numbers:
-            NumbersPage(status: photoStatus, stats: stats, recent: recent)
+            PrivacyPage(copy: copy, motion: motion, photo: photos.images.first) { sheet = .questions }
+        case .memories:
+            MemoriesPage(copy: copy, motion: motion, status: photoStatus, stats: stats, recent: recent,
+                         demo: Array(photos.images.prefix(3)))
         }
     }
 }
 
-/// Art on top, then a big title and a short line. Scrolls on small screens and with large text.
-private struct IntroPage<Art: View>: View {
+// MARK: - Motion
+
+/// How much a page moves: in full, shortened (Low Power Mode), or not at all (Reduce Motion: the final frame).
+enum IntroMotion: Equatable {
+    case full, reduced, still
+
+    init(reduceMotion: Bool) {
+        if reduceMotion { self = .still } else if ProcessInfo.processInfo.isLowPowerModeEnabled { self = .reduced } else { self = .full }
+    }
+
+    /// Waits for the page slide to settle, so a page's own motion doesn't start in the same frames as the slide
+    /// (the first slide hitched when both began together).
+    static func afterPageChange(_ motion: IntroMotion) async {
+        guard motion != .still else { return }
+        try? await Task.sleep(for: .milliseconds(motion == .full ? 380 : 120))
+    }
+
+    /// A spring of `duration` in full, 200 ms when reduced, nothing when still.
+    func spring(_ duration: Double, delay: Double = 0) -> Animation? {
+        switch self {
+        case .full: .spring(duration: duration, bounce: 0.25).delay(delay)
+        case .reduced: .easeOut(duration: 0.2).delay(delay / 2)
+        case .still: nil
+        }
+    }
+}
+
+/// True for the page on screen. The pager builds neighbours early; their motion waits until they're shown.
+private struct IntroPageActiveKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    var introPageActive: Bool {
+        get { self[IntroPageActiveKey.self] }
+        set { self[IntroPageActiveKey.self] = newValue }
+    }
+}
+
+// MARK: - Shared pieces
+
+/// Title, then one or two lines of body, both left-aligned (spec, "Layout and hierarchy").
+private struct PageHeader: View {
     let title: String
-    let subtitle: String
-    @ViewBuilder let art: Art
+    let text: String
+    var large = false
+    @ScaledMetric(relativeTo: .largeTitle) private var titleSize: CGFloat = 34
+    @ScaledMetric(relativeTo: .largeTitle) private var largeTitleSize: CGFloat = 40
+
+    init(_ title: String, _ body: String, large: Bool = false) {
+        self.title = title
+        self.text = body
+        self.large = large
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.system(size: large ? largeTitleSize : titleSize, weight: .bold))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            Text(text)
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A page that scrolls when text is large or the screen is small; never cut off.
+private struct PageScroll<Content: View>: View {
+    @ViewBuilder let content: Content
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                art.frame(maxWidth: .infinity)
-                    .padding(.bottom, 10)
-                Text(title).font(.system(size: 30, weight: .bold)).fixedSize(horizontal: false, vertical: true)
-                Text(subtitle).font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 8)
+            VStack(alignment: .leading, spacing: 0) { content }
+                .padding(.horizontal, 24)
+                .padding(.top, 8)
+                .padding(.bottom, 16)
         }
         .scrollBounceBehavior(.basedOnSize)
     }
 }
 
-// MARK: - 1. Hook
-
-/// Big, confident type over the photo wall: what Lelvo is in two lines.
-private struct HookPage: View {
-    @State private var shown = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+/// An accent text link with a chevron ("See the full comparison ›").
+private struct IntroLink: View {
+    let title: String
+    let action: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Spacer(minLength: 0)
-            Label("Private · Open source · No servers", systemImage: "lock.fill")
-                .font(.footnote.weight(.semibold))
-                .padding(.horizontal, 12).padding(.vertical, 7)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().stroke(Color.primary.opacity(0.15)))
-            (Text("Your photos.\n")
-             + Text("Only yours.").foregroundStyle(LinearGradient(colors: [Color.accentColor, Color(red: 0.83, green: 0.66, blue: 1)],
-                                                                    startPoint: .leading, endPoint: .trailing)))
-                .font(.system(size: 46, weight: .bold))
-                .tracking(-0.8)
-                .lineSpacing(-4)
-                .fixedSize(horizontal: false, vertical: true)
-            Text("Every original, locked on your \(Device.name) and kept in your own Telegram account. No servers of ours.")
-                .font(.title3).foregroundStyle(.primary.opacity(0.75))
-                .fixedSize(horizontal: false, vertical: true)
+        Button(action: action) {
+            HStack(spacing: 3) {
+                Text(title)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Color.brandAccent)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 24)
-        .padding(.bottom, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .opacity(shown ? 1 : 0)
-        .offset(y: shown ? 0 : 28)
-        .onAppear { withAnimation(reduceMotion ? nil : .spring(duration: 0.9, bounce: 0.15).delay(0.25)) { shown = true } }
+        .buttonStyle(.plain)
+        .linkPointer()
+        .accessibilityLabel(title)
     }
 }
 
-/// Full-bleed, slowly drifting columns of photos, like a library scrolling by. Green cloud badges pop onto photos as
-/// they pass: everything getting backed up. Fades into black where the text sits.
+/// Full-width capsule: accent with white text, or a quiet grey one (Back on the Mac).
+struct IntroButton: View {
+    enum Style { case primary, secondary }
+    let title: String
+    var style: Style = .primary
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(style == .primary ? Color.white : Color.primary)
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .background(style == .primary ? Color.brandAccent : Color.cardBackground, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(IntroPressStyle())
+    }
+}
+
+private struct IntroPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.75 : 1)
+            .animation(Motion.tap, value: configuration.isPressed)
+    }
+}
+
+/// A Settings-style group: solid card, rows separated by hairlines.
+private struct GroupCard<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(spacing: 0) { content }
+            .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+private struct RowDivider: View {
+    var body: some View { Divider().padding(.leading, 16) }
+}
+
+// MARK: - 1. One app for every photo
+
+private struct HookPage: View {
+    let copy: OnboardingCopy
+    let motion: IntroMotion
+    /// The Telegram notice, here instead of under the button at accessibility text sizes.
+    let footnote: AttributedString?
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        // Sits at the bottom, over the photo wall; scrolls instead of cutting off at the largest text sizes.
+        GeometryReader { geo in
+            ScrollView {
+                text.frame(minHeight: geo.size.height, alignment: .bottomLeading)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            // Large text starts at the title; otherwise the text rests at the bottom, under the photos.
+            .defaultScrollAnchor(typeSize.isAccessibilitySize ? .top : .bottom)
+        }
+    }
+
+    private var text: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Spacer(minLength: 0)
+            PageHeader(copy.hookTitle, copy.hookBody, large: true)
+            Label {
+                Text(copy.hookTrust)
+            } icon: {
+                Image(systemName: "lock.fill").foregroundStyle(Color.brandAccent)
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .padding(.top, 12)
+            if let footnote {
+                Text(footnote).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 16)
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.bottom, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+    }
+}
+
+/// Three tilted columns of sample photos that drift apart for nine seconds, then stop. Each column is flattened into
+/// one layer, so the drift moves three bitmaps, not dozens of views; no badges, shadows or blur over it.
 private struct PhotoWall: View {
     let images: [CGImage]
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let motion: IntroMotion
+    @State private var drifted = false
+    @State private var shown = false
 
-    private static let ratios: [CGFloat] = [1.3, 1.0, 1.45, 1.1, 1.25, 0.95, 1.4, 1.15]
-    private static let speeds: [Double] = [16, 24, 13, 20]
+    private static let ratios: [CGFloat] = [1.3, 1.0, 1.45, 1.1, 1.25, 0.95]
     private let spacing: CGFloat = 10
 
     var body: some View {
         GeometryReader { geo in
-            let wall = geo.size.width * 1.4
-            let width = (wall - spacing * 3) / 4
-            // Redrawn every frame, so it rests in Low Power Mode as well as with Reduce Motion.
-            let still = !Motion.decorative(reduceMotion: reduceMotion)
-            TimelineView(.animation(paused: still)) { ctx in
-                let t = still ? 0 : ctx.date.timeIntervalSinceReferenceDate
-                HStack(alignment: .top, spacing: spacing) {
-                    ForEach(0..<4, id: \.self) { col in column(col, width: width, time: t) }
+            let wall = geo.size.width * 1.35
+            let width = (wall - spacing * 2) / 3
+            HStack(alignment: .top, spacing: spacing) {
+                ForEach(0..<3, id: \.self) { col in
+                    column(col, width: width)
+                        .drawingGroup()
+                        // Neighbouring columns drift in opposite directions, which reads as depth.
+                        .offset(y: (col == 1 ? -60 : 40) + (drifted ? (col == 1 ? 70 : -70) : 0))
                 }
-                .frame(width: wall, alignment: .leading)
-                .rotationEffect(.degrees(-9))
-                .offset(x: -(wall - geo.size.width) / 2, y: -geo.size.height * 0.12)
             }
+            .frame(width: wall, alignment: .leading)
+            .rotationEffect(.degrees(-8))
+            .offset(x: -(wall - geo.size.width) / 2, y: -geo.size.height * 0.1)
         }
-        .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.3),
-                                     .init(color: .black.opacity(0.3), location: 0.48), .init(color: .clear, location: 0.6)],
+        .clipped()
+        .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.55),
+                                     .init(color: .clear, location: 1)],
                              startPoint: .top, endPoint: .bottom))
-        .overlay(alignment: .top) {
-            // Keeps the status bar readable over bright photos.
-            LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom).frame(height: 120)
-        }
+        .opacity(shown ? 1 : 0)
         .accessibilityHidden(true)
-    }
-
-    private func column(_ col: Int, width: CGFloat, time: Double) -> some View {
-        let heights = (0..<8).map { width * Self.ratios[($0 + col * 3) % 8] }
-        let loop = heights.reduce(0) { $0 + $1 + spacing }
-        let moved = CGFloat((time * Self.speeds[col]).truncatingRemainder(dividingBy: Double(loop)))
-        // Neighbouring columns drift in opposite directions, which reads as depth.
-        let y = col.isMultiple(of: 2) ? -moved : moved - loop
-        return VStack(spacing: spacing) {
-            ForEach(0..<16, id: \.self) { i in
-                let n = i % 8 + col * 8
-                IntroTile(image: images.isEmpty ? nil : images[n % images.count], index: n)
-                    .frame(width: width, height: heights[i % 8])
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .overlay(alignment: .topTrailing) { badge(n, time: time).padding(8) }
+        // Starts once the photos are decoded, so each column is drawn once. Showing placeholders first redrew every
+        // column when the photos arrived, and the iPhone trace showed hitches there.
+        .onChange(of: images.isEmpty, initial: true) { _, empty in
+            guard !empty, !shown else { return }
+            switch motion {
+            case .full:
+                withAnimation(.easeOut(duration: 0.4)) { shown = true }
+                withAnimation(.easeInOut(duration: 9)) { drifted = true }
+            case .reduced:
+                withAnimation(.easeOut(duration: 0.3)) { shown = true }
+            case .still:
+                shown = true
             }
         }
-        .offset(y: y)
     }
 
-    /// Each photo gets its badge at its own moment, pops in, stays a while, then the cycle repeats.
-    private func badge(_ n: Int, time: Double) -> some View {
-        let phase = ((time + Double(n) * 0.73) / 7).truncatingRemainder(dividingBy: 1)
-        let k = min(1, max(0, (phase - 0.35) * 8))
-        let pop = k < 1 ? k * (1 + 0.35 * sin(k * .pi)) : 1
-        return Circle().fill(Color.green).frame(width: 22, height: 22)
-            .overlay { Image(systemName: "checkmark").font(.system(size: 11, weight: .heavy)).foregroundStyle(.white) }
-            .shadow(color: .black.opacity(0.35), radius: 4, y: 2)
-            .scaleEffect(reduceMotion ? 1 : pop)
-            .opacity(reduceMotion || phase > 0.35 ? 1 : 0)
+    private func column(_ col: Int, width: CGFloat) -> some View {
+        VStack(spacing: spacing) {
+            ForEach(0..<6, id: \.self) { i in
+                let n = i + col * 6
+                IntroTile(image: images.isEmpty ? nil : images[n % images.count], index: n)
+                    .frame(width: width, height: width * Self.ratios[(i + col * 2) % 6])
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+        }
     }
 }
 
-/// A sample photo, or a soft gradient where none is bundled (the Mac app).
+/// A sample photo, or a soft gradient until it's decoded (or where none is bundled).
 private struct IntroTile: View {
     let image: CGImage?
     let index: Int
@@ -294,514 +519,533 @@ private struct IntroTile: View {
     }
 }
 
-// MARK: - 2. Pain
+// MARK: - 2. How Lelvo compares
 
-private struct PainArt: View {
-    @State private var full = false
-    @State private var mine = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+private struct ComparePage: View {
+    let copy: OnboardingCopy
+    let motion: IntroMotion
+    let showFull: () -> Void
+    @State private var checked = false
+    @Environment(\.introPageActive) private var active
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        VStack(spacing: 12) {
-            meter(title: "iCloud", value: "5.0 of 5.0 GB", fill: full ? 1 : 0, color: .red) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Storage full. Backups have stopped.").font(.footnote.weight(.semibold)).foregroundStyle(.red)
-                    Text("Upgrade for a monthly fee, or start deleting.").font(.footnote).foregroundStyle(.secondary)
+        PageScroll {
+            PageHeader(copy.compareTitle, copy.compareBody)
+            GroupCard {
+                if !typeSize.isAccessibilitySize {
+                    HStack(spacing: 8) {
+                        Spacer()
+                        Text(copy.lelvoColumn).frame(width: CompareColumns.lelvo)
+                        Text(copy.othersColumn).frame(width: CompareColumns.others, alignment: .leading)
                 }
-                .opacity(full ? 1 : 0)
-            }
-            meter(title: "Your Lelvo library", value: "No storage plan", fill: mine ? 0.18 : 0, color: .accentColor) {
-                Text("Every original, full quality, nothing compressed.").font(.footnote).foregroundStyle(.secondary)
-            }
-            .opacity(mine ? 1 : 0)
-            .offset(y: mine ? 0 : 12)
-        }
-        .padding(.top, 20)
-        .onAppear {
-            if reduceMotion { full = true; mine = true; return }
-            withAnimation(.easeInOut(duration: 0.7).delay(0.15)) { full = true }
-            withAnimation(.spring(duration: 0.6).delay(0.85)) { mine = true }
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private func meter<Below: View>(title: String, value: String, fill: CGFloat, color: Color, @ViewBuilder below: () -> Below) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(title).font(.headline)
-                Spacer()
-                Text(value).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
-            }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.12))
-                    Capsule().fill(color).frame(width: geo.size.width * fill)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 6)
+                .accessibilityHidden(true)
+                }
+                ForEach(Array(copy.summaryRows.enumerated()), id: \.offset) { i, row in
+                    if i > 0 || !typeSize.isAccessibilitySize { RowDivider() }
+                    CompareRowLayout(copy: copy, othersText: Text(row.others)) {
+                        Text(row.title).font(.subheadline)
+                    } mark: {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.body)
+                            .foregroundStyle(Color.brandAccent)
+                            .scaleEffect(checked ? 1 : 0.4)
+                            .opacity(checked ? 1 : 0)
+                            .animation(motion.spring(0.35, delay: Double(i) * 0.09), value: checked)
+                    } others: {
+                        Text(row.others).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(row.title). \(copy.lelvoColumn): yes. \(copy.othersColumn): \(row.others).")
                 }
             }
-            .frame(height: 10)
-            below()
+            .padding(.top, 20)
+            IntroLink(title: copy.compareLink, action: showFull)
+                .padding(.top, 12)
         }
-        .padding(16)
-        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .task(id: active) {
+            guard active, !checked else { return }
+            await IntroMotion.afterPageChange(motion)
+            checked = true
+        }
     }
 }
 
-// MARK: - 3. What you get
+enum CompareColumns {
+    static let lelvo: CGFloat = 44
+    static let others: CGFloat = 84
+}
 
-/// Every feature in plain words, most loved first, lit up one at a time with a real screenshot of it above.
-/// Tapping a feature shows it straight away. Screenshots: Scripts/onboarding-shots.sh.
+/// A comparison row: three columns, or stacked lines at accessibility text sizes where columns would break words.
+private struct CompareRowLayout<Title: View, Mark: View, Others: View>: View {
+    let copy: OnboardingCopy
+    /// The "Most clouds" value as one line of text, for the stacked layout.
+    let othersText: Text
+    @ViewBuilder let title: Title
+    @ViewBuilder let mark: Mark
+    @ViewBuilder let others: Others
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 6) {
+                title
+                HStack(spacing: 6) { mark; Text(copy.lelvoColumn).font(.footnote) }
+                (Text("\(copy.othersColumn): ") + othersText)
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            HStack(spacing: 8) {
+                title.frame(maxWidth: .infinity, alignment: .leading)
+                mark.frame(width: CompareColumns.lelvo)
+                others.frame(width: CompareColumns.others, alignment: .leading)
+            }
+        }
+    }
+}
+
+// MARK: - 3. Everything in one app
+
 private struct FeaturesPage: View {
-    @State private var active = 0
-    @State private var pausedUntil = Date.distantPast
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private static let features: [(icon: String, title: String, detail: String, shot: String)] = [
-        ("icloud.and.arrow.up", "Every original, backed up", "Photos and videos at full quality", "feature-backup"),
-        ("internaldrive", "Free up space", "Remove what's safely backed up", "feature-freeup"),
-        ("play.fill", "Videos play at once", "Streamed, no full download", "feature-video"),
-        ("magnifyingglass", "Search your photos", "Places, dates and kinds of photos", "feature-search"),
-        ("sparkles.rectangle.stack", "Memories and collections", "Your best days, picked for you", "feature-memories"),
-        ("map", "Your photos on a map", "Every trip, every place", "feature-map"),
-    ]
+    let copy: OnboardingCopy
+    let motion: IntroMotion
+    let open: (IntroSheet) -> Void
+    @State private var risen = false
+    @Environment(\.introPageActive) private var active
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        // Scrolls like the other pages: at the largest text sizes the rows are taller than the screen and would push
-        // the Continue button off it (OPEN_ISSUES I16).
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                screenshot
-                Text("Everything in one app").font(.system(size: 28, weight: .bold))
-                VStack(spacing: 2) {
-                    ForEach(Self.features.indices, id: \.self) { i in row(i) }
+        PageScroll {
+            PageHeader(copy.featuresTitle, copy.featuresBody)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10),
+                                     count: typeSize.isAccessibilitySize ? 1 : 2), spacing: 10) {
+                ForEach(Array(copy.tiles.enumerated()), id: \.offset) { i, tile in
+                    Button { open(.tile(i)) } label: { FeatureTile(tile: tile) }
+                        .buttonStyle(IntroPressStyle())
+                        .platformHover(cornerRadius: 14)
+                        .offset(y: risen ? 0 : 16)
+                        .opacity(risen ? 1 : 0)
+                        .animation(motion.spring(0.45, delay: Double(i) * 0.06), value: risen)
+                        .accessibilityLabel("\(tile.title). \(tile.subtitle)")
+                        .accessibilityHint("Shows more about it")
                 }
             }
-            .padding(.horizontal, 24)
-            .padding(.top, 4)
-            .padding(.bottom, 12)
+            .padding(.top, 20)
+            IntroLink(title: copy.featuresLink) { open(.everything) }
+                .padding(.top, 12)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .task {
-            guard !reduceMotion else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2.6))
-                if Date() >= pausedUntil { withAnimation(.easeInOut(duration: 0.45)) { active = (active + 1) % Self.features.count } }
-            }
+        .task(id: active) {
+            guard active, !risen else { return }
+            await IntroMotion.afterPageChange(motion)
+            risen = true
         }
-    }
-
-    /// The real screen for the lit feature, in an iPhone rising from the bottom of the card, like App Store art.
-    private var screenshot: some View {
-        let f = Self.features[active]
-        return GeometryReader { geo in
-            let phone = min(geo.size.width * 0.66, 250)
-            // The screenshots are iPhone 17 Pro screens (402 × 874 points).
-            let screen = phone - 12
-            ZStack {
-                RoundedRectangle(cornerRadius: phone * 0.16, style: .continuous).fill(Color(white: 0.1))
-                    .overlay(RoundedRectangle(cornerRadius: phone * 0.16, style: .continuous).stroke(Color.white.opacity(0.22), lineWidth: 1.5))
-                Image(f.shot).resizable()
-                    .frame(width: screen, height: screen * 874 / 402)
-                    .clipShape(RoundedRectangle(cornerRadius: screen * 0.14, style: .continuous))
-                    .id(f.shot)
-                    .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 14)), removal: .opacity))
-            }
-            .frame(width: phone, height: screen * 874 / 402 + 12)
-            .shadow(color: .black.opacity(0.6), radius: 20, y: 10)
-            .position(x: geo.size.width / 2, y: 22 + (screen * 874 / 402 + 12) / 2)
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: 250)
-        .background(RadialGradient(colors: [Color.accentColor.opacity(0.35), Color.accentColor.opacity(0.05)],
-                                   center: .top, startRadius: 0, endRadius: 320))
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.primary.opacity(0.12)))
-        .accessibilityHidden(true)
-    }
-
-    private func row(_ i: Int) -> some View {
-        let f = Self.features[i]
-        let on = i == active
-        return Button {
-            Haptics.selection()
-            pausedUntil = Date().addingTimeInterval(6)
-            withAnimation(.easeInOut(duration: 0.35)) { active = i }
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: f.icon).font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(on ? .white : Color.accentColor)
-                    .frame(width: 34, height: 34)
-                    .background(on ? Color.accentColor : Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(f.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(f.detail).font(.footnote).foregroundStyle(.primary.opacity(0.65))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(Color.primary.opacity(on ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(on ? [.isSelected] : [])
     }
 }
 
-// MARK: - 4. Privacy
+private struct FeatureTile: View {
+    let tile: OnboardingCopy.Tile
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top) {
+                IconTile(icon: tile.icon, size: 34)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            Text(tile.title).font(.headline).foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 4)
+            Text(tile.subtitle).font(.subheadline).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .multilineTextAlignment(.leading)
+        .padding(14)
+        .frame(maxWidth: .infinity, minHeight: 132, alignment: .topLeading)
+        .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
+
+/// A white symbol on a coloured rounded square, like the icons in Settings. Colours follow `docs/DESIGN.md`: the brand
+/// accent for backup and privacy, other system colours for the rest, never blue or indigo (a second accent).
+private struct IconTile: View {
+    let icon: OnboardingIcon
+    var size: CGFloat = 30
+
+    var body: some View {
+        Image(systemName: icon.rawValue)
+            .font(.system(size: size * 0.5, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(Self.color(icon), in: RoundedRectangle(cornerRadius: size * 0.26, style: .continuous))
+            .accessibilityHidden(true)
+    }
+
+    static func color(_ icon: OnboardingIcon) -> Color {
+        switch icon {
+        case .backup, .autoBackup, .lock: Color.brandAccent
+        case .space, .secondCopy, .trash, .key, .devices: .gray
+        case .duplicates, .openSource: .teal
+        case .restore, .importLibrary, .albums: .orange
+        case .play: .pink
+        case .search: .purple
+        case .memories: .yellow
+        case .map: .green
+        }
+    }
+}
+
+// MARK: - 4. End-to-end encrypted. Always.
 
 private struct PrivacyPage: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let copy: OnboardingCopy
+    let motion: IntroMotion
+    let photo: CGImage?
+    let showQuestions: () -> Void
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                flow
-                Text("Only you can open them").font(.system(size: 30, weight: .bold))
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("Every photo is locked on your \(Device.name) before it leaves. You open your library with your passphrase.")
-                    .font(.body).foregroundStyle(.primary.opacity(0.75)).fixedSize(horizontal: false, vertical: true)
-                // Showing exactly what Telegram stores says more than any sentence about it.
-                TelegramPreview()
-                Label("If you lose your passphrase and your recovery key, nobody can get your photos back. Not us, not Telegram.",
-                      systemImage: "exclamationmark.triangle.fill")
-                    .font(.footnote.weight(.medium)).foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 8)
-        }
-        .scrollBounceBehavior(.basedOnSize)
-    }
-
-    /// Your device, an empty crossed-out box where a company's server would be, then your Telegram.
-    private var flow: some View {
-        let still = !Motion.decorative(reduceMotion: reduceMotion)
-        return TimelineView(.animation(paused: still)) { ctx in
-            let p = still ? 0.5 : (ctx.date.timeIntervalSinceReferenceDate / 2.6).truncatingRemainder(dividingBy: 1)
-            GeometryReader { geo in
-                let w = geo.size.width
-                HStack(alignment: .top) {
-                    node(Image(systemName: Device.symbol), "Your \(Device.name)")
-                    Spacer()
-                    VStack(spacing: 6) {
-                        RoundedRectangle(cornerRadius: 15, style: .continuous)
-                            .strokeBorder(Color.red, style: StrokeStyle(lineWidth: 2, dash: [5, 4]))
-                            .frame(width: 54, height: 54)
-                            .overlay { Rectangle().fill(Color.red).frame(width: 66, height: 2).rotationEffect(.degrees(-35)) }
-                        Text("Our servers: none").font(.caption.weight(.semibold)).foregroundStyle(.red)
-                    }
-                    Spacer()
-                    node(Image(systemName: "paperplane.fill"), "Your Telegram")
-                }
-                .padding(.top, 34)
-                // Your photo arcs over the empty box, straight to your Telegram. The room above keeps the arc inside.
-                let x = w * 0.13 + (w * 0.74) * p
-                let y = 61 - 52 * sin(p * .pi)
-                RoundedRectangle(cornerRadius: 3).fill(Color.accentColor).frame(width: 11, height: 11).position(x: x, y: y)
-            }
-            .frame(height: 118)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Photos go from your \(Device.name) straight to your Telegram. Lelvo has no servers.")
-    }
-
-    private func node(_ image: Image, _ label: String) -> some View {
-        VStack(spacing: 6) {
-            image.font(.system(size: 24)).foregroundStyle(Color.accentColor)
-                .frame(width: 54, height: 54)
-                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-            Text(label).font(.caption).foregroundStyle(.secondary)
-        }
-        .frame(width: 92)
-    }
-}
-
-/// What the library channel in Telegram holds for one photo: an unreadable `.cge` file, like the real channel.
-struct TelegramPreview: View {
-    // Real-looking CGFE caption text, as the channel shows it. Not a real key or file.
-    private static let cipher = "CG1E:mvOrfa5vpbolKpiUJQy4f5UvnWUk7KLmQnt2Fdpe+zHb5H4B85PgZEbUzr/wkrJHgjrFrltUd62No9R4NfniT+4ZXYwhHBSsg+oLXC+n57UghHwPElFF3hO1hWhmFehMrWh8oqE1oGRP"
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("What your Telegram stores for one photo").font(.caption.weight(.semibold)).foregroundStyle(.primary.opacity(0.6))
-            fileBubble.frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(red: 0.06, green: 0.09, blue: 0.13), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        // A picture of Telegram's dark chat, the same in light mode.
-        .environment(\.colorScheme, .dark)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("In your Telegram, each photo is an unreadable file that only you can open.")
-    }
-
-    private static let bubble = Color(red: 0.16, green: 0.21, blue: 0.27)
-
-    private var fileBubble: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Image(systemName: "lock.doc.fill").font(.system(size: 18)).foregroundStyle(.white)
-                    .frame(width: 40, height: 40).background(Color.accentColor.opacity(0.6), in: Circle())
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("094f94fb-2064-49c6.o.cge").font(.caption.weight(.semibold)).lineLimit(1)
-                    Text("2.8 MB · nobody can open it but you").font(.caption2).foregroundStyle(.white.opacity(0.6))
-                }
-            }
-            Text(Self.cipher).font(.system(size: 10, design: .monospaced)).foregroundStyle(.white.opacity(0.55))
-                .lineLimit(3)
-        }
-        .padding(10)
-        .frame(maxWidth: 290, alignment: .leading)
-        .background(Self.bubble, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-}
-
-// MARK: - 5. Questions
-
-/// Straight answers before anyone trusts us with their photos, including what Lelvo can't promise. The four that
-/// matter most show first; the rest are one tap away. Keep these in line with docs/FAQ.md.
-private struct QuestionsPage: View {
-    @State private var open: Int?
-    @State private var showAll = false
-
-    private static let shownFirst = 4
-    private static let items: [(icon: String, question: String, answer: String)] = [
-        ("eye", "Can Lelvo see my photos?",
-         "**No. Lelvo has no servers.** The app talks only to Telegram, as you, like the official Telegram apps. **We have no way to see your library or your account.**"),
-        ("paperplane", "Can Telegram see my photos?",
-         "**No. Lelvo locks every file on your \(Device.name) before upload**, so Telegram stores only files it can't open."),
-        ("trash", "Will Lelvo delete photos from my \(Device.name)?",
-         "**Only when you choose Free Up Space**, and only items Lelvo has just checked are complete in Telegram. **You confirm every deletion**, and they stay in Recently Deleted for 30 days."),
-        ("exclamationmark.triangle", "What if I lose my Telegram account?",
-         "**Your library goes with it.** Telegram deletes accounts unused for 18 months by default; **Lelvo can raise this to 2 years**. For a second copy, **Download a copy of your library** saves every original to a drive or folder."),
-        ("externaldrive", "What does storage cost?",
-         "**Lelvo doesn't charge for storage.** Your library uses your own Telegram account, under Telegram's terms, with files up to 2 GB each, or 4 GB with Premium. Lelvo splits bigger videos automatically. **Telegram can change its terms.**"),
-        ("key", "What if I forget my passphrase?",
-         "Your **recovery key** opens the library and lets you set a new passphrase. **If you lose both, nobody can open your photos, including us.** Keep them in a password manager."),
-        ("checkmark.shield", "Does this follow Telegram's rules?",
-         "**Lelvo follows Telegram's API terms**, with its own app ID. It's an independent project, **not made, reviewed or approved by Telegram**."),
-        ("chevron.left.forwardslash.chevron.right", "What if Lelvo stops being developed?",
-         "**Your photos stay in your Telegram** as normal files, in a documented format. The code is open source, so anyone can keep it going, and **you can download everything at any time**."),
-    ]
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Image(systemName: "checkmark.shield.fill").font(.system(size: 30, weight: .semibold))
-                    .foregroundStyle(.white, Color.accentColor)
-                    .frame(width: 60, height: 60)
-                    .background(Color.accentColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .shadow(color: .accentColor.opacity(0.5), radius: 16)
-                Text("Before you trust us with your photos").font(.system(size: 30, weight: .bold))
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 8) {
-                    badge("chevron.left.forwardslash.chevron.right", "Open source")
-                    badge("server.rack", "No servers")
-                    badge("eye.slash", "No tracking")
-                }
-                Text("Straight answers, including the parts that aren't in our favour.")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                VStack(spacing: 0) {
-                    ForEach(Array(Self.items.indices.prefix(showAll ? Self.items.count : Self.shownFirst)), id: \.self) { i in
-                        if i > 0 { Divider().overlay(Color.primary.opacity(0.1)).padding(.leading, 50) }
-                        row(i).transition(.opacity)
-                    }
-                }
-                .background(Color.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .padding(.top, 6)
-                HStack {
-                    if !showAll {
-                        Button {
-                            withAnimation(.spring(duration: 0.4)) { showAll = true }
-                        } label: {
-                            Label("\(Self.items.count - Self.shownFirst) more questions", systemImage: "chevron.down")
-                                .font(.subheadline.weight(.semibold))
+        PageScroll {
+            SealArt(copy: copy, motion: motion, photo: photo)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+            PageHeader(copy.privacyTitle, copy.privacyBody)
+                .padding(.top, 8)
+            GroupCard {
+                ForEach(Array(copy.storageRows.enumerated()), id: \.offset) { i, row in
+                    if i > 0 { RowDivider() }
+                    HStack(spacing: 12) {
+                        Image(systemName: "lock.fill").font(.subheadline).foregroundStyle(Color.brandAccent)
+                            .accessibilityHidden(true)
+                        Text(row.title).font(.subheadline)
+                        Spacer(minLength: 8)
+                        if let badge = row.badge {
+                            Text(badge).font(.footnote).foregroundStyle(.secondary)
                         }
                     }
-                    Spacer()
-                    Link("Full FAQ", destination: AppLinks.faq).font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .accessibilityElement(children: .combine)
                 }
-                .padding(.horizontal, 4)
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 8)
+            .padding(.top, 20)
+            IntroLink(title: copy.questionsLink, action: showQuestions)
+                .padding(.top, 12)
         }
-        .scrollBounceBehavior(.basedOnSize)
-    }
-
-    /// The key points (in **bold**) in bright white, the rest dimmer, so a skim catches what matters.
-    private static func answer(_ markdown: String) -> AttributedString {
-        var text = (try? AttributedString(markdown: markdown)) ?? AttributedString(markdown)
-        text.foregroundColor = .primary.opacity(0.6)
-        for run in text.runs where run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true {
-            text[run.range].foregroundColor = .primary
-        }
-        return text
-    }
-
-    private func badge(_ icon: String, _ text: String) -> some View {
-        VStack(spacing: 6) {
-            Image(systemName: icon).font(.system(size: 16, weight: .semibold)).foregroundStyle(Color.accentColor)
-            Text(text).font(.caption.weight(.semibold)).foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.8)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
-        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.primary.opacity(0.1)))
-        .accessibilityElement(children: .combine)
-    }
-
-    private func row(_ i: Int) -> some View {
-        let item = Self.items[i]
-        let isOpen = open == i
-        return VStack(alignment: .leading, spacing: 0) {
-            Button {
-                withAnimation(.spring(duration: 0.35, bounce: 0.05)) { open = isOpen ? nil : i }
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: item.icon).font(.system(size: 17, weight: .medium)).foregroundStyle(Color.accentColor)
-                        .frame(width: 26)
-                    Text(item.question).font(.body.weight(.medium)).foregroundStyle(.primary).multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(.primary.opacity(0.6))
-                        .rotationEffect(.degrees(isOpen ? 180 : 0))
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 14)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint(isOpen ? "Hides the answer" : "Shows the answer")
-            if isOpen {
-                // Bright enough to read on black: answers are the point of this screen.
-                Text(Self.answer(item.answer))
-                    .font(.subheadline)
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 52).padding(.trailing, 16).padding(.bottom, 16)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-        }
-        .clipped()
     }
 }
 
-// MARK: - 6. Your numbers
+/// A photo card; a round lock snaps onto it, then the photo turns into the sealed file the storage sees. Once.
+private struct SealArt: View {
+    let copy: OnboardingCopy
+    let motion: IntroMotion
+    let photo: CGImage?
+    @State private var locked = false
+    @State private var sealed = false
+    @Environment(\.introPageActive) private var active
 
-private struct NumbersPage: View {
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            ZStack {
+                IntroTile(image: photo, index: 3)
+                    .opacity(sealed ? 0 : 1)
+                VStack(alignment: .leading, spacing: 6) {
+                    Image(systemName: "doc.fill").font(.title2).foregroundStyle(.secondary)
+                    Text(copy.sealFileName).font(.footnote.weight(.semibold).monospaced())
+                    Text("CG1E:mvOrfa5vpbolKpiUJQy4f5UvnWUk7KLmQnt2")
+                        .font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(2)
+                    Spacer(minLength: 0)
+                    Text(copy.sealCaption).font(.caption.weight(.semibold))
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(Color.cardBackground)
+                .opacity(sealed ? 1 : 0)
+            }
+            .frame(width: 150, height: 180)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.primary.opacity(0.08)))
+
+            Image(systemName: "lock.fill")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 48, height: 48)
+                .background(Color.brandAccent, in: Circle())
+                .offset(x: 16, y: -16)
+                .scaleEffect(locked ? 1 : 1.6)
+                .opacity(locked ? 1 : 0)
+        }
+        .padding(.top, 16)
+        .padding(.trailing, 16)
+        .accessibilityElement()
+        .accessibilityLabel("A photo locked into a file only you can open")
+        .task(id: active) {
+            guard active, !locked else { return }
+            guard motion != .still else { locked = true; sealed = true; return }
+            await IntroMotion.afterPageChange(motion)
+            withAnimation(motion.spring(0.45)) { locked = true }
+            Haptics.land()
+            try? await Task.sleep(for: .milliseconds(motion == .full ? 450 : 150))
+            withAnimation(motion == .full ? .easeInOut(duration: 0.5) : .easeOut(duration: 0.2)) { sealed = true }
+        }
+    }
+}
+
+// MARK: - 5. Memories
+
+private struct MemoriesPage: View {
+    let copy: OnboardingCopy
+    let motion: IntroMotion
     let status: PHAuthorizationStatus
     @ObservedObject var stats: LibraryStats
     @ObservedObject var recent: RecentPhotos
+    let demo: [CGImage]
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                switch status {
-                case .notDetermined: ask
-                case .authorized, .limited: numbers
-                default: denied
-                }
+        PageScroll {
+            switch status {
+            case .notDetermined: ask
+            case .authorized, .limited: memories
+            default: denied
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 8)
         }
-        .scrollBounceBehavior(.basedOnSize)
     }
 
-    /// Why access is needed, where the photos go, what still works without it.
+    /// Why access is needed and that nothing leaves the device yet. The system prompt follows "Continue".
     private var ask: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Image(systemName: "photo.on.rectangle.angled").font(.system(size: 34, weight: .semibold)).foregroundStyle(.tint)
+        VStack(alignment: .leading, spacing: 0) {
+            Image(systemName: "photo.on.rectangle.angled")
+                .font(.system(size: 34, weight: .semibold))
+                .foregroundStyle(Color.brandAccent)
                 .frame(width: 64, height: 64)
-                .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .padding(.top, 30)
-            Text("See your library in numbers").font(.system(size: 30, weight: .bold)).fixedSize(horizontal: false, vertical: true)
-            Text("Lelvo needs access to Photos to back them up. They're counted here on this \(Device.name), and go only to your own library.")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Label("Choose Full Access so every photo is backed up. You can change it in Settings at any time.", systemImage: "info.circle")
-                .font(.footnote).foregroundStyle(.secondary)
+                .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .padding(.top, 24)
+                .padding(.bottom, 20)
+                .accessibilityHidden(true)
+            PageHeader(copy.permissionTitle, copy.permissionBody)
+            if let note = copy.permissionNote {
+                Label(note, systemImage: "info.circle")
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 16)
+            }
         }
     }
 
-    private var numbers: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            // The user's own newest photos, fanned out: the moment this stops being a demo.
-            PhotoFan(images: recent.photos.compactMap(\.image))
+    private var memories: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            MemoriesCover(images: recent.photos.compactMap(\.image), demo: demo,
+                          years: stats.yearRange.map { OnboardingCopy.yearRange(first: $0.first, last: $0.last) },
+                          caption: OnboardingCopy.yearsCaption(stats.yearSpan), motion: motion)
                 .frame(maxWidth: .infinity)
-                .padding(.top, 8)
-            VStack(spacing: 4) {
-                Text(stats.items, format: .number)
-                    .font(.system(size: 60, weight: .heavy, design: .rounded)).monospacedDigit()
-                    .foregroundStyle(Color.accentColor)
-                    .contentTransition(.numericText(value: Double(stats.items)))
-                Text(status == .limited ? "photos and videos you've shared with Lelvo" : "photos and videos on this \(Device.name)")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                if status == .limited {
-                    Button("Allow full access in Settings") { PlatformActions.openPhotoSettings() }
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.top, 4)
-                }
+                .padding(.vertical, 8)
+
+            VStack(alignment: .leading, spacing: 2) {
+                CountUp(value: stats.items, animate: motion != .still, size: 62)
+                Text(copy.memoriesHeadline).font(.title3.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(maxWidth: .infinity)
+            .padding(.top, 16)
+            .accessibilityElement(children: .combine)
+
+            if status == .limited {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(copy.limitedNote).font(.footnote).foregroundStyle(.secondary)
+                    Button(copy.limitedButton) { PlatformActions.openPhotoSettings() }
+                        .font(.footnote.weight(.semibold))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.brandAccent)
+                        .linkPointer()
+                }
+                .padding(.top, 8)
+            }
 
             HStack(spacing: 10) {
-                tile(value: stats.bytes.map(Self.size) ?? "…", label: "to back up", tint: .primary)
-                tile(value: stats.free.map(Self.size) ?? "…", label: "free on this \(Device.name)",
-                     tint: (stats.free ?? .max) < 10_000_000_000 ? .red : .primary)
+                stat(stats.photos, copy.photosLabel)
+                stat(stats.videos, copy.videosLabel)
+                stat(stats.yearRange == nil ? 0 : stats.yearSpan, copy.yearsLabel)
             }
+            .padding(.top, 20)
 
-            Text(stats.bytes.map { "Keep all \(Self.size($0)) safe." } ?? "Measuring your library…")
-                .font(.system(size: 26, weight: .bold)).fixedSize(horizontal: false, vertical: true)
-                .contentTransition(.opacity)
-            Text("Counted on this \(Device.name). Nothing has been uploaded yet.")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            nextStep
+            SpaceBar(copy: copy, used: stats.used, freeable: stats.freeable, motion: motion)
+                .padding(.top, 20)
         }
-        .animation(.smooth(duration: 1.2), value: stats.items)
-        .animation(.default, value: stats.bytes)
+    }
+
+    private func stat(_ value: Int, _ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            CountUp(value: value, animate: motion != .still, size: 22)
+            Text(label).font(.footnote).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 
     private var denied: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Image(systemName: "photo.badge.exclamationmark").font(.system(size: 34, weight: .semibold)).foregroundStyle(.orange)
+        VStack(alignment: .leading, spacing: 0) {
+            Image(systemName: "photo.badge.exclamationmark")
+                .font(.system(size: 34, weight: .semibold))
+                .foregroundStyle(.orange)
                 .frame(width: 64, height: 64)
-                .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .padding(.top, 30)
-            Text("No access to Photos").font(.system(size: 30, weight: .bold))
-            Text("You can still sign in and browse your Telegram library. To back up this \(Device.name), allow access in Settings.")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Button("Open Settings") { PlatformActions.openPhotoSettings() }.font(.subheadline.weight(.semibold))
-            nextStep
+                .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .padding(.top, 24)
+                .padding(.bottom, 20)
+                .accessibilityHidden(true)
+            PageHeader(copy.deniedTitle, copy.deniedBody)
+            Button(copy.openSettings) { PlatformActions.openPhotoSettings() }
+                .font(.subheadline.weight(.semibold))
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.brandAccent)
+                .linkPointer()
+                .padding(.top, 12)
+        }
+    }
+}
+
+/// A number that counts up once in about ten steps, with the system's digit transition.
+private struct CountUp: View {
+    let value: Int
+    let animate: Bool
+    let size: CGFloat
+    @State private var shown = 0
+    @ScaledMetric private var scale: CGFloat = 1
+
+    var body: some View {
+        Text(shown, format: .number)
+            .font(.system(size: size * scale, weight: .bold))
+            .monospacedDigit()
+            .contentTransition(.numericText(value: Double(shown)))
+            .accessibilityLabel(value.formatted())
+            .task(id: value) {
+                guard animate, value > 0, shown == 0 else { shown = value; return }
+                for step in 1...10 {
+                    try? await Task.sleep(for: .milliseconds(55))
+                    withAnimation(.snappy(duration: 0.2)) { shown = value * step / 10 }
+                }
+            }
+    }
+}
+
+/// Three of the person's own photos dealt like a Memories cover: two tilted behind, one in front with their years,
+/// slowly zooming out once. Sample photos stand in until theirs arrive; never a spinner.
+private struct MemoriesCover: View {
+    let images: [PlatformImage]
+    let demo: [CGImage]
+    let years: String?
+    let caption: String
+    let motion: IntroMotion
+    @State private var dealt = false
+    @State private var zoomed = false
+    @Environment(\.introPageActive) private var active
+
+    var body: some View {
+        ZStack {
+            card(2).rotationEffect(.degrees(dealt ? -9 : 0)).offset(x: dealt ? -62 : 0, y: 10)
+            card(1).rotationEffect(.degrees(dealt ? 8 : 0)).offset(x: dealt ? 62 : 0, y: 10)
+            picture(0)
+                .scaleEffect(zoomed ? 1 : 1.15)
+                .frame(width: 156, height: 208)
+                .clipped()
+                // White on a dark gradient in both themes: it sits on a photo.
+                .overlay { LinearGradient(colors: [.clear, .black.opacity(0.65)], startPoint: .center, endPoint: .bottom) }
+                .overlay(alignment: .bottomLeading) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let years { Text(years).font(.caption.weight(.semibold)).opacity(0.9) }
+                        Text(caption).font(.headline).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(12)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.primary.opacity(0.1)))
+        }
+        .frame(height: 230)
+        .accessibilityElement()
+        .accessibilityLabel([years, caption].compactMap { $0 }.joined(separator: ", "))
+        .task(id: active) {
+            guard active, !dealt else { return }
+            switch motion {
+            case .full:
+                withAnimation(.spring(duration: 0.6, bounce: 0.2).delay(0.15)) { dealt = true }
+                withAnimation(.easeOut(duration: 7)) { zoomed = true }
+            case .reduced:
+                withAnimation(.easeOut(duration: 0.2)) { dealt = true }
+                zoomed = true
+            case .still:
+                dealt = true
+                zoomed = true
+            }
         }
     }
 
-    /// What happens after this screen. People expect an SMS; Telegram usually sends the code to its own app instead.
-    private var nextStep: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("Next: sign in with Telegram", systemImage: "paperplane.fill")
-                .font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-            Text("Your photos are stored in your own Telegram account. Telegram sends the login code to your Telegram app, usually not by SMS.")
-                .font(.subheadline).foregroundStyle(.primary.opacity(0.8))
+    private func card(_ i: Int) -> some View {
+        picture(i)
+            .frame(width: 132, height: 176)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.primary.opacity(0.1)))
+            .opacity(dealt ? 1 : 0)
+    }
+
+    @ViewBuilder private func picture(_ i: Int) -> some View {
+        if i < images.count {
+            Image(platformImage: images[i]).resizable().scaledToFill()
+        } else {
+            IntroTile(image: demo.isEmpty ? nil : demo[i % demo.count], index: i + 5)
+        }
+    }
+}
+
+/// "86 GB on this iPhone" and "about 38 GB to free", with a bar filled to that share once.
+private struct SpaceBar: View {
+    let copy: OnboardingCopy
+    let used: Int64?
+    let freeable: Int64?
+    let motion: IntroMotion
+    @State private var filled = false
+
+    private var share: CGFloat {
+        guard let used, let freeable, used > 0 else { return 0 }
+        return min(1, CGFloat(Double(freeable) / Double(used)))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(used.map { "\(Self.size($0)) \(copy.onDevice)" } ?? " ")
+                    .font(.subheadline.weight(.semibold))
+                Spacer(minLength: 8)
+                Text(freeable.map { "about \(Self.size($0)) \(copy.toFree)" } ?? " ")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.brandAccent)
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.cardBackground)
+                    Capsule().fill(Color.brandAccent)
+                        .frame(width: geo.size.width * (filled ? share : 0))
+                }
+            }
+            .frame(height: 8)
+            Text(copy.spaceNote).font(.footnote).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .padding(.top, 6)
-    }
-
-    private func tile(value: String, label: String, tint: Color) -> some View {
-        VStack(spacing: 2) {
-            Text(value).font(.title2.weight(.bold)).monospacedDigit().foregroundStyle(tint)
-                .contentTransition(.numericText())
-            Text(label).font(.caption).foregroundStyle(.secondary)
+        .accessibilityElement(children: .combine)
+        .onChange(of: share, initial: true) { _, new in
+            guard new > 0, !filled else { return }
+            withAnimation(motion == .still ? nil : (motion == .full ? .easeOut(duration: 0.65) : .easeOut(duration: 0.2))) { filled = true }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 14)
-        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     static func size(_ bytes: Int64) -> String {
@@ -809,35 +1053,248 @@ private struct NumbersPage: View {
     }
 }
 
-/// Up to five photos dealt onto the table one after another, like prints.
-private struct PhotoFan: View {
-    let images: [PlatformImage]
-    @State private var dealt = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+// MARK: - Sheets
 
-    private static let angles: [Double] = [-14, -7, 0, 7, 14]
-    private static let offsets: [CGFloat] = [-96, -48, 0, 48, 96]
+enum IntroSheet: Identifiable, Hashable {
+    case learnMore, compare, everything, questions
+    case tile(Int)
+
+    var id: Self { self }
+
+    #if DEBUG
+    init?(debugName: String?) {
+        switch debugName {
+        case "learnMore": self = .learnMore
+        case "compare": self = .compare
+        case "everything": self = .everything
+        case "questions": self = .questions
+        case let name? where name.hasPrefix("tile"): self = .tile(min(7, max(0, Int(name.dropFirst(4)) ?? 0)))
+        default: return nil
+        }
+    }
+    #endif
+
+    static let linkScheme = "lelvo-intro"
+    static let learnMoreURL = URL(string: "\(linkScheme):learn-more")
+}
+
+private struct IntroSheetView: View {
+    let sheet: IntroSheet
+    let copy: OnboardingCopy
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let shown = Array(images.prefix(5))
-        ZStack {
-            ForEach(Array(shown.enumerated()), id: \.offset) { i, image in
-                let slot = shown.count == 5 ? i : i + (5 - shown.count) / 2
-                Image(platformImage: image).resizable().scaledToFill()
-                    .frame(width: 84, height: 108)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(.white, lineWidth: 3))
-                    .shadow(color: .black.opacity(0.5), radius: 10, y: 6)
-                    .rotationEffect(.degrees(i < dealt ? Self.angles[slot] : 0))
-                    .offset(x: i < dealt ? Self.offsets[slot] : 0, y: i < dealt ? abs(Self.offsets[slot]) * 0.12 : 40)
-                    .opacity(i < dealt ? 1 : 0)
-                    .zIndex(Double(slot == 2 ? 10 : 5 - abs(slot - 2)))
-                    .animation(reduceMotion ? nil : .spring(duration: 0.55, bounce: 0.3).delay(Double(i) * 0.12), value: dealt)
+        NavigationStack {
+            content
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
+                            .keyboardShortcut(.cancelAction)
+                    }
+                }
+        }
+        .tint(Color.brandAccent)
+        .largeSheet()
+    }
+
+    @ViewBuilder private var content: some View {
+        switch sheet {
+        case .learnMore: LearnMoreSheet(copy: copy)
+        case .compare: CompareSheet(copy: copy)
+        case .everything: EverythingSheet(copy: copy)
+        case .questions: QuestionsSheet(copy: copy)
+        case .tile(let i): TileSheet(copy: copy, tile: copy.tiles[i])
+        }
+    }
+}
+
+/// Icon and title, centred, at the top of a sheet.
+private struct SheetHero: View {
+    let icon: String
+    let title: String
+    var text: String?
+    var tint: Color = .brandAccent
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 30, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 60, height: 60)
+                .background(tint.opacity(0.14), in: Circle())
+                .accessibilityHidden(true)
+            Text(title).font(.title2.weight(.bold)).multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
+            if let text {
+                Text(text).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .frame(height: 140)
-        .accessibilityHidden(true)
-        .onChange(of: images.count, initial: true) { _, count in dealt = min(count, 5) }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .listRowBackground(Color.clear)
+    }
+}
+
+private struct LearnMoreSheet: View {
+    let copy: OnboardingCopy
+
+    var body: some View {
+        Form {
+            Section { SheetHero(icon: "checkmark.shield.fill", title: copy.independenceTitle, text: copy.independenceBody) }
+            Section(copy.independenceSection) {
+                ForEach(copy.providers, id: \.name) { provider in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(provider.name).font(.subheadline.weight(.semibold))
+                        Text(provider.detail).font(.footnote).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.vertical, 2)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+        .platformGroupedForm()
+        .navigationTitle("").inlineNavigationTitle()
+    }
+}
+
+private struct CompareSheet: View {
+    let copy: OnboardingCopy
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        Form {
+            ForEach(copy.compareGroups, id: \.title) { group in
+                Section {
+                    ForEach(group.rows, id: \.title) { row in
+                        CompareRowLayout(copy: copy, othersText: othersText(row.others)) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(row.title).font(.subheadline)
+                                if let detail = row.detail {
+                                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        } mark: {
+                            if row.lelvo {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.brandAccent)
+                            } else {
+                                Text("No").font(.footnote).foregroundStyle(.secondary)
+                            }
+                        } others: {
+                            switch row.others {
+                            case .check: Image(systemName: "checkmark").foregroundStyle(.secondary)
+                            case .text(let t): Text(t).font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(label(row))
+                    }
+                } header: {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(group.title).frame(maxWidth: .infinity, alignment: .leading)
+                        if !typeSize.isAccessibilitySize {
+                            Group {
+                                Text(copy.lelvoColumn).frame(width: CompareColumns.lelvo)
+                                Text(copy.othersColumn).frame(width: CompareColumns.others, alignment: .leading)
+                        }
+                        .font(.caption)
+                        .lineLimit(1)
+                        }
+                    }
+                }
+            }
+        }
+        .platformGroupedForm()
+        .navigationTitle(copy.fullCompareTitle).inlineNavigationTitle()
+    }
+
+    private func othersText(_ others: OnboardingCopy.Others) -> Text {
+        switch others {
+        case .check: Text(Image(systemName: "checkmark"))
+        case .text(let t): Text(t)
+        }
+    }
+
+    private func label(_ row: OnboardingCopy.CompareRow) -> String {
+        let others: String
+        switch row.others {
+        case .check: others = "yes"
+        case .text(let t): others = t
+        }
+        return [row.title, row.detail].compactMap { $0 }.joined(separator: ", ")
+            + ". \(copy.lelvoColumn): \(row.lelvo ? "yes" : "no"). \(copy.othersColumn): \(others)."
+    }
+}
+
+private struct EverythingSheet: View {
+    let copy: OnboardingCopy
+
+    var body: some View {
+        Form {
+            ForEach(copy.everything, id: \.title) { group in
+                Section(group.title) {
+                    ForEach(group.rows, id: \.title) { feature in
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(feature.title).font(.subheadline)
+                                Text(feature.detail).font(.caption).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        } icon: {
+                            IconTile(icon: feature.icon, size: 28)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
+            if let footnote = copy.everythingFootnote {
+                Section { } footer: { Text(footnote) }
+            }
+        }
+        .platformGroupedForm()
+        .navigationTitle(copy.everythingTitle).inlineNavigationTitle()
+    }
+}
+
+private struct TileSheet: View {
+    let copy: OnboardingCopy
+    let tile: OnboardingCopy.Tile
+
+    var body: some View {
+        Form {
+            Section { SheetHero(icon: tile.icon.rawValue, title: tile.title, tint: IconTile.color(tile.icon)) }
+            Section {
+                Text(tile.detail).font(.body).fixedSize(horizontal: false, vertical: true)
+                NavigationLink(copy.featuresLink) { EverythingSheet(copy: copy) }
+                    .foregroundStyle(Color.brandAccent)
+            }
+        }
+        .platformGroupedForm()
+        .navigationTitle("").inlineNavigationTitle()
+    }
+}
+
+private struct QuestionsSheet: View {
+    let copy: OnboardingCopy
+
+    var body: some View {
+        Form {
+            Section { Text(copy.questionsSubtitle).font(.subheadline).foregroundStyle(.secondary) }
+            Section {
+                ForEach(copy.questions, id: \.question) { q in
+                    DisclosureGroup {
+                        Text(q.answer).font(.subheadline).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.vertical, 4)
+                    } label: {
+                        Text(q.question).font(.subheadline.weight(.semibold))
+                    }
+                }
+            }
+        }
+        .platformGroupedForm()
+        .navigationTitle(copy.questionsTitle).inlineNavigationTitle()
     }
 }
 
@@ -905,7 +1362,7 @@ struct FirstBackupView: View {
                     .font(.system(size: 52, weight: .heavy, design: .rounded)).monospacedDigit()
                     .foregroundStyle(Color.accentColor)
                     .contentTransition(.numericText(value: Double(shownCount)))
-                Text("photos and videos are in your Telegram library").foregroundStyle(.secondary)
+                Text("photos and videos are in \(StorageWords.current.yourLibrary)").foregroundStyle(.secondary)
             }
             photoGrid(selectable: false)
             Label("A green cloud means that photo on this \(Device.name) is already in your library.\(autoBackup ? "" : " Back up now sends the rest.")",
@@ -1213,36 +1670,67 @@ final class RecentPhotos: ObservableObject {
     }
 }
 
-/// The user's own library: item count first (instant), then total original size and free space (a few seconds
-/// for a large library). Everything is read on the device; nothing is uploaded.
+/// The person's own library for the last intro page: counts first (instant), then the year range (two one-item
+/// fetches), then space: what the device holds and how much of the library is stored on it, which Free Up Space could
+/// give back once it's backed up. All read on the device, off the main actor; nothing is uploaded.
 @MainActor
 final class LibraryStats: ObservableObject {
     @Published private(set) var items = 0
-    @Published private(set) var bytes: Int64?
-    @Published private(set) var free: Int64?
+    @Published private(set) var photos = 0
+    @Published private(set) var videos = 0
+    @Published private(set) var yearRange: (first: Int, last: Int)?
+    /// Space in use on this device, all apps.
+    @Published private(set) var used: Int64?
+    /// Originals stored on this device, so "about" what freeing up space could return.
+    @Published private(set) var freeable: Int64?
     private var started = false
+    nonisolated private static let locallyAvailable = NSSelectorFromString("locallyAvailable")
+
+    /// Years between the oldest and newest item, at least one.
+    var yearSpan: Int { yearRange.map { max(1, $0.last - $0.first) } ?? 1 }
 
     func load() {
         guard !started else { return }
         started = true
         Task.detached(priority: .userInitiated) {
+            let photos = PHAsset.fetchAssets(with: .image, options: nil).count
+            let videos = PHAsset.fetchAssets(with: .video, options: nil).count
+            let calendar = Calendar.current
+            func edge(ascending: Bool) -> Int? {
+                let options = PHFetchOptions()
+                options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: ascending)]
+                options.fetchLimit = 1
+                return PHAsset.fetchAssets(with: options).firstObject?.creationDate.map { calendar.component(.year, from: $0) }
+            }
+            let range = edge(ascending: true).flatMap { first in edge(ascending: false).map { (first: first, last: $0) } }
+            let volume = try? URL(fileURLWithPath: NSHomeDirectory())
+                .resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey])
+            let used: Int64? = volume.flatMap { v in
+                guard let total = v.volumeTotalCapacity, let free = v.volumeAvailableCapacityForImportantUsage else { return nil }
+                return max(0, Int64(total) - free)
+            }
+            await MainActor.run {
+                self.photos = photos
+                self.videos = videos
+                self.items = photos + videos
+                self.yearRange = range
+                self.used = used
+            }
             let assets = PHAsset.fetchAssets(with: nil)
-            let count = assets.count
-            let free = (try? URL(fileURLWithPath: NSHomeDirectory())
-                .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage) ?? nil
-            await MainActor.run { self.items = count; self.free = free }
-            var total: Int64 = 0
-            for i in 0..<count {
-                // The originals Lelvo uploads (photo or video, and a Live Photo's video).
+            var local: Int64 = 0
+            for i in 0..<assets.count {
+                // The originals Lelvo backs up (photo or video, and a Live Photo's video) that are on this device.
                 for r in PHAssetResource.assetResources(for: assets.object(at: i))
                 where [.photo, .video, .pairedVideo].contains(r.type) {
-                    // `fileSize` isn't public API, but PHAssetResource has answered to it since iOS 10 and macOS 10.15.
-                    total += (r.value(forKey: "fileSize") as? NSNumber)?.int64Value ?? 0
+                    // `fileSize` and `locallyAvailable` aren't public API, but PHAssetResource has answered to them
+                    // since iOS 10 and macOS 10.15. Checked first: KVC on a missing key would end the app.
+                    if r.responds(to: Self.locallyAvailable), (r.value(forKey: "locallyAvailable") as? Bool) != true { continue }
+                    local += (r.value(forKey: "fileSize") as? NSNumber)?.int64Value ?? 0
                 }
             }
-            let measured = total
-            await MainActor.run { self.bytes = measured }
-            appLog("Intro: library has \(count) items, \(measured >> 20) MB")
+            let measured = min(local, used ?? local)
+            await MainActor.run { self.freeable = measured }
+            appLog("Intro: library has \(photos + videos) items, \(measured >> 20) MB on the device")
         }
     }
 }

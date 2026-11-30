@@ -17,10 +17,10 @@ struct RecentlyDeletedView: View {
         Group {
             if items.isEmpty {
                 ContentUnavailableView("No Recently Deleted Items", systemImage: "trash",
-                                       description: Text("Items you delete from your backup stay here for 30 days before they're removed from your Telegram library."))
+                                       description: Text("Items you delete from your backup stay here for 30 days before they're removed from \(StorageWords.current.yourLibrary)."))
             } else {
                 VStack(spacing: 0) {
-                    Text("Items stay here for 30 days, then they're removed from your Telegram library. Photos still on this \(Device.name) aren't affected.")
+                    Text("Items stay here for 30 days, then they're removed from \(StorageWords.current.yourLibrary). Photos still on this \(Device.name) aren't affected.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -55,7 +55,7 @@ struct RecentlyDeletedView: View {
         }
         .confirmationDialog(deleteTitle, isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }),
                             titleVisibility: .visible) {
-            Button("Delete from Telegram", role: .destructive) {
+            Button("Delete from \(StorageWords.current.name)", role: .destructive) {
                 if let doomed = confirmDelete { Task { await delete(doomed) } }
             }
         } message: {
@@ -76,7 +76,7 @@ struct RecentlyDeletedView: View {
 
     private var deleteTitle: String {
         let n = confirmDelete?.count ?? 0
-        return n == 1 ? "Delete this item from your Telegram library?" : "Delete \(n) items from your Telegram library?"
+        return n == 1 ? "Delete this item from \(StorageWords.current.yourLibrary)?" : "Delete \(n) items from \(StorageWords.current.yourLibrary)?"
     }
 
     private var actionBar: some View {

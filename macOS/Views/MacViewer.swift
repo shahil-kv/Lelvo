@@ -530,7 +530,7 @@ struct MacViewerPage: View {
         poster = thumb
         content = .loading(thumb)
         guard item.isViewableFromCloud else {
-            content = .unavailable("This item isn't fully in your Telegram library yet.", thumb)
+            content = .unavailable("This item isn't fully in \(StorageWords.current.yourLibrary) yet.", thumb)
             return
         }
         do {

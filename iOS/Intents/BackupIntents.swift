@@ -21,7 +21,8 @@ struct BackUpNewPhotosIntent: AppIntent {
                 : "New photos are backed up. Videos go up when you open Lelvo or overnight."
             return .result(value: text, dialog: IntentDialog(stringLiteral: text))
         }
-        env.td.start()
+        // Nothing talks to Telegram for a library in Drive.
+        if env.usesTelegram { env.td.start() }
         // Shortcuts gives intents limited time: upload for ~25 s (photos only), then the background runs and the next
         // one continue where this stopped. The queue is persistent, so nothing is lost.
         let deadline = started.addingTimeInterval(25)

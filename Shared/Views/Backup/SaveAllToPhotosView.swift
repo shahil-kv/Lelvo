@@ -33,7 +33,7 @@ struct SaveAllToPhotosView: View {
         Form {
             Section {
                 Label {
-                    Text("Save every photo and video that's only in your Telegram library back to Photos on this \(Device.name), with their dates, places, favourites and albums. Nothing is removed from Telegram.")
+                    Text("Save every photo and video that's only in \(StorageWords.current.yourLibrary) back to Photos on this \(Device.name), with their dates, places, favourites and albums. Nothing is removed from \(StorageWords.current.name).")
                         .fixedSize(horizontal: false, vertical: true)
                 } icon: {
                     Image(systemName: "square.and.arrow.down.on.square.fill").foregroundStyle(.tint)

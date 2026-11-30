@@ -136,7 +136,7 @@ struct MacGalleryView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             let unsafe = EntryActions(entries: confirmDelete).unsafeOnMac
-            Text("Remove from This Mac keeps backed-up items in your Telegram library. Delete Everywhere also moves them to Recently Deleted in Lelvo, where they stay for 30 days."
+            Text("Remove from This Mac keeps backed-up items in \(StorageWords.current.yourLibrary). Delete Everywhere also moves them to Recently Deleted in Lelvo, where they stay for 30 days."
                  + (unsafe > 0 ? " \(unsafe.formatted()) of these aren't backed up yet and will be lost once Recently Deleted in Photos is emptied." : ""))
         }
         .sheet(isPresented: Binding(get: { !addingToAlbum.isEmpty }, set: { if !$0 { addingToAlbum = [] } })) {
@@ -170,10 +170,10 @@ struct MacGalleryView: View {
         do {
             let gone = try await AppEnvironment.shared.freeUpSpace.delete(items)
             if gone.isEmpty {
-                toast.show(.info, "Nothing deleted from Photos", detail: "Couldn’t confirm every file in Telegram. Try Free Up Space later.")
+                toast.show(.info, "Nothing deleted from Photos", detail: "Couldn’t confirm every file in \(StorageWords.current.name). Try Free Up Space later.")
             } else {
                 toast.show(.success, "Deleted from Photos on This Mac",
-                           detail: "Still in Locked Folder and Telegram.")
+                           detail: "Still in Locked Folder and \(StorageWords.current.name).")
                 await model.reload()
             }
         } catch {
@@ -238,7 +238,7 @@ struct MacGalleryView: View {
             ContentUnavailableView {
                 Label("Nothing in \(item.title)", systemImage: item.symbol)
             } description: {
-                Text(item == .notBackedUp ? "Everything in Photos on this Mac is in your Telegram backup." : "Items appear here as you add and back up photos.")
+                Text(item == .notBackedUp ? "Everything in Photos on this Mac is in \(StorageWords.current.yourLibrary)." : "Items appear here as you add and back up photos.")
             }
         } else {
             switch model.authorization {
@@ -254,7 +254,7 @@ struct MacGalleryView: View {
                 ContentUnavailableView {
                     Label("Allow access to Photos", systemImage: "photo.on.rectangle")
                 } description: {
-                    Text("Lelvo shows your Photos library and your Telegram backup in one timeline.")
+                    Text("Lelvo shows your Photos library and \(StorageWords.current.yourLibrary) in one timeline.")
                 } actions: {
                     Button("Continue") {
                         Task {
@@ -267,7 +267,7 @@ struct MacGalleryView: View {
                 }
             default:
                 ContentUnavailableView("No photos yet", systemImage: "photo.on.rectangle",
-                                       description: Text("Photos on this Mac and everything in your Telegram backup show up here."))
+                                       description: Text("Photos on this Mac and everything in \(StorageWords.current.yourLibrary) show up here."))
             }
         }
     }
@@ -435,7 +435,7 @@ struct MacGalleryView: View {
                     .labelStyle(.titleAndIcon)
             }
             .buttonStyle(.borderedProminent)
-            .help("Back up to your Telegram library")
+            .help("Back up to \(StorageWords.current.yourLibrary)")
         } else if activity.isRunning {
             Button { navigation.selection = .backup } label: {
                 HStack(spacing: 6) {
@@ -446,11 +446,11 @@ struct MacGalleryView: View {
             }
             .help("Backing up — open Backup")
         } else if (index.counts[.notBackedUp] ?? 0) > 0 && viewerId == nil {
-            Button { ContinuedBackup.start(everything: true) } label: {
+            Button { if AppModel.shared.storageReadyForBackup() { ContinuedBackup.start(everything: true) } } label: {
                 Label("Back Up Now", systemImage: "icloud.and.arrow.up").labelStyle(.titleAndIcon)
             }
             .buttonStyle(.borderedProminent)
-            .help("Back up everything that isn't in your Telegram library yet (⌘B)")
+            .help("Back up everything that isn't in \(StorageWords.current.yourLibrary) yet (⌘B)")
         }
     }
 
@@ -508,6 +508,8 @@ struct MacGalleryView: View {
                 toast.show(.info, "Lelvo Pro", detail: "Locked folder is included with Pro. Open Settings → Lelvo Pro.")
                 return
             }
+            // Locking backs the photos up first; with no storage that would queue them for a library that doesn't exist.
+            guard AppModel.shared.storageReadyForBackup() else { return }
             // Google Photos: device auth before hiding.
             Task {
                 do {

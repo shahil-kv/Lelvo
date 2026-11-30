@@ -53,7 +53,7 @@ struct RemoveFromPhoneAfterLockSheet: View {
             .padding(.horizontal, 20)
             .padding(.bottom, 8)
 
-            Text("Your Locked Folder and Telegram library are untouched.")
+            Text("Your Locked Folder and \(StorageWords.current.name) library are untouched.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -69,7 +69,7 @@ struct RemoveFromPhoneAfterLockSheet: View {
     private var explanation: String {
         let n = entries.count
         let count = n == 1 ? "This photo is" : "These \(n.formatted()) photos are"
-        return "\(count) already backed up (green) and hidden in Lelvo. Deleting from Photos frees space on this \(Device.name) only — the copies in Lelvo and Telegram stay."
+        return "\(count) already backed up (green) and hidden in Lelvo. Deleting from Photos frees space on this \(Device.name) only — the copies in Lelvo and \(StorageWords.current.name) stay."
     }
 
     private var previewRow: some View {

@@ -417,7 +417,7 @@ private struct AlbumGrid: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The album is removed from Photos on this iPhone and from Lelvo on your other devices. The photos stay in your library and your Telegram library.")
+            Text("The album is removed from Photos on this iPhone and from Lelvo on your other devices. The photos stay in your library and \(StorageWords.current.yourLibrary).")
         }
         // A list read again after a delete no longer has the album; one made again with that name must show.
         .onChange(of: albums.map(\.id)) { _, _ in deleted.removeAll() }

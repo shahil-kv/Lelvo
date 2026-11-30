@@ -25,44 +25,60 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    LabeledContent("Signed in as", value: accountName)
-                    NavigationLink { LibrarySettingsView() } label: {
-                        LabeledContent("Library", value: libraryName)
-                    }
-                    .onAppear { Task { libraryName = await env.library.title() } }
-                    LabeledContent("Encryption", value: env.library.isEncrypted ? "End-to-end" : "Standard")
-                    if let days = accountTtl, days >= 730 {
-                        Label("Account kept for 2 years without use", systemImage: "checkmark.shield.fill")
-                            .foregroundStyle(.green)
-                            .font(.subheadline)
-                    }
-                    if let days = accountTtl, days < 730 {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Label("Telegram deletes your account after \(days >= 365 ? "\(days / 365) year" : "\(days / 30) months") of inactivity, and your library with it.",
-                                  systemImage: "exclamationmark.triangle.fill")
-                                .font(.footnote).foregroundStyle(.orange)
-                            Button("Change to 2 years (the maximum)") {
-                                run("Set to 2 years") {
-                                    try await env.td.setAccountTtl(days: 730)
-                                    accountTtl = 730
-                                }
-                            }
-                            .font(.subheadline.weight(.semibold))
+                if !app.onboardingComplete {
+                    // No storage yet: one row that says so, and the way to start. Library and account rows come once
+                    // a storage kind is chosen.
+                    Section {
+                        LabeledContent("Storage", value: "Not connected")
+                        Button(OnboardingCopy.current.backupCardButton) {
+                            dismiss()
+                            // After the sheet has gone: one sheet at a time.
+                            Task { try? await Task.sleep(for: .milliseconds(450)); app.showStorageChooser = true }
                         }
-                        .padding(.vertical, 4)
-                    }
-                } header: { Text("Telegram") }
+                    } header: { Text("Backup") } footer: { Text(OnboardingCopy.current.noStorageBackupBody) }
+                } else {
+                    Section {
+                        LabeledContent("Signed in as", value: accountName)
+                        NavigationLink { LibrarySettingsView() } label: {
+                            LabeledContent("Library", value: libraryName)
+                        }
+                        .onAppear { Task { libraryName = await env.library.title() } }
+                        LabeledContent("Encryption", value: env.library.isEncrypted ? "End-to-end" : "Standard")
+                        if let days = accountTtl, days >= 730 {
+                            Label("Account kept for 2 years without use", systemImage: "checkmark.shield.fill")
+                                .foregroundStyle(.green)
+                                .font(.subheadline)
+                        }
+                        if let days = accountTtl, days < 730 {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Label("Telegram deletes your account after \(days >= 365 ? "\(days / 365) year" : "\(days / 30) months") of inactivity, and your library with it.",
+                                      systemImage: "exclamationmark.triangle.fill")
+                                    .font(.footnote).foregroundStyle(.orange)
+                                Button("Change to 2 years (the maximum)") {
+                                    run("Set to 2 years") {
+                                        try await env.td.setAccountTtl(days: 730)
+                                        accountTtl = 730
+                                    }
+                                }
+                                .font(.subheadline.weight(.semibold))
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    } header: { Text(StorageWords.current.name) }
+                }
 
-                Section {
-                    Toggle("Back up new photos automatically", isOn: $autoBackup)
-                    NavigationLink { BackupOptionsView() } label: {
-                        LabeledContent("Backup options", value: backupSummary)
+                // Backup rules and export do nothing without storage, so they come with it, as on Android.
+                if app.onboardingComplete {
+                    Section {
+                        Toggle("Back up new photos automatically", isOn: $autoBackup)
+                        NavigationLink { BackupOptionsView() } label: {
+                            LabeledContent("Backup options", value: backupSummary)
+                        }
+                    } header: { Text("Backup") } footer: {
+                        Text(autoBackup
+                             ? "Lelvo backs up when you open it, in short background moments and overnight."
+                             : "Nothing uploads on its own: use Back up now on the Backup tab, or Back up on the photos you choose.")
                     }
-                } header: { Text("Backup") } footer: {
-                    Text(autoBackup
-                         ? "Lelvo backs up when you open it, in short background moments and overnight."
-                         : "Nothing uploads on its own: use Back up now on the Backup tab, or Back up on the photos you choose.")
                 }
 
                 Section {
@@ -78,12 +94,14 @@ struct SettingsView: View {
                     Text("Space used on this \(Device.name) by cloud previews you've viewed. Your photos aren't affected.")
                 }
 
-                Section {
-                    NavigationLink { ExportLibraryView() } label: {
-                        Label("Download a copy of your library", systemImage: "square.and.arrow.down.on.square")
+                if app.onboardingComplete {
+                    Section {
+                        NavigationLink { ExportLibraryView() } label: {
+                            Label("Download a copy of your library", systemImage: "square.and.arrow.down.on.square")
+                        }
+                    } header: { Text("Your data") } footer: {
+                        Text("Everything you've backed up, saved to Files or an external drive. Your library is never locked in.")
                     }
-                } header: { Text("Your data") } footer: {
-                    Text("Everything you've backed up, saved to Files or an external drive. Your library is never locked in.")
                 }
 
                 Section("Help") {
@@ -99,10 +117,12 @@ struct SettingsView: View {
                     NavigationLink { AboutView() } label: { Label("About & licenses", systemImage: "info.circle") }
                 }
 
-                Section {
-                    Button("Sign out and reset this \(Device.name)", role: .destructive) { confirmReset = true }
-                } footer: {
-                    Text("Signs out of Telegram on this \(Device.name) and removes local data. Your Telegram library is not touched; sign in again to restore it.")
+                if app.onboardingComplete {
+                    Section {
+                        Button("Sign out and reset this \(Device.name)", role: .destructive) { confirmReset = true }
+                    } footer: {
+                        Text("Signs out of \(StorageWords.current.name) on this \(Device.name) and removes local data. \(StorageWords.current.YourLibrary) is not touched; sign in again to restore it.")
+                }
                 }
             }
             .navigationTitle("Settings")
@@ -117,15 +137,22 @@ struct SettingsView: View {
                     libraryName = "Demo library"
                     return
                 }
-                accountName = await env.td.displayName() ?? (env.td.isReady ? "—" : "Not connected")
+                guard app.onboardingComplete else { return }
+                if env.usesTelegram {
+                    accountName = await env.td.displayName() ?? (env.td.isReady ? "—" : "Not connected")
+                } else {
+                    // The Google account's name, from Drive; never Telegram's state for a Drive library.
+                    accountName = (try? await env.storage?.account().displayName).flatMap { $0.isEmpty ? nil : $0 } ?? "Not connected"
+                }
                 libraryName = await env.library.title()
-                accountTtl = await env.td.accountTtlDays()
+                // Telegram deletes inactive accounts; Drive doesn't, so there's nothing to warn about there.
+                if env.usesTelegram { accountTtl = await env.td.accountTtlDays() }
             }
             .alert("Sign out of Lelvo?", isPresented: $confirmReset) {
                 Button("Cancel", role: .cancel) {}
                 Button("Sign Out", role: .destructive) { app.reset() }
             } message: {
-                Text("This \(Device.name) is signed out of Telegram and Lelvo's local data is removed. Your backup in Telegram isn't touched; sign in again to get it back.")
+                Text("This \(Device.name) is signed out of \(StorageWords.current.name) and Lelvo's local data is removed. Your backup in \(StorageWords.current.name) isn't touched; sign in again to get it back.")
             }
             .alert(item: $alert) { a in Alert(title: Text(a.title), message: Text(a.message)) }
         }
@@ -269,7 +296,9 @@ struct AboutView: View {
         List {
             Section {
                 LabeledContent("Version", value: Bundle.main.displayVersion)
-                Text("Lelvo backs up your photos to a private channel in your own Telegram account. No servers, no analytics, no ads.")
+                Text(StorageWords.current.kind == .drive
+                     ? "Lelvo backs up your photos to a folder in your own Google Drive, end-to-end encrypted. No servers, no analytics, no ads."
+                     : "Lelvo backs up your photos to a private channel in your own Telegram account. No servers, no analytics, no ads.")
             }
             #if DEBUG
             // Developer builds only, kept out of the main Settings list.
@@ -360,7 +389,16 @@ struct LibrarySettingsView: View {
     private var env: AppEnvironment { AppEnvironment.shared }
 
     private var libraries: [LibraryService.ChannelChoice] {
-        channels.filter(\.isLibrary).sorted { a, b in (a.id == env.library.chatId ? 0 : 1, a.title) < (b.id == env.library.chatId ? 0 : 1, b.title) }
+        channels.filter(\.isLibrary).sorted { a, b in (isCurrent(a) ? 0 : 1, a.title) < (isCurrent(b) ? 0 : 1, b.title) }
+    }
+
+    /// The open library: a Drive library by its tag (its folder may have moved), a channel by its id.
+    private func isCurrent(_ c: LibraryService.ChannelChoice) -> Bool {
+        if let drive = c.drive {
+            if case .drive(_, let id)? = env.library.location { return id == drive.libraryId }
+            return false
+        }
+        return c.id == env.library.chatId
     }
 
     var body: some View {
@@ -373,7 +411,7 @@ struct LibrarySettingsView: View {
                         .padding(.vertical, 20)
                 }
                 ForEach(libraries) { c in
-                    let current = c.id == env.library.chatId
+                    let current = isCurrent(c)
                     LibraryCard(title: c.title, encrypted: c.encrypted, selected: current, badge: current ? "CURRENT" : nil,
                                 onRename: { renameText = c.title; renaming = c })
                         .onTapGesture {
@@ -390,7 +428,7 @@ struct LibrarySettingsView: View {
                         }
                 }
                 Button { rescan() } label: {
-                    Label("Re-scan the current library from Telegram", systemImage: "arrow.triangle.2.circlepath")
+                    Label("Re-scan the current library from \(StorageWords.current.name)", systemImage: "arrow.triangle.2.circlepath")
                         .font(.subheadline)
                 }
                 .padding(.top, 4)
@@ -439,7 +477,7 @@ struct LibrarySettingsView: View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 16) {
                 LibraryCard(title: c.title, encrypted: c.encrypted, selected: true)
-                Text("Lelvo loads this library from Telegram and links your \(Device.name) photos to it. Backups then go here.")
+                Text("Lelvo loads this library from \(StorageWords.current.name) and links your \(Device.name) photos to it. Backups then go here.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 if c.encrypted {
                     OnboardingField(placeholder: "Passphrase", text: $switchPassphrase, secure: true, content: .password, autofocus: true)
@@ -462,7 +500,7 @@ struct LibrarySettingsView: View {
         return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("A new, empty, end-to-end encrypted library in your Telegram. Your current library stays as it is.")
+                    Text("A new, empty, end-to-end encrypted library in \(StorageWords.current.name). Your current library stays as it is.")
                         .font(.subheadline).foregroundStyle(.secondary)
                     // No keyboard until a field is tapped: it would cover the warning about the passphrase before it's read.
                     OnboardingField(placeholder: "Library name", text: $newName)
@@ -483,7 +521,8 @@ struct LibrarySettingsView: View {
 
     private func load() async {
         loading = true
-        channels = (try? await env.library.candidateChannels()) ?? channels
+        // The libraries where this one lives: channels in Telegram, or Lelvo's libraries in Google Drive.
+        channels = (try? await (env.usesTelegram ? env.library.candidateChannels() : env.library.driveChoices())) ?? channels
         loading = false
     }
 
@@ -511,7 +550,11 @@ struct LibrarySettingsView: View {
             busy = "Renaming…"
             defer { busy = nil }
             do {
-                try await env.library.rename(chatId: c.id, to: title)
+                if let drive = c.drive {
+                    try await env.library.rename(drive: drive, to: title)
+                } else {
+                    try await env.library.rename(chatId: c.id, to: title)
+                }
                 Haptics.success()
                 await load()
             } catch { alert = GalleryAlert(title: "Couldn't rename", message: error.localizedDescription) }
@@ -524,7 +567,11 @@ struct LibrarySettingsView: View {
             busy = "Switching to \(c.title)…"
             defer { busy = nil }
             do {
-                try await env.switchLibrary(to: c.id, passphrase: passphrase)
+                if let drive = c.drive {
+                    try await env.switchLibrary(toDrive: drive, passphrase: passphrase)
+                } else {
+                    try await env.switchLibrary(to: c.id, passphrase: passphrase)
+                }
                 Haptics.success()
                 await load()
             } catch {
@@ -815,7 +862,7 @@ struct MoreBackupOptionsView: View {
                 }
                 Toggle("Loop videos", isOn: $loopVideos)
             } header: { Text("Videos") } footer: {
-                Text("A fast version is a small copy made while a video is backed up, so it plays at once from your Telegram library. The original is always kept. Automatic plays the fast version when the connection is slow.")
+                Text("A fast version is a small copy made while a video is backed up, so it plays at once from \(StorageWords.current.yourLibrary). The original is always kept. Automatic plays the fast version when the connection is slow.")
             }
         }
         .navigationTitle("More options")

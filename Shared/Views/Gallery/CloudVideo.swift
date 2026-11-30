@@ -578,7 +578,7 @@ final class VisibleVideoPreloader {
             try? await Task.sleep(nanoseconds: 400_000_000)
             // Right after launch the grid settles a second or two before Telegram is ready, and every read failed.
             // Wait for it here; the grid and thumbnails never wait for this.
-            guard (try? await AppEnvironment.shared.td.waitUntilReady(timeout: 15)) != nil, !Task.isCancelled else {
+            guard (try? await AppEnvironment.shared.waitForStorage(timeout: 15)) != nil, !Task.isCancelled else {
                 if !Task.isCancelled { lastIds = [] }
                 return
             }

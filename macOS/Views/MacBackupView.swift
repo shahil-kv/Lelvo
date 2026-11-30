@@ -32,6 +32,7 @@ struct MacBackupView: View {
                 countRow("Backed Up", stats.backedUp, "checkmark.icloud.fill", .green) { navigation.selection = .library }
                 countRow("Only in Cloud", stats.cloudOnly, "icloud.fill", .cyan) { navigation.selection = .cloudOnly }
                 countRow("Not Backed Up", index.counts[.notBackedUp] ?? 0, "icloud.slash.fill", .orange) { navigation.selection = .notBackedUp }
+                CloudSpaceRow()
                 NavigationLink {
                     FailedItemsView()
                 } label: {
@@ -78,7 +79,7 @@ struct MacBackupView: View {
                 }
                 Button { rescan() } label: {
                     HStack {
-                        iconLabel("Re-scan Telegram Library", "arrow.clockwise", .teal)
+                        iconLabel("Re-scan \(StorageWords.current.name) Library", "arrow.clockwise", .teal)
                         Spacer()
                         if rescanning { ProgressView().controlSize(.small) }
                     }
@@ -90,7 +91,7 @@ struct MacBackupView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Backup")
-        .navigationSubtitle("To your Telegram library")
+        .navigationSubtitle("To \(StorageWords.current.yourLibrary)")
         .onAppear { stats.refresh() }
         #if DEBUG
         .navigationDestination(item: $debugPage) { page in
@@ -123,6 +124,8 @@ struct MacBackupView: View {
         let left = activity.isRunning && activity.total > 0 ? activity.remaining : stats.left
         let (icon, tint, title): (String, Color, String) = {
             switch state {
+            // Nothing in Photos at all: "complete" would claim photos are safe that don't exist.
+            case .complete where stats.loaded && stats.onDevice == 0: return ("photo.on.rectangle", .secondary, "No Photos on This Mac")
             case .complete: return ("checkmark.icloud.fill", .green, "Backup Complete")
             case .stopped: return ("exclamationmark.icloud.fill", .orange, "Backup Stopped")
             case .failures:
@@ -175,12 +178,14 @@ struct MacBackupView: View {
 
     private var subtitle: String {
         switch state {
-        case .running: return activity.notice ?? activity.message ?? "Uploading originals to your Telegram library."
+        case .running: return activity.notice ?? activity.message ?? "Uploading originals to \(StorageWords.current.yourLibrary)."
         case .stopped: return activity.lastSummary?.error ?? "Backup stopped."
+        case .complete where stats.loaded && stats.onDevice == 0:
+            return "Photos on this Mac has no photos or videos yet. New ones go to \(StorageWords.current.yourLibrary) as you add them."
         case .complete:
             return stats.removedFromBackup > 0
-                ? "Everything else in Photos on this Mac is in your Telegram library. \(BackupDashboardView.removedLine(stats.removedFromBackup, device: "Mac"))"
-                : "Everything in Photos on this Mac is in your Telegram library."
+                ? "Everything else in Photos on this Mac is in \(StorageWords.current.yourLibrary). \(BackupDashboardView.removedLine(stats.removedFromBackup, device: "Mac"))"
+                : "Everything in Photos on this Mac is in \(StorageWords.current.yourLibrary)."
         case .failures:
             return stats.missingFromCloud == stats.failed ? "Everything else is safe." : "Everything else is safe. Retry, or open Failed to see why."
         case .notBackedUp: return paused ? "Paused. Automatic backups wait until you resume." : "Back Up Now uploads them all."
@@ -209,11 +214,12 @@ struct MacBackupView: View {
             }
             .controlSize(.large)
             .disabled(true)
-        } else if let cause = activity.lastSummary?.stopCause, let label = cause.actionLabel {
+        } else if let cause = activity.lastSummary?.stopCause, let label = cause.actionLabel(for: StorageWords.current.kind) {
             HStack(spacing: 8) {
                 switch cause {
                 case .sessionEnded:
-                    Button(label) { AppModel.shared.reset(keepingChoices: true) }
+                    // Drive: sign in to Google again, never a reset (that would remove this library here).
+                    Button(label) { if AppEnvironment.shared.usesTelegram { AppModel.shared.reset(keepingChoices: true) } else { GoogleReconnect.start() } }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.large)
                 case .channelUnavailable:
@@ -224,7 +230,7 @@ struct MacBackupView: View {
                         Button("Back Up Now") { ContinuedBackup.start(everything: true) }
                             .controlSize(.large)
                     }
-                case .deviceStorageFull:
+                case .deviceStorageFull, .storageFull:
                     EmptyView()
                 }
             }

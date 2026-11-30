@@ -57,7 +57,7 @@ struct RemovedFromBackupView: View {
                             FailedThumbnail(localIdentifier: photo.id)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(Format.date(photo.date, style: .medium, time: .none))
-                                Text(photo.inRecentlyDeleted ? "In Recently Deleted" : "Deleted from your Telegram library")
+                                Text(photo.inRecentlyDeleted ? "In Recently Deleted" : "Deleted from \(StorageWords.current.yourLibrary)")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 8)

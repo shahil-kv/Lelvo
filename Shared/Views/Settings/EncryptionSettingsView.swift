@@ -58,7 +58,7 @@ struct RecoveryKeyView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     (Text("Lose both and your photos are gone. ").foregroundStyle(.orange).fontWeight(.semibold)
-                     + Text("Nobody can recover them. Not Lelvo, not Telegram."))
+                     + Text("Nobody can recover them. Not Lelvo, not \(StorageWords.current.name)."))
                         .font(.subheadline).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                 }
@@ -101,7 +101,7 @@ struct EncryptionSettingsView: View {
         Form {
             Section {
                 if needsUpgrade {
-                    Text("This library has no recovery key yet: if you forget its passphrase, your photos can't be opened. Add one now. Your photos in Telegram stay exactly as they are.")
+                    Text("This library has no recovery key yet: if you forget its passphrase, your photos can't be opened. Add one now. Your photos in \(StorageWords.current.name) stay exactly as they are.")
                         .font(.subheadline)
                 }
                 Button(needsUpgrade ? "Add a Recovery Key" : "New Recovery Key") { open(.newRecoveryKey) }
