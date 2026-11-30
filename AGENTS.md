@@ -55,3 +55,9 @@ with before and after screenshots in the pull request.
 - Commit subject: what changed, in plain words, optionally prefixed by the area (`ios:`, `mac:`, `backup:`, `docs:`).
 - A pull request links an issue labelled `approved` (`Closes #123`), except docs-only changes.
 - If a coding assistant helped, the human who opens the pull request is the author and reviews every line.
+- Coding assistants (Claude Code, Cursor, Codex, Gemini CLI, Copilot and others) and bots never appear as authors or
+  co-authors. No `Co-authored-by:`, `Signed-off-by:` or "Generated with …" lines for them in commits, pull request
+  bodies or squash-merge messages. GitHub lists every co-author as a contributor, so one stray trailer puts the tool
+  on the repo page. Turn off each tool's commit attribution setting, and remove such lines before merging.
+- Assistant and third-party skill folders (`.agents/`, `.cursor/`, `.codex/`, `.gemini/` and the like) stay local;
+  `.gitignore` covers them. Only `.claude/` rules, project skills, agents and hooks are shared.

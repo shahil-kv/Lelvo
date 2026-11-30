@@ -8,7 +8,7 @@ work. Contributors don't need this; they read [CONTRIBUTING.md](CONTRIBUTING.md)
 1. **GitHub notifications** (the GitHub app on your phone is easiest): new issues, pull requests, Discussions.
 2. **Triage new issues** (below). Aim to label every new issue within a few days, even if the answer is "not now".
 3. **Review pull requests** whose CI is green.
-4. **Merge Dependabot pull requests** when CI is green (monthly).
+4. **Check Dependabot alerts** (Security tab). Update the affected Action or package yourself in a normal pull request.
 5. **Release** when enough has landed: Actions → Release.
 
 ## Issues
@@ -77,8 +77,8 @@ logged; prefer a pull request.
 
 ### Dependabot
 
-Opens one pull request a month per outdated GitHub Action. CI runs on it; merge when green. If it fails, comment
-`@dependabot recreate` once; if it fails again, look at the log before merging anything.
+Alerts only. Dependabot doesn't open pull requests here: a merged bot pull request lists the bot as a contributor
+(see AGENTS.md). When an alert comes in, bump the version yourself in a normal pull request.
 
 ## Security reports
 
@@ -107,7 +107,7 @@ or `docs/ABOUT.md`, then run `python3 Scripts/website-pages.py`. Screenshots: `S
 |---|---|---|
 | GitHub Actions | CI, Release, Triage, CLA, Stale, label sync | `.github/workflows/` |
 | CodeRabbit (GitHub app) | Automated pull request review | `.coderabbit.yaml`, github.com/apps/coderabbitai |
-| Dependabot | Monthly GitHub Actions updates, security alerts | `.github/dependabot.yml`, Settings → Code security |
+| Dependabot | Security alerts only, no pull requests | Settings → Code security |
 | CLA Assistant (workflow) | Contributor agreement signatures | `.github/workflows/cla.yml`, `cla-signatures` branch |
 | Secret scanning + push protection | Blocks commits containing keys | Settings → Code security |
 | Cloudflare Workers Builds | Deploys the website | Cloudflare dashboard → Workers & Pages → lelvo |

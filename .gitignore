@@ -47,3 +47,26 @@ CLAUDE.local.md
 .dev.vars*
 !.dev.vars.example
 !.env.example
+
+# Other coding agents and third-party skills: local tooling, never in the public repo.
+# Only .claude/ (rules, project skills, agents, hooks) is shared, above.
+.agents/
+skills-lock.json
+.cursor/
+.cursorrules
+.cursorignore
+.codex/
+.windsurf/
+.windsurfrules
+.gemini/
+GEMINI.md
+.continue/
+.roo/
+.kiro/
+.opencode/
+.aider*
+.t3code/
+.zed/
+.junie/
+.amazonq/
+.github/copilot-instructions.md
