@@ -105,7 +105,7 @@ or `docs/ABOUT.md`, then run `python3 Scripts/website-pages.py`. Screenshots: `S
 
 | What | Does | Where to manage it |
 |---|---|---|
-| GitHub Actions | CI, Release, Triage, CLA, Stale, label sync | `.github/workflows/` |
+| GitHub Actions | CI, Release, Triage, CLA, Stale, label sync, AI and bot attribution check | `.github/workflows/` |
 | CodeRabbit (GitHub app) | Automated pull request review | `.coderabbit.yaml`, github.com/apps/coderabbitai |
 | Dependabot | Security alerts only, no pull requests | Settings → Code security |
 | CLA Assistant (workflow) | Contributor agreement signatures | `.github/workflows/cla.yml`, `cla-signatures` branch |
