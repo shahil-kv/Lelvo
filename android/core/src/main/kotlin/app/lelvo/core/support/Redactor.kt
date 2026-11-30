@@ -11,6 +11,11 @@ object Redactor {
         Regex("""\+\d[\d ]{6,}\d""") to "<phone>",
         // api_hash (32 hex characters).
         Regex("""\b[0-9a-fA-F]{32}\b""") to "<api-hash>",
+        // Google OAuth access tokens (ya29....), refresh tokens (1//...), auth codes (4/...), and Drive upload_id session URIs.
+        Regex("""ya29\.[A-Za-z0-9._~-]{8,}""") to "<oauth-token>",
+        Regex("""1//[A-Za-z0-9._~-]{8,}""") to "<oauth-token>",
+        Regex("""\b4/[A-Za-z0-9._-]{10,}""") to "<oauth-code>",
+        Regex("""upload_id=[A-Za-z0-9._-]+""") to "upload_id=<session>",
         // file_id values (long base64url strings).
         Regex("""\b[A-Za-z0-9_-]{60,}\b""") to "<file-id>",
     )

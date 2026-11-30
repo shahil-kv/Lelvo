@@ -5,6 +5,7 @@ import app.lelvo.core.crypto.CaptionBox
 import app.lelvo.core.crypto.Hashing
 import app.lelvo.core.index.ItemStatus
 import app.lelvo.core.index.LibraryItem
+import app.lelvo.core.storage.ObjectRef
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -203,6 +204,12 @@ object TrashLog {
     fun allMessagesGone(item: LibraryItem, existing: Set<Long>): Boolean {
         val ids = item.allMessageIds
         return ids.isNotEmpty() && ids.none(existing::contains)
+    }
+
+    /** `allMessagesGone` for any storage: none of the item's objects is left. An item with no known objects isn't gone. */
+    fun allObjectsGone(item: LibraryItem, existing: Set<ObjectRef>): Boolean {
+        val refs = item.allRefs
+        return refs.isNotEmpty() && refs.none(existing::contains)
     }
 
     /**

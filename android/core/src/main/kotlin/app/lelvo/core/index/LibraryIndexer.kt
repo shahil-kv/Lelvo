@@ -42,7 +42,20 @@ object LibraryIndexer {
             for ((role, byPart) in roles) {
                 val ordered = byPart.toSortedMap().values.toList()
                 val count = ordered.first().meta.part?.count ?: 1
-                parts[role] = ordered.map { RemoteFile(it.messageId, it.fileId, it.uniqueId, it.size) }
+                parts[role] = ordered.map {
+                    if (it.objectRef != null) {
+                        RemoteFile(
+                            messageId = 0L,
+                            fileId = it.fileId,
+                            uniqueId = it.uniqueId,
+                            size = it.size,
+                            provider = it.objectRef.provider,
+                            objectId = it.objectRef.id,
+                        )
+                    } else {
+                        RemoteFile(it.messageId, it.fileId, it.uniqueId, it.size, it.provider, it.objectId)
+                    }
+                }
                 // Gaps in the part sequence mean an incomplete upload.
                 val contiguous = byPart.keys.sorted() == (0 until byPart.size).toList()
                 expected[role] = if (contiguous) count else count + 1
@@ -104,7 +117,16 @@ object LibraryIndexer {
             files.forEachIndexed { i, f ->
                 if (f.messageId in scanned) return@forEachIndexed
                 val m = meta.copy(p = if (count > 1) listOf(i.toLong(), count.toLong(), files.first().size) else null)
-                out += CloudMessage(f.messageId, m, f.fileId, f.uniqueId, f.size)
+                out += CloudMessage(
+                    messageId = f.messageId,
+                    meta = m,
+                    fileId = f.fileId,
+                    uniqueId = f.uniqueId,
+                    size = f.size,
+                    provider = f.provider,
+                    objectId = f.objectId,
+                    objectRef = if (f.provider == app.lelvo.core.onboarding.StorageKind.Telegram) null else f.ref,
+                )
             }
         }
         return out
