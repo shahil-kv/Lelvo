@@ -293,3 +293,128 @@ import LelvoCore
         #expect(try store.photosFavorites().isEmpty, "A library switch starts over")
     }
 }
+
+/// Phase 2 task 2.6: parts carry `provider` and `objectId`, and indexes written before Phase 2 read in place.
+@Suite struct RemoteFileProviderTests {
+    /// `RemoteFile` as it was encoded before Phase 2 (synthesized Codable, four keys).
+    struct LegacyRemoteFile: Codable {
+        var messageId: Int64
+        var fileId: String
+        var fileUniqueId: String
+        var size: Int64
+    }
+
+    func encoder() -> JSONEncoder {
+        let e = JSONEncoder()
+        e.outputFormatting = .sortedKeys
+        return e
+    }
+
+    @Test func legacyRowDecodesAsTelegram() throws {
+        let legacy = try encoder().encode(LegacyRemoteFile(messageId: 42, fileId: "f", fileUniqueId: "u", size: 9))
+        let file = try JSONDecoder().decode(RemoteFile.self, from: legacy)
+        #expect(file.provider == .telegram)
+        #expect(file.objectId == "42")
+        #expect(file.ref == ObjectRef(provider: .telegram, id: "42"))
+        #expect(file == RemoteFile(messageId: 42, fileId: "f", fileUniqueId: "u", size: 9))
+    }
+
+    /// A Telegram part encodes exactly as before, so the index doesn't grow and an older build still reads it.
+    @Test func telegramPartEncodesByteForByteAsBefore() throws {
+        let legacy = try encoder().encode(LegacyRemoteFile(messageId: 42, fileId: "f", fileUniqueId: "u", size: 9))
+        let now = try encoder().encode(RemoteFile(messageId: 42, fileId: "f", fileUniqueId: "u", size: 9))
+        #expect(now == legacy)
+    }
+
+    @Test func otherProviderRoundTrips() throws {
+        let drive = RemoteFile(messageId: 0, fileId: "", fileUniqueId: "", size: 1234, provider: .drive, objectId: "1AbC")
+        let data = try encoder().encode(drive)
+        #expect(String(decoding: data, as: UTF8.self).contains("\"provider\":\"drive\""))
+        let back = try JSONDecoder().decode(RemoteFile.self, from: data)
+        #expect(back == drive)
+        #expect(back.ref == ObjectRef(provider: .drive, id: "1AbC"))
+    }
+
+    /// A Telegram part whose object id isn't its message id keeps both keys.
+    @Test func telegramWithOtherObjectIdKeepsIt() throws {
+        let file = RemoteFile(messageId: 7, fileId: "f", fileUniqueId: "u", size: 1, objectId: "x7")
+        let back = try JSONDecoder().decode(RemoteFile.self, from: try encoder().encode(file))
+        #expect(back.objectId == "x7")
+        #expect(back.provider == .telegram)
+    }
+
+    /// An unknown provider is never read as Telegram (a delete would hit the wrong object): decoding fails, and the
+    /// store skips the row until the next scan rebuilds it.
+    @Test func unknownProviderIsNotReadAsTelegram() throws {
+        let json = #"{"messageId":5,"fileId":"f","fileUniqueId":"u","size":1,"provider":"somethingNew","objectId":"z"}"#
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(RemoteFile.self, from: Data(json.utf8)) }
+    }
+
+    @Test func storeSkipsRowWithUnknownProvider() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("unknownprov-\(UUID().uuidString).sqlite")
+        defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + s) } }
+        do {
+            let store = try LibraryStore(url: url)
+            var good = MediaItem(localIdentifier: "A", sha256: "ha", filename: "A.HEIC", kind: .photo, creationDate: nil,
+                                 fileSize: 1, status: .backedUp)
+            good.original = RemoteFile(messageId: 1, fileId: "f", fileUniqueId: "u", size: 1)
+            var other = good
+            other.id = "other"
+            other.localIdentifier = "B"
+            other.original = RemoteFile(messageId: 2, fileId: "f", fileUniqueId: "u", size: 1, provider: .drive, objectId: "d2")
+            try store.upsert([good, other])
+        }
+        // A newer build wrote a provider this build doesn't know.
+        var db: OpaquePointer?
+        #expect(sqlite3_open(url.path, &db) == SQLITE_OK)
+        let sql = "UPDATE items SET json = CAST(REPLACE(CAST(json AS TEXT), '\"provider\":\"drive\"', '\"provider\":\"somethingNew\"') AS BLOB) WHERE id = 'other';"
+        #expect(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        #expect(sqlite3_changes(db) == 1)
+        sqlite3_close(db)
+
+        let all = try LibraryStore(url: url).allItems()
+        #expect(all.map(\.localIdentifier) == ["A"])
+    }
+
+    /// 40,000 rows written before Phase 2 open and read with no rescan. Timing is recorded in PROGRESS.md.
+    @Test func legacyIndexOf40kReadsInPlace() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("legacy40k-\(UUID().uuidString).sqlite")
+        defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + s) } }
+        let count = 40_000
+        do {
+            let store = try LibraryStore(url: url)
+            var items: [MediaItem] = []
+            items.reserveCapacity(count)
+            for n in 0 ..< count {
+                var item = MediaItem(localIdentifier: "L\(n)", sha256: "h\(n)", filename: "IMG_\(n).HEIC", kind: .photo,
+                                     creationDate: Date(timeIntervalSince1970: TimeInterval(1_700_000_000 + n)),
+                                     fileSize: Int64(n), status: .backedUp)
+                let m = Int64(n * 3 + 1)
+                item.original = RemoteFile(messageId: m, fileId: "f\(n)", fileUniqueId: "u\(n)", size: 1000)
+                item.thumbnail = RemoteFile(messageId: m + 1, fileId: "t\(n)", fileUniqueId: "tu\(n)", size: 10)
+                item.cloudParts = ["o": [item.original!], "t": [item.thumbnail!]]
+                items.append(item)
+            }
+            try store.upsert(items)
+        }
+        // Every row is in the pre-Phase 2 shape: no provider or objectId key anywhere.
+        var db: OpaquePointer?
+        #expect(sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK)
+        var stmt: OpaquePointer?
+        sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM items WHERE CAST(json AS TEXT) LIKE '%objectId%' OR CAST(json AS TEXT) LIKE '%provider%';", -1, &stmt, nil)
+        #expect(sqlite3_step(stmt) == SQLITE_ROW)
+        #expect(sqlite3_column_int64(stmt, 0) == 0)
+        sqlite3_finalize(stmt)
+        sqlite3_close(db)
+
+        let start = Date()
+        let store = try LibraryStore(url: url)
+        let all = try store.allItems()
+        let elapsed = Date().timeIntervalSince(start)
+        print("legacyIndexOf40kReadsInPlace: opened and decoded \(all.count) rows in \(Int(elapsed * 1000)) ms")
+        #expect(all.count == count)
+        #expect(all.allSatisfy { $0.original?.ref.provider == .telegram && $0.original?.objectId == String($0.original!.messageId) })
+        #expect(all.allSatisfy { $0.cloudParts?["o"]?.first?.ref.id == String($0.original!.messageId) })
+        #expect(try store.counts()[.backedUp] == count)
+    }
+}

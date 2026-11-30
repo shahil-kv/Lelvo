@@ -1,23 +1,72 @@
 import Foundation
 
-/// A file stored in the Telegram chat.
+/// One stored part: a Telegram message, or another provider's object (Phase 3). Never log `fileId`, `fileUniqueId` or
+/// `objectId`.
 public struct RemoteFile: Codable, Equatable, Hashable, Sendable {
     public var messageId: Int64
     public var fileId: String
     public var fileUniqueId: String
     /// Size of the uploaded bytes (ciphertext size when encrypted).
     public var size: Int64
+    public var provider: StorageKind
+    /// The provider's id for the object. Telegram: the message id as text.
+    public var objectId: String
 
-    public init(messageId: Int64, fileId: String, fileUniqueId: String, size: Int64) {
+    public var ref: ObjectRef { ObjectRef(provider: provider, id: objectId) }
+
+    public init(messageId: Int64, fileId: String, fileUniqueId: String, size: Int64,
+                provider: StorageKind = .telegram, objectId: String? = nil) {
         self.messageId = messageId
         self.fileId = fileId
         self.fileUniqueId = fileUniqueId
         self.size = size
+        self.provider = provider
+        self.objectId = objectId ?? String(messageId)
     }
 
     public init(message: TGMessage) throws {
         guard let doc = message.document else { throw TelegramError.decoding("Message has no document") }
         self.init(messageId: message.messageId, fileId: doc.fileId, fileUniqueId: doc.fileUniqueId, size: doc.fileSize ?? 0)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case messageId, fileId, fileUniqueId, size, provider, objectId
+    }
+
+    // Index rows written before Phase 2 have no `provider`/`objectId`: they are Telegram parts, read in place with no
+    // rescan. Telegram parts keep being written without the two keys, so a 40k index doesn't grow and an older build
+    // still reads it. An unknown provider throws: the store skips that row (never read as Telegram, where a delete would
+    // hit the wrong object), and the next scan rebuilds it.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let messageId = try c.decode(Int64.self, forKey: .messageId)
+        let provider: StorageKind
+        if let name = try c.decodeIfPresent(String.self, forKey: .provider) {
+            guard let kind = StorageKind(rawValue: name) else {
+                throw DecodingError.dataCorruptedError(forKey: .provider, in: c, debugDescription: "Unknown storage provider")
+            }
+            provider = kind
+        } else {
+            provider = .telegram
+        }
+        self.init(messageId: messageId,
+                  fileId: try c.decode(String.self, forKey: .fileId),
+                  fileUniqueId: try c.decode(String.self, forKey: .fileUniqueId),
+                  size: try c.decode(Int64.self, forKey: .size),
+                  provider: provider,
+                  objectId: try c.decodeIfPresent(String.self, forKey: .objectId))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(messageId, forKey: .messageId)
+        try c.encode(fileId, forKey: .fileId)
+        try c.encode(fileUniqueId, forKey: .fileUniqueId)
+        try c.encode(size, forKey: .size)
+        if provider != .telegram || objectId != String(messageId) {
+            try c.encode(provider.rawValue, forKey: .provider)
+            try c.encode(objectId, forKey: .objectId)
+        }
     }
 }
 
@@ -227,6 +276,14 @@ public struct MediaItem: Codable, Equatable, Identifiable, Sendable {
         var ids = (cloudParts ?? [:]).values.flatMap { $0.map(\.messageId) }
         ids += [original, pairedVideo, thumbnail].compactMap { $0?.messageId }
         return Array(Set(ids)).sorted()
+    }
+
+    /// Every stored object of this item, each where it is stored (a Telegram message, a Drive file), for deleting and
+    /// existence checks. For Telegram these are exactly `allMessageIds` as refs.
+    public var allRefs: [ObjectRef] {
+        var refs = (cloudParts ?? [:]).values.flatMap { $0.map(\.ref) }
+        refs += [original, pairedVideo, thumbnail].compactMap { $0?.ref }
+        return Array(Set(refs)).sorted { ($0.provider.rawValue, $0.id) < ($1.provider.rawValue, $1.id) }
     }
 
     /// Total bytes stored in Telegram for the original(s).

@@ -188,6 +188,12 @@ public enum TrashLog {
         return !ids.isEmpty && !ids.contains(where: existing.contains)
     }
 
+    /// `allMessagesGone` for any storage: none of the item's objects is left. An item with no known objects isn't gone.
+    public static func allObjectsGone(_ item: MediaItem, existing: Set<ObjectRef>) -> Bool {
+        let refs = item.allRefs
+        return !refs.isEmpty && !refs.contains(where: existing.contains)
+    }
+
     /// Whether an expired item may really be deleted: its newest note must be a delete note, and nothing may be waiting
     /// to be sent for it. Anything else keeps the photo.
     public static func mayPurge(_ item: MediaItem, latest note: Note?, waiting: Set<String>) -> Bool {

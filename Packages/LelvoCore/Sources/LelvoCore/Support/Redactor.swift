@@ -3,6 +3,11 @@ import Foundation
 /// Strips secrets from text before it is logged or shared.
 public enum Redactor {
     private static let rules: [(NSRegularExpression, String)] = [
+        // Google OAuth: access tokens, refresh tokens, authorization codes; Drive resumable-upload session ids.
+        (#"ya29\.[A-Za-z0-9._-]+"#, "<google-token>"),
+        (#"\b1//[A-Za-z0-9._-]{10,}"#, "<google-token>"),
+        (#"\b4/[A-Za-z0-9._-]{10,}"#, "<google-code>"),
+        (#"upload_id=[A-Za-z0-9._-]+"#, "upload_id=<session>"),
         // Bot token: <digits>:<35 url-safe chars>, also inside api.telegram.org/bot<token>/ URLs.
         (#"\d{5,}:[A-Za-z0-9_-]{30,}"#, "<bot-token>"),
         // Channel / supergroup ids.

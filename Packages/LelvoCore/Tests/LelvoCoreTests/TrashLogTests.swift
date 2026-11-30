@@ -256,6 +256,17 @@ import CryptoKit
         var empty = item()
         empty.cloudParts = nil
         #expect(!TrashLog.allMessagesGone(empty, existing: []), "No messages known says nothing about Telegram")
+        // The same rule by ref, for any storage; for Telegram the refs are exactly the message ids.
+        #expect(photo.allRefs == photo.allMessageIds.map(ObjectRef.telegram))
+        #expect(TrashLog.allObjectsGone(photo, existing: []))
+        #expect(!TrashLog.allObjectsGone(photo, existing: [.telegram(2)]))
+        #expect(!TrashLog.allObjectsGone(empty, existing: []))
+        var drive = photo
+        drive.cloudParts = ["o": [RemoteFile(messageId: 0, fileId: "", fileUniqueId: "", size: 1, provider: .drive, objectId: "d1")]]
+        #expect(drive.allRefs == [ObjectRef(provider: .drive, id: "d1")])
+        #expect(!TrashLog.allObjectsGone(drive, existing: [ObjectRef(provider: .drive, id: "d1")]))
+        // A Drive part's message id is 0, and must never be read as Telegram message 0.
+        #expect(!drive.allRefs.contains(.telegram(0)))
     }
 
     @Test func aNoteWaitsForAFreeUploadAndGoesNext() {

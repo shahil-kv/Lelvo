@@ -962,7 +962,18 @@ import LelvoCore
     }
 
     @Test func everyCauseHasAPlainMessage() {
-        for c in [RunStopCause.sessionEnded, .channelUnavailable, .deviceStorageFull] {
+        let all = [RunStopCause.sessionEnded, .channelUnavailable, .deviceStorageFull, .storageFull]
+        for c in all {
+            // Telegram and no library read exactly as before.
+            #expect(c.message(for: .telegram) == c.message && c.message(for: nil) == c.message)
+            #expect(c.actionLabel(for: .telegram) == c.actionLabel)
+            // A Drive library never reads "Telegram", and never offers Telegram's reset.
+            #expect(!c.message(for: .drive).contains("Telegram") && !c.message(for: .drive).contains("!"))
+            #expect(c.actionLabel(for: .drive) != "Sign in again")
+        }
+        #expect(RunStopCause.sessionEnded.actionLabel(for: .drive) == "Sign in to Google again")
+        #expect(RunStopCause.storageFull.actionLabel == nil)
+        for c in all {
             #expect(!c.message.isEmpty)
             #expect(!c.message.contains("!"))
             if let action = c.actionLabel {
@@ -989,5 +1000,54 @@ struct HashCancellationTests {
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(try Deduplicator.sha256(of: url).count == 64)
+    }
+}
+
+/// Parts kept for a resumed Drive upload must be exactly the bytes the session started with.
+@Suite struct KeptPartTests {
+    let salt = Data(repeating: 7, count: 16)
+    var after: FileCrypto.ResumePoint { .init(cipherOffset: 100, chunkSize: 4, fileSalt: salt, nonce: nil, plaintextHash: "h") }
+    func kept(base: Int64 = 0, encrypted: Bool = true) -> KeptPart {
+        KeptPart(size: 100, sha256: String(repeating: "a", count: 64), base: base, partCount: 2, plaintextHash: "h",
+                 encrypted: encrypted, fileSalt: salt, after: after)
+    }
+
+    @Test func firstPartMatchesOnlyAFreshStart() {
+        #expect(kept().matches(size: 100, base: 0, partCount: 2, plaintextHash: "h", encrypted: true, continuing: nil))
+        #expect(!kept().matches(size: 100, base: 0, partCount: 2, plaintextHash: "other", encrypted: true, continuing: nil))
+        #expect(!kept().matches(size: 99, base: 0, partCount: 2, plaintextHash: "h", encrypted: true, continuing: nil))
+        #expect(!kept().matches(size: 100, base: 0, partCount: 3, plaintextHash: "h", encrypted: true, continuing: nil))
+    }
+
+    @Test func laterPartMustContinueTheSameCiphertext() {
+        let k = kept(base: 100)
+        #expect(k.matches(size: 100, base: 100, partCount: 2, plaintextHash: "h", encrypted: true, continuing: after))
+        let otherSalt = FileCrypto.ResumePoint(cipherOffset: 100, chunkSize: 4, fileSalt: Data(repeating: 9, count: 16),
+                                               nonce: nil, plaintextHash: "h")
+        #expect(!k.matches(size: 100, base: 100, partCount: 2, plaintextHash: "h", encrypted: true, continuing: otherSalt))
+        #expect(!k.matches(size: 100, base: 100, partCount: 2, plaintextHash: "h", encrypted: true, continuing: nil))
+    }
+
+    @Test func saveLoadRemoveAndPrune() throws {
+        let staging = FileManager.default.temporaryDirectory.appendingPathComponent("kept-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: staging) }
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        let part = staging.appendingPathComponent("p")
+        try Data(repeating: 1, count: 100).write(to: part)
+        let key = KeptPart.Key(itemId: "1b4e28ba-2fa1-11d2-883f-0016d3cca427", role: "o", index: 0)
+        let moved = try KeptPart.save(part, key: key, in: staging, record: kept())
+        #expect(moved == KeptPart.url(key, in: staging))
+        #expect(KeptPart.load(key, in: staging) == kept())
+        // A part file cut short (the disk, a crash) is never offered.
+        try Data(repeating: 1, count: 50).write(to: moved)
+        #expect(KeptPart.load(key, in: staging) == nil)
+        KeptPart.prune(in: staging, now: Date().addingTimeInterval(KeptPart.maxAge + 60))
+        #expect(!FileManager.default.fileExists(atPath: moved.path))
+    }
+
+    @Test func opaqueNamesSayNothing() {
+        let n = KeptPart.opaqueName()
+        #expect(n.count == 35 && n.hasSuffix(".cg"))
+        #expect(n.dropLast(3).allSatisfy { $0.isHexDigit && !$0.isUppercase })
     }
 }

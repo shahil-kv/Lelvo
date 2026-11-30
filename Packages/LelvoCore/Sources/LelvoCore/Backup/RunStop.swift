@@ -9,6 +9,29 @@ public enum RunStopCause: Equatable, Sendable {
     case channelUnavailable
     /// The device itself is out of space while exporting or encrypting a file.
     case deviceStorageFull
+    /// The cloud the library lives in is full (Google Drive `storageQuotaExceeded`). Every photo stays on the device.
+    case storageFull
+
+    /// The words for a library in `kind` (Telegram unless said otherwise): a Drive library never reads "Telegram".
+    public func message(for kind: StorageKind?) -> String {
+        guard kind == .drive else { return message }
+        switch self {
+        case .sessionEnded:
+            return "Lelvo no longer has access to your Google Drive. Sign in to Google again. Your photos and the waiting list are kept."
+        case .channelUnavailable:
+            return "Lelvo can't add to your Google Drive library. If its folder is in Drive's trash, restore it from there, then back up again."
+        case .deviceStorageFull, .storageFull:
+            return message
+        }
+    }
+
+    public func actionLabel(for kind: StorageKind?) -> String? {
+        guard kind == .drive else { return actionLabel }
+        switch self {
+        case .sessionEnded: return "Sign in to Google again"
+        case .channelUnavailable, .deviceStorageFull, .storageFull: return nil
+        }
+    }
 
     public var message: String {
         switch self {
@@ -18,6 +41,8 @@ public enum RunStopCause: Equatable, Sendable {
             return "Lelvo can't write to your Telegram library channel. Check that you are still in it and can post, then back up again."
         case .deviceStorageFull:
             return "This device is out of storage. Free some space, then back up again. Nothing was lost."
+        case .storageFull:
+            return "Your Google Drive is full. Free up space there or get more storage, then back up again. Every photo stays on this device."
         }
     }
 
@@ -26,7 +51,7 @@ public enum RunStopCause: Equatable, Sendable {
         switch self {
         case .sessionEnded: return "Sign in again"
         case .channelUnavailable: return "Open library settings"
-        case .deviceStorageFull: return nil
+        case .deviceStorageFull, .storageFull: return nil
         }
     }
 }
