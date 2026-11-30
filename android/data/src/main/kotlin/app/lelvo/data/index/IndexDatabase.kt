@@ -40,6 +40,10 @@ data class ItemRow(
     val longitude: Double?,
     @androidx.room.ColumnInfo(name = "uploaded_at") val uploadedAt: Long?,
     @androidx.room.ColumnInfo(name = "verified_at") val verifiedAt: Long?,
+    /** Storage provider wire name (`telegram`, `drive`, …). Default `telegram` for AutoMigration 5→6. */
+    @ColumnInfo(defaultValue = "telegram") val provider: String = "telegram",
+    /** Primary stored object id (Telegram: first original part's message id as text; Drive: file id). */
+    @ColumnInfo(name = "object_id", defaultValue = "") val objectId: String = "",
     val extras: String,
 )
 
@@ -66,6 +70,7 @@ interface ItemDao {
     @Query("SELECT * FROM items") fun all(): Flow<List<ItemRow>>
     @Query("SELECT * FROM items WHERE id = :id") suspend fun item(id: String): ItemRow?
     @Query("SELECT COUNT(*) FROM items WHERE status = 'backedUp'") suspend fun backedUpCount(): Int
+    @Query("SELECT COUNT(*) FROM items WHERE status IN ('backedUp', 'trashed')") suspend fun backedUpOrTrashedCount(): Int
     @Query("DELETE FROM items") suspend fun deleteAll()
     @Transaction @Query("SELECT * FROM items") suspend fun allNow(): List<ItemRow>
     @Transaction @Query("SELECT * FROM items WHERE id IN (:ids)") suspend fun items(ids: List<String>): List<ItemRow>
@@ -242,16 +247,18 @@ interface NotesDao {
         ItemRow::class, TrashNoteRow::class, MetaNoteRow::class, MetaRow::class, NoBackupRow::class,
         TrashOutboxRow::class, MetaOutboxRow::class, PhoneFavoriteRow::class, IgnoredAssetRow::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
     // 2 → 3: the outboxes and the phone's last-seen favorites (Phase L), new tables only.
     // 3 → 4: Locked Folder flag on items (#129).
     // 4 → 5: photos set aside as unreadable, a new table only (`ignored_assets`).
+    // 5 → 6: storage provider + primary object_id columns on items (Phase 2 task 2.6).
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
         AutoMigration(from = 2, to = 3),
         AutoMigration(from = 3, to = 4),
         AutoMigration(from = 4, to = 5),
+        AutoMigration(from = 5, to = 6),
     ],
 )
 abstract class IndexDatabase : RoomDatabase() {
@@ -259,8 +266,8 @@ abstract class IndexDatabase : RoomDatabase() {
     abstract fun notes(): NotesDao
 
     companion object {
-        fun open(context: Context): IndexDatabase =
+        fun open(context: Context, name: String = "index.db"): IndexDatabase =
             // No destructive fallback: a schema change needs a migration, written on purpose.
-            Room.databaseBuilder(context, IndexDatabase::class.java, "index.db").build()
+            Room.databaseBuilder(context, IndexDatabase::class.java, name).build()
     }
 }

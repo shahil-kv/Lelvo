@@ -1,0 +1,112 @@
+package app.lelvo.data.storage
+
+import android.content.Context
+import android.content.Intent
+import app.lelvo.core.storage.StorageProvider
+import app.lelvo.data.storage.drive.DriveAuth
+import app.lelvo.data.storage.drive.DriveAuthStep
+import app.lelvo.data.storage.drive.DriveHttp
+import app.lelvo.data.storage.drive.DriveProvider
+import app.lelvo.data.storage.drive.PlayServicesDriveAuth
+import app.lelvo.data.storage.drive.UploadSessionStore
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import java.io.File
+
+/** File-backed resumable upload session store so Drive uploads survive process death (phase-3-drive.md). */
+internal class FileUploadSessionStore(private val file: File) : UploadSessionStore {
+    private val lock = Any()
+
+    override fun load(key: String): String? = synchronized(lock) { readMap()[key] }
+
+    override fun save(key: String, sessionUri: String) {
+        synchronized(lock) {
+            val map = readMap().toMutableMap()
+            map[key] = sessionUri
+            writeMap(map)
+        }
+    }
+
+    override fun clear(key: String) {
+        synchronized(lock) {
+            val map = readMap().toMutableMap()
+            if (map.remove(key) != null) writeMap(map)
+        }
+    }
+
+    private fun readMap(): Map<String, String> {
+        if (!file.isFile) return emptyMap()
+        val obj = runCatching { Json.parseToJsonElement(file.readText(Charsets.UTF_8)) as? JsonObject }.getOrNull()
+            ?: return emptyMap()
+        return obj.entries.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }.toMap()
+    }
+
+    private fun writeMap(map: Map<String, String>) {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        tmp.writeText(JsonObject(map.mapValues { JsonPrimitive(it.value) }).toString(), Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+            tmp.copyTo(file, overwrite = true)
+            tmp.delete()
+        }
+    }
+}
+
+object DriveBridgeFactory {
+    fun create(context: Context, sessionDir: File): DriveBridge = DebugDriveBridge(
+        auth = PlayServicesDriveAuth(context.applicationContext),
+        sessionStore = FileUploadSessionStore(File(sessionDir, "drive-upload-sessions.json")),
+    )
+}
+
+internal class DebugDriveBridge(
+    private val auth: DriveAuth,
+    private val sessionStore: UploadSessionStore,
+    private val http: DriveHttp = DriveHttp(auth),
+) : DriveBridge {
+    override val isAvailable: Boolean = true
+
+    override suspend fun authorizeInteractive(): DriveSignInStep = when (val step = auth.authorizeInteractive()) {
+        DriveAuthStep.SignedIn -> DriveSignInStep.SignedIn
+        is DriveAuthStep.NeedsConsent -> DriveSignInStep.NeedsConsent(step.intentSender)
+    }
+
+    override suspend fun handleConsentResult(data: Intent?): Boolean = auth.handleConsentResult(data)
+
+    override suspend fun signOutDeviceOnly() = auth.signOut()
+
+    override suspend fun libraries(): List<DriveLibraryChoice> =
+        DriveProvider.libraries(http).map { DriveLibraryChoice(it.folderId, it.libraryId, it.title) }
+
+    override suspend fun librariesInTrash(): List<DriveLibraryChoice> =
+        DriveProvider.librariesInTrash(http).map { DriveLibraryChoice(it.folderId, it.libraryId, it.title) }
+
+    override suspend fun createLibrary(title: String, staging: File): DriveLibraryChoice {
+        val lib = DriveProvider.createLibrary(http, title, staging)
+        return DriveLibraryChoice(lib.folderId, lib.libraryId, lib.title)
+    }
+
+    override suspend fun writeHeader(folderId: String, lines: List<String>, staging: File) {
+        DriveProvider(http = http, auth = auth, folderId = folderId, sessionStore = sessionStore)
+            .writeHeader(lines, staging)
+    }
+
+    override suspend fun readHeaderLines(folderId: String): List<String>? =
+        DriveProvider(http = http, auth = auth, folderId = folderId, sessionStore = sessionStore)
+            .readHeader()?.lines
+
+    override suspend fun renameFolder(folderId: String, newTitle: String) {
+        http.renameFile(folderId, newTitle)
+    }
+
+    override fun provider(folderId: String, hadItems: () -> Boolean): StorageProvider =
+        DriveProvider(
+            http = http,
+            auth = auth,
+            folderId = folderId,
+            sessionStore = sessionStore,
+            hadItemsPreviously = hadItems,
+        )
+}

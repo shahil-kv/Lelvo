@@ -3,12 +3,12 @@ package app.lelvo.data.backup
 import app.lelvo.core.backup.CloudDuplicateGroup
 import app.lelvo.core.index.ItemStatus
 import app.lelvo.core.index.LibraryItem
+import app.lelvo.core.storage.ObjectRef
 import app.lelvo.core.support.AppLog
 import app.lelvo.data.LibraryException
 import app.lelvo.data.LibraryScanner
-import app.lelvo.data.LibraryService
 import app.lelvo.data.index.LibraryStore
-import app.lelvo.telegram.TdUploads
+import app.lelvo.data.storage.ActiveStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -18,9 +18,8 @@ import kotlinx.coroutines.withContext
  */
 class Duplicates(
     private val store: LibraryStore,
-    private val library: LibraryService,
     private val scanner: LibraryScanner,
-    private val uploads: TdUploads,
+    private val storage: ActiveStorage,
     private val phone: PhoneFiles,
 ) {
     /** The backed-up item and the identical copies of it on this phone (found by content while backing up). */
@@ -47,18 +46,18 @@ class Duplicates(
 
     /** Deletes the extra copies a full scan found. */
     suspend fun removeMessageDuplicates() = withContext(Dispatchers.IO) {
-        val chatId = library.chatId ?: throw LibraryException.notALibrary
-        uploads.deleteMessages(chatId, messageDuplicates())
+        val provider = storage.current() ?: throw LibraryException.notALibrary
+        provider.delete(messageDuplicates().map(ObjectRef::telegram))
         scanner.forgetDuplicateMessages()
         AppLog.info("Removed duplicate messages from the library channel")
     }
 
     /** Deletes the extra items' messages; their photos stay linked to the kept item. */
     suspend fun removeCloudDuplicates(groups: List<CloudDuplicateGroup>): Int = withContext(Dispatchers.IO) {
-        val chatId = library.chatId ?: throw LibraryException.notALibrary
+        val provider = storage.current() ?: throw LibraryException.notALibrary
         var removed = 0
         for (g in groups) for (extra in g.extras) {
-            uploads.deleteMessages(chatId, extra.allMessageIds)
+            provider.delete(extra.allMessageIds.map(ObjectRef::telegram))
             extra.localId?.let { local ->
                 if (g.keep.localId == null) store.update(g.keep.id) { it.copy(localId = local) } else store.addAlias(local, g.keep.id)
             }

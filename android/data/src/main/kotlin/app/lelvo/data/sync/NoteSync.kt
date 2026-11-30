@@ -13,16 +13,22 @@ import app.lelvo.core.index.ItemStatus
 import app.lelvo.core.index.LibraryItem
 import app.lelvo.core.session.TelegramErrors
 import app.lelvo.core.support.AppLog
+import app.lelvo.core.support.StorageWords
 import app.lelvo.data.LibraryException
 import app.lelvo.data.LibraryScanner
 import app.lelvo.data.LibraryService
 import app.lelvo.data.backup.BackupEngine
 import app.lelvo.data.index.LibraryStore
 import app.lelvo.data.media.PhotoAccess
+import app.lelvo.core.storage.ObjectMeta
+import app.lelvo.core.storage.ObjectRef
+import app.lelvo.core.storage.OutgoingObject
+import app.lelvo.core.storage.StorageConfirmation
+import app.lelvo.core.storage.StorageError
+import app.lelvo.core.storage.StorageProvider
+import app.lelvo.data.storage.ActiveStorage
 import app.lelvo.telegram.AuthStep
 import app.lelvo.telegram.TdClient
-import app.lelvo.telegram.TdFiles
-import app.lelvo.telegram.TdUploads
 import app.lelvo.telegram.TelegramException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -44,12 +50,14 @@ import java.util.UUID
 /** What the user reads when Recover can't finish (iOS `TrashError`). */
 class TrashException(message: String) : Exception(message) {
     companion object {
-        val alreadyDeleting = TrashException("Some items were already being removed from your Telegram library and couldn't be recovered.")
-        fun alreadyGone(count: Int) = TrashException(
-            if (count == 1) "This photo was already deleted from your Telegram library on another device, so it can't be recovered."
-            else "$count photos were already deleted from your Telegram library on another device, so they can't be recovered.",
+        fun alreadyDeleting(words: StorageWords = StorageWords(null)) =
+            TrashException("Some items were already being removed from ${words.yourLibrary} and couldn't be recovered.")
+        fun alreadyGone(count: Int, words: StorageWords = StorageWords(null)) = TrashException(
+            if (count == 1) "This photo was already deleted from ${words.yourLibrary} on another device, so it can't be recovered."
+            else "$count photos were already deleted from ${words.yourLibrary} on another device, so they can't be recovered.",
         )
-        val needsConnection = TrashException("Couldn't reach Telegram. Check your connection and try again.")
+        fun needsConnection(words: StorageWords = StorageWords(null)) =
+            TrashException("Couldn't reach ${words.name}. Check your connection and try again.")
     }
 }
 
@@ -66,8 +74,7 @@ class NoteSync(
     private val store: LibraryStore,
     private val library: LibraryService,
     private val scanner: LibraryScanner,
-    private val files: TdFiles,
-    private val uploads: TdUploads,
+    private val storage: ActiveStorage,
     private val engine: BackupEngine,
     private val telegram: TdClient,
     private val photos: PhotoAccess,
@@ -123,7 +130,7 @@ class NoteSync(
      */
     suspend fun deleteFromCloud(items: List<LibraryItem>): Int {
         val chatId = noteChatId
-        val telegramNow = if (chatId != null) telegram.telegramTimeMs() else null
+        val telegramNow = if (chatId != null) storage.current()?.serverTime()?.toEpochMilli() else null
         logClockGap(telegramNow)
         val at = CloudTrash.deletedAt(System.currentTimeMillis(), telegramNow)
         var moved = 0
@@ -143,31 +150,40 @@ class NoteSync(
      */
     suspend fun recover(items: List<LibraryItem>): Int {
         val demo = isDemo()
+        val words = library.words
         var chatId: Long? = null
-        if (!demo) {
-            chatId = library.chatId ?: throw TrashException.needsConnection
-            telegram.telegramTimeMs(10_000) ?: throw TrashException.needsConnection
+        val provider = if (!demo) {
+            val (loc, p) = storage.currentPinnedLocation() ?: throw TrashException.needsConnection(words)
+            chatId = loc.telegramChatId
+            p.serverTime(10_000) ?: throw TrashException.needsConnection(words)
             try { withTimeout(120_000) { scanner.catchUp() } } catch (e: Exception) {
                 if (e is CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) throw e
-                throw TrashException.needsConnection
+                throw TrashException.needsConnection(words)
             }
-        }
+            p
+        } else null
         val current = store.items(items.map { it.id })
         var gone = items.size - current.size
         // Recovered on another device in the meantime.
         var recovered = current.count { it.status != ItemStatus.Trashed }
         val trashed = current.filter { it.status == ItemStatus.Trashed }
-        var inChannel = emptySet<Long>()
-        if (chatId != null) {
-            try { inChannel = withTimeout(120_000) { files.existingMessages(chatId, trashed.flatMap { it.allMessageIds }) } } catch (e: Exception) {
+        var existingRefs = emptySet<ObjectRef>()
+        if (provider != null) {
+            try {
+                // Bug #6: check every stored object by its real ref; refs of another provider count as still there.
+                val allRefs = trashed.flatMap { it.allRefs }.distinct()
+                val ownRefs = allRefs.filter { it.provider == provider.kind }
+                val otherRefs = allRefs.filter { it.provider != provider.kind }.toSet()
+                existingRefs = withTimeout(120_000) { provider.exists(ownRefs) } + otherRefs
+            } catch (e: Exception) {
                 if (e is CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) throw e
-                throw TrashException.needsConnection
+                throw TrashException.needsConnection(words)
             }
         }
         var back = 0
         var busy = 0
         for (item in trashed) {
-            if (chatId != null && TrashLog.allMessagesGone(item, inChannel)) {
+            if (provider != null && TrashLog.allObjectsGone(item, existingRefs)) {
                 store.forgetDeletedItem(item)
                 gone++
                 continue
@@ -180,8 +196,8 @@ class NoteSync(
         }
         if (back > 0 && chatId != null) trashPacer.schedule()
         AppLog.info("Recovered $recovered items from Recently Deleted, $gone were already gone")
-        if (gone > 0) throw TrashException.alreadyGone(gone)
-        if (busy > 0) throw TrashException.alreadyDeleting
+        if (gone > 0) throw TrashException.alreadyGone(gone, words)
+        if (busy > 0) throw TrashException.alreadyDeleting(words)
         return recovered
     }
 
@@ -202,26 +218,21 @@ class NoteSync(
      */
     suspend fun deletePermanently(items: List<LibraryItem>, expiredBy: Long? = null) {
         if (items.isEmpty()) return
-        val chatId = if (isDemo()) null else (library.chatId ?: throw LibraryException.noLibrary)
-        CloudTrash.deleteBatches(items).forEachIndexed { index, batch ->
-            if (index > 0 && chatId != null) delay(BackupEngine.UPLOAD_SPACING_MS)
-            while (true) {
-                try {
-                    deleteBatch(batch, chatId, expiredBy)
-                    break
-                } catch (e: TelegramException) {
-                    // The gate is released while waiting, so Recover still works, and the batch is checked again afterwards.
-                    val wait = TelegramErrors.floodWaitSeconds(e.message) ?: throw e
-                    engine.holdForFlood(wait)
-                    delay(wait * 1000L)
-                }
-            }
-        }
-        // Nothing stays behind: the notes for these photos go with them.
-        removeFinishedTrashNotes()
+        val loc = if (isDemo()) null else (library.location ?: throw LibraryException.noLibrary)
+        // Pin once to this library: a switch between batches must never delete old refs in the new library.
+        val provider = if (loc != null) storage.provider(loc) ?: return else null
+        val completed = deleteBatchesPinned(
+            batches = CloudTrash.deleteBatches(items),
+            hasRemote = provider != null,
+            deleteOne = { batch -> deleteBatch(batch, provider, expiredBy) },
+            onFloodWait = { wait -> engine.holdForFlood(wait) },
+        )
+        if (!completed) return
+        // Nothing stays behind: the notes for these photos go with them (Telegram notes only for now).
+        if (loc?.telegramChatId != null) removeFinishedTrashNotes()
     }
 
-    private suspend fun deleteBatch(batch: List<LibraryItem>, chatId: Long?, expiredBy: Long?) {
+    private suspend fun deleteBatch(batch: List<LibraryItem>, provider: StorageProvider?, expiredBy: Long?) {
         // Read again under the gate: the user may have recovered these since the list was made.
         val claimed = batch.mapNotNull { item ->
             gate.claim(item.id) {
@@ -230,10 +241,10 @@ class NoteSync(
         }
         try {
             if (claimed.isEmpty()) return
-            if (chatId != null) uploads.deleteMessages(chatId, claimed.flatMap { it.allMessageIds })
+            if (provider != null) provider.delete(claimed.flatMap { it.allRefs })
             for (item in claimed) {
                 store.forgetDeletedItem(item)
-                AppLog.info("Deleted an item from your Telegram library")
+                AppLog.info("Deleted an item from ${library.words.yourLibrary}")
             }
             // A delete note that hadn't gone yet has nothing left to say.
             store.clearTrashChanges(TrashLog.Op.DELETE, claimed.map { it.id })
@@ -250,13 +261,15 @@ class NoteSync(
         if (isDemo()) {
             val now = System.currentTimeMillis()
             runCatching { deletePermanently(CloudTrash.items(store.items(ItemStatus.Trashed)).filter { CloudTrash.isExpired(it, now) }, now) }
+                .onFailure { if (it is CancellationException) throw it }
             return
         }
         if (!ready) return
         // Nothing due by this phone's clock means nothing is due at all: the earlier clock decides.
         if (store.items(ItemStatus.Trashed).none { CloudTrash.isExpired(it, System.currentTimeMillis()) }) return
         val chatId = library.chatId ?: return
-        val telegramNow = telegram.telegramTimeMs(30_000)
+        val provider = storage.provider(chatId) ?: return
+        val telegramNow = provider.serverTime(30_000)?.toEpochMilli()
         logClockGap(telegramNow)
         val now = CloudTrash.expiryClock(System.currentTimeMillis(), telegramNow) ?: run {
             AppLog.info("Kept Recently Deleted as it is: Telegram's time isn't known yet")
@@ -291,12 +304,13 @@ class NoteSync(
      */
     fun onOpen(force: Boolean = false, afterScan: suspend () -> Unit = {}) {
         if (!ready) { if (isDemo()) scope.launch { emptyExpiredTrash() }; return }
-        // At launch Telegram isn't ready yet: the app's own catch-up runs this once it is (`force`).
-        if (!force && telegram.auth.value != AuthStep.Ready) return
+        // At launch Telegram isn't ready yet: only wait for TDLib when the library is on Telegram (bug #2).
+        val usesTelegram = library.usesTelegram
+        if (usesTelegram && !force && telegram.auth.value != AuthStep.Ready) return
         scope.launch {
             if ((!force && System.currentTimeMillis() - lastOpenCheck < OPEN_GAP_MS) || !opening.tryLock()) return@launch
             try {
-                if (withTimeoutOrNull(30_000) { telegram.auth.first { it == AuthStep.Ready } } == null) return@launch
+                if (usesTelegram && withTimeoutOrNull(30_000) { telegram.auth.first { it == AuthStep.Ready } } == null) return@launch
                 try { scanner.catchUp() } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     AppLog.warn("Couldn't check for changes from other devices", e)
@@ -380,8 +394,9 @@ class NoteSync(
             return
         }
         if (trashed.isEmpty()) return
+        val provider = storage.current() ?: return
         val toConfirm = TrashLog.notesToConfirm(trashed, notes, waiting)
-        val stillThere = files.existingMessages(chatId, toConfirm)
+        val stillThere = provider.exists(toConfirm.map(ObjectRef::telegram)).mapNotNull { it.telegramMessageId }.toSet()
         // Switched library while asking: the index is the other library's now.
         if (library.chatId != chatId) return
         val removed = toConfirm - stillThere
@@ -391,22 +406,26 @@ class NoteSync(
         }
         val uncovered = TrashLog.uncovered(trashed, notes, notes.map { it.messageId }.toSet(), waiting)
         if (uncovered.isEmpty()) return
-        val inChannel = files.existingMessages(chatId, uncovered.flatMap { it.allMessageIds })
+        // Bug #6: check by real ObjectRef; refs belonging to another provider count as still there.
+        val allRefs = uncovered.flatMap { it.allRefs }.distinct()
+        val ownRefs = allRefs.filter { it.provider == provider.kind }
+        val otherRefs = allRefs.filter { it.provider != provider.kind }.toSet()
+        val existingRefs = provider.exists(ownRefs) + otherRefs
         if (library.chatId != chatId) return
         // The user may have acted during the wait for Telegram: their change is the newer one.
         val waitingNow = store.queuedTrashChanges(chatId).values.flatten().toHashSet()
         var gone = 0
         var back = 0
         for (item in uncovered) {
-            if (item.id in waitingNow || item.allMessageIds.isEmpty()) continue
-            if (TrashLog.allMessagesGone(item, inChannel)) {
+            if (item.id in waitingNow || item.allRefs.isEmpty()) continue
+            if (TrashLog.allObjectsGone(item, existingRefs)) {
                 store.forgetDeletedItem(item)
                 gone++
             } else if (gate.ifNotDeleting(item.id) { store.update(item.id) { TrashLog.recover(it) } }) {
                 back++
             }
         }
-        AppLog.info("Recently Deleted followed Telegram: $gone deleted for good, $back back in your library")
+        AppLog.info("Recently Deleted followed ${library.words.name}: $gone deleted for good, $back back in your library")
     }
 
     /** Another device finished with a note while Lelvo is open (iOS `followOtherDevice`). */
@@ -517,16 +536,18 @@ class NoteSync(
                 val file = File(dir, name)
                 file.writeBytes(FileCrypto.encrypt(plain, keys.master))
                 val size = file.length()
-                val message = uploads.sendDocument(chatId, file, caption(keys.captionKey))
-                val doc = (message.content as? org.drinkless.tdlib.TdApi.MessageDocument)?.document?.document
-                if (doc == null || doc.size != size) {
-                    runCatching { uploads.deleteMessages(chatId, listOf(message.id)) }
-                    throw TelegramException(0, "The note wasn't stored whole")
+                val provider = storage.provider(chatId) ?: throw LibraryException.noLibrary
+                val outgoing = OutgoingObject(name = name, file = file, size = size, meta = ObjectMeta.Caption(caption(keys.captionKey)))
+                val stored = provider.put(outgoing) {}
+                val messageId = stored.ref.telegramMessageId
+                if (messageId == null || !StorageConfirmation.confirms(stored, outgoing)) {
+                    runCatching { provider.delete(listOf(stored.ref)) }
+                        .onFailure { if (it is CancellationException) throw it }
+                    throw StorageError.IntegrityMismatch
                 }
                 // Switched during the send: the index now belongs to the other library, whose message ids mean something else.
                 if (library.chatId != chatId) throw LibraryException.noLibrary
-                uploads.forgetLocalCopy(doc.id)
-                message.id to message.date.toLong()
+                messageId to stored.date.epochSecond
             } finally {
                 dir.deleteRecursively()
             }
@@ -566,14 +587,23 @@ class NoteSync(
     }
 
     private suspend fun deleteNotes(chatId: Long, finished: List<Long>, what: String, forget: suspend (List<Long>) -> Unit) {
+        val provider = storage.provider(chatId) ?: return
         finished.chunked(CloudTrash.MAX_MESSAGES_PER_DELETE).forEachIndexed { i, batch ->
             if (i > 0) delay(BackupEngine.UPLOAD_SPACING_MS)
+            if (library.chatId != chatId) return
             while (true) {
                 try {
-                    uploads.deleteMessages(chatId, batch)
+                    provider.delete(batch.map(ObjectRef::telegram))
                     forget(batch)
                     AppLog.info("Removed ${batch.size} finished $what notes")
                     break
+                } catch (e: StorageError.RateLimited) {
+                    val wait = maxOf(1, e.retryAfterSeconds)
+                    engine.holdForFlood(wait)
+                    delay(wait * 1000L)
+                } catch (e: StorageError) {
+                    AppLog.warn("$what notes not removed, will try again: ${e.message}")
+                    return
                 } catch (e: TelegramException) {
                     val wait = TelegramErrors.floodWaitSeconds(e.message)
                     if (wait == null) { AppLog.warn("$what notes not removed, will try again: ${e.message}"); return }
@@ -717,8 +747,42 @@ class NoteSync(
         fun failed() { lastSent = TrashLog.lastSentAfterFailureMs(System.currentTimeMillis()) }
     }
 
-    private companion object {
-        const val OPEN_GAP_MS = 5 * 60_000L
+    internal companion object {
+        private const val OPEN_GAP_MS = 5 * 60_000L
+
+        /**
+         * Runs permanent-delete batches against a single pinned provider; aborts cleanly on [StorageError.NoLibrary]
+         * (library switched between batches) so no delete ever reaches the new library.
+         */
+        suspend fun deleteBatchesPinned(
+            batches: List<List<LibraryItem>>,
+            hasRemote: Boolean,
+            deleteOne: suspend (List<LibraryItem>) -> Unit,
+            onFloodWait: (Int) -> Unit = {},
+            sleep: suspend (Long) -> Unit = { delay(it) },
+        ): Boolean {
+            batches.forEachIndexed { index, batch ->
+                if (index > 0 && hasRemote) sleep(BackupEngine.UPLOAD_SPACING_MS)
+                while (true) {
+                    try {
+                        deleteOne(batch)
+                        break
+                    } catch (_: StorageError.NoLibrary) {
+                        return false
+                    } catch (e: StorageError.RateLimited) {
+                        // The gate is released while waiting, so Recover still works, and the batch is checked again afterwards.
+                        val wait = maxOf(1, e.retryAfterSeconds)
+                        onFloodWait(wait)
+                        sleep(wait * 1000L)
+                    } catch (e: TelegramException) {
+                        val wait = TelegramErrors.floodWaitSeconds(e.message) ?: throw e
+                        onFloodWait(wait)
+                        sleep(wait * 1000L)
+                    }
+                }
+            }
+            return true
+        }
     }
 }
 

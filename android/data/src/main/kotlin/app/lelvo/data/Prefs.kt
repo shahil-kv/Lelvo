@@ -47,6 +47,8 @@ class Prefs(context: Context) {
     var streamingCopies by flag("streamingCopies", true)
     var keepAwakeDuringBackup by flag("keepAwakeDuringBackup", true)
     var backupPaused by flag("backupPaused", false)
+    /** True once the user finishes the welcome intro and enters the app (even with no storage configured). */
+    var introFinished by flag("introFinished", false)
     /** The one-time "Found a bug? Tell me" note was shown, after the photos first appeared. */
     var communityNoteShown by flag("communityNoteShown", false)
     /** Android 13+: the notification permission was asked for once (the first Back up now). */

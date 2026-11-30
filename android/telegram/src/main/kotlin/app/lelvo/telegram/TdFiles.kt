@@ -2,6 +2,7 @@ package app.lelvo.telegram
 
 import app.lelvo.core.support.AppLog
 import app.lelvo.core.session.TelegramErrors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -209,6 +210,7 @@ class TdFiles(private val td: TdClient) {
     /** Removes TDLib's downloaded copy (the file stays in Telegram). */
     suspend fun deleteLocalCopy(remoteId: String) {
         runCatching { td.send(TdApi.DeleteFile(file(remoteId).id)) }
+            .onFailure { if (it is CancellationException) throw it }
     }
 
     /**
