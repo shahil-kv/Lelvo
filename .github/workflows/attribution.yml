@@ -1,0 +1,66 @@
+name: Attribution
+
+# Coding assistants and bots never appear as authors or co-authors (AGENTS.md). GitHub lists every commit author and
+# every Co-authored-by line as a contributor, and squash merges here use the pull request body as the commit message,
+# so this checks both: each commit's author and trailers, and the pull request body.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  check:
+    name: No AI or bot attribution
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check commits and pull request body
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          # Passed through env, never interpolated into the script: the body is untrusted text.
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          gh api --paginate "repos/$REPO/pulls/$PR/commits" > commits.json
+          python3 - <<'EOF'
+          import json, os, re, sys
+
+          tool = re.compile(
+              r"\[bot\]|anthropic|claude|cursor|openai|chatgpt|codex|gemini|copilot|devin|windsurf|codeium"
+              r"|aider|coderabbit|jules|tabnine|sweep-ai|amazon ?q",
+              re.I,
+          )
+          trailer = re.compile(r"^\s*(co-authored-by|signed-off-by)\s*:(.*)$", re.I | re.M)
+          banner = re.compile(r"^.*generated (with|by) .*$", re.I | re.M)
+
+          problems = []
+
+          def scan(text, where):
+              for m in trailer.finditer(text or ""):
+                  if tool.search(m.group(2)):
+                      problems.append(f"{where}: remove the line '{m.group(0).strip()}'")
+              for m in banner.finditer(text or ""):
+                  if tool.search(m.group(0)):
+                      problems.append(f"{where}: remove the line '{m.group(0).strip()}'")
+
+          for c in json.load(open("commits.json")):
+              sha = c["sha"][:7]
+              author = c["commit"]["author"]
+              login = (c.get("author") or {})
+              who = f"{author['name']} <{author['email']}>"
+              if login.get("type") == "Bot" or tool.search(who):
+                  problems.append(f"commit {sha}: authored by {who}; recommit it as yourself")
+              scan(c["commit"]["message"], f"commit {sha}")
+
+          scan(os.environ.get("BODY", ""), "pull request description")
+
+          if problems:
+              print("AI tools and bots can't be authors or co-authors (see AGENTS.md):")
+              for p in problems:
+                  print(f"::error::{p}")
+              sys.exit(1)
+          print("No AI or bot attribution found.")
+          EOF
