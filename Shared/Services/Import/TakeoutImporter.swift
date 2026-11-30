@@ -557,9 +557,9 @@ final class TakeoutImporter: ObservableObject {
                     try await self.send(key: key, laneKey: laneKey, epoch: epoch, sources: sources)
                 }
                 break
-            } catch is CancellationError {
-                return
             } catch {
+                // A pause or cancel comes back as `StorageError.cancelled` from the storage provider: still not a failure.
+                if BackupEngine.isCancellation(error) { return }
                 if let space = error as? NotEnoughSpaceError {
                     control.noteSpace(name: filename, shortfall: space.needed)
                     return
@@ -568,7 +568,7 @@ final class TakeoutImporter: ObservableObject {
                     control.noteSpace(name: filename, shortfall: needed)
                     return
                 }
-                if case .floodWait = (error.asTD as? TDServiceError)?.kind, floods < 6 {
+                if case .floodWait = error.backupKind, floods < 6 {
                     floods += 1
                     continue
                 }

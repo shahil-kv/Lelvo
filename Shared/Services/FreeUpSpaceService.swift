@@ -40,7 +40,7 @@ final class FreeUpSpaceService: @unchecked Sendable {
 
     /// Confirms every part of every required resource is still in the channel with the recorded size.
     func verify(_ item: MediaItem) async -> Bool {
-        guard item.status == .backedUp, item.sizeClass == .normal, let chatId = env.library.chatId else { return false }
+        guard item.status == .backedUp, item.sizeClass == .normal, let storage = env.storage else { return false }
         var parts: [RemoteFile] = []
         if item.cloudParts != nil {
             for role in item.requiredCaptionRoles where role != "t" {
@@ -54,13 +54,19 @@ final class FreeUpSpaceService: @unchecked Sendable {
         }
         guard !parts.isEmpty else { return false }
         do {
-            try await env.td.waitUntilReady(timeout: 20)
+            if storage.kind == .telegram { try await env.td.waitUntilReady(timeout: 20) }
             for part in parts {
-                guard let (file, _) = try await env.td.documentFile(chatId: chatId, messageId: part.messageId) else {
-                    AppLog.shared.warn("Verification: message \(part.messageId) of \(item.filename) is gone")
+                // Each part is checked where it is stored. A part from another storage than the library's can't be
+                // checked here, so the phone copy stays.
+                guard part.provider == storage.kind else {
+                    AppLog.shared.warn("Verification: a part of \(item.filename) is in another storage; keeping the photo")
                     return false
                 }
-                guard file.size == part.size, file.remote.isUploadingCompleted || !file.remote.id.isEmpty else {
+                guard let info = try await storage.describe(part.ref) else {
+                    AppLog.shared.warn("Verification: a part of \(item.filename) is gone")
+                    return false
+                }
+                guard info.size == part.size else {
                     AppLog.shared.warn("Verification: size mismatch for \(item.filename)")
                     return false
                 }

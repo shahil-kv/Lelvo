@@ -28,7 +28,7 @@ final class MediaReader: @unchecked Sendable {
         case locked
         var errorDescription: String? {
             switch self {
-            case .missing: return "This file is no longer in your Telegram channel."
+            case .missing: return "This file is no longer in \(StorageWords.current.yourLibrary)."
             case .locked: return "Unlock the library with your passphrase to view encrypted items."
             }
         }
@@ -70,14 +70,33 @@ final class MediaReader: @unchecked Sendable {
         let layout = PartLayout(partSize: partSize, totalSize: ps.reduce(0) { $0 + $1.size })
         var out = Data()
         for seg in layout.segments(for: range) {
-            let fileId = try await tdFileId(for: ps[seg.part])
-            out.append(streaming
-                       // A fast version arrives about four times faster than it plays: wait for nearby data.
-                       ? try await td.streamRead(fileId: fileId, offset: seg.offset, count: seg.length,
-                                                 ahead: role == "sp" ? 4 << 20 : 2 << 20, smallReads: role != "sp")
-                       : try await td.read(fileId: fileId, offset: seg.offset, count: seg.length, priority: priority))
+            // TDLib's continuous window exists only for Telegram parts; Drive plays from plain ranged reads.
+            if streaming, ps[seg.part].provider == .telegram {
+                // A fast version arrives about four times faster than it plays: wait for nearby data. The continuous
+                // window is TDLib's own, so playback stays on it rather than the provider's plain ranged read.
+                let fileId = try await tdFileId(for: ps[seg.part])
+                out.append(try await td.streamRead(fileId: fileId, offset: seg.offset, count: seg.length,
+                                                   ahead: role == "sp" ? 4 << 20 : 2 << 20, smallReads: role != "sp"))
+            } else {
+                out.append(try await providerRead(ps[seg.part], range: seg.offset..<(seg.offset + seg.length), priority: priority))
+            }
         }
         return out
+    }
+
+    /// One ranged read through the storage provider (Phase 2). "Gone" and "no library" keep the viewer's own message.
+    private func providerRead(_ part: LelvoCore.RemoteFile, range: Range<Int64>, priority: Int) async throws -> Data {
+        guard let storage = AppEnvironment.shared.storage else { throw ReadError.missing }
+        do {
+            // A part of another storage than the current library's can't be read here.
+            guard part.provider == storage.kind else { throw ReadError.missing }
+            return try await storage.read(part.ref, range: range, priority: priority)
+        } catch StorageError.notFound, StorageError.noLibrary {
+            throw ReadError.missing
+        } catch StorageError.cancelled {
+            // Players and callers check `CancellationError` to tell an ordinary cancel from a failure.
+            throw CancellationError()
+        }
     }
 
     // MARK: - Plaintext
@@ -183,8 +202,15 @@ final class MediaReader: @unchecked Sendable {
     /// Throws when the remote id can't be used (e.g. an expired file reference); the caller then reads it the long way.
     private func wholeEncryptedThumbnail(_ item: MediaItem) async throws -> Data {
         guard let master = library.keys?.master else { throw ReadError.locked }
-        guard let part = parts(item, role: "t").first, parts(item, role: "t").count == 1, !part.fileId.isEmpty else { throw ReadError.missing }
-        let cipher = try Data(contentsOf: try await td.download(remoteId: part.fileId, priority: 8))
+        guard let part = parts(item, role: "t").first, parts(item, role: "t").count == 1 else { throw ReadError.missing }
+        let cipher: Data
+        if part.provider == .telegram {
+            guard !part.fileId.isEmpty else { throw ReadError.missing }
+            cipher = try Data(contentsOf: try await td.download(remoteId: part.fileId, priority: 8))
+        } else {
+            // One ranged read of the whole small file: one request per tile.
+            cipher = try await providerRead(part, range: 0..<part.size, priority: 8)
+        }
         let reader = try CGFERandomReader(header: cipher.prefix(CGFELayout.headerLength), cipherSize: Int64(cipher.count), master: master)
         return try reader.read(0..<reader.layout.plaintextSize) { cipher.subdata(in: Int($0.lowerBound)..<Int($0.upperBound)) }
     }

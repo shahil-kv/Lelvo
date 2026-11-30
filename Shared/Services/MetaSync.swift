@@ -89,7 +89,7 @@ final class MetaSync: @unchecked Sendable {
 
     /// Deletes notes that no longer decide anything, in batches, so the channel doesn't fill up.
     func removeFinishedNotes() async {
-        guard !DemoMode.isActive, env.library.isUnlocked, !env.library.needsRepairScan, let chatId = env.library.chatId,
+        guard !DemoMode.isActive, env.library.isUnlocked, !env.library.needsRepairScan, let storage = env.storage,
               let notes = try? env.store.metaNotes(), !notes.isEmpty else { return }
         guard lock.withLock({
             guard !cleaning else { return false }
@@ -106,12 +106,12 @@ final class MetaSync: @unchecked Sendable {
             if start > 0 { try? await Task.sleep(nanoseconds: UInt64(BackupEngine.uploadSpacing * 1_000_000_000)) }
             while true {
                 do {
-                    try await env.td.deleteMessages(chatId: chatId, ids: batch)
+                    try await storage.delete(batch.map(ObjectRef.telegram))
                     try? env.store.removeMetaNotes(messageIds: batch)
                     appLog("Removed \(batch.count) finished favorites, albums and Locked Folder notes")
                     break
                 } catch {
-                    guard case .floodWait(let seconds)? = (error as? TDServiceError)?.kind else {
+                    guard case .floodWait(let seconds)? = error.backupKind else {
                         AppLog.shared.warn("Favorites and albums notes not removed, will try again: \(error.localizedDescription)")
                         return
                     }

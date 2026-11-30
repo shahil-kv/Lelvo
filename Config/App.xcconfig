@@ -5,4 +5,8 @@
 // Without that file, sign-in asks for the keys instead (builds from a fork or CI without secrets).
 TD_API_ID =
 TD_API_HASH =
+// Google Drive OAuth clients (iOS type, PKCE, no secret), also from Secrets.xcconfig. Not secret, but kept with the
+// other keys. Without them the Drive choice says sign-in isn't set up in this build.
+GOOGLE_IOS_CLIENT_ID =
+GOOGLE_MAC_CLIENT_ID =
 #include? "Secrets.xcconfig"

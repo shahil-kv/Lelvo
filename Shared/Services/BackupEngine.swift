@@ -141,7 +141,7 @@ final class BackupEngine: @unchecked Sendable {
         case notConfigured, noPhotoAccess, waitingForWiFi, waitingForPower, offline, alreadyRunning
         var errorDescription: String? {
             switch self {
-            case .notConfigured: return "Lelvo isn't set up yet. Open the app to sign in to Telegram."
+            case .notConfigured: return "Lelvo isn't set up yet. Open the app to turn on backup."
             case .noPhotoAccess: return "Lelvo has no access to your photos."
             case .waitingForWiFi: return "Waiting for Wi-Fi (Wi-Fi only is on)."
             case .waitingForPower: return "Waiting for the charger (Charging only is on)."
@@ -191,10 +191,10 @@ final class BackupEngine: @unchecked Sendable {
             }
             await paceUploadStart()
             do {
-                try await send()
+                try await UploadSlotLease.$held.withValue(true) { try await send() }
                 return
             } catch {
-                guard case .floodWait(let s)? = (error as? TDServiceError)?.kind else { throw error }
+                guard case .floodWait(let s)? = error.backupKind else { throw error }
                 holdForFlood(s)
             }
         }
@@ -213,12 +213,30 @@ final class BackupEngine: @unchecked Sendable {
         }
         await paceUploadStart()
         do {
-            return try await body()
+            return try await UploadSlotLease.$held.withValue(true) { try await body() }
         } catch {
-            guard case .floodWait(let s)? = (error as? TDServiceError)?.kind else { throw error }
+            guard case .floodWait(let s)? = error.backupKind else { throw error }
             holdForFlood(s)
             throw error
         }
+    }
+
+    /// One of the two upload slots for a storage provider's `put` from outside the backup, with the same start spacing:
+    /// the engine's slots are the only counter, so lanes and other senders never add up to more than two.
+    /// The storage of the library this run started in, nil once that is no longer the library. Outside a run (a fast
+    /// version made from the viewer), the current library's.
+    private func runStorage() -> (any StorageProvider)? {
+        guard let location = BackupRun.location ?? env.library.location else { return nil }
+        return env.storage(for: location)
+    }
+
+    func acquireProviderSlot() async throws {
+        guard await acquireLaneSlot(isCancelled: { Task.isCancelled }) else { throw CancellationError() }
+        await paceUploadStart()
+    }
+
+    func releaseProviderSlot() {
+        gate.withLock { uploadSlots.release() }
     }
 
     private func paceUploadStart() async {
@@ -355,8 +373,10 @@ final class BackupEngine: @unchecked Sendable {
 
     private func checkFreeSpace(for asset: PHAsset, name: String) async throws {
         guard let sizes = env.photos.exportSizes(of: asset), let free = CloudUploader.freeSpace(at: rawDirectory) else { return }
+        // Telegram's per-file limit depends on the account (Premium); Drive's is fixed (CLOUD_FORMAT §10.6).
+        let limit = env.library.location?.kind == .drive ? DriveFormat.partLimit : await env.td.uploadLimit()
         let needed = PartLayout.spaceNeeded(exportSizes: sizes, encrypted: env.library.isEncrypted,
-                                            limit: await env.td.uploadLimit()) + CloudUploader.spaceMargin
+                                            limit: limit) + CloudUploader.spaceMargin
         guard free < needed else { return }
         appLog("Not enough space to back up \(name): needs \(needed >> 20) MB, \(free >> 20) MB free")
         throw NotEnoughSpaceError(needed: needed - free)
@@ -583,6 +603,17 @@ final class BackupEngine: @unchecked Sendable {
              shortRun: Bool = false,
              isCancelled callerCancelled: @escaping @Sendable () -> Bool = { false },
              progress: (@Sendable (Int, Int) -> Void)? = nil) async -> Summary {
+        // The run stays in the library it started in. A library switch waits only so long for the run to stop; a lane
+        // still busy after it must not upload into, or delete message ids from, the new channel.
+        await BackupRun.$location.withValue(env.library.location) {
+            await runBody(deadline: deadline, userStarted: userStarted, includeNew: includeNew, shortRun: shortRun,
+                          isCancelled: callerCancelled, progress: progress)
+        }
+    }
+
+    private func runBody(deadline: Date?, userStarted: Bool, includeNew: Bool, shortRun: Bool,
+                         isCancelled callerCancelled: @escaping @Sendable () -> Bool,
+                         progress: (@Sendable (Int, Int) -> Void)?) async -> Summary {
         var summary = Summary()
         if userStarted {
             Prefs.backupPaused = false
@@ -634,9 +665,11 @@ final class BackupEngine: @unchecked Sendable {
         }
         defer { beating.cancel() }
 
-        await publish { $0.isRunning = true; $0.isStarting = false; $0.message = "Connecting to Telegram…" }
+        let onTelegram = env.library.location?.kind != .drive
+        await publish { $0.isRunning = true; $0.isStarting = false; $0.message = onTelegram ? "Connecting to Telegram…" : "Connecting…" }
         do {
-            try await env.td.waitUntilReady(timeout: 25)
+            // A Drive library needs no Telegram session; its provider signs in on its first call.
+            if onTelegram { try await env.waitForStorage(timeout: 25) }
         } catch {
             summary.error = error.localizedDescription
             await publish { $0.isRunning = false; $0.message = summary.error }
@@ -724,7 +757,9 @@ final class BackupEngine: @unchecked Sendable {
                         // The check at the top of the loop stops the run and logs why.
                         guard await acquireLaneSlot(isCancelled: isCancelled) else { continue }
                         await paceUploadStart()
-                        let outcome = await process(item, lane: lane, isCancelled: isCancelled)
+                        let outcome = await UploadSlotLease.$held.withValue(true) {
+                            await process(item, lane: lane, isCancelled: isCancelled)
+                        }
                         gate.withLock { uploadSlots.release() }
                         noteMoved()
                         if outcome == .retryLater, await queue.requeue(item) {
@@ -768,7 +803,7 @@ final class BackupEngine: @unchecked Sendable {
         }
         if let cause = currentRunStopCause {
             summary.stopCause = cause
-            summary.error = cause.message
+            summary.error = cause.message(for: env.library.location?.kind)
         }
         let final = summary
         await publish { a in a.isRunning = false; a.lastSummary = final; a.message = final.text; a.lanes = [:]; a.notice = nil }
@@ -900,7 +935,11 @@ final class BackupEngine: @unchecked Sendable {
             if wait <= 0 { break }
             paused = true
             let seconds = Int(wait.rounded(.up))
-            await publish { $0.notice = "Telegram asked to slow down: resuming in \(seconds) s." }
+            // Drive's 750 GB a day upload cap pauses for a day (CLOUD_FORMAT §10.7): say so plainly, not in seconds.
+            let note = seconds >= DriveClient.dailyCapPause
+                ? "\(StorageWords.current.name) has reached its upload limit for today. Backup continues in 24 hours."
+                : "\(StorageWords.current.name) asked to slow down: resuming in \(seconds) s."
+            await publish { $0.notice = note }
             try? await Task.sleep(nanoseconds: UInt64(min(wait, 1) * 1_000_000_000))
         }
         if paused { await publish { $0.notice = nil } }
@@ -1167,12 +1206,12 @@ final class BackupEngine: @unchecked Sendable {
 
     /// Deletes the extra items' messages from Telegram; their photos stay linked to the kept item.
     func removeCloudDuplicates(_ groups: [CloudDuplicateGroup]) async throws -> Int {
-        guard let chatId = env.library.chatId else { throw LibraryError.noLibrary }
+        guard let storage = env.storage else { throw LibraryError.noLibrary }
         var removed = 0
         for g in groups {
             for extra in g.extras {
-                let ids = (extra.cloudParts ?? [:]).values.flatMap { $0.map(\.messageId) }
-                if !ids.isEmpty { try await env.td.deleteMessages(chatId: chatId, ids: ids) }
+                let refs = (extra.cloudParts ?? [:]).values.flatMap { $0.map(\.ref) }
+                if !refs.isEmpty { try await storage.delete(refs) }
                 if let local = extra.localIdentifier {
                     try Deduplicator(store: env.store).link(localIdentifier: local, to: g.keep, existingAssetIsMissing: g.keep.localIdentifier == nil)
                 }
@@ -1293,10 +1332,10 @@ final class BackupEngine: @unchecked Sendable {
             // version shows the edit too, so it goes as well and is made again from the new edit.
             // Only forget them once Telegram confirms: stale messages left without a local record would win a later
             // scan (it keeps the lowest message id). A failure throws, and the edit is checked again next run.
-            let old = (item.parts("e") + item.parts("sp") + item.parts("d") + item.parts("ad") + item.parts("ad2") + item.parts("epv")).map(\.messageId)
+            let old = (item.parts("e") + item.parts("sp") + item.parts("d") + item.parts("ad") + item.parts("ad2") + item.parts("epv")).map(\.ref)
             if !old.isEmpty {
-                guard let chatId = env.library.chatId else { throw LibraryError.noLibrary }
-                try await env.td.deleteMessages(chatId: chatId, ids: old)
+                guard let storage = runStorage() else { throw LibraryError.noLibrary }
+                try await storage.delete(old)
             }
             item.cloudParts?["e"] = nil
             item.expectedParts?["e"] = nil
@@ -1360,7 +1399,7 @@ final class BackupEngine: @unchecked Sendable {
     /// device is downloaded from Telegram first (the user asked for it; it stays in the viewing cache).
     func makeFastVersion(itemId: String, remake: Bool = false) async throws {
         guard !DemoMode.isActive else { return }
-        try await env.td.waitUntilReady(timeout: 20)
+        try await env.waitForStorage(timeout: 20)
         guard let item = try env.store.item(id: itemId), item.status == .backedUp, item.kind == .video else {
             throw StreamingCopyError.unsupported
         }
@@ -1385,7 +1424,7 @@ final class BackupEngine: @unchecked Sendable {
     private func uploadStreamingCopy(_ item: MediaItem, laneKey: String, force: Bool = false, thumbnail: (URL, Int, Int)? = nil,
                                      encode: (URL) async throws -> (url: URL, width: Int, height: Int)) async throws -> Bool {
         let store = env.store
-        guard let chatId = env.library.chatId else { throw LibraryError.noLibrary }
+        guard let storage = runStorage() else { throw LibraryError.noLibrary }
         let itemId = item.id
         let name = "\((item.filename as NSString).deletingPathExtension)-fast.mp4"
         let label = "\(item.filename) (fast version)"
@@ -1396,9 +1435,9 @@ final class BackupEngine: @unchecked Sendable {
             Task { await self.publish { $0.lanes[laneKey] = nil } }
         }
         // Parts of an earlier, interrupted copy: a new encode isn't byte-identical, so start over.
-        let stale = item.parts("sp").map(\.messageId)
+        let stale = item.parts("sp").map(\.ref)
         if !stale.isEmpty {
-            try await env.td.deleteMessages(chatId: chatId, ids: stale)
+            try await storage.delete(stale)
             _ = try store.update(id: itemId) { $0.cloudParts?["sp"] = nil; $0.expectedParts?["sp"] = nil }
         }
         let copy = try await encode(url)
@@ -1479,7 +1518,7 @@ final class BackupEngine: @unchecked Sendable {
             } catch {
                 // Not on the device (only in iCloud Photos) or a network error: checked again on a later run.
                 AppLog.shared.warn("Couldn't complete the backup of \(item.filename) yet: \(error.localizedDescription)")
-                if case .floodWait(let s)? = (error as? TDServiceError)?.kind {
+                if case .floodWait(let s)? = error.backupKind {
                     holdForFlood(s)
                     break
                 }
@@ -1546,7 +1585,7 @@ final class BackupEngine: @unchecked Sendable {
                 if try await uploadScreenCopy(item, source: source, laneKey: "copy", thumbnail: nil) { made += 1 }
             } catch {
                 noteScreenCopyFailure(error, item)
-                if case .floodWait? = (error as? TDServiceError)?.kind { break }
+                if case .floodWait? = error.backupKind { break }
             }
         }
         if made > 0 { appLog("Made screen copies for \(made) earlier photo\(made == 1 ? "" : "s")") }
@@ -1556,7 +1595,7 @@ final class BackupEngine: @unchecked Sendable {
     /// as role `d`. Returns false (and never tries that photo again) when it wouldn't be much smaller.
     private func uploadScreenCopy(_ item: MediaItem, source: URL, laneKey: String, thumbnail: (URL, Int, Int)?) async throws -> Bool {
         let store = env.store
-        guard let chatId = env.library.chatId else { throw LibraryError.noLibrary }
+        guard let storage = runStorage() else { throw LibraryError.noLibrary }
         let itemId = item.id
         let shown = ScreenCopyPolicy.shown(item)
         let name = "\((shown.name as NSString).deletingPathExtension)-screen.jpg"
@@ -1568,9 +1607,9 @@ final class BackupEngine: @unchecked Sendable {
             Task { await self.publish { $0.lanes[laneKey] = nil } }
         }
         // Parts of an earlier, interrupted copy: a new encode isn't byte-identical, so start over.
-        let stale = item.parts("d").map(\.messageId)
+        let stale = item.parts("d").map(\.ref)
         if !stale.isEmpty {
-            try await env.td.deleteMessages(chatId: chatId, ids: stale)
+            try await storage.delete(stale)
             _ = try store.update(id: itemId) { $0.cloudParts?["d"] = nil; $0.expectedParts?["d"] = nil }
         }
         let copy = try ScreenCopyEncoder.encode(source, to: url)
@@ -1605,10 +1644,9 @@ final class BackupEngine: @unchecked Sendable {
     /// A screen copy is optional: a failure never touches the item. Only a photo that can't be decoded is left alone from
     /// then on; anything else (network, disk full, the app suspended) is tried again later.
     private func noteScreenCopyFailure(_ error: Error, _ item: MediaItem) {
-        if error is CancellationError { return }
-        if let td = error as? TDServiceError {
-            if case .cancelled = td { return }
-            if case .floodWait(let s) = td.kind {
+        if Self.isCancellation(error) { return }
+        if let kind = error.backupKind {
+            if case .floodWait(let s) = kind {
                 holdForFlood(s)
             }
             AppLog.shared.warn("Screen copy of \(item.filename) will be retried: \(error.localizedDescription)")
@@ -1623,10 +1661,9 @@ final class BackupEngine: @unchecked Sendable {
     /// A fast version is optional: a failure never touches the item. Only a video that can't be converted at all is
     /// left alone from then on; anything else (network, disk full, the app suspended mid-encode) is tried later.
     private func noteStreamingCopyFailure(_ error: Error, _ item: MediaItem) {
-        if error is CancellationError { return }
-        if let td = error as? TDServiceError {
-            if case .cancelled = td { return }
-            if case .floodWait(let s) = td.kind {
+        if Self.isCancellation(error) { return }
+        if let kind = error.backupKind {
+            if case .floodWait(let s) = kind {
                 holdForFlood(s)
             }
             AppLog.shared.warn("Fast version of \(item.filename) will be retried: \(error.localizedDescription)")
@@ -1637,12 +1674,15 @@ final class BackupEngine: @unchecked Sendable {
         AppLog.shared.warn("No fast version for \(item.filename)\(unconvertible ? "" : " yet"): \(error.localizedDescription)")
     }
 
+    /// Stopped on purpose (pause, cancel, app going away), from any layer: not a failure.
+    static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if case TDServiceError.cancelled? = error as? TDServiceError { return true }
+        return (error as? StorageError) == .cancelled
+    }
+
     private func fail(_ item: inout MediaItem, _ error: Error) -> Outcome {
-        let cancelled: Bool
-        if error is CancellationError { cancelled = true }
-        else if case TDServiceError.cancelled? = error as? TDServiceError { cancelled = true }
-        else { cancelled = false }
-        if cancelled {
+        if Self.isCancellation(error) {
             item.job = JobMachine.reduce(item.job, .interrupted)
             save(item)
             return .skipped
@@ -1666,7 +1706,7 @@ final class BackupEngine: @unchecked Sendable {
             return .failed
         }
         let kind: TelegramErrorKind
-        if let td = error as? TDServiceError { kind = td.kind }
+        if let known = error.backupKind { kind = known }
         // Not enough space: retrying in this run would export the file again and fail the same way.
         else if error is CryptoError || error is PhotoLibraryError || error is LibraryError || error is NotEnoughSpaceError { kind = .permanent }
         else { kind = .transient }
@@ -1711,6 +1751,7 @@ final class BackupEngine: @unchecked Sendable {
 
     /// Telegram says the session or channel is unusable, or the OS says the disk is full (also as an underlying error).
     static func runStopCause(for error: Error) -> RunStopCause? {
+        if let storage = error as? StorageError { return storage.runStopCause }
         if let td = error as? TDServiceError {
             switch td {
             case .telegram(let code, let message): if let c = RunStopClassifier.cause(code: code, message: message) { return c }

@@ -114,7 +114,7 @@ enum BackgroundTasks {
     /// The short background run: photos and small videos. Also used by the Background lab (Debug).
     static func refreshWork(deadline: Date, isCancelled: @escaping @Sendable () -> Bool) async {
         let env = AppEnvironment.shared
-        guard env.isConfigured, (try? await env.td.waitUntilReady(timeout: 10)) != nil else { return }
+        guard env.isConfigured, (try? await env.waitForStorage(timeout: 10)) != nil else { return }
         if Prefs.autoBackup, !Prefs.backupPaused {
             let started = Date()
             Prefs.markRunStarted(.refresh, at: started)
@@ -169,7 +169,7 @@ enum BackgroundTasks {
     /// Follows the channel, then uploads what is waiting when automatic backup is on.
     static func catchUp(isCancelled: @escaping @Sendable () -> Bool) async {
         let env = AppEnvironment.shared
-        guard env.isConfigured, (try? await env.td.waitUntilReady(timeout: 20)) != nil else { return }
+        guard env.isConfigured, (try? await env.waitForStorage(timeout: 20)) != nil else { return }
         _ = try? await env.library.scan(full: false)
         guard Prefs.autoBackup, !Prefs.backupPaused, !env.engine.isRunning else { return }
         let started = Date()
@@ -376,7 +376,7 @@ enum ContinuedBackup {
             BackgroundTasks.registerContinuedIfNeeded()
             appActive.observe()
             let request = BGContinuedProcessingTaskRequest(identifier: BackgroundTasks.continuedId,
-                                                           title: "Backing up to Telegram",
+                                                           title: "Backing up to \(StorageWords.current.name)",
                                                            subtitle: "Preparing…")
             request.strategy = .fail
             do {
@@ -418,7 +418,7 @@ enum ContinuedBackup {
             #else
             // Keeps App Nap and idle sleep from throttling a long upload while the window is in the background.
             let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled],
-                                                                 reason: "Backing up to Telegram")
+                                                                 reason: "Backing up to \(StorageWords.current.name)")
             let started = Date()
             let summary = await AppEnvironment.shared.engine.run(userStarted: true, includeNew: includeNew, isCancelled: { flag.isCancelled })
             recordRun(.app, started: started, summary: summary)
@@ -458,7 +458,7 @@ enum ContinuedBackup {
                 let doing = a.lanes.isEmpty ? (a.message ?? "no upload running")
                     : a.lanes.values.map { $0.sent > 0 ? "uploading" : "preparing a file" }.sorted().joined(separator: " + ")
                 note.report(task.progress.completedUnitCount, doing: doing)
-                if a.total > 0 { task.updateTitle("Backing up to Telegram", subtitle: "\(a.done) of \(a.total) \(a.total == 1 ? "item" : "items")") }
+                if a.total > 0 { task.updateTitle("Backing up to \(StorageWords.current.name)", subtitle: "\(a.done) of \(a.total) \(a.total == 1 ? "item" : "items")") }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }

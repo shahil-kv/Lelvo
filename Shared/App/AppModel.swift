@@ -8,7 +8,24 @@ final class AppModel: ObservableObject {
 
     enum Tab: Hashable { case gallery, collections, search, backup }
 
+    /// A library is set up and signed in: everything that talks to storage (TDLib, sync, backup) keys off this.
     @Published var onboardingComplete = Prefs.onboardingComplete
+    /// The welcome pages were seen. Without a library, the app opens on this device's photos and a "Turn on backup"
+    /// card; nothing talks to any storage until the person chooses one (D-008).
+    @Published var introDone = Prefs.introDone
+    /// The storage sign-in started from "Turn on backup" is on screen.
+    @Published var turningOnBackup = false
+    /// "Choose where to back up" is on screen.
+    @Published var showStorageChooser = false
+    /// The storage picked in the chooser, for the sign-in that follows.
+    @Published var chosenStorage: StorageKind = .telegram
+
+    /// Back Up with no storage connected opens the chooser instead of queueing photos for a library that doesn't
+    /// exist yet (they would upload later to whichever library came next). Returns false when it did that.
+    func storageReadyForBackup() -> Bool {
+        guard onboardingComplete else { showStorageChooser = true; return false }
+        return true
+    }
     @Published var selectedTab: Tab = .gallery
     @Published var showFreeUpSpace = false
     /// The Telegram session ended (logged out elsewhere, revoked): show sign-in again.
@@ -23,6 +40,8 @@ final class AppModel: ObservableObject {
             Task { @MainActor in
                 let model = AppModel.shared
                 guard model.onboardingComplete, !UITestSupport.isDemo, !DemoMode.isActive else { return }
+                // A Telegram session ending says nothing about a library in Drive: never reset one for it.
+                guard AppEnvironment.shared.usesTelegram else { return }
                 model.reset(keepingChoices: true)
             }
         }
@@ -31,6 +50,9 @@ final class AppModel: ObservableObject {
                 // Re-read the current state: the startup "no client yet" state must not flash sign-in.
                 let step = TDService.shared.auth
                 let model = AppModel.shared
+                // With a Drive library, Telegram isn't signed in by design: that is neither a sign-in to ask for nor a
+                // reason to reset. Without this, TDLib's "waiting for a phone number" would wipe the Drive setup.
+                guard AppEnvironment.shared.usesTelegram else { model.needsSignIn = false; return }
                 // Telegram asked for a phone number while a library is still set up, without the "logging out" that
                 // marks a session ended elsewhere. Signing in over the app kept the old library and its index, which
                 // another account would then see. Handle it like a session ended elsewhere. Not re-entrant: this runs
@@ -55,11 +77,35 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func finishIntro() {
+        UserDefaults.standard.set(true, forKey: Prefs.Key.introDone)
+        introDone = true
+    }
+
     func finishOnboarding() {
         UserDefaults.standard.set(true, forKey: Prefs.Key.onboardingComplete)
+        UserDefaults.standard.set(true, forKey: Prefs.Key.introDone)
+        introDone = true
+        turningOnBackup = false
         onboardingComplete = true
         needsSignIn = false
         BackgroundTasks.scheduleAll()
+        // Coming from no-storage mode, scenePhase is already .active so the foreground open hooks won't re-fire.
+        // Start sync, search indexing, and (if enabled) automatic backup right away.
+        guard !DemoMode.isActive, !UITestSupport.isDemo else { return }
+        let env = AppEnvironment.shared
+        Task.detached(priority: .utility) {
+            await TrashSync.shared.onOpen()
+            await MetaSync.shared.send()
+        }
+        env.search.indexInForeground()
+        #if os(iOS)
+        if Prefs.autoBackup, !Prefs.backupPaused { AutoStart.onOpen() }
+        #else
+        if Prefs.autoBackup, !Prefs.backupPaused, !BackupActivity.shared.isRunning, !BackupActivity.shared.isStarting {
+            ContinuedBackup.start(everything: true)
+        }
+        #endif
     }
 
     func openFreeUpSpace() {
@@ -77,6 +123,7 @@ final class AppModel: ObservableObject {
     func reset(keepingChoices: Bool = false) {
         onboardingComplete = false
         needsSignIn = false
+        turningOnBackup = false
         showFreeUpSpace = false
         selectedTab = .gallery
         sessionId = UUID()
@@ -84,6 +131,8 @@ final class AppModel: ObservableObject {
         resetTask = Task {
             await previous?.value
             await AppEnvironment.shared.resetEverything(keepingChoices: keepingChoices)
+            // The wipe clears every setting; someone who has seen the welcome pages lands on their photos, not on them.
+            if self.introDone { UserDefaults.standard.set(true, forKey: Prefs.Key.introDone) }
         }
     }
 

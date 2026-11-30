@@ -41,7 +41,7 @@ final class CloudMediaService: @unchecked Sendable {
         let url = try await inflight.run(key) { [self] in
             if let cached = env.thumbnailCache.url(for: key) { return cached }
             // Cold start: wait for the Telegram session instead of failing the tile.
-            try await env.td.waitUntilReady(timeout: 30)
+            try await env.waitForStorage(timeout: 30)
             let data = try await gate.run(key: key, urgent: urgent) { try await self.env.reader.thumbnailData(item) }
             return try env.thumbnailCache.store(data: data, for: key, ext: "jpg")
         }
@@ -72,7 +72,7 @@ final class CloudMediaService: @unchecked Sendable {
         let priority = progress != nil ? 32 : 16
         return try await originals.run(key, progress: progress) { [self] report in
             if let cached = env.originalsCache.url(for: key) { return cached }
-            try await env.td.waitUntilReady(timeout: 30)
+            try await env.waitForStorage(timeout: 30)
             let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             do {
                 try await env.reader.download(item, role: r, to: tmp, priority: priority, progress: report)
@@ -94,7 +94,7 @@ final class CloudMediaService: @unchecked Sendable {
         case "pv": cached = try await original(for: item, role: .pairedVideo); name = item.pairedVideoFilename ?? "video.mov"
         case "e": cached = try await original(for: item, role: .edited); name = item.editedFilename ?? item.filename
         default:
-            try await env.td.waitUntilReady(timeout: 30)
+            try await env.waitForStorage(timeout: 30)
             let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try await env.reader.download(item, role: role, to: tmp, evict: true)
             name = item.roleNames?[role] ?? "\(role).bin"
@@ -109,7 +109,7 @@ final class CloudMediaService: @unchecked Sendable {
         let key = Self.originalKey(item, role: "d")
         return try await inflight.run(key) { [self] in
             if let cached = env.originalsCache.url(for: key) { return cached }
-            try await env.td.waitUntilReady(timeout: 30)
+            try await env.waitForStorage(timeout: 30)
             let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try await env.reader.download(item, role: "d", to: tmp)
             return try env.originalsCache.store(file: tmp, for: key, ext: "jpg")

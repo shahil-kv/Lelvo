@@ -49,7 +49,7 @@ final class StreamingAsset: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
         // of a cold start (Telegram connection, file lookup, first data, first frame in `VideoTrace`).
         let title = item.filename, opened = self.opened
         Task.detached(priority: .userInitiated) { [reader, item, role] in
-            try? await TDService.shared.waitUntilReady(timeout: 30)
+            try? await AppEnvironment.shared.waitForStorage(timeout: 30)
             let ready = Date().timeIntervalSince(opened)
             let lookup = await reader.warmUp(item, role: role)
             appLog(String(format: "Video timing: %@ [%@]: Telegram ready %.2f s, file found +%.2f s", title, role, ready, lookup))
@@ -122,7 +122,7 @@ final class StreamingAsset: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
     }
 
     private func serve(_ request: AVAssetResourceLoadingRequest) async throws {
-        try await TDService.shared.waitUntilReady(timeout: 30)
+        try await AppEnvironment.shared.waitForStorage(timeout: 30)
         let total = try await size()
         if let info = request.contentInformationRequest {
             info.contentType = contentType

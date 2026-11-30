@@ -91,7 +91,7 @@ final class TrashSync: @unchecked Sendable {
             return true
         }) else { return }
         defer { lock.withLock { opening = false } }
-        guard (try? await env.td.waitUntilReady(timeout: 30)) != nil else { return }
+        guard (try? await env.waitForStorage(timeout: 30)) != nil else { return }
         do { try await env.library.catchUp() } catch {
             AppLog.shared.warn("Couldn't check for changes from other devices: \(error.localizedDescription)")
             return
@@ -160,7 +160,8 @@ final class TrashSync: @unchecked Sendable {
         }
         guard !trashed.isEmpty else { return }
         let toConfirm = TrashLog.notesToConfirm(trashed: trashed, notes: notes, waiting: waiting)
-        let stillThere = try await env.td.existingMessages(chatId: chatId, ids: Array(toConfirm))
+        guard let storage = env.storage(for: chatId) else { return }
+        let stillThere = Set(try await storage.exists(toConfirm.map(ObjectRef.telegram)).compactMap(\.telegramMessageId))
         // Switched library while asking: the index below is the other library's now.
         guard env.library.chatId == chatId else { return }
         let removed = toConfirm.subtracting(stillThere)
@@ -170,13 +171,15 @@ final class TrashSync: @unchecked Sendable {
         }
         let uncovered = TrashLog.uncovered(trashed: trashed, notes: notes, stillInChannel: Set(notes.map(\.messageId)), waiting: waiting)
         guard !uncovered.isEmpty else { return }
-        let inChannel = try await env.td.existingMessages(chatId: chatId, ids: uncovered.flatMap(\.allMessageIds))
+        let refs = uncovered.flatMap(\.allRefs)
+        // An object of another storage can't be checked here: it counts as still there.
+        let inChannel = Set(refs.filter { $0.provider != storage.kind }).union(try await storage.exists(refs.filter { $0.provider == storage.kind }))
         guard env.library.chatId == chatId else { return }
         // The user may have acted during the wait for Telegram: their change is the newer one.
         let waitingNow = Set(try env.store.queuedTrashChanges(chatId: chatId).values.flatMap { $0 })
         var gone = 0, back = 0
         for item in uncovered where !waitingNow.contains(item.id) && !item.allMessageIds.isEmpty {
-            if TrashLog.allMessagesGone(item, existing: inChannel) {
+            if TrashLog.allObjectsGone(item, existing: inChannel) {
                 try env.store.forgetDeletedItem(item)
                 env.thumbnailCache.remove(CloudMediaService.thumbnailKey(item))
                 gone += 1
@@ -203,7 +206,7 @@ final class TrashSync: @unchecked Sendable {
 
     /// Deletes every note that has done its job, in batches, so nothing stays in the channel.
     func removeFinishedNotes() async {
-        guard !DemoMode.isActive, env.library.isUnlocked, !env.library.needsRepairScan, let chatId = env.library.chatId,
+        guard !DemoMode.isActive, env.library.isUnlocked, !env.library.needsRepairScan, let storage = env.storage,
               let notes = try? env.store.trashNotes(), !notes.isEmpty, let known = try? env.store.allItems() else { return }
         // One at a time, or the same notes would be deleted twice. What's left waits for the next call.
         guard lock.withLock({
@@ -218,12 +221,12 @@ final class TrashSync: @unchecked Sendable {
             if start > 0 { try? await Task.sleep(nanoseconds: UInt64(BackupEngine.uploadSpacing * 1_000_000_000)) }
             while true {
                 do {
-                    try await env.td.deleteMessages(chatId: chatId, ids: batch)
+                    try await storage.delete(batch.map(ObjectRef.telegram))
                     try? env.store.removeTrashNotes(messageIds: batch)
                     appLog("Removed \(batch.count) finished Recently Deleted notes")
                     break
                 } catch {
-                    guard case .floodWait(let seconds)? = (error as? TDServiceError)?.kind else {
+                    guard case .floodWait(let seconds)? = error.backupKind else {
                         AppLog.shared.warn("Recently Deleted notes not removed, will try again: \(error.localizedDescription)")
                         return
                     }

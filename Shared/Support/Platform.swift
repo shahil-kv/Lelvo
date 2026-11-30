@@ -15,9 +15,11 @@ enum Device {
     #if os(macOS)
     static let name = "Mac"
     static let symbol = "macbook"
+    static let isMac = true
     #else
     static let name = "iPhone"
     static let symbol = "iphone"
+    static let isMac = false
     #endif
 
     /// "iPhone", "iPad" or "Mac", as the issue templates' App dropdown names them.
@@ -141,6 +143,20 @@ extension Color {
         Color(nsColor: .windowBackgroundColor)
         #else
         Color(.systemBackground)
+        #endif
+    }
+
+    /// Lelvo's violet from the `AccentColor` asset (`design/tokens.json`). `Color.accentColor` follows the Mac's system
+    /// accent instead; screens that must look like the brand on both platforms (onboarding) use this.
+    static var brandAccent: Color { Color("AccentColor") }
+
+    /// A grouped row or card on the plain background, like a Settings group.
+    static var cardBackground: Color {
+        #if os(macOS)
+        // The Mac window background is grey, not black or white; a system fill reads as a group in both looks.
+        Color(nsColor: .quaternarySystemFill)
+        #else
+        Color(.secondarySystemBackground)
         #endif
     }
 
@@ -289,6 +305,47 @@ extension View {
         #endif
     }
 
+    /// Highlight under the pointer: a tint on the Mac, the system hover effect on iPad.
+    func platformHover(cornerRadius: CGFloat = 12) -> some View {
+        modifier(HoverHighlight(cornerRadius: cornerRadius))
+    }
+
+    /// Pointing-hand cursor on the Mac for things that act like links.
+    @ViewBuilder func linkPointer() -> some View {
+        #if os(macOS)
+        pointerStyle(.link)
+        #else
+        hoverEffect(.highlight)
+        #endif
+    }
+
+    /// Full-height sheet on iPhone; a Mac sheet gets a size of its own.
+    @ViewBuilder func largeSheet(macWidth: CGFloat = 520, macHeight: CGFloat = 640) -> some View {
+        #if os(macOS)
+        frame(minWidth: macWidth, idealWidth: macWidth, minHeight: macHeight, idealHeight: macHeight)
+        #else
+        presentationDetents([.large])
+        #endif
+    }
+
+    /// A fixed window size on the Mac (the window resizes to its content); nothing on iPhone.
+    @ViewBuilder func macWindowSize(width: CGFloat, height: CGFloat) -> some View {
+        #if os(macOS)
+        frame(width: width, height: height)
+        #else
+        self
+        #endif
+    }
+
+    /// A minimum window size on the Mac; nothing on iPhone.
+    @ViewBuilder func macMinWindowSize(width: CGFloat, height: CGFloat) -> some View {
+        #if os(macOS)
+        frame(minWidth: width, minHeight: height)
+        #else
+        self
+        #endif
+    }
+
     /// A Mac sheet has no size of its own; on iPhone the sheet fills the screen.
     @ViewBuilder func macSheetSize(width: CGFloat, height: CGFloat) -> some View {
         #if os(macOS)
@@ -307,3 +364,19 @@ extension View {
     }
 }
 
+
+private struct HoverHighlight: ViewModifier {
+    let cornerRadius: CGFloat
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content
+            .background(Color.primary.opacity(hovering ? 0.06 : 0), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .onHover { hovering = $0 }
+            .animation(Motion.tap, value: hovering)
+        #else
+        content.hoverEffect(.highlight)
+        #endif
+    }
+}

@@ -9,6 +9,8 @@ enum KeychainStore {
         case tdApiId, tdApiHash, tdDatabaseKey, e2eMasterKey
         /// JSON blob of Locked folder membership per library (ids only — never file bytes).
         case lockedFolderIds
+        /// Google Drive: the OAuth refresh token for `drive.file` (never logged, never synced).
+        case googleRefreshToken
     }
 
     /// The Mac test app (`LelvoMacTestApp`) resets itself on every run. A Mac's keychain is shared between apps, so

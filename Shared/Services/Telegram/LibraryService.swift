@@ -38,6 +38,11 @@ final class LibraryService: @unchecked Sendable {
     /// The library the stored E2E key was saved for in this install. A key in the Keychain counts only for that library:
     /// one left by an earlier install (which a reset can't always delete on a Mac) must not unlock silently.
     private static let keysChatKey = "libraryKeysChatId"
+    /// The current library as a `LibraryLocation` (JSON). Telegram libraries also keep `chatIdKey`, so earlier builds
+    /// and every Telegram-only path read them as before.
+    private static let locationKey = "libraryLocation"
+    /// `LibraryLocation.key` of the library the stored E2E key belongs to (any provider).
+    private static let keysLocationKey = "libraryKeysLocation"
 
     /// Extra copies of already-stored parts found by the last full scan (safe to delete; the first copy stays).
     var duplicateMessageIds: [Int64] {
@@ -67,16 +72,29 @@ final class LibraryService: @unchecked Sendable {
 
     // MARK: - State
 
-    var chatId: Int64? {
-        let v = UserDefaults.standard.object(forKey: Self.chatIdKey) as? NSNumber
-        return v?.int64Value
+    /// Where the current library lives. Installs from before Phase 3 have only the chat id: a Telegram library.
+    var location: LibraryLocation? {
+        if let data = UserDefaults.standard.data(forKey: Self.locationKey) {
+            // A location this build can't read (from a newer version) is no library, never a guess.
+            return try? JSONDecoder().decode(LibraryLocation.self, from: data)
+        }
+        return (UserDefaults.standard.object(forKey: Self.chatIdKey) as? NSNumber).map { .telegram(chatId: $0.int64Value) }
     }
+
+    /// A saved location this build can't read (from a newer version): not Telegram, and never treated as one.
+    var hasUnreadableLocation: Bool {
+        guard let data = UserDefaults.standard.data(forKey: Self.locationKey) else { return false }
+        return (try? JSONDecoder().decode(LibraryLocation.self, from: data)) == nil
+    }
+
+    /// The library's channel, nil when the library isn't on Telegram: every Telegram-only path stops there.
+    var chatId: Int64? { location?.telegramChatId }
 
     var header: LibraryHeader? {
         UserDefaults.standard.string(forKey: Self.headerKey).flatMap { LibraryHeader.parse($0) }
     }
 
-    var isConfigured: Bool { chatId != nil && header != nil }
+    var isConfigured: Bool { location != nil && header != nil }
     var isEncrypted: Bool { header?.encrypted == true }
     var isUnlocked: Bool { !isEncrypted || keys != nil }
 
@@ -84,7 +102,7 @@ final class LibraryService: @unchecked Sendable {
     var keys: E2EKeys? {
         lock.lock(); defer { lock.unlock() }
         if let cachedKeys { return cachedKeys }
-        guard let chatId, (UserDefaults.standard.object(forKey: Self.keysChatKey) as? NSNumber)?.int64Value == chatId,
+        guard let location, keysBelong(to: location),
               let raw = KeychainStore.data(for: .e2eMasterKey), raw.count == 32 else { return nil }
         cachedKeys = E2EKeys(master: SymmetricKey(data: raw))
         return cachedKeys
@@ -92,14 +110,34 @@ final class LibraryService: @unchecked Sendable {
 
     var captionKey: SymmetricKey? { isEncrypted ? keys?.captionKey : nil }
 
+    /// The stored key counts only for the library it was saved for in this install.
+    private func keysBelong(to location: LibraryLocation) -> Bool {
+        if let saved = UserDefaults.standard.string(forKey: Self.keysLocationKey) { return saved == location.key }
+        // Saved by a build before Phase 3: a Telegram chat id.
+        guard let chatId = location.telegramChatId else { return false }
+        return (UserDefaults.standard.object(forKey: Self.keysChatKey) as? NSNumber)?.int64Value == chatId
+    }
+
     private func save(chatId: Int64, header: LibraryHeader) {
-        let switched = self.chatId != chatId
-        UserDefaults.standard.set(NSNumber(value: chatId), forKey: Self.chatIdKey)
+        save(location: .telegram(chatId: chatId), header: header)
+    }
+
+    private func save(location: LibraryLocation, header: LibraryHeader) {
+        let switched = self.location != location
+        if let data = try? JSONEncoder().encode(location) { UserDefaults.standard.set(data, forKey: Self.locationKey) }
+        if let chatId = location.telegramChatId {
+            UserDefaults.standard.set(NSNumber(value: chatId), forKey: Self.chatIdKey)
+        } else {
+            // Never leave an old channel id behind: a Telegram-only path would act on it.
+            UserDefaults.standard.removeObject(forKey: Self.chatIdKey)
+        }
         UserDefaults.standard.set(header.line, forKey: Self.headerKey)
-        if switched { Task { await td.openChat(chatId) } }
+        if switched, let chatId = location.telegramChatId { Task { await td.openChat(chatId) } }
     }
 
     func forget() {
+        UserDefaults.standard.removeObject(forKey: Self.locationKey)
+        UserDefaults.standard.removeObject(forKey: Self.keysLocationKey)
         UserDefaults.standard.removeObject(forKey: Self.chatIdKey)
         UserDefaults.standard.removeObject(forKey: Self.headerKey)
         UserDefaults.standard.removeObject(forKey: Self.lastScanKey)
@@ -116,18 +154,41 @@ final class LibraryService: @unchecked Sendable {
         let title: String
         let isLibrary: Bool
         var encrypted = false
+        /// Set for a library in Google Drive; `id` is then only its place in the list.
+        var drive: DriveProvider.Library?
+    }
+
+    /// Drive libraries with a readable header, as choices for the library step. A tagged folder without a header (setup
+    /// stopped half-way) isn't offered; it is never deleted.
+    func driveChoices() async throws -> [ChannelChoice] {
+        var out: [ChannelChoice] = []
+        for (i, lib) in try await driveLibraries().enumerated() {
+            guard (try await readDriveHeader(lib)) != nil else { continue }
+            out.append(ChannelChoice(id: Int64(i + 1), title: lib.title, isLibrary: true, encrypted: true, drive: lib))
+        }
+        return out
     }
 
     /// The library channel's current name in Telegram.
     func title() async -> String {
+        if case .drive? = location {
+            // The folder's name as it is now in Drive: the user may have renamed it.
+            return (try? await AppEnvironment.shared.storage?.title()) ?? Self.titleDefault
+        }
         guard let chatId, let chat = try? await td.chat(chatId) else { return Self.titleDefault }
         return LibraryNames.plain(chat.title)
     }
 
-    /// Renames the channel. Libraries are recognised by their header, never by name, so this is safe.
+    /// Renames the current library (Telegram channel or Drive folder). Libraries are recognised by header/tag, never name.
     func rename(_ title: String) async throws {
-        guard let chatId else { throw LibraryError.noLibrary }
-        try await rename(chatId: chatId, to: title)
+        switch location {
+        case .telegram(let chatId)?:
+            try await rename(chatId: chatId, to: title)
+        case .drive(let folderId, let libraryId)?:
+            try await rename(drive: DriveProvider.Library(folderId: folderId, libraryId: libraryId, title: ""), to: title)
+        case nil:
+            throw LibraryError.noLibrary
+        }
     }
 
     func rename(chatId: Int64, to title: String) async throws {
@@ -183,6 +244,9 @@ final class LibraryService: @unchecked Sendable {
             AppLog.shared.warn("Pinning the library header failed: \(error.asTD.localizedDescription)")
         }
         await decorate(chatId: chat.id)
+        // Only now that the channel exists: the previous library's scan position, duplicates and key go, so nothing of
+        // it is applied to the new one (a failure above leaves the previous library as it was).
+        forget()
         save(chatId: chat.id, header: header)
         if let keys { storeKeys(keys) }
         appLog("Created library channel (\(header.encrypted ? "E2E, header format \(header.version)" : "plain"))")
@@ -287,22 +351,109 @@ final class LibraryService: @unchecked Sendable {
 
     /// Another library, checked without touching the current one: its header, and its keys when it's encrypted.
     /// nil for a channel without a header (`useExisting` turns it into a library).
-    struct VerifiedLibrary { let chatId: Int64; let header: LibraryHeader; let keys: E2EKeys? }
+    struct VerifiedLibrary {
+        let location: LibraryLocation
+        let header: LibraryHeader
+        let keys: E2EKeys?
+        var chatId: Int64? { location.telegramChatId }
+    }
 
     /// Switching checks the other library first, so a wrong passphrase or an unreadable header leaves the open library
     /// and its key as they were (forgetting first left it locked).
     func verify(chatId: Int64, secret: String?) async throws -> VerifiedLibrary? {
         guard let header = try await readHeaderChecked(chatId: chatId) else { return nil }
+        return try await verified(.telegram(chatId: chatId), header: header, secret: secret)
+    }
+
+    private func verified(_ location: LibraryLocation, header: LibraryHeader, secret: String?) async throws -> VerifiedLibrary {
         if header.isNewerVersion { throw LibraryError.newerVersion }
-        guard header.encrypted else { return VerifiedLibrary(chatId: chatId, header: header, keys: nil) }
+        guard header.encrypted else { return VerifiedLibrary(location: location, header: header, keys: nil) }
         guard let secret, !secret.isEmpty else { throw LibraryError.locked }
-        return VerifiedLibrary(chatId: chatId, header: header, keys: try await Self.keys(for: header, secret: secret))
+        return VerifiedLibrary(location: location, header: header, keys: try await Self.keys(for: header, secret: secret))
+    }
+
+    // MARK: - Google Drive libraries (CLOUD_FORMAT §10, phase-3-drive.md)
+
+    /// The Drive libraries this Google account holds, wherever the user moved them. Throws when Drive can't say.
+    func driveLibraries() async throws -> [DriveProvider.Library] {
+        guard let client = AppEnvironment.shared.driveClient() else { throw StorageError.authExpired }
+        return try await DriveProvider.libraries(client)
+    }
+
+    /// Reads a Drive library's header (§10.1). Drive libraries are end-to-end encrypted only: one without `e2e:1` is
+    /// treated like a newer version, never read or repaired.
+    func readDriveHeader(_ library: DriveProvider.Library) async throws -> LibraryHeader? {
+        guard let provider = AppEnvironment.shared.driveProvider(folderId: library.folderId) else { throw StorageError.authExpired }
+        guard let record = try await provider.readHeader() else { return nil }
+        guard let header = LibraryHeader.parse(record.lines.joined(separator: "\n")) else { throw LibraryError.newerVersion }
+        guard header.encrypted else { throw LibraryError.newerVersion }
+        return header
+    }
+
+    /// Checks a Drive library with its passphrase or recovery key, leaving the current library as it is.
+    func verify(drive library: DriveProvider.Library, secret: String?) async throws -> VerifiedLibrary? {
+        guard let header = try await readDriveHeader(library) else { return nil }
+        return try await verified(.drive(folderId: library.folderId, libraryId: library.libraryId), header: header, secret: secret)
+    }
+
+    /// The local index is a cache of one library. Before another library becomes the current one, an index that
+    /// belongs to a different library goes, as in a Telegram switch: otherwise its photos would show as backed up in
+    /// a library that doesn't hold them. With no library set up, backed-up rows can only be left from a demo or a test.
+    private func clearIndexIfFromAnotherLibrary(becoming new: LibraryLocation) {
+        let previous = location
+        if let previous, previous.isSameLibrary(as: new) { return }
+        let hasCloudRows = (try? store.counts()).map { ($0[.backedUp] ?? 0) + ($0[.trashed] ?? 0) > 0 } ?? true
+        guard previous != nil || hasCloudRows else { return }
+        do {
+            try store.deleteAll()
+            appLog("Cleared the local index of another library before opening this one")
+        } catch {
+            AppLog.shared.warn("Couldn't clear the old library's index: \(error.localizedDescription)")
+        }
+    }
+
+    /// Uses an existing Drive library: its header is kept, its key comes with the passphrase on the unlock step.
+    func useExisting(drive library: DriveProvider.Library) async throws -> LibraryHeader {
+        guard let header = try await readDriveHeader(library) else { throw LibraryError.noLibrary }
+        let location = LibraryLocation.drive(folderId: library.folderId, libraryId: library.libraryId)
+        clearIndexIfFromAnotherLibrary(becoming: location)
+        forget()
+        save(location: location, header: header)
+        return header
+    }
+
+    /// Renames a Drive library: its folder's name in Drive. Its tag, and so the library, stays the same.
+    func rename(drive library: DriveProvider.Library, to title: String) async throws {
+        guard let client = AppEnvironment.shared.driveClient() else { throw StorageError.authExpired }
+        let name = LibraryNames.plain(title).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        try await client.rename(library.folderId, to: String(name.prefix(128)))
+    }
+
+    /// Makes a new end-to-end encrypted library in Drive (My Drive → Lelvo → `title`) and makes it the current one.
+    /// Returns the recovery key, to show once. A failure after the folder exists leaves an empty folder with no header,
+    /// which is never listed as a library to open (no header) and never deleted by Lelvo.
+    func createDriveLibrary(title: String = titleDefault, passphrase: String) async throws -> (LibraryLocation, RecoveryKey?) {
+        guard let client = AppEnvironment.shared.driveClient() else { throw StorageError.authExpired }
+        let (header, keys, recovery) = try LibraryHeader.newLibrary(passphrase: passphrase)
+        let staging = AppEnvironment.shared.stagingDirectory
+        let made = try await DriveProvider.createLibrary(client, title: LibraryNames.plain(title), staging: staging)
+        guard let provider = AppEnvironment.shared.driveProvider(folderId: made.folderId) else { throw StorageError.authExpired }
+        let lines = header.messageText.split(whereSeparator: \.isNewline).map(String.init)
+        try await provider.writeHeader(lines, staging: staging)
+        let location = LibraryLocation.drive(folderId: made.folderId, libraryId: made.libraryId)
+        clearIndexIfFromAnotherLibrary(becoming: location)
+        forget()
+        save(location: location, header: header)
+        storeKeys(keys)
+        appLog("Created a Google Drive library (E2E, header format \(header.version))")
+        return (location, recovery)
     }
 
     /// Makes a verified library the current one, with its key.
     func use(_ verified: VerifiedLibrary) {
         forget()
-        save(chatId: verified.chatId, header: verified.header)
+        save(location: verified.location, header: verified.header)
         if let keys = verified.keys { storeKeys(keys) }
         Task { @MainActor in LockedFolderStore.shared.reloadForLibrary() }
     }
@@ -400,6 +551,8 @@ final class LibraryService: @unchecked Sendable {
 
     private func storeKeys(_ keys: E2EKeys) {
         KeychainStore.set(keys.masterData, for: .e2eMasterKey)
+        if let location { UserDefaults.standard.set(location.key, forKey: Self.keysLocationKey) }
+        // Also the old key, so an earlier build installed over this one still finds the key it expects.
         if let chatId { UserDefaults.standard.set(NSNumber(value: chatId), forKey: Self.keysChatKey) }
         lock.withLock { cachedKeys = keys }
     }
@@ -427,13 +580,14 @@ final class LibraryService: @unchecked Sendable {
         let asked = Foundation.Date()
         await scanGate.acquire()
         defer { Task { await scanGate.release() } }
-        if let last = lock.withLock({ lastFullScan }), last.chatId == chatId, last.finished > asked { return last.summary }
+        if let last = lock.withLock({ lastFullScan }), last.library == location?.key, last.finished > asked { return last.summary }
+        if case .drive? = location { return try await scanDrive(full: requestedFull, progress: progress) }
         return try await scanChannel(full: requestedFull, progress: progress)
     }
 
     private let scanGate = AsyncGate()
-    /// The last full scan: which library, when it finished, and what it found.
-    private var lastFullScan: (chatId: Int64, finished: Foundation.Date, summary: ScanSummary)?
+    /// The last full scan: which library (`LibraryLocation.key`), when it finished, and what it found.
+    private var lastFullScan: (library: String, finished: Foundation.Date, summary: ScanSummary)?
 
     private func scanChannel(full requestedFull: Bool, progress: ((Int) -> Void)?) async throws -> ScanSummary {
         guard let chatId else { throw LibraryError.noLibrary }
@@ -441,8 +595,7 @@ final class LibraryService: @unchecked Sendable {
         // one full scan rebuilds every item from its own captions.
         let full = requestedFull || store.meta(Self.repairedKey) == nil
         guard isUnlocked else { throw LibraryError.locked }
-        let api = try td.api()
-        await td.ensureChat(chatId)
+        guard let provider = AppEnvironment.shared.storage(for: chatId) as? TelegramProvider else { throw LibraryError.noLibrary }
         let stopAt: Int64 = full ? 0 : Int64(UserDefaults.standard.integer(forKey: Self.lastScanKey))
         // A device with an empty index (new phone, reinstall) can take everything older than the newest snapshot from it.
         let allowSnapshot = full && !((try? store.allItems()) ?? []).contains { $0.cloudParts != nil }
@@ -457,51 +610,51 @@ final class LibraryService: @unchecked Sendable {
         var paging = ScanPaging()
         var reachedEnd = false
         scanLoop: while true {
-            let page: FoundChatMessages
+            let page: ObjectPage
             do {
-                page = try await api.searchChatMessages(chatId: chatId, filter: .searchMessagesFilterDocument, fromMessageId: from,
-                                                       limit: 100, offset: 0, query: "", senderId: nil, topicId: nil)
+                page = try await provider.list(after: from == 0 ? nil : ListCursor(String(from)), pageSize: 100)
             } catch {
-                let mapped = error.asTD
-                if case .floodWait(let s)? = (mapped as? TDServiceError)?.kind {
+                if case .floodWait(let s)? = error.backupKind {
                     AppEnvironment.shared.engine.holdForFlood(s)
                     try await Task.sleep(nanoseconds: UInt64(s) * 1_000_000_000)
                     continue
                 }
-                throw mapped
+                throw error
             }
-            for message in page.messages {
-                newest = max(newest, message.id)
-                if message.id <= stopAt { break scanLoop }
+            for object in page.objects {
+                // Telegram objects are document messages: the ref id is the message id.
+                guard let messageId = Int64(object.ref.id) else { throw StorageError.integrityMismatch }
+                newest = max(newest, messageId)
+                if messageId <= stopAt { break scanLoop }
                 summary.messages += 1
-                guard case .messageDocument(let doc) = message.content else { continue }
-                let caption = doc.caption.text
+                let caption = object.meta.caption
+                let date = Int(object.date.timeIntervalSince1970)
                 if allowSnapshot, IndexSnapshot.isSnapshot(caption),
-                   let snapshot = await readSnapshot(caption: caption, file: doc.document.document) {
+                   let snapshot = await readSnapshot(caption: caption, fileId: try await provider.tdFileId(object.ref)) {
                     fromSnapshot = snapshot
                     break scanLoop
                 }
                 if TrashLog.isNote(caption) {
-                    foundNotes.append(FoundNote(messageId: message.id, date: message.date, caption: caption, file: doc.document.document))
+                    foundNotes.append(FoundNote(messageId: messageId, date: date, caption: caption, fileId: try await provider.tdFileId(object.ref)))
                     continue
                 }
                 if MetaLog.isNote(caption) {
-                    foundMetaNotes.append(FoundNote(messageId: message.id, date: message.date, caption: caption, file: doc.document.document))
+                    foundMetaNotes.append(FoundNote(messageId: messageId, date: date, caption: caption, fileId: try await provider.tdFileId(object.ref)))
                     continue
                 }
                 guard CaptionCodec.isLelvo(caption) else { continue }
                 do {
                     let meta = try CaptionCodec.decode(caption, captionKey: captionKey)
-                    let file = doc.document.document
-                    if let thumb = doc.document.thumbnail?.file.remote.id, !thumb.isEmpty { thumbnailIds[message.id] = thumb }
-                    cloud.append(CloudMessage(messageId: message.id, meta: meta, fileId: file.remote.id,
-                                              uniqueId: file.remote.uniqueId, size: file.size))
+                    if let thumb = object.previewHandle { thumbnailIds[messageId] = thumb }
+                    cloud.append(CloudMessage(messageId: messageId, meta: meta, fileId: object.readHandle ?? "",
+                                              uniqueId: object.contentId ?? "", size: object.size))
                 } catch {
                     summary.unreadable += 1
                 }
             }
             progress?(summary.messages)
-            switch paging.step(from: from, nextFromMessageId: page.nextFromMessageId, pageWasEmpty: page.messages.isEmpty) {
+            let nextFrom = ScanPaging.nextFromMessageId(page.next, from: from)
+            switch paging.step(from: from, nextFromMessageId: nextFrom, pageWasEmpty: page.objects.isEmpty) {
             case .next(let id): from = id
             case .finished: reachedEnd = true; break scanLoop
             case .gaveUp: break scanLoop
@@ -550,9 +703,75 @@ final class LibraryService: @unchecked Sendable {
         if covered {
             store.setMeta(Self.repairedKey, "1")
             let found = summary
-            lock.withLock { lastFullScan = (chatId, Foundation.Date(), found) }
+            lock.withLock { lastFullScan = (String(chatId), Foundation.Date(), found) }
         }
         appLog("Library scan (\(full ? "full" : "recent")): \(summary.messages) messages, \(summary.items) items, \(summary.incomplete) incomplete, \(summary.orphans.count) duplicates")
+        return summary
+    }
+
+    /// Newest `createdTime` a Drive listing has seen in this library (seconds since 1970), for quick scans.
+    private static let driveSeenUpToKey = "driveSeenUpTo"
+    /// A quick scan looks this far back before the newest object seen: an upload that started earlier on another device
+    /// can finish later. Anything older still turns up in the weekly full read.
+    private static let driveQuickOverlap: TimeInterval = 6 * 3600
+
+    /// Reads a Drive library (CLOUD_FORMAT §10.5) in object order (§10.4), then the same indexer and merge as Telegram.
+    /// `full`: the whole folder, and only a listing that reached its end may decide something is gone. Otherwise (the scan
+    /// before each backup) only objects created since the last listing, and nothing is ever dropped: no whole-library
+    /// read in automatic paths.
+    /// Not yet (phase-3-drive.md, stage 2): Recently Deleted and favorites/albums notes on Drive. Their objects are
+    /// skipped, never deleted.
+    private func scanDrive(full requestedFull: Bool, progress: ((Int) -> Void)?) async throws -> ScanSummary {
+        guard let location, case .drive = location else { throw LibraryError.noLibrary }
+        guard isUnlocked else { throw LibraryError.locked }
+        guard let provider = AppEnvironment.shared.storage(for: location) as? DriveProvider else { throw StorageError.authExpired }
+        let seenUpTo = store.meta(Self.driveSeenUpToKey).flatMap(Double.init).map(Foundation.Date.init(timeIntervalSince1970:))
+        let full = requestedFull || seenUpTo == nil || store.meta(Self.repairedKey) == nil
+        let since = seenUpTo.map { $0.addingTimeInterval(-Self.driveQuickOverlap) }
+        var summary = ScanSummary()
+        var objects: [StoredObject] = []
+        var cursor: ListCursor?
+        var reachedEnd = false
+        while true {
+            try Task.checkCancellation()
+            let page = full || since == nil
+                ? try await provider.list(after: cursor, pageSize: 1000)
+                : try await provider.listCreated(after: since!, cursor: cursor, pageSize: 1000)
+            objects += page.objects
+            summary.messages = objects.count
+            progress?(summary.messages)
+            guard let next = page.next else { reachedEnd = true; break }
+            cursor = next
+        }
+        // Object order in place of message ids: lowest rank = first copy of a part, kept by the indexer.
+        let keyed = objects.map { (DriveFormat.OrderKey(created: $0.date, fileId: $0.ref.id), $0) }
+        let ranks = DriveFormat.orderedRanks(keyed.map(\.0))
+        var cloud: [CloudMessage] = []
+        for (key, object) in keyed {
+            let caption = object.meta.caption
+            guard CaptionCodec.isLelvo(caption) else { continue }
+            do {
+                let meta = try CaptionCodec.decode(caption, captionKey: captionKey)
+                cloud.append(CloudMessage(messageId: ranks[key] ?? 0, meta: meta, fileId: "", uniqueId: "", size: object.size,
+                                          objectRef: object.ref))
+            } catch {
+                summary.unreadable += 1
+            }
+        }
+        // Only a full listing Drive says is complete may decide that something is gone.
+        try merge(cloud: cloud, full: full && reachedEnd, summary: &summary)
+        // Ranks mean nothing after this listing: duplicates on Drive are not recorded for removal (stage 2).
+        summary.orphans = []
+        if let newest = objects.map(\.date).max(), newest > (seenUpTo ?? .distantPast) {
+            store.setMeta(Self.driveSeenUpToKey, String(newest.timeIntervalSince1970))
+        }
+        if full && reachedEnd {
+            store.setMeta(Self.lastFullScanAtKey, String(Foundation.Date().timeIntervalSince1970))
+            store.setMeta(Self.repairedKey, "1")
+            let found = summary
+            lock.withLock { lastFullScan = (location.key, Foundation.Date(), found) }
+        }
+        appLog("Drive library read (\(full ? "full" : "recent")): \(summary.messages) objects, \(summary.items) items, \(summary.incomplete) incomplete")
         return summary
     }
 
@@ -564,7 +783,8 @@ final class LibraryService: @unchecked Sendable {
         let messageId: Int64
         let date: Int
         let caption: String
-        let file: File
+        /// TDLib's local file id, for downloading the note.
+        let fileId: Int
     }
 
     /// Brings this device up to date before a decision that depends on it. Throws when that can't be done.
@@ -589,7 +809,7 @@ final class LibraryService: @unchecked Sendable {
             var floodRetries = 0
             while true {
                 do {
-                    path = try await td.download(fileId: note.file.id, priority: 32)
+                    path = try await td.download(fileId: note.fileId, priority: 32)
                     break
                 } catch {
                     let mapped = error.asTD
@@ -599,7 +819,7 @@ final class LibraryService: @unchecked Sendable {
                     try await Task.sleep(nanoseconds: UInt64(s) * 1_000_000_000)
                 }
             }
-            defer { Task { await td.deleteLocalCopy(fileId: note.file.id) } }
+            defer { Task { await td.deleteLocalCopy(fileId: note.fileId) } }
             var data = try Data(contentsOf: path)
             if isEncrypted {
                 guard let master = keys?.master, let opened = try? FileCrypto.decrypt(data: data, masterKey: master) else {
@@ -700,7 +920,7 @@ final class LibraryService: @unchecked Sendable {
             var floodRetries = 0
             while true {
                 do {
-                    path = try await td.download(fileId: note.file.id, priority: 32)
+                    path = try await td.download(fileId: note.fileId, priority: 32)
                     break
                 } catch {
                     let mapped = error.asTD
@@ -710,7 +930,7 @@ final class LibraryService: @unchecked Sendable {
                     try await Task.sleep(nanoseconds: UInt64(s) * 1_000_000_000)
                 }
             }
-            defer { Task { await td.deleteLocalCopy(fileId: note.file.id) } }
+            defer { Task { await td.deleteLocalCopy(fileId: note.fileId) } }
             var data = try Data(contentsOf: path)
             if isEncrypted {
                 guard let master = keys?.master, let opened = try? FileCrypto.decrypt(data: data, masterKey: master) else {
@@ -872,10 +1092,10 @@ final class LibraryService: @unchecked Sendable {
     static let snapshotEvery = 500
 
     /// Downloads and checks a snapshot; nil (and a full scan instead) when anything about it is off.
-    private func readSnapshot(caption: String, file: File) async -> IndexSnapshot.Body? {
+    private func readSnapshot(caption: String, fileId: Int) async -> IndexSnapshot.Body? {
         guard let info = IndexSnapshot.parseCaption(caption, captionKey: captionKey) else { return nil }
         do {
-            let path = try await td.download(fileId: file.id, priority: 32)
+            let path = try await td.download(fileId: fileId, priority: 32)
             var data = try Data(contentsOf: path)
             if isEncrypted {
                 guard let master = keys?.master else { return nil }
