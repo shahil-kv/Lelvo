@@ -1,0 +1,305 @@
+{
+  "about": "Format 2, Google Drive libraries (CLOUD_FORMAT §10, issue #149). Swift: DriveFormatTests; Kotlin: DriveFormatVectorTest. Ids and hashes are made up.",
+  "v": 2,
+  "captionCap": {
+    "maxBytes": 16384,
+    "cases": [
+      {
+        "repeat": "A",
+        "count": 16384,
+        "fits": true
+      },
+      {
+        "repeat": "A",
+        "count": 16385,
+        "fits": false
+      },
+      {
+        "repeat": "é",
+        "count": 8192,
+        "fits": true
+      },
+      {
+        "repeat": "é",
+        "count": 8193,
+        "fits": false
+      },
+      {
+        "repeat": "",
+        "count": 0,
+        "fits": true
+      }
+    ]
+  },
+  "objectNames": [
+    {
+      "name": "0123456789abcdef0123456789abcdef.cg",
+      "valid": true
+    },
+    {
+      "name": "ffffffffffffffffffffffffffffffff.cg",
+      "valid": true
+    },
+    {
+      "name": "0123456789ABCDEF0123456789abcdef.cg",
+      "valid": false
+    },
+    {
+      "name": "0123456789abcdef0123456789abcde.cg",
+      "valid": false
+    },
+    {
+      "name": "0123456789abcdef0123456789abcdef.cge",
+      "valid": false
+    },
+    {
+      "name": "library.cg",
+      "valid": false
+    },
+    {
+      "name": "IMG_0001.HEIC",
+      "valid": false
+    },
+    {
+      "name": "0b7c0e3e-6f1e-4c55-9a33-1f3f0c0a9d10.o.cge",
+      "valid": false
+    }
+  ],
+  "headerFile": {
+    "name": "library.cg",
+    "content": "#cloudgallery-library cg:2;e2e:1;a2:2,19456,1;s:AAAA;wk:BBBB;rk:CCCC\r\n\n   #cloudgallery-library cg:1;e2e:1;it:600000;s:DDDD;kc:EEEE  \n\n",
+    "lines": [
+      "#cloudgallery-library cg:2;e2e:1;a2:2,19456,1;s:AAAA;wk:BBBB;rk:CCCC",
+      "#cloudgallery-library cg:1;e2e:1;it:600000;s:DDDD;kc:EEEE"
+    ]
+  },
+  "order": {
+    "objects": [
+      {
+        "f": "b",
+        "t": "2026-11-30T10:00:00.000Z"
+      },
+      {
+        "f": "a",
+        "t": "2026-11-30T10:00:00.000Z"
+      },
+      {
+        "f": "c",
+        "t": "2026-11-30T09:59:59.999Z"
+      },
+      {
+        "f": "B",
+        "t": "2026-11-30T10:00:00.000Z"
+      },
+      {
+        "f": "d",
+        "t": "2026-11-30T10:00:00Z"
+      },
+      {
+        "f": "e",
+        "t": "2026-11-30T15:30:00.000+05:30"
+      }
+    ],
+    "sorted": [
+      "c",
+      "B",
+      "a",
+      "b",
+      "d",
+      "e"
+    ]
+  },
+  "duplicates": {
+    "objects": [
+      {
+        "f": "x2",
+        "t": "2026-11-30T10:00:02.000Z",
+        "id": "0b7c0e3e-6f1e-4c55-9a33-1f3f0c0a9d10",
+        "r": "o",
+        "part": 0
+      },
+      {
+        "f": "x1",
+        "t": "2026-11-30T10:00:01.000Z",
+        "id": "0b7c0e3e-6f1e-4c55-9a33-1f3f0c0a9d10",
+        "r": "o",
+        "part": 0
+      },
+      {
+        "f": "y1",
+        "t": "2026-11-30T10:00:01.000Z",
+        "id": "0b7c0e3e-6f1e-4c55-9a33-1f3f0c0a9d10",
+        "r": "t",
+        "part": 0
+      },
+      {
+        "f": "y0",
+        "t": "2026-11-30T10:00:01.000Z",
+        "id": "0b7c0e3e-6f1e-4c55-9a33-1f3f0c0a9d10",
+        "r": "t",
+        "part": 0
+      },
+      {
+        "f": "z1",
+        "t": "2026-11-30T10:00:03.000Z",
+        "id": "5d1a3c2b-0000-4000-8000-000000000001",
+        "r": "o",
+        "part": 1
+      }
+    ],
+    "kept": [
+      "x1",
+      "y0",
+      "z1"
+    ],
+    "orphans": [
+      "x2",
+      "y1"
+    ]
+  },
+  "notesNewestWins": {
+    "about": "For one item and key, the last note in object order wins (§7.2/7.3 'highest message id').",
+    "notes": [
+      {
+        "f": "n2",
+        "t": "2026-11-30T10:00:05.000Z",
+        "op": "del"
+      },
+      {
+        "f": "n1",
+        "t": "2026-11-30T10:00:06.000Z",
+        "op": "recover"
+      },
+      {
+        "f": "n3",
+        "t": "2026-11-30T10:00:05.000Z",
+        "op": "del"
+      }
+    ],
+    "winner": "n1"
+  },
+  "confirmation": [
+    {
+      "sentSize": 4,
+      "sentSha": "abcd",
+      "storedSize": 4,
+      "storedSha": "abcd",
+      "confirmed": true
+    },
+    {
+      "sentSize": 4,
+      "sentSha": "ABCD",
+      "storedSize": 4,
+      "storedSha": "abcd",
+      "confirmed": true
+    },
+    {
+      "sentSize": 4,
+      "sentSha": "abcd",
+      "storedSize": 4,
+      "storedSha": null,
+      "confirmed": false
+    },
+    {
+      "sentSize": 4,
+      "sentSha": "abcd",
+      "storedSize": 4,
+      "storedSha": "abce",
+      "confirmed": false
+    },
+    {
+      "sentSize": 4,
+      "sentSha": "abcd",
+      "storedSize": 3,
+      "storedSha": "abcd",
+      "confirmed": false
+    }
+  ],
+  "parts": {
+    "limit": 2097152000,
+    "partSize": 2096103424,
+    "cases": [
+      {
+        "size": 2097152000,
+        "parts": 1
+      },
+      {
+        "size": 2097152001,
+        "parts": 2
+      },
+      {
+        "size": 4192206849,
+        "parts": 3
+      }
+    ]
+  },
+  "layout": {
+    "rootFolderName": "Lelvo",
+    "defaultLibraryTitle": "Lelvo Library",
+    "folderColorRgb": "#4E01F1",
+    "readMeName": "Read me - Lelvo.txt",
+    "tags": {
+      "kindKey": "lelvoKind",
+      "libraryIdKey": "lelvoLibraryId",
+      "root": "root",
+      "library": "library",
+      "header": "header",
+      "readme": "readme"
+    },
+    "libraryIds": [
+      {
+        "id": "0123456789abcdef0123456789abcdef",
+        "valid": true
+      },
+      {
+        "id": "0123456789ABCDEF0123456789abcdef",
+        "valid": false
+      },
+      {
+        "id": "0123456789abcdef0123456789abcde",
+        "valid": false
+      },
+      {
+        "id": "",
+        "valid": false
+      }
+    ],
+    "folders": [
+      {
+        "name": "Lelvo Library",
+        "appProperties": {
+          "lelvoKind": "library",
+          "lelvoLibraryId": "0123456789abcdef0123456789abcdef"
+        },
+        "isLibrary": true
+      },
+      {
+        "name": "Renamed by the user",
+        "appProperties": {
+          "lelvoKind": "library",
+          "lelvoLibraryId": "fedcba9876543210fedcba9876543210"
+        },
+        "isLibrary": true
+      },
+      {
+        "name": "Lelvo Library",
+        "appProperties": {},
+        "isLibrary": false
+      },
+      {
+        "name": "Lelvo Library",
+        "appProperties": {
+          "lelvoKind": "library"
+        },
+        "isLibrary": false
+      },
+      {
+        "name": "Lelvo",
+        "appProperties": {
+          "lelvoKind": "root"
+        },
+        "isLibrary": false
+      }
+    ]
+  }
+}

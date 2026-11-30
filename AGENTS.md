@@ -27,6 +27,11 @@ and [docs/CLOUD_FORMAT.md](docs/CLOUD_FORMAT.md) before changing anything in `Sh
 6. **Both platforms build.** `Shared/` compiles for iOS and macOS. Use `Shared/Support/Platform.swift` helpers; put
    platform-only code in `iOS/` or `macOS/`.
 7. **No new dependencies** without an approved issue.
+8. **Store-safe by design.** Before building a feature, check it against the
+   [App Store Review Guidelines](https://developer.apple.com/app-store/review/guidelines/) and
+   [Google Play policies](https://support.google.com/googleplay/android-developer/topic/9858052), and write the result in
+   its spec. The app shows only what works in that build: no disabled "coming soon" features, and no "unlimited",
+   "free storage" or "never lose" in any text. No sign-in or account creation before the user reaches the app.
 
 ## Style
 
@@ -34,10 +39,33 @@ and [docs/CLOUD_FORMAT.md](docs/CLOUD_FORMAT.md) before changing anything in `Sh
 - Comments explain *why* (a TDLib quirk, a platform limit, an Apple bug), not what the next line does.
 - Small, focused changes. No unrelated reformatting, renames or "while I was here" refactors.
 - Errors shown to users are `LocalizedError`s with one or two plain sentences that say what to do next.
-- UI follows Apple's own apps (Photos, Settings): system controls, solid grouped forms, Dynamic Type, VoiceOver
-  labels, dark and light mode.
+- UI is native to each platform: on iOS and macOS it follows Apple's own apps (Photos, Settings) with system controls,
+  solid grouped forms, Dynamic Type, VoiceOver labels, and dark/light mode; on Android it follows Material 3 / Google
+  Photos / native Android conventions rather than porting iOS patterns.
 - User-facing text: short sentences, plain words, no jargon, no exclamation marks. Say "your Telegram library".
 - Test hooks (launch arguments) are compiled only in Debug (`#if DEBUG`).
+
+## Learn from prior art
+
+Before specifying a feature or sub-feature (a storage provider, sharing, multi-copy, sync, a viewer behaviour), study two
+or three mature, widely used open-source projects that already solved it (for example rclone, restic, Cryptomator,
+Ente, Immich, Duplicati, Joplin). For each, read its docs, its known limitations and its open or long-standing issues,
+then write down in [`docs/phase2/PRIOR_ART.md`](docs/phase2/PRIOR_ART.md) and the feature's spec:
+
+- what they do, and what still hurts them (bugs they couldn't fix, platform limits they hit);
+- how Lelvo handles each of those edge cases, with a test for each one where it can be tested.
+
+Use their lessons, not their code: most are GPL/AGPL, so nothing is copied, and nothing becomes a dependency without
+an approved issue (rule 7). Lelvo's own rules still win: a project that cuts a corner on rules 1–4 is an example of
+what not to do. Cite the pages you read and the date.
+
+## Phase 2 workflow
+
+When working on Phase 2 (`phase2` branch or `phase2/*` branches), read [`docs/phase2/PROGRESS.md`](docs/phase2/PROGRESS.md)
+first, then the active task in [`docs/phase2/PLAN.md`](docs/phase2/PLAN.md) and the relevant section of
+[`docs/phase2/CONTRACTS.md`](docs/phase2/CONTRACTS.md). Claim a task before coding, log open decisions in
+[`docs/phase2/QUESTIONS.md`](docs/phase2/QUESTIONS.md) instead of guessing, and update `PROGRESS.md` before ending a
+session.
 
 ## Before you push
 

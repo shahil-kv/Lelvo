@@ -109,7 +109,8 @@ best chance with the reviewer, but only Apple decides.
 - [ ] 21. Wait 10–30 minutes, fix anything Apple emails you about, and generate the Privacy Report (Phase 3.1).
 - [ ] 22. Install it from TestFlight on your iPhone, and add a trusted tester to internal testing if you want one. Warn
       them to keep their photos in Apple Photos and not to use Free Up Space yet.
-- [ ] 23. **Demo test on a clean install:** delete the app, reinstall, enter `+1 555 010 0199` and code `24680`, then try
+- [ ] 23. **Demo test on a clean install:** delete the app, reinstall, finish the 5-page intro directly into the local
+      timeline (no sign-in), then tap **Turn on backup → Telegram**, enter `+1 555 010 0199` and code `24680`, and try
       every tab and video playback, as a reviewer would.
 - [x] 24. **IPv6-only test:** Internet Sharing with "Create NAT64 network" (Phase 3.5). The demo must work. Real sign-in
       must behave like official Telegram on the same network: on 5 November 2026 both failed to connect.
@@ -292,13 +293,17 @@ WHY THIS IS A DEMO MODE: Real sign-in uses a one-time code sent by Telegram to t
 Telegram app or by SMS. We don't control these codes, so we can't give you a fixed password or
 code for a real account. We are asking you to approve this built-in demo mode for review.
 
-DEMO ACCESS (no Telegram account needed):
-1. Swipe or tap Continue through the short intro. On the last page, tap "Continue"; the
-   system Photos permission request follows (either answer works).
+NO SIGN-IN NEEDED TO TRY THE APP:
+1. Swipe or tap Continue through the 5-page intro. On page 5, tap "Continue"; the system Photos
+   permission request follows (either answer works).
+2. Tap "Start using Lelvo". The app opens directly onto the phone's photo timeline, with no
+   sign-in or account creation required.
+
+DEMO ACCESS FOR CLOUD BACKUP (no Telegram account needed):
+1. On the Photos or Backup tab, tap "Turn on backup", then choose "Telegram".
 2. On the sign-in screen, enter the phone number +1 555 010 0199 (type it with the +1, or pick United States
    and enter 5550100199), then tap Continue.
 3. Enter the code 24680.
-4. Tap "Start using Lelvo".
 A demo library with sample photos and videos loads, marked by a banner at the top. These
 work: timeline, pinch to resize, viewer, video playback, selection, sharing,
 albums, settings. On the Backup tab, "Back up now" shows a simulated backup of 6 items.

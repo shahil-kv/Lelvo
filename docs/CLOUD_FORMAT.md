@@ -1,9 +1,12 @@
-# Lelvo cloud format, version 1
+# Lelvo cloud format, versions 1 and 2
 
 This is the contract for every app that reads or writes a Lelvo library: the iOS and Mac apps in this repository, and any compatible app someone else writes. A library written by one **must** be readable by all. If an implementation disagrees with this document, the implementation is wrong. Test vectors live in [`docs/test-vectors/`](test-vectors/), and every implementation's unit tests must pass them.
 
 The app was called CloudGallery when this format was defined. Its identifiers (`#cloudgallery-library`, `CG1:`,
 `cg:1`, the `CloudGallery … v1` key-derivation labels) are part of the format and never change with the app's name.
+
+Version 2 adds one thing: a library can also live in the user's own **Google Drive** (§10). Sections 1 to 9 are
+unchanged, and a Telegram library written by a version 2 app is byte for byte a version 1 library.
 
 All integers are unsigned and big-endian unless noted otherwise. "UTF-8" always means NFC-normalised UTF-8.
 
@@ -244,3 +247,96 @@ So that a favorite, an album, or Locked Folder membership changed after the back
 ## 9. Compatibility with the v1.0 iOS bot format
 
 iOS 1.0 uploaded with a bot, with captions `#cloudgallery id:… role:…` and a pinned encrypted index (`cloudgallery-index.cgx`). Those messages are **not** format 1. The iOS app offers a one-time import: it reads the pinned index with the old passphrase and re-captions nothing. It only links the old messages so they show in the gallery, and lists them as "legacy" until re-uploaded.
+
+## 10. Google Drive libraries (format 2)
+
+A Drive library holds the same objects as a Telegram library: the same CGFE ciphertext (§6.2), the same captions
+(§3.1, §6.3, §7.1–7.3) and the same item rules. Only where things are kept changes. Issue: #149.
+
+### 10.1 The library
+
+- Libraries live in the user's **My Drive** under Google's `drive.file` scope (the app sees only files it made). No
+  shared drives. Like Telegram channels, a user can have several libraries.
+- **Layout.** One folder named `Lelvo` in My Drive; inside it, one folder per library, named after the library
+  (default `Lelvo Library`). Both use Lelvo's colour (`folderColorRgb` `#4E01F1`; Drive shows its nearest colour).
+- **Identity is a hidden tag, never a name or a place.** The user may rename either folder, move a library folder
+  anywhere in My Drive, or edit a description; nothing breaks. Readers find folders and files only by their
+  `appProperties`, which only apps of Lelvo's Google Cloud project see and Drive's own apps can't edit:
+
+  | What | `appProperties` |
+  |---|---|
+  | the `Lelvo` folder | `lelvoKind` = `root` |
+  | a library folder | `lelvoKind` = `library`, `lelvoLibraryId` = 32 random lowercase hex characters, fixed for life |
+  | the header file | `lelvoKind` = `header` |
+  | the read-me | `lelvoKind` = `readme` |
+
+  A folder without `lelvoKind` = `library` and a valid `lelvoLibraryId` is not a library, whatever its name.
+  The library's **title** is its folder's name as it is now.
+- The header (§1) is a file `library.cg` (tagged `header`) in the library folder. Its content is UTF-8 text: one
+  header line per text line, each `#cloudgallery-library ` followed by a header, as in the pinned message. Readers find
+  it by its tag (by the name `library.cg` only if no file has the tag), split on `\n`, drop a trailing `\r`, trim
+  spaces and skip empty lines, then use the newest format they support (§1). Of several headers, the first in object
+  order (§10.4) wins. Writers never replace or edit it: library flags never change.
+- Drive libraries are end-to-end encrypted only (header format 2). A reader that finds a header without `e2e:1`, or a
+  newer format, doesn't read, write or repair the folder and asks the user to update.
+- Writers may leave a plain-text read-me (`Read me - Lelvo.txt`, tagged `readme`) saying the files are encrypted and
+  must not be edited, moved or deleted. Readers skip it.
+- **Nothing is ever deleted by the app at this level.** Lelvo never deletes, trashes, renames or moves a library folder
+  or the `Lelvo` folder; deleting a library is the user's own act in Drive.
+- **A library folder in Drive's trash** (trashed by the user) is not usable: anything written into it would be purged
+  with it. Writers stop and say so; readers never take its empty listing as "everything was deleted". The user can
+  restore it from Drive's trash, and it works again.
+
+### 10.2 Objects
+
+- Every Telegram document message of §3–§7 is **one Drive file** in the folder: each resource part, each encrypted
+  thumbnail (`r:"t"`), each Recently Deleted note, each favorites/albums/Locked Folder note.
+- File content: exactly the bytes a Telegram document would hold (CGFE ciphertext).
+- File name: 32 random lowercase hex characters followed by `.cg` (`^[0-9a-f]{32}\.cg$`). Names carry no meaning: no
+  item id, role, file name or date ever reaches Google. Readers never use a name except to find `library.cg`.
+- Caption: the file's **`description`**, holding exactly the caption string (`CG1E:…`, `CGT1E:…`, `CGM1E:…`). At most
+  **16,384 UTF-8 bytes** (Drive keeps 16 KB and refuses 25 KB). A writer never uploads an object whose caption is
+  longer: that is a writer bug, and the object is not written.
+- A file whose `description` is not a Lelvo caption, or that has a `lelvoKind` tag, is not an object. Readers skip
+  it and never delete it.
+- Index snapshots (§7.1) are not written to Drive libraries; readers ignore `CGX1`/`CGX1E` objects there. One listing
+  returns every caption (§10.5), so a new device doesn't need one.
+
+### 10.3 Confirmation
+
+An object is stored only when Drive's answer for the finished upload has a **`size` equal to the bytes sent** and a
+**`sha256Checksum` equal to the SHA-256 (lowercase hex) of those bytes**. An answer without `sha256Checksum` is not a
+confirmation: the writer asks Drive for the file again, and if it still has no checksum (or a different one), deletes
+it and uploads again. This replaces §8's first rule for Drive.
+
+### 10.4 Object order (in place of message ids)
+
+Drive has no message ids. Where §7 says **lowest message id** or **highest message id**, Drive readers use the
+**object order**: ascending by the file's `createdTime` (RFC 3339, compared as instants, so `…:00Z` equals
+`…:00.000Z`), then by file id compared as UTF-8 bytes. Lowest message id means first in this order; highest means last.
+Where §7.2 uses the **message date** (the start of Recently Deleted's 30 days), Drive readers use `createdTime`, set by
+Google's clock.
+
+### 10.5 Reading a Drive library (restore)
+
+1. Find the library folder by its tag (§10.1), read its header and unlock as in §7 step 1.
+2. List the folder with `files.list` (`'<folder>' in parents and trashed = false`, up to 1,000 a page), asking for
+   `id`, `name`, `size`, `sha256Checksum`, `description` and `createdTime`, until there is no `nextPageToken`. Parse each
+   `description` as a caption.
+3. Continue with §7 steps 3–5 and §7.2–7.3, with the object order of §10.4.
+4. An empty listing of a folder this device has seen items in is an error, never "everything was deleted": list again.
+
+### 10.6 Split files
+
+As §5, with a fixed per-file limit `L` = 2,000 MiB (2,097,152,000 bytes), so parts are 1,999 MiB
+(2,096,103,424 bytes). Drive itself would take larger files; the limit keeps one part on disk beside the export.
+
+### 10.7 Writing rules
+
+- At most 2 uploads at once. On `403 userRateLimitExceeded`/`rateLimitExceeded`, `429` and `5xx`, wait
+  `min(2^n s + up to 1 s, 64 s)` before trying again, or exactly `Retry-After` when Drive sends one. On the 750 GB a day
+  upload cap, stop uploading for 24 hours. On `storageQuotaExceeded`, stop and keep every photo on the device.
+- Deleting for good is `files.delete`, not Drive's trash: Recently Deleted (§7.2) already keeps 30 days. A `404` counts
+  as deleted.
+- Test vector: `docs/test-vectors/format2-drive.json`.
+

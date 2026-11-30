@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- Approved onboarding mock-up (2026-11-30). Spec: phase-1-onboarding.md. Open in a browser; use "Phone theme" to check light and dark. -->
+<title>Lelvo Welcome Redesign</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* VOICE work: a design review the owner taps through like the real app
+   IDEA Apple's own onboarding (Photos, Journal): one live iPhone, large type, quiet colour, one motion per page
+   PICTURE an interactive iPhone 16 Pro at true proportions, swiping through five pages and the first app screen
+   COLOUR page: white / black like apple.com; phone: iOS dark with Lelvo violet as the only accent
+   TYPE system SF Pro stack everywhere, sizes in iOS points inside the phone
+   LAYOUT laptop: phone left, page list right; phone: phone first, list below */
+:root{color-scheme:light dark;--bg:light-dark(#FFFFFF,#000000);--ink:light-dark(#1D1D1F,#F5F5F7);--sec:light-dark(#6E6E73,#A1A1A6);--line:light-dark(#E5E5EA,#2C2C2E);--card:light-dark(#F5F5F7,#1C1C1E);--acc:light-dark(#4E01F1,#9B7BFF);--ok:light-dark(#248A3D,#30D158);--warn:light-dark(#C93400,#FF9F0A);--bad:light-dark(#D70015,#FF453A)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:17px/1.47 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",system-ui,sans-serif;margin:0;overflow-x:clip;-webkit-font-smoothing:antialiased}
+.band{padding-block:clamp(32px,5vw,72px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1120px;margin:0 auto}
+h1{font:700 clamp(34px,5vw,56px)/1.05 -apple-system,"SF Pro Display",system-ui,sans-serif;letter-spacing:-.025em;margin:0 0 12px}
+h2{font:700 clamp(26px,3vw,34px)/1.1 -apple-system,"SF Pro Display",system-ui,sans-serif;letter-spacing:-.02em;margin:0 0 8px}
+.lede{font-size:21px;line-height:1.38;color:var(--sec);max-width:40ch;margin:0}
+.rule{margin-top:20px;max-width:70ch;font-size:16px;color:var(--sec);border-left:3px solid var(--acc);padding:4px 0 4px 14px}
+.rule b{color:var(--ink)}
+.sub{color:var(--sec);margin:0 0 24px;max-width:62ch}
+.stage{display:grid;grid-template-columns:minmax(0,380px) minmax(0,1fr);gap:clamp(24px,5vw,72px);align-items:start;margin-top:40px}
+.phone{position:sticky;top:24px;width:min(360px,100%);margin:0 auto;aspect-ratio:393/852;border-radius:17%/7.9%;background:#1a1a1c;padding:3.2%;box-shadow:0 0 0 1px #3a3a3c inset,0 0 0 2px #0d0d0f;container-type:inline-size}
+.scr{--pt:calc(100cqw/393);position:relative;height:100%;border-radius:14.6%/6.8%;overflow:hidden;background:var(--bg0);color:var(--fg);font-family:-apple-system,"SF Pro Text",system-ui,sans-serif}
+.isl{position:absolute;z-index:9;top:calc(11*var(--pt));left:50%;width:calc(124*var(--pt));height:calc(36*var(--pt));transform:translateX(-50%);border-radius:99px;background:#000}
+.sb{position:absolute;z-index:8;top:calc(19*var(--pt));left:calc(34*var(--pt));right:calc(30*var(--pt));display:flex;justify-content:space-between;font-weight:600;font-size:calc(17*var(--pt))}
+.sb svg{height:calc(13*var(--pt))}
+.home{position:absolute;z-index:9;bottom:calc(8*var(--pt));left:50%;width:calc(140*var(--pt));height:calc(5*var(--pt));border-radius:9px;background:var(--fg);transform:translateX(-50%)}
+.track{display:flex;height:100%;transition:transform .5s cubic-bezier(.32,.72,0,1)}
+.pg{flex:0 0 100%;height:100%;position:relative;display:flex;flex-direction:column;padding:calc(96*var(--pt)) calc(24*var(--pt)) calc(34*var(--pt))}
+.t1{font:700 calc(34*var(--pt))/1.12 -apple-system,"SF Pro Display",sans-serif;letter-spacing:.01em;margin:0;text-wrap:balance}
+.t1.c{text-align:center}
+.b1{font-size:calc(17*var(--pt));line-height:1.3;color:rgba(var(--lb),.6);margin:calc(10*var(--pt)) 0 0}
+.b1.c{text-align:center}
+.foot{margin-top:auto}
+.dots{display:flex;gap:calc(8*var(--pt));justify-content:center;margin-bottom:calc(18*var(--pt))}
+.dots i{width:calc(7*var(--pt));height:calc(7*var(--pt));border-radius:9px;background:rgba(var(--dot),.3)}
+.dots i.on{background:var(--fg)}
+.cta{display:block;width:100%;border:0;border-radius:99px;background:var(--btn);color:#fff;font:600 calc(17*var(--pt))/1 -apple-system,sans-serif;padding:calc(17*var(--pt)) 0;cursor:pointer;transition:transform .15s}
+.cta:active{transform:scale(.97)}
+.cta:focus-visible{outline:3px solid var(--acc2);outline-offset:2px}
+.fine{font-size:calc(12*var(--pt));line-height:1.35;color:rgba(var(--lb),.6);text-align:center;margin-top:calc(12*var(--pt))}
+.wall{position:absolute;inset:0 0 40% 0;overflow:hidden;-webkit-mask:linear-gradient(#000 70%,transparent);mask:linear-gradient(#000 70%,transparent)}
+.foot{padding-top:calc(16*var(--pt))}
+.fine .il{display:inline;margin:0;padding:0;font-size:inherit;font-weight:600}
+.cols{position:absolute;left:-8%;right:-8%;top:-30%;display:grid;grid-template-columns:repeat(3,1fr);gap:calc(6*var(--pt));transform:rotate(-8deg)}
+.col{display:grid;gap:calc(6*var(--pt));will-change:transform}
+.col svg{display:block;width:100%;border-radius:calc(14*var(--pt))}
+.pg.on .col{animation:drift 9s cubic-bezier(.25,.1,.25,1) forwards}
+.pg.on .col:nth-child(2){animation-name:drift2}
+@keyframes drift{from{transform:translateY(0)}to{transform:translateY(-9%)}}
+@keyframes drift2{from{transform:translateY(-9%)}to{transform:translateY(0)}}
+.kick{display:flex;align-items:center;gap:calc(6*var(--pt));font-size:calc(13*var(--pt));font-weight:500;color:rgba(var(--lb),.6);margin-top:calc(16*var(--pt))}
+.kick svg{width:calc(12*var(--pt));color:var(--acc2)}
+.grp{background:var(--c1);border-radius:calc(12*var(--pt));margin-top:calc(18*var(--pt));overflow:hidden}
+.cr{display:grid;grid-template-columns:1fr calc(56*var(--pt)) calc(78*var(--pt));align-items:center;padding:calc(10*var(--pt)) calc(14*var(--pt));font-size:calc(15*var(--pt));border-top:.5px solid var(--sep)}
+.cr.h{border-top:0;font-size:calc(12*var(--pt));font-weight:600;color:rgba(var(--lb),.6);padding-block:calc(10*var(--pt)) calc(6*var(--pt))}
+.cr span{text-align:center}
+.cr span:first-child{text-align:left}
+.ck{display:inline-grid;place-items:center;width:calc(22*var(--pt));height:calc(22*var(--pt));border-radius:99px;background:var(--btn);opacity:0;transform:scale(.5)}
+.ck svg{width:58%}
+.no{font-size:calc(13*var(--pt));color:rgba(var(--lb),.6)}
+.pg.on .ck{animation:pop .42s cubic-bezier(.34,1.56,.64,1) forwards}
+@keyframes pop{to{opacity:1;transform:none}}
+.feat{display:grid;grid-template-columns:1fr 1fr;gap:calc(8*var(--pt));margin-top:calc(16*var(--pt))}
+.ft{background:var(--c1);border-radius:calc(14*var(--pt));padding:calc(11*var(--pt)) calc(12*var(--pt));opacity:0;transform:translateY(calc(10*var(--pt)))}
+.pg.on .ft{animation:rise .5s cubic-bezier(.22,1,.36,1) forwards}
+@keyframes rise{to{opacity:1;transform:none}}
+.ft .ic{width:calc(30*var(--pt));height:calc(30*var(--pt));border-radius:calc(8*var(--pt));display:grid;place-items:center;margin-bottom:calc(7*var(--pt))}
+.ft .ic svg{width:56%}
+.ft b{display:block;font-size:calc(15*var(--pt));font-weight:600;line-height:1.2}
+.ft span{display:block;font-size:calc(13*var(--pt));color:rgba(var(--lb),.6);margin-top:calc(3*var(--pt));line-height:1.25}
+.seal{position:relative;height:calc(170*var(--pt));margin:calc(6*var(--pt)) 0 calc(18*var(--pt))}
+.seal .ph,.seal .fl{position:absolute;left:50%;top:50%;width:calc(118*var(--pt));height:calc(150*var(--pt));border-radius:calc(18*var(--pt));transform:translate(-50%,-50%);overflow:hidden}
+.seal .ph svg{display:block;width:100%;height:100%}
+.seal .fl{background:var(--c1);border:1px solid var(--sep);display:flex;flex-direction:column;justify-content:center;align-items:center;gap:calc(8*var(--pt));opacity:0;font-size:calc(11*var(--pt));color:rgba(var(--lb),.6);padding:calc(10*var(--pt));text-align:center}
+.seal .fl code{font:500 calc(9*var(--pt))/1.3 ui-monospace,SFMono-Regular,monospace;color:rgba(var(--lb),.35);word-break:break-all}
+.seal .lk{position:absolute;left:50%;top:50%;width:calc(54*var(--pt));height:calc(54*var(--pt));border-radius:99px;background:var(--btn);display:grid;place-items:center;transform:translate(-50%,-50%) scale(0);box-shadow:0 0 0 calc(6*var(--pt)) var(--bg0);color:#fff}
+.seal .lk svg{width:44%}
+.pg.on .seal .ph{animation:out .4s .5s forwards}
+.pg.on .seal .fl{animation:in .4s .6s forwards}
+.pg.on .seal .lk{animation:lock .5s .25s cubic-bezier(.34,1.56,.64,1) forwards}
+@keyframes out{to{opacity:0;transform:translate(-50%,-50%) scale(.92)}}
+@keyframes in{to{opacity:1}}
+@keyframes lock{to{transform:translate(-50%,-50%) scale(1)}}
+.opts .r{display:flex;align-items:center;gap:calc(12*var(--pt));padding:calc(11*var(--pt)) calc(14*var(--pt));border-top:.5px solid var(--sep);font-size:calc(15*var(--pt))}
+.opts .r:first-child{border-top:0}
+.opts .r svg{width:calc(14*var(--pt));display:block}
+.opts small{margin-left:auto;font-size:calc(12*var(--pt));font-weight:600;color:rgba(var(--lb),.6)}
+.nums{display:grid;grid-template-columns:1fr 1fr;gap:calc(10*var(--pt));margin-top:calc(22*var(--pt))}
+.nm{background:var(--c1);border-radius:calc(14*var(--pt));padding:calc(14*var(--pt))}
+.nm b{display:block;font-size:calc(24*var(--pt));font-weight:700;font-variant-numeric:tabular-nums}
+.nm span{font-size:calc(13*var(--pt));color:rgba(var(--lb),.6)}
+.nm.acc b{color:var(--acc2)}
+.perm{display:flex;align-items:center;gap:calc(6*var(--pt));font-size:calc(15*var(--pt));color:#30D158;margin-top:calc(14*var(--pt))}
+.perm svg{width:calc(14*var(--pt))}
+.cnt{font-variant-numeric:tabular-nums}
+.app{padding:calc(60*var(--pt)) 0 0}
+.app .lt{font:700 calc(34*var(--pt))/1.1 -apple-system,"SF Pro Display",sans-serif;padding:0 calc(16*var(--pt))}
+.card{margin:calc(12*var(--pt)) calc(16*var(--pt));background:var(--c1);border-radius:calc(16*var(--pt));padding:calc(14*var(--pt));display:grid;grid-template-columns:auto 1fr;gap:calc(2*var(--pt)) calc(12*var(--pt));align-items:center}
+.card .ic{grid-row:span 2;width:calc(40*var(--pt));height:calc(40*var(--pt));border-radius:99px;background:rgba(123,92,255,.22);display:grid;place-items:center}
+.card .ic svg{width:50%}
+.card b{font-size:calc(15*var(--pt))}
+.card span{font-size:calc(13*var(--pt));color:rgba(var(--lb),.6)}
+.card button{grid-column:1/-1;margin-top:calc(10*var(--pt));padding:calc(12*var(--pt)) 0;font-size:calc(15*var(--pt))}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:calc(2*var(--pt))}
+.grid svg{display:block;width:100%;aspect-ratio:1}
+.back{position:absolute;z-index:7;top:calc(56*var(--pt));left:calc(10*var(--pt));display:flex;align-items:center;color:var(--link);font:calc(17*var(--pt)) -apple-system,sans-serif;background:none;border:0;cursor:pointer;padding:calc(6*var(--pt))}
+.back svg{width:calc(11*var(--pt));margin-right:calc(5*var(--pt))}
+.list{display:grid;gap:2px}
+.it{display:grid;grid-template-columns:40px minmax(0,1fr);gap:4px 16px;text-align:left;font:inherit;color:inherit;background:none;border:0;border-radius:16px;padding:16px;cursor:pointer}
+.it:hover,.it[aria-current=true]{background:var(--card)}
+.it .n{grid-row:span 3;width:32px;height:32px;border-radius:99px;border:1.5px solid var(--line);display:grid;place-items:center;font-size:15px;font-weight:600;color:var(--sec)}
+.it[aria-current=true] .n{background:var(--acc);border-color:var(--acc);color:#fff}
+.it b{font-size:19px;letter-spacing:-.01em}
+.it p{margin:0;color:var(--sec);font-size:15px}
+.it .m{font-size:14px;color:var(--sec)}
+.cost{font-weight:600;white-space:nowrap}
+.lo{color:var(--ok)}.me{color:var(--warn)}.hi{color:var(--bad)}
+.tbl{overflow-x:auto;border-top:1px solid var(--line)}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:14px 14px 14px 0;border-bottom:1px solid var(--line)}
+th{font-size:13px;color:var(--sec);font-weight:600}
+td:first-child{font-weight:600}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+.box{background:var(--card);border-radius:20px;padding:24px}
+.box h3{font-size:19px;margin:0 0 6px;letter-spacing:-.01em}
+.box p{margin:0;color:var(--sec);font-size:16px}
+code{font:14px ui-monospace,SFMono-Regular,monospace;overflow-wrap:anywhere}
+.sh-b .lnk{margin-inline:auto}
+.lnk{display:block;margin:calc(12*var(--pt)) 0 0;text-align:left;padding-inline:0!important;background:none;border:0;color:var(--link);font:500 calc(15*var(--pt)) -apple-system,sans-serif;cursor:pointer;padding:calc(6*var(--pt))}
+.lnk svg{width:calc(8*var(--pt));margin-left:calc(4*var(--pt));vertical-align:middle}
+button.ft{font:inherit;color:inherit;border:0;text-align:left;cursor:pointer;position:relative}
+button.ft::after{content:"";position:absolute;right:calc(12*var(--pt));top:calc(16*var(--pt));width:calc(6*var(--pt));height:calc(6*var(--pt));border-right:1.5px solid rgba(var(--lb),.35);border-top:1.5px solid rgba(var(--lb),.35);transform:rotate(45deg)}
+.dim{position:absolute;inset:0;z-index:10;background:rgba(0,0,0,.5);opacity:0;pointer-events:none;transition:opacity .3s}
+.dim.on{opacity:1;pointer-events:auto}
+.sheet{position:absolute;z-index:11;left:0;right:0;bottom:0;top:calc(62*var(--pt));background:var(--c1);border-radius:calc(14*var(--pt)) calc(14*var(--pt)) 0 0;transform:translateY(105%);transition:transform .45s cubic-bezier(.32,.72,0,1);display:flex;flex-direction:column}
+.sheet.on{transform:none}
+.sh-h{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:calc(10*var(--pt)) calc(16*var(--pt)) calc(8*var(--pt));position:relative}
+.sh-h::before{content:"";position:absolute;top:calc(5*var(--pt));left:50%;width:calc(36*var(--pt));height:calc(5*var(--pt));border-radius:9px;background:var(--c3);transform:translateX(-50%)}
+.sh-h b{grid-column:2;font-size:calc(17*var(--pt));font-weight:600;margin-top:calc(8*var(--pt))}
+.sh-h button{grid-column:3;justify-self:end;background:none;border:0;color:var(--link);font:600 calc(17*var(--pt)) -apple-system,sans-serif;cursor:pointer;margin-top:calc(8*var(--pt))}
+.sh-b{overflow-y:auto;padding:0 calc(16*var(--pt)) calc(40*var(--pt));overscroll-behavior:contain;scrollbar-width:none}
+.sh-b::-webkit-scrollbar{display:none}
+.sec{font-size:calc(13*var(--pt));color:rgba(var(--lb),.6);margin:calc(20*var(--pt)) calc(4*var(--pt)) calc(6*var(--pt))}
+.sg{background:var(--c2);border-radius:calc(12*var(--pt));overflow:hidden}
+.sr{display:grid;grid-template-columns:1fr calc(46*var(--pt)) calc(70*var(--pt));align-items:center;gap:calc(6*var(--pt));padding:calc(11*var(--pt)) calc(12*var(--pt));font-size:calc(15*var(--pt));border-top:.5px solid var(--sep)}
+.sr:first-child{border-top:0}
+.sr small{display:block;font-size:calc(12*var(--pt));color:rgba(var(--lb),.5);margin-top:calc(2*var(--pt))}
+.sr span:not(:first-child){text-align:center;font-size:calc(13*var(--pt));color:rgba(var(--lb),.6)}
+.sr .yes{color:var(--link)}
+.sr .yes svg,.sr .oy svg{width:calc(15*var(--pt))}
+.sr .oy{color:rgba(var(--lb),.6)}
+.shd{display:grid;grid-template-columns:1fr calc(46*var(--pt)) calc(70*var(--pt));gap:calc(6*var(--pt));font-size:calc(12*var(--pt));font-weight:600;color:rgba(var(--lb),.6);padding:calc(4*var(--pt)) calc(12*var(--pt)) 0}
+.shd span{text-align:center}
+.fr{display:flex;gap:calc(12*var(--pt));padding:calc(11*var(--pt)) calc(12*var(--pt));border-top:.5px solid var(--sep);align-items:flex-start}
+.fr:first-child{border-top:0}
+.fr .ic{width:calc(29*var(--pt));height:calc(29*var(--pt));border-radius:calc(7*var(--pt));flex:none;display:grid;place-items:center}
+.fr .ic svg{width:58%}
+.fr b{display:block;font-size:calc(15*var(--pt));font-weight:500}
+.fr span{display:block;font-size:calc(13*var(--pt));color:rgba(var(--lb),.6);line-height:1.3;margin-top:calc(2*var(--pt))}
+.hero-ic{width:calc(64*var(--pt));height:calc(64*var(--pt));border-radius:calc(16*var(--pt));display:grid;place-items:center;margin:calc(14*var(--pt)) auto calc(12*var(--pt))}
+.hero-ic svg{width:55%}
+.sh-t{font:700 calc(28*var(--pt))/1.15 -apple-system,"SF Pro Display",sans-serif;text-align:center;margin:0 0 calc(8*var(--pt))}
+.sh-p{font-size:calc(17*var(--pt));line-height:1.35;color:rgba(var(--lb),.7);text-align:center;margin:0 0 calc(18*var(--pt))}
+.faq{border-top:.5px solid var(--sep)}
+.faq:first-child{border-top:0}
+.faq button{display:flex;width:100%;justify-content:space-between;gap:calc(10*var(--pt));align-items:center;text-align:left;background:none;border:0;color:var(--fg);font:500 calc(15*var(--pt))/1.3 -apple-system,sans-serif;padding:calc(12*var(--pt));cursor:pointer}
+.faq button::after{content:"";flex:none;width:calc(7*var(--pt));height:calc(7*var(--pt));border-right:1.8px solid rgba(var(--lb),.4);border-bottom:1.8px solid rgba(var(--lb),.4);transform:rotate(45deg);transition:transform .25s}
+.faq.open button::after{transform:rotate(225deg)}
+.faq p{margin:0;padding:0 calc(12*var(--pt)) calc(12*var(--pt));font-size:calc(14*var(--pt));line-height:1.4;color:rgba(var(--lb),.7);display:none}
+.faq.open p{display:block}
+.note{font-size:calc(12*var(--pt));color:rgba(var(--lb),.6);margin:calc(14*var(--pt)) calc(4*var(--pt)) 0;line-height:1.35}
+.mem{padding-top:calc(78*var(--pt))}
+.stack{position:relative;height:calc(236*var(--pt));margin-bottom:calc(8*var(--pt))}
+.mc{--tf:translateX(-50%);position:absolute;left:50%;top:calc(10*var(--pt));width:calc(150*var(--pt));height:calc(208*var(--pt));border-radius:calc(18*var(--pt));overflow:hidden;box-shadow:0 calc(12*var(--pt)) calc(30*var(--pt)) rgba(0,0,0,.6);opacity:0;transform:var(--tf) translateY(calc(40*var(--pt)))}
+.mc svg{display:block;width:100%;height:100%}
+.mc.a{--tf:translateX(calc(-50% - 74*var(--pt))) rotate(-9deg) scale(.86)}
+.mc.b{--tf:translateX(calc(-50% + 74*var(--pt))) rotate(9deg) scale(.86)}
+.mc.c{z-index:2}
+.pg.on .mc{animation:deal .65s cubic-bezier(.22,1,.36,1) forwards}
+.pg.on .mc.a{animation-delay:.08s}.pg.on .mc.b{animation-delay:.18s}.pg.on .mc.c{animation-delay:.32s}
+.pg.on .mc.c svg{animation:kb 7s ease-out forwards}
+@keyframes deal{to{opacity:1;transform:var(--tf)}}
+@keyframes kb{from{transform:scale(1.12)}to{transform:none}}
+.mt{position:absolute;left:0;right:0;bottom:0;padding:calc(44*var(--pt)) calc(10*var(--pt)) calc(14*var(--pt));background:linear-gradient(transparent,rgba(0,0,0,.7));text-align:center}
+.mt b{display:block;font:700 calc(20*var(--pt))/1.1 -apple-system,"SF Pro Display",sans-serif}
+.mt span{display:block;font-size:calc(12*var(--pt));color:rgba(255,255,255,.8);margin-top:calc(3*var(--pt))}
+.hn{font:700 calc(62*var(--pt))/1 -apple-system,"SF Pro Display",sans-serif;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.hl{font-size:calc(20*var(--pt));font-weight:600;margin:calc(6*var(--pt)) 0 0;color:rgba(var(--lb),.85)}
+.trio{display:grid;grid-template-columns:repeat(3,1fr);background:var(--c1);border-radius:calc(14*var(--pt));margin-top:calc(18*var(--pt));padding:calc(12*var(--pt)) 0}
+.trio div{text-align:center;border-left:.5px solid var(--sep)}
+.trio div:first-child{border-left:0}
+.trio b{display:block;font-size:calc(21*var(--pt));font-weight:700;font-variant-numeric:tabular-nums}
+.trio .lb{display:block;font-size:calc(12*var(--pt));color:rgba(var(--lb),.6);margin-top:calc(2*var(--pt))}
+.space{margin-top:calc(14*var(--pt))}
+.sp-h{display:flex;justify-content:space-between;gap:calc(8*var(--pt));font-size:calc(13*var(--pt));color:rgba(var(--lb),.7)}
+.sp-h .acc{color:var(--acc2);font-weight:600}
+.bar{height:calc(8*var(--pt));border-radius:9px;background:var(--c2);margin-top:calc(7*var(--pt));overflow:hidden}
+.bar i{display:block;height:100%;width:0;border-radius:9px;background:linear-gradient(90deg,var(--btn),var(--acc2))}
+.pg.on .bar i{animation:barw 1s .7s cubic-bezier(.22,1,.36,1) forwards}
+@keyframes barw{to{width:44%}}
+.space p{font-size:calc(12*var(--pt));line-height:1.35;color:rgba(var(--lb),.6);margin:calc(9*var(--pt)) 0 0}
+@media(prefers-reduced-motion:reduce){.pg.on .mc,.pg.on .mc.c svg,.pg.on .bar i{animation-duration:1ms!important;animation-delay:0s!important}}
+.scr{--bg0:#000;--fg:#fff;--lb:235,235,245;--c1:#1C1C1E;--c2:#2C2C2E;--c3:#48484A;--sep:#38383A;--link:#9B7BFF;--acc2:#C9B8FF;--btn:#7B5CFF;--dot:255,255,255;--sheet:#1C1C1E;--row:#2C2C2E}
+.scr.lt{--bg0:#FFFFFF;--fg:#000;--lb:60,60,67;--c1:#F2F2F7;--c2:#E5E5EA;--c3:#C7C7CC;--sep:#C6C6C8;--link:#4E01F1;--acc2:#4E01F1;--btn:#4E01F1;--dot:0,0,0;--sheet:#F2F2F7;--row:#FFFFFF}
+.scr .sheet{background:var(--sheet)}.scr .sg{background:var(--row)}
+.scr .sb{color:var(--fg)}.mt{color:#fff}.card .ic{color:var(--acc2)}
+.scr.lt .mc{box-shadow:0 calc(10*var(--pt)) calc(24*var(--pt)) rgba(0,0,0,.25)}
+.thm{display:flex;align-items:center;gap:12px;margin:0 16px 14px;font-size:14px;color:var(--sec)}
+.thm .sg2{display:inline-flex;background:var(--card);border-radius:99px;padding:3px}
+.thm button{font:600 14px -apple-system,system-ui,sans-serif;color:var(--sec);background:none;border:0;padding:8px 16px;border-radius:99px;cursor:pointer;min-height:36px}
+.thm button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+@media(max-width:820px){.stage{grid-template-columns:minmax(0,1fr)}.phone{position:relative;top:0;width:min(330px,100%)}.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:12px;border-bottom:1px solid var(--line)}.stack td{border:0;padding:3px 0}.stack td::before{content:attr(data-l);display:block;font-size:12px;color:var(--sec);font-weight:600}}
+@media(prefers-reduced-motion:reduce){.track{transition:none}.pg.on .col,.pg.on .ck,.pg.on .ft,.pg.on .seal .ph,.pg.on .seal .fl,.pg.on .seal .lk{animation-duration:1ms!important;animation-delay:0s!important}}
+</style>
+
+<section class="band"><div class="wrap">
+  <h1>Five pages. Each one earns its place.</h1>
+  <div class="rule"><b>One layout rule on every page.</b> Read text starts at the left edge: title, body, lists, links. Only the controls under the content are centred: the page dots, the full-width button and the one line of fine print under it, as in Apple's own sign-in and setup screens. Pictures (photo wall, seal, memories cover) are centred as objects.</div>
+  <p class="lede">Tap through it like the real app. Every page proves one thing, plays one short motion, then stays still.</p>
+  <div class="stage">
+    <div class="phone" aria-label="Interactive iPhone mock-up"><div class="scr">
+      <div class="isl"></div>
+      <div class="sb"><span>9:41</span><svg viewBox="0 0 70 13" fill="currentColor" aria-hidden="true"><rect x="0" y="8" width="3" height="5" rx="1"/><rect x="5" y="5.5" width="3" height="7.5" rx="1"/><rect x="10" y="3" width="3" height="10" rx="1"/><rect x="15" y="0" width="3" height="13" rx="1"/><path d="M30 4.5a10 10 0 0 1 13 0l-1.6 1.7a7.6 7.6 0 0 0-9.8 0zM33 7.6a5.6 5.6 0 0 1 7 0L36.5 11z"/><rect x="48" y="1" width="20" height="11" rx="3" fill="none" stroke="currentColor" stroke-opacity=".4"/><rect x="50" y="3" width="15" height="7" rx="1.5"/></svg></div>
+      <button class="back" id="back" hidden aria-label="Back"><svg viewBox="0 0 11 19" aria-hidden="true"><path d="M9.5 1.5 2 9.5l7.5 8" stroke="currentColor" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>Back</button>
+      <div class="track" id="track"></div>
+      <div class="dim" id="dim"></div>
+      <div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="shT"><div class="sh-h"><b id="shT"></b><button id="shX">Done</button></div><div class="sh-b" id="shB"></div></div>
+      <div class="home"></div>
+    </div></div>
+    <div>
+      <div class="thm">Phone theme <span class="sg2" role="group" aria-label="Phone theme"><button id="tD" aria-pressed="true">Dark</button><button id="tL" aria-pressed="false">Light</button></span></div>
+      <div class="list" id="list"></div>
+      <p class="sub" style="margin:18px 16px 0;font-size:14px">Swipe the phone, tap its button, or pick a page here. Tap a feature tile, "See the full comparison" or "Questions?" to open a sheet. Sample numbers. Calm voice with page 5's bold line (my pick for Q6).</p>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+  <h2>Today's intro has three animations that cost too much</h2>
+  <p class="sub">Read from <code>Shared/Views/Onboarding/IntroView.swift</code>, not yet profiled. Low Power Mode and Reduce Motion already pause them. Instruments will confirm before and after.</p>
+  <div class="tbl"><table class="stack">
+    <thead><tr><th>Animation</th><th>What it does per frame</th><th>Cost</th><th>Fix in the new intro</th></tr></thead>
+    <tbody id="perf"></tbody>
+  </table></div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+  <h2>Smooth on a 2019 budget Android and on the newest iPhone</h2>
+  <p class="sub">The app supports Android 10 and up (phones with 2–3 GB of memory included) and iOS 17 and up (iPhone XS and newer). Every motion here was chosen to cost almost nothing, and the two slow ones switch off on weak phones.</p>
+  <div class="tbl"><table class="stack">
+    <thead><tr><th>Motion</th><th>Cost</th><th>Everywhere</th><th>Low-end Android, Low Power Mode, Battery Saver</th></tr></thead>
+    <tbody id="tier"></tbody>
+  </table></div>
+  <p class="sub" style="margin-top:14px">Never in onboarding: blur, animated shadows, video or Lottie backgrounds, loops, full-size images. Android adds a Baseline Profile for the intro (none exists yet), which removes most first-launch stutter on slow phones.</p>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+  <h2>Why five, not six</h2>
+  <div class="two">
+    <div class="box"><h3>A sixth page has to prove something new</h3><p>The best candidate was "Get your space back", but page 5 already shows their own "about 38 GB you could free", which beats a generic page. "Questions?" on page 4 answers doubts without a page of text.</p></div>
+    <div class="box"><h3>The app is page six</h3><p>Onboarding ends on their real photos with one "Turn on backup" card. That first screen is the proof the intro promised, and it asks for nothing.</p></div>
+  </div>
+</div></section>
+
+<script>{
+const I={
+lock:'<svg viewBox="0 0 16 18" aria-hidden="true"><rect x="1.5" y="7.5" width="13" height="9.5" rx="2.5" fill="currentColor"/><path d="M4.5 7.5V5a3.5 3.5 0 0 1 7 0v2.5" stroke="currentColor" stroke-width="2" fill="none"/></svg>',
+check:c=>`<svg viewBox="0 0 14 12" aria-hidden="true"><path d="M1.5 6.5 5 10l7.5-8" stroke="${c}" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+up:c=>`<svg viewBox="0 0 20 18" aria-hidden="true"><path d="M5.5 15.5h-.5a4.5 4.5 0 0 1-.6-9 5.5 5.5 0 0 1 10.6-1A4.5 4.5 0 0 1 15 15.5h-.5M10 16.5V8.5M7 11l3-3 3 3" stroke="${c}" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+disk:'<svg viewBox="0 0 20 18" aria-hidden="true"><rect x="2" y="3" width="16" height="12" rx="3" stroke="#fff" stroke-width="1.8" fill="none"/><path d="M5 11h4" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/><circle cx="14" cy="11" r="1.2" fill="#fff"/></svg>',
+play:'<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 3.2v11.6a.8.8 0 0 0 1.2.7l9.4-5.8a.8.8 0 0 0 0-1.4L6.2 2.5A.8.8 0 0 0 5 3.2z" fill="#fff"/></svg>',
+find:'<svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="7.5" cy="7.5" r="5.5" stroke="#fff" stroke-width="1.9" fill="none"/><path d="m11.8 11.8 4.4 4.4" stroke="#fff" stroke-width="1.9" stroke-linecap="round"/></svg>',
+spark:'<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 1.5c.6 3.6 2 5 5.5 5.6-3.5.6-4.9 2-5.5 5.6-.6-3.6-2-5-5.5-5.6 3.5-.6 4.9-2 5.5-5.6zM14 11.5c.3 1.6.9 2.2 2.5 2.5-1.6.3-2.2.9-2.5 2.5-.3-1.6-.9-2.2-2.5-2.5 1.6-.3 2.2-.9 2.5-2.5z" fill="#fff"/></svg>',
+map:'<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 16s5.5-5.2 5.5-9A5.5 5.5 0 0 0 3.5 7c0 3.8 5.5 9 5.5 9z" fill="#fff"/><circle cx="9" cy="7" r="2" fill="#2C6E49"/></svg>'};
+let s=11;const r=()=>(s=s*16807%2147483647)/2147483647;
+const SK=[["#FDB97D","#F37D6B","#8E4E6B","#3B2A4D"],["#9BD3F5","#4A90C8","#2E6A5A","#1F4A3E"],["#FFD8A8","#F7A072","#5B6F8C","#34465F"],["#C7B8F5","#7D6BD1","#463A7A","#2A2350"],["#E8F1F5","#A9C6D6","#6D8FA3","#3E5868"],["#FFE29A","#F6B04E","#7A5C3A","#4A3826"]];
+let gid=0;
+const photo=h=>{const k=SK[Math.floor(r()*SK.length)],id='g'+(gid++),y1=h*(.5+r()*.15),y2=h*(.68+r()*.12),sx=20+r()*60,sy=h*(.22+r()*.2);
+return `<svg viewBox="0 0 100 ${h}" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${k[0]}"/><stop offset="1" stop-color="${k[1]}"/></linearGradient></defs><rect width="100" height="${h}" fill="url(#${id})"/><circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="${(8+r()*6).toFixed(1)}" fill="#fff" opacity=".55"/><path d="M0 ${y1.toFixed(1)} Q30 ${(y1-14-r()*10).toFixed(1)} 55 ${(y1-2).toFixed(1)} T100 ${(y1-6).toFixed(1)} V${h} H0Z" fill="${k[2]}"/><path d="M0 ${y2.toFixed(1)} Q40 ${(y2-10).toFixed(1)} 70 ${(y2-2).toFixed(1)} T100 ${y2.toFixed(1)} V${h} H0Z" fill="${k[3]}"/></svg>`};
+const wall='<div class="wall"><div class="cols">'+[0,1,2].map(()=>'<div class="col">'+Array.from({length:6},()=>photo([100,130,80][Math.floor(r()*3)])).join('')+'</div>').join('')+'</div></div>';
+const dots=n=>'<div class="dots" aria-hidden="true">'+[0,1,2,3,4].map(i=>`<i class="${i===n?'on':''}"></i>`).join('')+'</div>';
+const foot=(n,label,extra='')=>`<div class="foot">${dots(n)}<button class="cta" data-next>${label}</button>${extra}</div>`;
+const rows=[["End-to-end encrypted, always","Usually not"],["Choose where it's stored","No"],["Every original, full quality","Not always"],["No ads, no tracking","Not always"],["Keep a second copy on a drive","Rarely"],["Import from another photo service","Rarely"],["Readable without the app","Rarely"],["Open source","Rarely"]];
+const chev='<svg viewBox="0 0 8 13" aria-hidden="true"><path d="m1.5 1.5 5 5-5 5" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+I.restore='<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3.2 9A5.8 5.8 0 1 0 5 4.8M3 2v3.6h3.6" stroke="#fff" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+I.dup='<svg viewBox="0 0 18 18" aria-hidden="true"><rect x="5.5" y="5.5" width="10" height="10" rx="2.2" stroke="#fff" stroke-width="1.8" fill="none"/><path d="M12.5 3.5v-.3A1.7 1.7 0 0 0 10.8 1.5H3.2A1.7 1.7 0 0 0 1.5 3.2v7.6a1.7 1.7 0 0 0 1.7 1.7h.3" stroke="#fff" stroke-width="1.8" fill="none"/></svg>';
+const feats=[["up","#0A84FF","Every original, backed up","Full quality, nothing compressed"],["disk","#30A46C","Free up space safely","Only what's backed up"],["dup","#30A46C","Duplicates and similar","Pick the extras to delete"],["restore","#0A84FF","Easy restore","Everything on a new phone"],["play","#FF375F","Videos play at once","No full download"],["find","#5E5CE6","Find any photo","Places, dates and kinds"],["spark","#FF9F0A","Your best days","Picked for you"],["map","#2C6E49","Every trip on a map","See where you were"]];
+const ic=k=>typeof I[k]==='function'?I[k]('#fff'):I[k];
+const PAGES=[
+`<div class="pg">${wall}<div style="flex:1"></div><div style="position:relative"><h3 class="t1" style="font-size:calc(40*var(--pt));line-height:1.08">One app for<br>every photo.</h3><p class="b1">Back up every original, free up space, and keep it all private.</p><div class="kick">${I.lock}End-to-end encrypted · Open source</div></div>${foot(0,'Get started','<p class="fine">Lelvo uses the Telegram API and is part of the Telegram ecosystem. It\'s independent of every storage company. <button class="lnk il" data-sheet="ind">Learn more</button></p>')}</div>`,
+`<div class="pg"><h3 class="t1">How Lelvo compares</h3><p class="b1">What you get, next to most photo clouds.</p><div class="grp"><div class="cr h"><span></span><span>Lelvo</span><span>Most clouds</span></div>${rows.map(([a,b],i)=>`<div class="cr"><span>${a}</span><span><i class="ck" style="animation-delay:${(.25+i*.09).toFixed(2)}s">${I.check('#fff')}</i></span><span class="no">${b}</span></div>`).join('')}</div><button class="lnk" data-sheet="cmp">See the full comparison${chev}</button>${foot(1,'Continue')}</div>`,
+`<div class="pg"><h3 class="t1">Everything in one app</h3><p class="b1">Tap any feature to learn more.</p><div class="feat">${feats.map(([k,c,b,t],i)=>`<button class="ft" data-sheet="f${i}" style="animation-delay:${(.15+i*.06).toFixed(2)}s"><div class="ic" style="background:${c}">${ic(k)}</div><b>${b}</b><span>${t}</span></button>`).join('')}</div><button class="lnk" data-sheet="all">See everything Lelvo does${chev}</button>${foot(2,'Continue')}</div>`,
+`<div class="pg"><div class="seal"><div class="ph">${photo(128)}</div><div class="fl"><span>094f94fb.cge</span><code>CG1E:mvOrfa5vpbolKpiUJQy4f5UvnWUk7KLmQnt2Fdpe</code><span>Only you can open it</span></div><div class="lk">${I.lock}</div></div><h3 class="t1">End-to-end encrypted. Always.</h3><p class="b1">Every photo is locked on your iPhone before upload, on any storage you choose.</p><div class="grp opts" style="margin-top:calc(20*var(--pt))"><div class="r"><span style="color:var(--acc2)">${I.lock}</span>An account you already have<small>No storage bill</small></div><div class="r"><span style="color:var(--acc2)">${I.lock}</span>Your own cloud<small>Plus</small></div></div><button class="lnk" data-sheet="faq">Questions?${chev}</button>${foot(3,'Continue')}</div>`,
+`<div class="pg mem"><div class="stack" aria-hidden="true"><div class="mc a">${photo(140)}</div><div class="mc b">${photo(140)}</div><div class="mc c">${photo(140)}<div class="mt"><b>2018 – 2026</b><span>Eight years of memories</span></div></div></div><div class="hn"><span class="cnt" data-to="12408">12,408</span></div><p class="hl">memories. Let's keep them safe.</p><div class="trio"><div><b class="cnt" data-to="10962">10,962</b><span class="lb">Photos</span></div><div><b class="cnt" data-to="1446">1,446</b><span class="lb">Videos</span></div><div><b class="cnt" data-to="8">8</b><span class="lb">Years</span></div></div><div class="space"><div class="sp-h"><span>86 GB on this iPhone</span><span class="acc">about 38 GB to free</span></div><div class="bar"><i></i></div><p>You can free that space once it's backed up. Counted on this iPhone; nothing is uploaded yet.</p></div>${foot(4,'Start using Lelvo')}</div>`,
+`<div class="pg app"><div class="lt">Library</div><div class="card"><div class="ic">${I.up('currentColor')}</div><b>Back up your photos</b><span>Choose where to keep them.</span><button class="cta" data-reset>Turn on backup</button></div><div class="grid">${Array.from({length:18},()=>photo(100)).join('')}</div></div>`];
+const META=[["One app for every photo","Photos on the top 60%. Title, body and a quiet trust line start at the left edge; the title breaks on purpose. Fine print is two lines; \"Learn more\" opens why Lelvo is independent (the Telegram line must stay visible, Telegram terms 2.2).","Photo wall drifts for 9 s, then stops","Low: one layer moves"],
+["How Lelvo compares","Eight rows up front. \"See the full comparison\" opens 23 rows, including where others are ahead. No company names.","Ticks pop in, 90 ms apart; the sheet slides up","Low: five small views"],
+["Everything in one app","Eight tiles, each one tappable for details, or \"See everything Lelvo does\" for all 17 features, grouped.","Tiles rise in, 60 ms apart","Low: opacity and position only"],
+["End-to-end encrypted. Always.","The differentiator. \"Questions?\" opens the FAQ with eight straight answers.","Lock snaps on, the photo turns into a sealed file","Low: three views, once"],
+["12,408 memories","Their own memories: three of their photos deal in like a Memories cover with their year range, then the count, photos, videos, years, and the space they could free.","Cards deal in, front photo zooms out slowly, numbers count up, space bar fills, all once","Low: three small thumbnails, loaded off the main thread"],
+["Inside the app","Real photos and one card. Sign-in starts only from Turn on backup.","No motion","None"]];
+const track=document.getElementById('track'),list=document.getElementById('list'),back=document.getElementById('back');
+track.innerHTML=PAGES.join('');
+const pgs=[...track.children];
+list.innerHTML=META.map(([t,p,m,k],i)=>`<button class="it" data-go="${i}"><span class="n">${i<5?i+1:'✓'}</span><b>${t}</b><p>${p}</p><span class="m">${m} · <span class="cost lo">${k}</span></span></button>`).join('');
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const count=pg=>pg.querySelectorAll('.cnt').forEach(el=>{const to=+el.dataset.to;if(reduce){el.textContent=to.toLocaleString('en-US');return}const t0=performance.now()+350;el.textContent='0';const st=t=>{const p=Math.min(1,Math.max(0,(t-t0)/900));el.textContent=Math.round(to*(1-(1-p)**3)).toLocaleString('en-US');if(p<1)requestAnimationFrame(st)};requestAnimationFrame(st)});
+let cur=-1;
+const go=(i,force)=>{i=Math.max(0,Math.min(pgs.length-1,i));if(i===cur&&!force)return;cur=i;track.style.transform=`translateX(${-100*i}%)`;pgs.forEach((p,k)=>{p.classList.remove('on');p.inert=k!==i});void track.offsetWidth;pgs[i].classList.add('on');count(pgs[i]);back.hidden=i===0||i===5;list.querySelectorAll('.it').forEach((b,k)=>b.setAttribute('aria-current',k===i))};
+const Y=`<span class="yes">${I.check('currentColor')}</span>`,O=`<span class="oy">${I.check('currentColor')}</span>`;
+const CMP=[["Privacy",[["End-to-end encrypted, always","No setting to turn it off","Usually not"],["Locked on your iPhone before upload","","Usually not"],["Search runs on your iPhone","Your photos aren't scanned in the cloud","Often in the cloud"],["No ads, no tracking","","Not always"],["Open source","Anyone can check the code","Rarely"]]],
+["Storage",[["Choose where it's stored","An account you already have, your own cloud, or Lelvo Cloud","No"],["Every original, full quality","Nothing compressed","Not always"],["Readable without the app","A documented format","Rarely"],["Download everything, any time","","y"],["Keep a second copy on a drive","Mac, external drive or NAS","Rarely"]]],
+["Photos and videos",[["Phone and cloud in one timeline","","y"],["Free up space safely","Only what's checked as backed up","y"],["Search by places, dates and kinds","","y"],["Memories and a map","","y"],["Albums and favorites","Stay in sync with Photos","y"],["Duplicates and similar photos","","Sometimes"],["Videos play at once","No full download","y"],["Live Photos kept","","y"],["Import from another photo service","","Rarely"]]],
+["Where others are ahead",[["Search by faces and people","","y","n"],["Edit photos in the app","Use Photos for edits","y","n"],["Web app","","y","n"],["Shared albums","","y","n"]]]];
+const cmpHTML=`<div class="shd"><span></span><span>Lelvo</span><span>Most clouds</span></div>`+CMP.map(([g,rs])=>`<div class="sec">${g}</div><div class="sg">${rs.map(([a,sub,o,l])=>`<div class="sr"><span>${a}${sub?`<small>${sub}</small>`:''}</span>${l==='n'?'<span>No</span>':Y}${o==='y'?O:`<span>${o}</span>`}</div>`).join('')}</div>`).join('')+`<p class="note">"Where others are ahead" is on purpose: being straight about it is why the rest is believable. Every row is checked against the build before release, and Lelvo Cloud is named only once it ships.</p>`;
+const FD=[["Every original, backed up","The same files you took, at full quality, with their dates, places, albums, favorites and Live Photos. Big videos are split automatically."],["Free up space safely","Remove photos from your iPhone only when you choose, and only after Lelvo checks each one is complete in your backup. They stay in Recently Deleted for 30 days."],["Duplicates and similar photos","Lelvo finds exact copies and near-identical shots. You pick the extras to delete, and see each one marked before anything goes."],["Easy restore","Sign in on a new iPhone or Mac, pick your library, unlock it, and everything is there."],["Videos play at once","Long videos start in a moment, streamed from your backup without a full download. AirPlay and playback speed work too."],["Find any photo","Search by place, date, album and kind of photo. It all runs on your iPhone."],["Your best days","Memories gathers your best days and trips, picked for you on your iPhone."],["Every trip on a map","See every photo where it was taken, from the place saved in each photo."]];
+const ALL=[["Backup",[["up","#0A84FF","Every original, backed up","Full quality, with dates, places, albums and Live Photos"],["up","#0A84FF","Automatic backup","New photos are backed up in the background"],["disk","#636366","Easy restore","Sign in on a new phone and everything is there"],["disk","#636366","A second copy on a drive","Mac: an external drive, a NAS or a folder"]]],
+["Space",[["disk","#30A46C","Free up space safely","Only items checked as backed up, and you confirm each time"],["spark","#30A46C","Duplicates and similar photos","Pick the extras to delete"],["disk","#30A46C","Recently Deleted on all devices","Change your mind for 30 days"]]],
+["Find and relive",[["find","#5E5CE6","Search","Places, dates and kinds of photos, on your iPhone"],["spark","#FF9F0A","Memories","Your best days, picked for you"],["map","#2C6E49","Map","Every photo where it was taken"],["spark","#FF375F","Albums and favorites","Stay in sync with Photos"],["play","#FF375F","Videos play at once","Streamed, with AirPlay and playback speed"]]],
+["Privacy",[["lock","var(--btn)","End-to-end encrypted, always","Locked on your iPhone before upload"],["lock","var(--btn)","Passphrase and recovery key","Saved in Passwords if you like"],["lock","var(--btn)","Open source","Anyone can check how it works"]]],
+["Everywhere",[["photos","#0A84FF","iPhone and Mac","One library on both"],["up","#0A84FF","Import from another photo service","Bring your old library with you"]]]];
+const icn=k=>k==='lock'?I.lock.replace(/currentColor/g,'#fff'):k==='photos'?'<svg viewBox="0 0 18 18" aria-hidden="true"><rect x="1.5" y="3" width="15" height="12" rx="2.5" stroke="#fff" stroke-width="1.8" fill="none"/><path d="m3 13 4-4 3 3 2-2 3 3" stroke="#fff" stroke-width="1.8" fill="none" stroke-linejoin="round"/></svg>':ic(k);
+const allHTML=ALL.map(([g,rs])=>`<div class="sec">${g}</div><div class="sg">${rs.map(([k,c,b,t])=>`<div class="fr"><div class="ic" style="background:${c}">${icn(k)}</div><div><b>${b}</b><span>${t}</span></div></div>`).join('')}</div>`).join('')+``;
+const FAQ=[["Can Lelvo see my photos?","No. Every photo is locked on your iPhone before upload, and only your passphrase opens it. We have no way to see your library."],["Can the storage company see them?","No. Wherever you keep your library, it only stores files it can't open."],["Will Lelvo delete photos from my iPhone?","Only when you choose Free Up Space, and only items Lelvo has checked are complete in your backup. You confirm every deletion, and they stay in Recently Deleted for 30 days."],["What does storage cost?","It depends on where you keep your library. With an account you already have, there's no storage bill. With your own cloud, it uses your plan there."],["What if I forget my passphrase?","Your recovery key opens the library and lets you set a new passphrase. If you lose both, nobody can open your photos, including us. Keep them in a password manager."],["What if I lose my storage account?","Your library goes with it. For a second copy, download a copy of your library to a drive or folder at any time."],["What if Lelvo stops being developed?","Your photos stay where you keep them, as normal files in a documented format. The code is open source, so anyone can keep it going."],["Is Lelvo made by Telegram?","No. Lelvo uses the Telegram API and is part of the Telegram ecosystem, but it's an independent project, not made or approved by Telegram."]];
+const faqHTML=`<p class="sh-p" style="margin-top:calc(8*var(--pt))">Straight answers, including the parts that aren't in our favor.</p><div class="sg">${FAQ.map(([q,a])=>`<div class="faq"><button aria-expanded="false">${q}</button><p>${a}</p></div>`).join('')}</div>`;
+const sheet=document.getElementById('sheet'),dim=document.getElementById('dim'),shT=document.getElementById('shT'),shB=document.getElementById('shB');
+const indHTML=`<div class="hero-ic" style="background:var(--c2)">${I.lock.replace(/currentColor/g,'#fff')}</div><h4 class="sh-t">Independent, by design</h4><p class="sh-p">Lelvo is an independent, open-source app. It isn't made, endorsed or approved by any storage company, and none of them can open your photos.</p><div class="sec">Storage Lelvo works with</div><div class="sg"><div class="fr"><div class="ic" style="background:#636366">${I.up('#fff')}</div><div><b>Telegram</b><span>Lelvo uses the Telegram API and is part of the Telegram ecosystem. Not made, reviewed or approved by Telegram.</span></div></div></div><p class="note">A storage company is listed here only once Lelvo works with it. When Google Drive ships, it gets its own line: not affiliated with or endorsed by Google.</p>`;
+const openSheet=k=>{let t,h;if(k==='ind'){t='';h=indHTML}else if(k==='cmp'){t='Lelvo and other photo clouds';h=cmpHTML}else if(k==='all'){t='Everything Lelvo does';h=allHTML}else if(k==='faq'){t='Questions';h=faqHTML}else{const i=+k.slice(1),[b,d]=FD[i],[ik,c]=feats[i];t='';h=`<div class="hero-ic" style="background:${c}">${ic(ik)}</div><h4 class="sh-t">${b}</h4><p class="sh-p">${d}</p><button class="lnk" data-sheet="all">See everything Lelvo does${chev}</button>`}
+shT.textContent=t;shB.innerHTML=h;shB.scrollTop=0;sheet.classList.add('on');dim.classList.add('on');document.getElementById('shX').focus()};
+const closeSheet=()=>{sheet.classList.remove('on');dim.classList.remove('on')};
+document.getElementById('shX').onclick=closeSheet;dim.onclick=closeSheet;
+shB.addEventListener('click',e=>{const f=e.target.closest('.faq button');if(f){const o=f.parentElement.classList.toggle('open');f.setAttribute('aria-expanded',o)}const s2=e.target.closest('[data-sheet]');if(s2)openSheet(s2.dataset.sheet)});
+sheet.addEventListener('keydown',e=>{if(e.key==='Escape')closeSheet()});
+track.addEventListener('click',e=>{const sh=e.target.closest('[data-sheet]');if(sh){openSheet(sh.dataset.sheet);return}if(e.target.closest('[data-next]'))go(cur+1);if(e.target.closest('[data-reset]'))go(0)});
+back.onclick=()=>go(cur-1);
+list.addEventListener('click',e=>{const b=e.target.closest('[data-go]');if(b)go(+b.dataset.go,true)});
+let sx=null;track.addEventListener('pointerdown',e=>{sx=sheet.classList.contains('on')||e.target.closest('button')?null:e.clientX});track.addEventListener('pointerup',e=>{if(sx===null)return;const d=e.clientX-sx;sx=null;if(Math.abs(d)>40&&cur<5)go(cur+(d<0?1:-1))});
+go(0);
+const scr=document.querySelector('.scr'),tD=document.getElementById('tD'),tL=document.getElementById('tL');
+const setT=l=>{scr.classList.toggle('lt',l);tL.setAttribute('aria-pressed',l);tD.setAttribute('aria-pressed',!l)};
+tD.onclick=()=>setT(false);tL.onclick=()=>setT(true);
+const PF=[["Hook photo wall","TimelineView redraws 64 photo tiles every frame, forever. Each tile has a badge with its own shadow (an extra render pass per tile), and a blurred material label sits on the moving wall, so the blur is redone every frame.","hi","High: GPU and battery","One layer moved by a single offset animation for about 9 s, then still. No per-tile shadows. A solid fill instead of blur over moving content."],
+["Privacy flow","TimelineView moves a photo along an arc in a loop that never ends.","me","Medium","The lock and seal play once (page 4)."],
+["Feature carousel","Changes slides every 2.6 s forever. 506×1100 JPEGs are decoded on the main thread the first time they show, under a 20 pt shadow.","me","Medium: a hitch the first time","No carousel. Small symbols instead of screenshots; any image is decoded early, off the main thread."],
+["Count-up","36 state changes, 40 ms apart.","lo","Low","About 10 steps with the system's number transition."],
+["Android intro","Animations run only on the visible page.","lo","Low","Keep. Gemini attaches frame timing from a low-end phone."]];
+const TR=[["Page swipe","lo","Low","System pager","Same"],["Photo wall drift (page 1)","me","Medium: one large layer","9 s, once","Still wall, 300 ms fade in"],["Checks, tiles, lock and seal (pages 2–4)","lo","Low: under 10 small views","Spring, once","Same, shorter (200 ms)"],["Memories cover zoom (page 5)","me","Medium: one image scaled","7 s, once","No zoom; cards still deal in"],["Count-ups (page 5)","lo","Low: about 10 text steps","Once","Same"],["Sheets","lo","Low","System sheet","Same"]];
+document.getElementById('tier').innerHTML=TR.map(([a,c,k,e,l])=>`<tr><td data-l="Motion">${a}</td><td data-l="Cost"><span class="cost ${c}">${k}</span></td><td data-l="Everywhere">${e}</td><td data-l="Weak phones">${l}</td></tr>`).join('');
+document.getElementById('perf').innerHTML=PF.map(([a,b,c,k,f])=>`<tr><td data-l="Animation">${a}</td><td data-l="Per frame">${b}</td><td data-l="Cost"><span class="cost ${c}">${k}</span></td><td data-l="Fix">${f}</td></tr>`).join('');
+}</script>
+
+</html>

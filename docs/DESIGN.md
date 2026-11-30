@@ -33,6 +33,9 @@ custom colour.
 
 - Brand and interaction: `.tint` or `Color.accentColor` in SwiftUI, `.tintColor` in UIKit. On the Mac, AppKit grids use
   `NSColor.controlAccentColor`, which follows the user's system accent unless it is set to Multicolor. That's intended.
+- Onboarding (intro, sign-in steps and their sheets) uses `Color.brandAccent` (the `AccentColor` asset) on both
+  platforms, so the first screens look like the brand even when the Mac's system accent is another colour (owner,
+  2026-11-30).
 - Status: system colours only, so they mean the same as everywhere else on iOS.
   - `.green`: backed up, done.
   - `.orange`: needs attention, paused.
