@@ -22,6 +22,7 @@ final class DemoModeTests: XCTestCase {
         let phone = app.textFields["Phone number"]
         XCTAssertTrue(phone.waitForExistence(timeout: 15), "The phone step comes first, even without built-in app keys")
         let dial = app.textFields["Country code"]
+        dial.waitUntilHittable()
         dial.tap()
         dial.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4) + "1")
         phone.tap()
@@ -84,7 +85,9 @@ final class DemoModeTests: XCTestCase {
         for _ in 0..<6 where !signOut.isHittable { app.swipeUp() }
         signOut.tap()
         app.alerts.buttons["Sign Out"].tap()
-        // At once, not after the wipe: Settings used to stay up for seconds.
-        XCTAssertTrue(app.buttons["Get started"].waitForExistence(timeout: 3))
+        // At once, not after the wipe: Settings used to stay up for seconds. The intro was seen, so this lands on the
+        // photos with no storage (Phase 1, D-008), not on the welcome pages.
+        XCTAssertTrue(app.buttons["turnOnBackup"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.descendants(matching: .any)["demoBanner"].exists, "The demo banner goes with the demo")
     }
 }

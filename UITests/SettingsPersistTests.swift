@@ -17,8 +17,14 @@ final class SettingsPersistTests: XCTestCase {
     }
 
     private func openBackupOptions(_ app: XCUIApplication) {
-        let row = app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'Backup options'")).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 5), "Backup options row")
+        // SwiftUI merges the row into one element labelled "Backup options, <summary>".
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Backup options'")).firstMatch
+        // Only as far as the row: a swipe down past the top pulls the Settings sheet away.
+        for _ in 0..<8 where !row.isHittable { app.swipeDown() }
+        if !row.waitForExistence(timeout: 5) {
+            print("QA settings rows:", app.cells.allElementsBoundByIndex.map(\.label), app.buttons.allElementsBoundByIndex.map(\.label))
+        }
+        XCTAssertTrue(row.exists, "Backup options row")
         row.tap()
         XCTAssertTrue(app.navigationBars["Backup options"].waitForExistence(timeout: 5))
     }
@@ -44,8 +50,12 @@ final class SettingsPersistTests: XCTestCase {
         let version = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Version'")).firstMatch
         XCTAssertTrue(version.waitForExistence(timeout: 5), "Version row")
         print("QA settings version:", version.label)
-        app.navigationBars.buttons.firstMatch.tap()
-        for _ in 0..<8 { app.swipeDown() }
+        // Back to Settings. On iOS 26+ the back button sits outside the navigation bar element, and the Photos screen
+        // behind the sheet has a navigation bar too, so `navigationBars.buttons.firstMatch` tapped the wrong one.
+        let back = app.buttons["BackButton"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 5), "About has a back button")
+        back.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5), "Back on Settings")
         openBackupOptions(app)
         let before = isOn(wifiSwitch(app))
         wifiSwitch(app).switches.firstMatch.exists ? wifiSwitch(app).switches.firstMatch.tap() : wifiSwitch(app).tap()

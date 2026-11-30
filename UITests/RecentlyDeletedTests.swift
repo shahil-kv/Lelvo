@@ -9,6 +9,9 @@ final class RecentlyDeletedTests: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchArguments = ["-UITestReset"]
+        // `-UITestReset` wipes the app's data but not the simulator's Photos permission. Once an earlier test allowed it,
+        // the simulator's own photos (phone-only, with places) joined this all-cloud demo grid and the taps hit them.
+        app.resetAuthorizationStatus(for: .photos)
         app.launch()
     }
 
@@ -30,6 +33,7 @@ final class RecentlyDeletedTests: XCTestCase {
         let phone = app.textFields["Phone number"]
         XCTAssertTrue(phone.waitForExistence(timeout: 15))
         let dial = app.textFields["Country code"]
+        dial.waitUntilHittable()
         dial.tap()
         dial.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4) + "1")
         phone.tap()

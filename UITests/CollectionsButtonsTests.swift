@@ -10,6 +10,9 @@ final class CollectionsButtonsTests: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchArguments = ["-UITestReset", "-UITestDemoLibrary", "-UITestDemoCount", "300", "-UITestDemoAlbums"]
+        // `-UITestReset` wipes the app's data but not the simulator's Photos permission. Once an earlier test allowed it,
+        // the simulator's own photos (phone-only, with places) joined this all-cloud demo grid and the taps hit them.
+        app.resetAuthorizationStatus(for: .photos)
         app.launch()
         XCTAssertTrue(app.collectionViews["galleryGrid"].cells.firstMatch.waitForExistence(timeout: 30))
         app.buttons["Collections"].firstMatch.tap()
