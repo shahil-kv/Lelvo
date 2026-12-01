@@ -11,8 +11,8 @@ extension OnboardingCopy {
         if let spec, !spec.isEmpty {
             kinds = StorageKind.parseList(spec)
         } else {
-            // In Debug, show Google Drive alongside Telegram automatically whenever a Google OAuth client id is configured.
-            kinds = GoogleSignIn.oauth != nil ? [.telegram, .drive] : OnboardingCopy.releaseKinds
+            // Phase 1 ships Telegram only (no Google Drive or Plus/Pro).
+            kinds = OnboardingCopy.releaseKinds
         }
         #else
         let kinds = OnboardingCopy.releaseKinds

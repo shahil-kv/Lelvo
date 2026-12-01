@@ -69,7 +69,6 @@ targets:
         LSRequiresIPhoneOS: true
         TDAPIId: $(TD_API_ID)
         TDAPIHash: $(TD_API_HASH)
-        GoogleClientID: $(GOOGLE_IOS_CLIENT_ID)
         UILaunchScreen:
           UIColorName: LaunchBackground
           UIImageName: LaunchMark
@@ -86,7 +85,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         NSPhotoLibraryUsageDescription: Lelvo backs up your photos and videos to your own private Telegram channel and shows them in one timeline.
         NSPhotoLibraryAddUsageDescription: Lelvo saves photos you download from your Telegram backup back into your library.
-        NSFaceIDUsageDescription: Lelvo uses Face ID to confirm it's you before it opens Locked folder or deletes a library.
+        NSFaceIDUsageDescription: Lelvo uses Face ID to confirm it's you before it deletes a library.
         PHPhotoLibraryPreventAutomaticLimitedAccessAlert: true
         UIBackgroundModes:
           - fetch
@@ -146,8 +145,6 @@ targets:
         LSApplicationCategoryType: public.app-category.photography
         TDAPIId: $(TD_API_ID)
         TDAPIHash: $(TD_API_HASH)
-        GoogleClientID: $(GOOGLE_MAC_CLIENT_ID)
-        GoogleClientIDFallback: $(GOOGLE_IOS_CLIENT_ID)
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         NSHumanReadableCopyright: "© 2026 Lelvo contributors. Free software under the GPL-3.0."
         NSPhotoLibraryUsageDescription: Lelvo backs up the photos and videos in your Photos library to your own private Telegram channel and shows them in one timeline.
