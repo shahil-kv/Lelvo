@@ -6,6 +6,9 @@ import LelvoCore
 struct GalleryView: View {
     var filter: GalleryFilter?
     var embedInNavigation = true
+    /// Opened from Collections as an album: its cover, dates and counts above the photos, with Play and Map, like
+    /// Ente's album page. Not for search results or the timeline.
+    var showsAlbumHeader = false
 
     @EnvironmentObject private var model: GalleryModel
     @EnvironmentObject private var app: AppModel
@@ -21,6 +24,7 @@ struct GalleryView: View {
     /// The album this screen shows, when it's one photos can be taken out of (not a smart album such as Videos).
     @State private var removableAlbum: String?
     @State private var showLegend = false
+    @State private var showSaveAll = false
     /// The item showing in the viewer (changes as the user swipes).
     @State private var viewerCurrentId: String?
     /// Per-frame scroll values live here, read only by the date scrubber, so nothing else redraws while scrolling.
@@ -45,6 +49,12 @@ struct GalleryView: View {
     @State private var filtered: (entries: [GalleryEntry], sections: [GallerySection]) = ([], [])
     /// O(1) lookup by entry id so `selectedEntries` never scans a 50k-item library on every render.
     @State private var entryById: [String: GalleryEntry] = [:]
+    /// The album header's cover, dates and story; set with the filtered items so the photos never jump down under it.
+    @State private var albumFacts: AlbumHeaderFacts?
+    /// The header's name has gone under the bar: the bar shows it instead.
+    @State private var headerAway = false
+    @State private var playingAlbum: MemoriesModel.Card?
+    @State private var showingAlbumMap = false
 
     private struct FilterKey: Equatable { let revision: Int; let grouping: GalleryModel.Grouping; let size: Int; let takenOut: Int }
     /// Entries taken out of this album here. The album filter holds the Photos ids it opened with, so without this
@@ -63,7 +73,7 @@ struct GalleryView: View {
                 if filter != nil {
                     EmptyStateView(systemImage: "photo.on.rectangle", title: "Nothing here yet", message: "Items appear here as you take and back up photos.")
                 } else {
-                    emptyState
+                    refreshableEmptyState
                 }
             } else {
                 grid
@@ -77,12 +87,18 @@ struct GalleryView: View {
                     .padding(.vertical, 8)
             }
         }
-        .navigationTitle(selecting ? selectionTitle : (filter?.title ?? "Photos"))
+        .navigationTitle(selecting ? selectionTitle : (albumFacts != nil && !headerAway ? "" : (filter?.title ?? "Photos")))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
         // Like Photos: once something is picked, the tabs make way for the selection buttons.
         .toolbar(hasSelection ? .hidden : .visible, for: .tabBar)
         .sheet(isPresented: $showLegend) { BadgeLegendView() }
+        .sheet(isPresented: $showSaveAll) {
+            NavigationStack {
+                SaveAllToPhotosView()
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showSaveAll = false } } }
+            }
+        }
         .sheet(isPresented: $showProPaywall) { ProPaywallView() }
         .sheet(isPresented: $showJumpToDate) {
             JumpToDateSheet(datesNewestFirst: entries.compactMap(\.date)) { fraction in
@@ -123,7 +139,8 @@ struct GalleryView: View {
             }()
             let grouping = self.grouping
             let takenOut = self.takenOut
-            let result = await Task.detached(priority: .userInitiated) { () -> ([GalleryEntry], [GallerySection], [String: GalleryEntry]) in
+            let wantsHeader = showsAlbumHeader
+            let result = await Task.detached(priority: .userInitiated) { () -> ([GalleryEntry], [GallerySection], [String: GalleryEntry], AlbumHeaderFacts?) in
                 let list: [GalleryEntry]
                 if case .locked = filter {
                     list = source
@@ -133,7 +150,8 @@ struct GalleryView: View {
                 var index: [String: GalleryEntry] = [:]
                 index.reserveCapacity(list.count)
                 for e in list { index[e.id] = e }
-                return (list, filter == nil ? [] : GalleryModel.group(list, grouping: grouping), index)
+                let facts = wantsHeader && !list.isEmpty ? AlbumHeaderFacts.make(list) : nil
+                return (list, filter == nil ? [] : GalleryModel.group(list, grouping: grouping), index, facts)
             }.value
             entryById = result.2
             if selecting, !selection.isEmpty {
@@ -143,6 +161,7 @@ struct GalleryView: View {
             if filter != nil {
                 filtered = (result.0, result.1)
                 filteredVersion += 1
+                if result.3 != albumFacts { albumFacts = result.3 }
             }
         }
         .onChange(of: columns) { _, c in
@@ -243,27 +262,57 @@ struct GalleryView: View {
     }
 
     private var grid: some View {
-        NativePhotoGrid(entries: entries, sections: sections, dataVersion: gridVersion, columns: $columns, grouping: grouping,
-                        selecting: selecting, selection: $selection, scrubFraction: scrubFraction, scrubToken: scrubToken, motion: motion,
-                        onLongPress: { entry in
-                            Haptics.press()
-                            selecting = true
-                            selection.insert(entry.id)
-                        },
-                        onViewerPage: { viewerCurrentId = $0 })
-            .ignoresSafeArea(edges: .bottom)
-            .onAppear { NotificationCenter.default.post(name: .galleryDidAppear, object: nil) }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if model.authorization == .limited && filter == nil { limitedBanner.padding(.horizontal).padding(.vertical, 6).background(.bar) }
-            }
-            .overlay(alignment: .trailing) {
-                if sections.count > 3 {
-                    DateScrubber(motion: motion, onJumpToDate: { showJumpToDate = true }) { fraction in
-                        scrubFraction = fraction
-                        scrubToken += 1
-                    }
+        // In a ZStack so only the grid reaches under the bars (an album's cover goes up behind them); the date
+        // scrubber stays inside the safe area.
+        ZStack(alignment: .trailing) {
+            NativePhotoGrid(entries: entries, sections: sections, dataVersion: gridVersion, columns: $columns, grouping: grouping,
+                            selecting: selecting, selection: $selection, scrubFraction: scrubFraction, scrubToken: scrubToken, motion: motion,
+                            onLongPress: { entry in
+                                Haptics.press()
+                                selecting = true
+                                selection.insert(entry.id)
+                            },
+                            onViewerPage: { viewerCurrentId = $0 },
+                            onRefresh: filter == nil ? { await performRefresh() } : nil,
+                            header: albumHeader,
+                            onHeaderScrolledAway: { away in withAnimation(Motion.tap) { headerAway = away } })
+                .fullScreenCover(item: $playingAlbum) { card in
+                    MemoryStoryView(
+                        cards: [card], start: 0,
+                        entriesFor: { c in c.memory.ids.compactMap { entryById[$0] } },
+                        onClose: { playingAlbum = nil },
+                        // Show All from the story: the album is right underneath.
+                        showAll: { _ in playingAlbum = nil }
+                    )
+                }
+                .navigationDestination(isPresented: $showingAlbumMap) {
+                    PhotoMapView(destination: { f in GalleryView(filter: f, embedInNavigation: false) },
+                                 only: Set(filtered.entries.map(\.id)), title: filter?.title ?? "Map")
+                }
+                .ignoresSafeArea(edges: showsAlbumHeader ? [.top, .bottom] : .bottom)
+            if sections.count > 3 {
+                DateScrubber(motion: motion, onJumpToDate: { showJumpToDate = true }) { fraction in
+                    scrubFraction = fraction
+                    scrubToken += 1
                 }
             }
+        }
+        .onAppear { NotificationCenter.default.post(name: .galleryDidAppear, object: nil) }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if model.authorization == .limited && filter == nil { limitedBanner.padding(.horizontal).padding(.vertical, 6).background(.bar) }
+        }
+    }
+
+    private var albumHeader: AnyView? {
+        guard let facts = albumFacts, let title = filter?.title else { return nil }
+        return AnyView(AlbumHeaderView(
+            title: title, facts: facts,
+            play: {
+                guard let story = facts.story else { return }
+                playingAlbum = MemoriesModel.Card(memory: story, title: title, subtitle: facts.detail)
+            },
+            map: { showingAlbumMap = true }
+        ))
     }
 
     /// The whole banner is the button, with the same two choices Apple's apps give: pick more, or allow all.
@@ -286,6 +335,24 @@ struct GalleryView: View {
         .accessibilityHint("Select more photos or allow full access in Settings")
     }
 
+    private var refreshableEmptyState: some View {
+        GeometryReader { geo in
+            ScrollView {
+                emptyState
+                    .frame(minWidth: geo.size.width, minHeight: geo.size.height)
+            }
+            .refreshable { await performRefresh() }
+        }
+    }
+
+    private func performRefresh() async {
+        PhotoAvailability.recheckIfNeeded(force: true)
+        if app.onboardingComplete {
+            await TrashSync.shared.onOpen(force: true)
+        }
+        await model.reload()
+    }
+
     @ViewBuilder private var emptyState: some View {
         switch model.authorization {
         case .denied, .restricted:
@@ -296,7 +363,7 @@ struct GalleryView: View {
             }
         case .notDetermined:
             EmptyStateView(systemImage: "photo.on.rectangle", title: "Allow photo access",
-                           message: "Lelvo needs access to back up your library.", actionTitle: "Allow") {
+                           message: "Lelvo needs access to back up your library.", actionTitle: "Continue") {
                 Task {
                     _ = await PhotoLibraryService.requestAuthorization()
                     model.registerForChangesIfNeeded()
@@ -348,14 +415,20 @@ struct GalleryView: View {
         if !selecting {
             ToolbarItem(placement: .topBarLeading) {
                 Menu {
-                    Picker("Columns", selection: $columns) {
-                        ForEach([1, 2, 3, 4, 5, 6, 8, 10], id: \.self) { Text("\($0) column\($0 == 1 ? "" : "s")").tag($0) }
+                    // Actions first: below eight column sizes they fell off the bottom of the menu on an iPhone.
+                    if app.onboardingComplete {
+                        Button { showSaveAll = true } label: {
+                            Label("Save All to Photos", systemImage: "photo.on.rectangle.angled")
+                        }
                     }
-                    Divider()
                     if entries.count > 1 {
                         Button { showJumpToDate = true } label: { Label("Jump to date", systemImage: "calendar") }
                     }
                     Button { showLegend = true } label: { Label("What the icons mean", systemImage: "info.circle") }
+                    Divider()
+                    Picker("Columns", selection: $columns) {
+                        ForEach([1, 2, 3, 4, 5, 6, 8, 10], id: \.self) { Text("\($0) column\($0 == 1 ? "" : "s")").tag($0) }
+                    }
                 } label: { Image(systemName: "square.grid.3x3") }
                 .accessibilityLabel("Grid size")
             }

@@ -1,6 +1,11 @@
 import Foundation
 import Photos
 import SwiftUI
+#if os(iOS)
+import UIKit
+#else
+import AppKit
+#endif
 import LelvoCore
 
 /// One tile in the unified timeline: a phone asset, a cloud item, or both.
@@ -121,6 +126,7 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     private var availabilityObserver: NSObjectProtocol?
+    private var activeObserver: NSObjectProtocol?
     private var registered = false
 
     override init() {
@@ -143,6 +149,15 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 await self?.reload()
             }
         }
+        // Returning from Settings after granting Photos access, or after setting the System Photo Library on Mac.
+        #if os(iOS)
+        let activeName = UIApplication.didBecomeActiveNotification
+        #else
+        let activeName = NSApplication.didBecomeActiveNotification
+        #endif
+        activeObserver = NotificationCenter.default.addObserver(forName: activeName, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleBecameActive() }
+        }
         PhotoAvailability.probeIfNeeded()
         registerForChangesIfNeeded()
     }
@@ -151,23 +166,52 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         if let observer { NotificationCenter.default.removeObserver(observer) }
         if let lockedObserver { NotificationCenter.default.removeObserver(lockedObserver) }
         if let availabilityObserver { NotificationCenter.default.removeObserver(availabilityObserver) }
+        if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
+    }
+
+    /// Re-checks Photos authorization and availability on app focus so newly granted access or a newly set System
+    /// Photo Library loads immediately without quitting and reopening the app.
+    func handleBecameActive() {
+        let current = PhotoLibraryService.authorizationStatus
+        let authChanged = current != authorization
+        if authChanged {
+            authorization = current
+            if current == .authorized || current == .limited {
+                PhotoAvailability.reset()
+            }
+        } else {
+            PhotoAvailability.recheckIfNeeded()
+        }
+        let wasRegistered = registered
+        registerForChangesIfNeeded()
+        if authChanged || (!wasRegistered && registered) {
+            Task { await reload() }
+        }
     }
 
     nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
         Task { @MainActor in
             pending.photoChanges.append(changeInstance)
             scheduleReload()
+            NotificationCenter.default.post(name: .photoLibraryChanged, object: nil)
         }
     }
+
+    private var regroupTask: Task<Void, Never>?
 
     /// Regroups off the main thread (a pinch must not stall the first scroll after it).
     func setGrouping(_ g: Grouping) {
         guard g != grouping else { return }
         grouping = g
+        regroupTask?.cancel()
+        regroupTask = nil
+        // Before the first load completes, `refreshOnce` will group with `self.grouping`.
+        guard loaded, !entries.isEmpty else { return }
         let entries = self.entries
-        Task {
+        let rev = self.revision
+        regroupTask = Task {
             let sections = await Task.detached(priority: .userInitiated) { Self.group(entries, grouping: g) }.value
-            guard self.grouping == g else { return }
+            guard !Task.isCancelled, self.grouping == g, self.revision == rev else { return }
             self.sections = sections
             sectionsRevision += 1
         }
@@ -212,6 +256,7 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     private func refreshOnce() async {
         lastReload = Date()
         authorization = PhotoLibraryService.authorizationStatus
+        registerForChangesIfNeeded()
         var changes = pending
         pending = TimelineSource.Changes()
         if !loaded { changes.everything = true }
@@ -226,7 +271,7 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             let merged = await source.entries(applying: changes)
             let visible = Self.filterVisible(merged, syncedLocked: syncedLocked, pendingLocked: pendingLocked)
             // Nothing visible changed (e.g. an upload checkpoint): keep the grid as it is, no re-render.
-            if let old, old.entries == visible, old.allEntries == merged { return nil }
+            if let old, old.entries == visible, old.allEntries == merged, visible.isEmpty == old.sections.isEmpty { return nil }
             let sections = old.flatMap { Self.sections($0.sections, refilledFrom: $0.entries, with: visible) }
             return (merged, visible, sections ?? Self.group(visible, grouping: grouping))
         }.value
@@ -251,6 +296,11 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
         revision += 1
         loaded = true
+        if self.grouping != grouping, !self.entries.isEmpty {
+            let target = self.grouping
+            self.grouping = grouping
+            setGrouping(target)
+        }
     }
 
     private var refilterTask: Task<Void, Never>?
@@ -430,8 +480,10 @@ actor TimelineSource {
                 loaded = false
             }
         } else {
-            // Access taken away in Settings: stop showing the photos read while it was allowed.
-            if fetch != nil, !PhotoLibraryService.hasAccess { loadAssets() }
+            // Access taken away or newly granted in Settings: reload the local asset list.
+            if (fetch != nil && !PhotoLibraryService.hasAccess) || (fetch == nil && PhotoLibraryService.hasAccess) {
+                loadAssets()
+            }
             if !changes.itemIds.isEmpty {
                 // The changed ids are used up by this refresh; if they can't be read, only a full read can recover them.
                 if let fresh = try? env.store.items(ids: changes.itemIds) {

@@ -20,12 +20,22 @@ struct NativePhotoGrid: UIViewRepresentable {
     let motion: GridMotion
     var onLongPress: (GalleryEntry) -> Void
     var onViewerPage: (String) -> Void
+    var onRefresh: (() async -> Void)? = nil
+    /// An album's cover and buttons above the tiles (`AlbumHeaderView`). It scrolls away with the photos.
+    var header: AnyView? = nil
+    /// Whether the header has scrolled up under the navigation bar, so the bar can show the album's name. Called only
+    /// when that changes.
+    var onHeaderScrolledAway: ((Bool) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> UICollectionView {
         let c = context.coordinator
-        let cv = UICollectionView(frame: .zero, collectionViewLayout: c.layout)
+        let cv = GridCollectionView(frame: .zero, collectionViewLayout: c.layout)
+        cv.onLayout = { [weak c, weak cv] in
+            guard let c, let cv else { return }
+            c.layoutHeader(cv)
+        }
         cv.backgroundColor = .systemBackground
         // No edge effect behind the tab bar, like Photos: on iOS 27.2 it darkens the photos there to a black strip, even
         // in its soft style (#100). The glass bar keeps itself readable. The automatic bottom inset stays, so photos
@@ -54,6 +64,11 @@ struct NativePhotoGrid: UIViewRepresentable {
         swipe.delegate = c
         cv.addGestureRecognizer(swipe)
         cv.panGestureRecognizer.require(toFail: swipe)
+        if onRefresh != nil {
+            let refresh = UIRefreshControl()
+            refresh.addTarget(c, action: #selector(Coordinator.pulledToRefresh(_:)), for: .valueChanged)
+            cv.refreshControl = refresh
+        }
         c.attach(cv)
         return cv
     }
@@ -85,6 +100,14 @@ struct NativePhotoGrid: UIViewRepresentable {
 
         private var observers: [NSObjectProtocol] = []
 
+        @objc func pulledToRefresh(_ sender: UIRefreshControl) {
+            guard let onRefresh = parent.onRefresh else { sender.endRefreshing(); return }
+            Task { @MainActor in
+                await onRefresh()
+                sender.endRefreshing()
+            }
+        }
+
         init(_ parent: NativePhotoGrid) {
             self.parent = parent
             appliedColumns = parent.columns
@@ -113,6 +136,54 @@ struct NativePhotoGrid: UIViewRepresentable {
             pinchActive = false
             snapshotBuild?.cancel()
             snapshotBuild = nil
+            headerHost?.view.removeFromSuperview()
+            headerHost = nil
+        }
+
+        // MARK: Header (an album's cover)
+
+        private var headerHost: UIHostingController<AnyView>?
+        private var headerSize = (width: CGFloat(0), top: CGFloat(0), height: CGFloat(0))
+        private var headerAway = false
+
+        /// The header lives in the scroll view's top inset, above the first tile: it scrolls with the photos, and the
+        /// layout, pinch, scrubber and paging maths, which all work from the adjusted inset, stay as they are.
+        private func syncHeader(_ cv: UICollectionView) {
+            guard parent.header != nil else {
+                guard let host = headerHost else { return }
+                host.view.removeFromSuperview()
+                headerHost = nil
+                headerSize = (0, 0, 0)
+                cv.contentInset.top = 0
+                return
+            }
+            if headerHost == nil {
+                let host = UIHostingController(rootView: AnyView(EmptyView()))
+                host.view.backgroundColor = .clear
+                // It sits under the bars on purpose; the cover reaches up behind them and the words stay below.
+                host.safeAreaRegions = []
+                cv.addSubview(host.view)
+                headerHost = host
+            }
+            layoutHeader(cv, force: true)
+        }
+
+        /// Measures and places the header. Cheap when nothing changed: it runs on every layout pass of the grid.
+        func layoutHeader(_ cv: UICollectionView, force: Bool = false) {
+            guard let host = headerHost, let header = parent.header else { return }
+            let width = cv.bounds.width
+            let top = cv.safeAreaInsets.top
+            guard width > 0, force || width != headerSize.width || top != headerSize.top else { return }
+            host.rootView = AnyView(header.environment(\.gridHeaderTopInset, top))
+            let height = host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height.rounded(.up)
+            headerSize = (width, top, height)
+            host.view.frame = CGRect(x: 0, y: -height, width: width, height: height)
+            let inset = max(height - top, 0)
+            guard cv.contentInset.top != inset else { return }
+            let atTop = cv.contentOffset.y <= -cv.adjustedContentInset.top + 1
+            cv.contentInset.top = inset
+            if atTop { cv.contentOffset.y = -cv.adjustedContentInset.top }
+            refreshMarks(cv, force: true)
         }
 
         // MARK: Setup
@@ -204,6 +275,7 @@ struct NativePhotoGrid: UIViewRepresentable {
                 appliedScrub = p.scrubToken
                 scrollToFraction(p.scrubFraction, in: cv)
             }
+            syncHeader(cv)
             refreshMarks(cv)
         }
 
@@ -575,13 +647,28 @@ struct NativePhotoGrid: UIViewRepresentable {
             parent.motion.fraction = range > 0 ? (scrollView.contentOffset.y + scrollView.adjustedContentInset.top) / range : 0
             let title = topSectionTitle(scrollView)
             if !title.isEmpty, title != parent.motion.topTitle { parent.motion.topTitle = title }
+            if headerHost != nil, let report = parent.onHeaderScrolledAway {
+                // Once the album's name on the cover has gone under the bar (the bottom ~110 pt are name and buttons).
+                let scrolled = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+                let away = scrolled > max(headerSize.height - headerSize.top - 110, 24)
+                if away != headerAway {
+                    headerAway = away
+                    // Not during the scroll callback's own SwiftUI update.
+                    DispatchQueue.main.async { report(away) }
+                }
+            }
         }
 
         /// The date at the top of the screen, from the layout rather than whichever cells happen to be visible.
         private func topSectionTitle(_ scrollView: UIScrollView) -> String {
             guard !sectionIds.isEmpty, let cv = scrollView as? UICollectionView else { return "" }
             let y = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
-            var lo = 0, hi = sectionIds.count - 1, found = 0
+            // Only sections the collection view already has: a scroll can arrive (a safe area change, an album's cover
+            // going under the bars) while a new snapshot is still being applied, and asking UIKit for a header past its
+            // last section aborts the app.
+            let count = min(sectionIds.count, cv.numberOfSections)
+            guard count > 0 else { return "" }
+            var lo = 0, hi = count - 1, found = 0
             while lo <= hi {
                 let mid = (lo + hi) / 2
                 guard let frame = cv.layoutAttributesForSupplementaryElement(
@@ -903,6 +990,21 @@ final class PhotoCell: UICollectionViewCell {
         check.frame = CGRect(x: b.width - c.width - 5, y: b.height - c.height - 5, width: c.width, height: c.height)
         check.layer.cornerRadius = c.width / 2
     }
+}
+
+/// Tells the grid when its size or safe area changes, so the album header can be measured again.
+final class GridCollectionView: UICollectionView {
+    var onLayout: (() -> Void)?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        onLayout?()
+    }
+}
+
+extension EnvironmentValues {
+    /// The height of the bars above the grid, so an album header can reach up behind them.
+    @Entry var gridHeaderTopInset: CGFloat = 0
 }
 
 /// Date header like Photos: bold day / month / year title with the item count.

@@ -15,6 +15,8 @@ struct SaveAllToPhotosView: View {
     @State private var done = 0
     @State private var saved = 0
     @State private var failures: [String] = []
+    /// Items Photos didn't take (some videos Photos refuses: Ente FAQ). They can still go to Files.
+    @State private var failedIds: Set<String> = []
     @State private var cancelFlag = CancelFlag()
     @State private var runTask: Task<Void, Never>?
     @State private var confirm = false
@@ -71,8 +73,17 @@ struct SaveAllToPhotosView: View {
             }
 
             if !failures.isEmpty {
-                Section("\(failures.count) not saved") {
+                Section {
                     ForEach(Array(failures.prefix(50).enumerated()), id: \.offset) { Text($0.element).font(.footnote) }
+                    if !running, !failedIds.isEmpty {
+                        NavigationLink { ExportLibraryView(onlyIds: failedIds) } label: {
+                            Label("Save \(failedIds.count == 1 ? "it" : "them") to Files instead", systemImage: "folder")
+                        }
+                    }
+                } header: {
+                    Text("\(failures.count) not saved")
+                } footer: {
+                    Text("Photos doesn't take every file, for example some videos. They're still in \(StorageWords.current.yourLibrary).")
                 }
             }
         }
@@ -127,6 +138,7 @@ struct SaveAllToPhotosView: View {
         done = 0
         saved = 0
         failures = []
+        failedIds = []
         let started = Date()
         appLog("Save all to Photos: \(items.count) items, \(Format.bytes(needed))")
         #if os(iOS)
@@ -146,6 +158,7 @@ struct SaveAllToPhotosView: View {
                 break
             } catch {
                 failures.append("\(item.filename): \(error.localizedDescription)")
+                failedIds.insert(item.id)
             }
             done += 1
         }

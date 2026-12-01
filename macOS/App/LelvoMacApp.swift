@@ -25,7 +25,23 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
         AppEnvironment.shared.secondCopy.start()
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        // Switching back to Lelvo from another app doesn't always change SwiftUI's scenePhase on macOS:
+        // trigger the throttled delta catch-up and resume Drive foreground polling here too.
+        guard AppModel.shared.onboardingComplete else { return }
+        Task.detached(priority: .utility) {
+            await TrashSync.shared.onOpen()
+            await MetaSync.shared.send()
+        }
+        TrashSync.shared.startForegroundPolling()
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        TrashSync.shared.stopForegroundPolling()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        TrashSync.shared.stopForegroundPolling()
         let env = AppEnvironment.shared
         env.originalsCache.flush()
         env.thumbnailCache.flush()
@@ -77,6 +93,13 @@ struct LelvoMacApp: App {
         .windowResizability(.contentSize)
         .defaultPosition(.center)
 
+        // Also under Backup → Tools; the File menu makes it easy to find (owner, 2026-12-01).
+        Window("Save All to Photos", id: MacNavigation.saveAllWindowId) {
+            NavigationStack { SaveAllToPhotosView() }
+                .frame(minWidth: 460, minHeight: 420)
+        }
+        .defaultPosition(.center)
+
         Settings {
             MacSettingsView()
                 .environmentObject(model)
@@ -110,6 +133,7 @@ struct LelvoMacApp: App {
                 // Also when that stopped early (offline, a FLOOD_WAIT): changes waiting from last time still go.
                 await MetaSync.shared.send()
             }
+            TrashSync.shared.startForegroundPolling()
             env.search.indexInForeground()
             Task.detached(priority: .utility) {
                 guard env.library.needsRepairScan, (try? await env.waitForStorage(timeout: 30)) != nil else { return }
@@ -118,8 +142,9 @@ struct LelvoMacApp: App {
             Task.detached(priority: .userInitiated) { env.engine.relinkRestoredItems() }
         case .inactive:
             // Don't lock on inactive — only real background + grace (Ente).
-            break
+            TrashSync.shared.stopForegroundPolling()
         case .background:
+            TrashSync.shared.stopForegroundPolling()
             LockedFolderStore.shared.noteEnteredBackground()
             Task.detached(priority: .userInitiated) { await TrashSync.shared.send(); await MetaSync.shared.send() }
             env.originalsCache.flush()
@@ -141,6 +166,7 @@ final class MacNavigation: ObservableObject {
     static let shared = MacNavigation()
     static let mainWindowId = "main"
     static let legendWindowId = "icon-guide"
+    static let saveAllWindowId = "save-all-to-photos"
 
     @Published var selection: SidebarItem? = .library
     /// Commands from the menu bar, handled by whichever view is on screen.
@@ -150,7 +176,7 @@ final class MacNavigation: ObservableObject {
 /// Lightweight fan-out for menu commands (zoom, info, select all…).
 @MainActor
 final class PassthroughCommands {
-    enum Command { case zoomIn, zoomOut, toggleInfo, selectAll, find }
+    enum Command { case zoomIn, zoomOut, toggleInfo, selectAll, find, refresh }
     private var handlers: [UUID: (Command) -> Bool] = [:]
 
     func subscribe(_ handler: @escaping (Command) -> Bool) -> UUID {
@@ -226,6 +252,20 @@ struct MacCommands: Commands {
                 .disabled(!model.onboardingComplete)
             Button("Pause Backup") { AppEnvironment.shared.engine.pause() }
                 .keyboardShortcut("b", modifiers: [.command, .shift])
+                .disabled(!model.onboardingComplete)
+            Divider()
+            Button("Refresh") {
+                PhotoAvailability.recheckIfNeeded(force: true)
+                Task {
+                    if model.onboardingComplete {
+                        await TrashSync.shared.onOpen(force: true)
+                    }
+                    navigation.commands.send(.refresh)
+                }
+            }
+            .keyboardShortcut("r", modifiers: [.command])
+            Divider()
+            Button("Save All to Photos…") { openWindow(id: MacNavigation.saveAllWindowId) }
                 .disabled(!model.onboardingComplete)
         }
         CommandGroup(before: .toolbar) {

@@ -1,45 +1,40 @@
 import SwiftUI
 import LelvoCore
 
-/// Under an empty search field on the Mac: suggestions as a tidy grid of rows that light up under the pointer, like
-/// Photos and Spotlight. The iPhone's list turns into a stack of bordered buttons here.
+/// Under an empty search field on the Mac: recent searches, then places and months as photos, then kinds, laid out in
+/// wide grids like Photos for Mac. The data is the iPhone's (`SearchModel`); only the layout differs.
 struct MacSearchSuggestions: View {
     @ObservedObject var search: SearchModel
     @ObservedObject private var pro = ProStore.shared
-    @State private var expanded: Set<String> = []
+    @State private var expanded: Set<SearchSuggestions.Category> = []
     @State private var showProPaywall = false
-    private static let shown = 8
-    private let columns = [GridItem(.adaptive(minimum: 220, maximum: 360), spacing: 8, alignment: .leading)]
+    private static let place: CGFloat = 132
+    private static let month = CGSize(width: 196, height: 130)
+    /// Two rows of places and one of months fit most windows before Show More.
+    private static let shownPlaces = 14
+    private static let shownMonths = 8
 
     var body: some View {
+        let s = search.suggestions
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
-                if !search.recent.isEmpty {
-                    section("Recent", items: search.recent, symbol: "clock.arrow.circlepath") {
-                        Button("Clear") { search.clearRecent() }.buttonStyle(.link)
-                    }
+                if !search.recent.isEmpty { recentSection }
+                if !s.places.isEmpty {
+                    section("Places", category: .place, items: s.places, shown: Self.shownPlaces,
+                            size: CGSize(width: Self.place, height: Self.place))
                 }
-                if !search.places.isEmpty { section("Places", items: search.places, symbol: "mappin.and.ellipse") }
-                if !search.months.isEmpty { section("Months", items: search.months, symbol: "calendar") }
-                section("Try", items: ["Videos", "Favorites", "Screenshots"], symbol: "magnifyingglass")
-                if ProStore.offered, !pro.isPro {
-                    Button { showProPaywall = true } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "sparkle.magnifyingglass").foregroundStyle(.tint)
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text("Smart Search").font(.headline)
-                                    ProBadge()
-                                }
-                                Text("Find by text and things in a photo").font(.callout).foregroundStyle(.secondary)
-                            }
-                            Spacer()
+                if !s.months.isEmpty {
+                    section("Months", category: .month, items: s.months, shown: Self.shownMonths, size: Self.month)
+                }
+                if !s.kinds.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        header("Media Types")
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 180, maximum: 260), spacing: 10)], alignment: .leading, spacing: 10) {
+                            ForEach(s.kinds) { item in KindTile(item: item) { search.choose(item.title) } }
                         }
-                        .padding(12)
-                        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
                     }
-                    .buttonStyle(.plain)
                 }
+                if ProStore.offered, !pro.isPro { smartSearchCard }
                 Text(search.status).font(.callout).foregroundStyle(.secondary)
             }
             .padding(24)
@@ -49,49 +44,88 @@ struct MacSearchSuggestions: View {
         .sheet(isPresented: $showProPaywall) { ProPaywallView() }
     }
 
-    private func section(_ title: String, items: [String], symbol: String,
-                         @ViewBuilder trailing: () -> some View = { EmptyView() }) -> some View {
-        let open = expanded.contains(title)
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(title).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                Spacer()
-                trailing()
-                if items.count > Self.shown {
-                    Button(open ? "Show Less" : "Show More") {
-                        withAnimation(.snappy) { if open { expanded.remove(title) } else { expanded.insert(title) } }
-                    }
-                    .buttonStyle(.link)
-                }
+    private func header(_ title: String, @ViewBuilder trailing: () -> some View = { EmptyView() }) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            Spacer()
+            trailing()
+        }
+    }
+
+    private var recentSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            header("Recent") {
+                Button("Clear") { withAnimation(Motion.standard) { search.clearRecent() } }.buttonStyle(.link)
             }
-            LazyVGrid(columns: columns, alignment: .leading, spacing: 4) {
-                ForEach(open ? items : Array(items.prefix(Self.shown)), id: \.self) { text in
-                    SuggestionRow(text: text, symbol: symbol) { search.choose(text) }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(search.recent.prefix(12), id: \.self) { text in
+                        Button { search.choose(text) } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)
+                                Text(text).lineLimit(1)
+                            }
+                            .padding(.horizontal, 12)
+                            .frame(height: 30)
+                            .background(Color.cardBackground, in: Capsule())
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(TilePressStyle())
+                        .contextMenu {
+                            Button("Remove from Recent") { withAnimation(Motion.standard) { search.removeRecent(text) } }
+                        }
+                    }
                 }
             }
         }
     }
-}
 
-private struct SuggestionRow: View {
-    let text: String
-    let symbol: String
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: symbol).foregroundStyle(.tint).frame(width: 20)
-                Text(text).lineLimit(1).truncationMode(.tail)
-                Spacer(minLength: 0)
+    private func section(_ title: String, category: SearchSuggestions.Category, items: [SearchSuggestions.Item],
+                         shown: Int, size: CGSize) -> some View {
+        let open = expanded.contains(category)
+        return VStack(alignment: .leading, spacing: 10) {
+            header(title) {
+                if items.count > shown {
+                    Button(open ? "Show Less" : "Show More") {
+                        withAnimation(Motion.standard) { if open { expanded.remove(category) } else { expanded.insert(category) } }
+                    }
+                    .buttonStyle(.link)
+                }
             }
-            .padding(.horizontal, 10)
-            .frame(height: 34)
-            .background(hovering ? Color.primary.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 8))
-            .contentShape(RoundedRectangle(cornerRadius: 8))
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: size.width, maximum: size.width), spacing: 12)], alignment: .leading, spacing: 12) {
+                ForEach(open ? items : Array(items.prefix(shown))) { item in
+                    SuggestionTile(item: item, cover: search.covers[item.coverId], width: size.width, height: size.height) {
+                        search.choose(item.title)
+                    }
+                }
+            }
+        }
+    }
+
+    private var smartSearchCard: some View {
+        Button { showProPaywall = true } label: {
+            SurfaceCard(padding: DS.Spacing.md, radius: DS.Radius.md) {
+                HStack(spacing: DS.Spacing.sm) {
+                    Image(systemName: "sparkle.magnifyingglass")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(DS.ColorToken.brand)
+                        .frame(width: 34, height: 34)
+                        .background(DS.ColorToken.brandSoft, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("Smart Search").font(.headline)
+                            ProBadge()
+                        }
+                        Text("Find by text and things in a photo").font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
         }
         .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+        .frame(maxWidth: 520)
     }
 }

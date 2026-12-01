@@ -13,55 +13,64 @@ struct RecoveryKeyView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
-                VStack(spacing: 10) {
+                VStack(spacing: DS.Spacing.sm) {
                     Image(systemName: "key.horizontal.fill")
-                        .font(.system(size: 28, weight: .semibold)).foregroundStyle(.white)
-                        .frame(width: 64, height: 64)
-                        .background(LinearGradient(colors: [Color(red: 0.43, green: 0.29, blue: 1), Color(red: 0.72, green: 0.61, blue: 1)],
-                                                   startPoint: .topLeading, endPoint: .bottomTrailing),
-                                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(DS.ColorToken.brand)
+                        .frame(width: 60, height: 60)
+                        .background(DS.ColorToken.brandSoft, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
+                                .strokeBorder(DS.ColorToken.brand.opacity(0.22), lineWidth: 0.75)
+                        )
                         .accessibilityHidden(true)
                     Text("Your recovery key").font(.title2.weight(.bold))
                     Text("The only way back into your photos if you forget your passphrase. Keep it in a password manager or on paper.")
                         .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.top, 8)
-                VStack(spacing: 12) {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
-                        ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
-                            Text(group)
-                                .font(.system(.callout, design: .monospaced).weight(.semibold))
-                                .frame(maxWidth: .infinity).padding(.vertical, 9)
-                                .background(Color.secondary.opacity(0.16), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.top, DS.Spacing.xs)
+                SurfaceCard(padding: DS.Spacing.md, radius: DS.Radius.xl) {
+                    VStack(spacing: DS.Spacing.sm) {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
+                            ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
+                                Text(group)
+                                    .font(.system(.callout, design: .monospaced).weight(.semibold))
+                                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+                                    .background(DS.ColorToken.surfaceSubtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                            }
                         }
+                        .textSelection(.enabled)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Recovery key")
+                        .accessibilityValue(key.text.replacingOccurrences(of: "-", with: " "))
+                        Button {
+                            PlatformActions.copySecret(key.text)
+                            copied = true
+                            Haptics.success()
+                        } label: {
+                            Label(copied ? "Copied" : "Copy recovery key", systemImage: copied ? "checkmark" : "doc.on.doc")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(copied ? DS.ColorToken.verified : Color.primary)
+                                .frame(maxWidth: .infinity).padding(.vertical, 11)
+                                .background(
+                                    (copied ? DS.ColorToken.verified.opacity(0.12) : DS.ColorToken.surfaceSubtle),
+                                    in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .motion(Motion.tap, value: copied)
                     }
-                    .textSelection(.enabled)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Recovery key")
-                    .accessibilityValue(key.text.replacingOccurrences(of: "-", with: " "))
-                    Button {
-                        PlatformActions.copySecret(key.text)
-                        copied = true
-                        Haptics.success()
-                    } label: {
-                        Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(copied ? Color.green : Color.primary)
-                            .frame(maxWidth: .infinity).padding(.vertical, 11)
-                            .background(Color.secondary.opacity(0.18), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
                 }
-                .padding(14)
-                .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                    (Text("Lose both and your photos are gone. ").foregroundStyle(.orange).fontWeight(.semibold)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(DS.ColorToken.attention)
+                    (Text("Lose both and your photos are gone. ").foregroundStyle(DS.ColorToken.attention).fontWeight(.semibold)
                      + Text("Nobody can recover them. Not Lelvo, not \(StorageWords.current.name)."))
                         .font(.subheadline).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                 }
+                .padding(DS.Spacing.sm)
+                .background(DS.ColorToken.attention.opacity(0.08), in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                 .accessibilityElement(children: .combine)
             }
             .padding(20)
@@ -100,14 +109,24 @@ struct EncryptionSettingsView: View {
     var body: some View {
         Form {
             Section {
-                if needsUpgrade {
-                    Text("This library has no recovery key yet: if you forget its passphrase, your photos can't be opened. Add one now. Your photos in \(StorageWords.current.name) stay exactly as they are.")
+                VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                    StatusPill(
+                        text: needsUpgrade ? "Recovery key missing" : "End-to-end encrypted",
+                        symbol: needsUpgrade ? "exclamationmark.triangle.fill" : "lock.shield.fill",
+                        tint: needsUpgrade ? DS.ColorToken.attention : DS.ColorToken.verified
+                    )
+                    Text(needsUpgrade
+                         ? "This library has no recovery key yet: if you forget its passphrase, your photos can't be opened. Add one now. Your photos in \(StorageWords.current.name) stay exactly as they are."
+                         : "Your photos are encrypted on your devices before upload. Your passphrase or recovery key unlocks them on a new device.")
                         .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                .padding(.vertical, 4)
+            }
+            Section {
                 Button(needsUpgrade ? "Add a Recovery Key" : "New Recovery Key") { open(.newRecoveryKey) }
                 Button("Change Passphrase") { open(.changePassphrase) }
-            } footer: {
-                Text("Your photos are encrypted on your devices. The passphrase or the recovery key opens them on a new device.")
             }
         }
         .navigationTitle("Passphrase and recovery key")

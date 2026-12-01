@@ -20,30 +20,54 @@ struct RecentlyDeletedView: View {
                                        description: Text("Items you delete from your backup stay here for 30 days before they're removed from \(StorageWords.current.yourLibrary)."))
             } else {
                 VStack(spacing: 0) {
-                    Text("Items stay here for 30 days, then they're removed from \(StorageWords.current.yourLibrary). Photos still on this \(Device.name) aren't affected.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
+                    HStack(spacing: DS.Spacing.xs) {
+                        Image(systemName: "clock")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text("Items stay here for 30 days, then they're removed from \(StorageWords.current.yourLibrary). Photos still on this \(Device.name) aren't affected.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, DS.Spacing.md)
+                    .padding(.vertical, 10)
+                    .background(DS.ColorToken.surfaceSubtle.opacity(0.6))
+                    Divider()
                     TrashGrid(items: items, selecting: selecting, selection: $selection) { id in
                         if !selecting { selecting = true }
                         if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
                     }
                 }
+                #if !os(macOS)
                 .safeAreaInset(edge: .bottom) { actionBar }
+                #endif
             }
         }
         .navigationTitle("Recently Deleted")
         .inlineNavigationTitle()
         .toolbar {
             if !items.isEmpty {
+                #if os(macOS)
+                ToolbarItemGroup(placement: .primaryAction) {
+                    let targets = selecting && !selection.isEmpty ? selected : items
+                    let all = !(selecting && !selection.isEmpty)
+                    Button(all ? "Recover All" : "Recover (\(targets.count))") { Task { await recover(targets) } }
+                        .disabled(busyMessage != nil)
+                    Button(all ? "Delete All" : "Delete (\(targets.count))", role: .destructive) { confirmDelete = targets }
+                        .disabled(busyMessage != nil)
+                    Button(selecting ? "Done" : "Select") {
+                        selecting.toggle()
+                        selection.removeAll()
+                    }
+                }
+                #else
                 ToolbarItem(placement: .primaryAction) {
                     Button(selecting ? "Done" : "Select") {
                         selecting.toggle()
                         selection.removeAll()
                     }
                 }
+                #endif
             }
         }
         .overlay {

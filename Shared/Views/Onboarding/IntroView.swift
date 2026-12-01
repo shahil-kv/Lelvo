@@ -106,15 +106,17 @@ struct IntroView: View {
 
     private var footer: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 ForEach(IntroStep.allCases, id: \.self) { step in
-                    Circle().fill(step == current ? Color.primary : Color.secondary.opacity(0.4))
-                        .frame(width: 7, height: 7)
+                    Capsule()
+                        .fill(step == current ? Color.brandAccent : Color.secondary.opacity(0.32))
+                        .frame(width: step == current ? 20 : 6, height: 6)
                 }
             }
+            .motion(Motion.tap, value: current)
             .accessibilityElement()
             .accessibilityLabel("Page \(page + 1) of \(IntroStep.allCases.count)")
-            .padding(.bottom, 16)
+            .padding(.bottom, DS.Spacing.md)
 
             HStack(spacing: 12) {
                 if Device.isMac, current != .hook {
@@ -180,7 +182,7 @@ struct IntroView: View {
         }
         .scrollTargetBehavior(.paging)
         .scrollPosition(id: $scrolled)
-        .scrollIndicators(.hidden)
+        .scrollIndicators(.never)
         .onAppear { scrolled = page }
         .onChange(of: scrolled) { _, new in
             guard let new, new != page else { return }

@@ -6,6 +6,8 @@ struct RootView: View {
     @AppStorage(Prefs.Key.keepAwakeDuringBackup) private var keepAwake = true
     @StateObject private var gallery = GalleryModel()
     @StateObject private var memories = MemoriesModel()
+    @StateObject private var collections = CollectionsModel()
+    @StateObject private var search = SearchModel()
     @AppStorage(Prefs.Key.communityNoteShown) private var communityNoteShown = false
     @State private var showingCommunityNote = false
     @State private var communityNoteHeight: CGFloat = 640
@@ -38,9 +40,21 @@ struct RootView: View {
                         .tabItem { Label("Backup", systemImage: "icloud.and.arrow.up") }
                         .tag(AppModel.Tab.backup)
                 }
+                // Set here, not left to the asset catalog's global accent: on iOS 27 the tab bar and every `.tint` came up
+                // in system blue without it.
+                .tint(Color.brandAccent)
                 .environmentObject(gallery)
                 .environmentObject(memories)
-                .task(id: gallery.revision) { if gallery.loaded { await memories.refresh(entries: gallery.entries, revision: gallery.revision) } }
+                .environmentObject(collections)
+                .environmentObject(search)
+                .task(id: gallery.revision) {
+                    guard gallery.loaded else { return }
+                    let entries = gallery.entries, rev = gallery.revision
+                    search.update(entries: entries)
+                    async let m: Void = memories.refresh(entries: entries, revision: rev)
+                    async let c: Void = collections.refresh(entries: entries, revision: rev)
+                    _ = await (m, c)
+                }
                 .modifier(DemoBannerAbove(active: model.onboardingComplete && DemoMode.isActive))
                 .toastHost(bottomPadding: 64)
                 .fullScreenCover(isPresented: $model.needsSignIn) {

@@ -5,7 +5,7 @@ import LelvoCore
 /// Runs without opening the app: queues new photos as background uploads and reports what it did.
 struct BackUpNewPhotosIntent: AppIntent {
     static var title: LocalizedStringResource = "Back Up New Photos"
-    static var description = IntentDescription("Backs up new photos to your Telegram library for about 25 seconds without opening Lelvo. Use it in a Camera automation so new photos go up within a minute.")
+    static var description = IntentDescription("Backs up new photos to your library for about 25 seconds without opening Lelvo. Use it in a Camera automation so new photos go up within a minute.")
     static var openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {

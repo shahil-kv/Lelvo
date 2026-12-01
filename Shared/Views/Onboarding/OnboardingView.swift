@@ -749,14 +749,15 @@ private struct LibraryScreen: View {
     @State private var editingName = false
 
     private var libraries: [LibraryService.ChannelChoice] { m.channels.filter(\.isLibrary) }
-    private var place: String { m.storageKind == .drive ? "your Google Drive" : "your Telegram" }
+    private var words: StorageWords { StorageWords(kind: m.storageKind) }
+    private var place: String { words.yourPlace }
 
     var body: some View {
         Group {
             if m.loadingChannels && m.channels.isEmpty {
                 searching
             } else if m.error != nil && m.channels.isEmpty {
-                OnboardingPage(icon: "wifi.exclamationmark", title: m.storageKind == .drive ? "Couldn't check your Google Drive" : "Couldn't check your channels",
+                OnboardingPage(icon: "wifi.exclamationmark", title: "Couldn't check \(place)",
                                subtitle: "We need to look for an existing library before creating a new one.",
                                m: m, button: .init(title: "Try again", enabled: true) { m.loadChannels() }) {
                     secondaryLinks(showCreate: false)
@@ -780,9 +781,7 @@ private struct LibraryScreen: View {
             } else {
                 // First time: one library is made for you. Every new library is end-to-end encrypted.
                 OnboardingPage(icon: "lock.shield.fill", title: "Your library",
-                               subtitle: m.storageKind == .drive
-                                 ? "Lelvo makes a folder named Lelvo in your Google Drive, with your library inside. Only you can open what's in it."
-                                 : "Lelvo makes a private, encrypted channel in your Telegram. Only you can open what's in it.",
+                               subtitle: words.createLibraryDescription,
                                m: m, button: .init(title: "Create my library",
                                                    enabled: m.newPassphraseProblem == nil && !m.newLibraryName.trimmingCharacters(in: .whitespaces).isEmpty,
                                                    busyTitle: "Locking your library…") {
@@ -853,7 +852,7 @@ private struct LibraryScreen: View {
             Spacer()
             ProgressView().controlSize(.large)
             Text("Looking for your library…").font(.title3.weight(.semibold))
-            Text(m.storageKind == .drive ? "Checking your Google Drive" : "Checking your Telegram channels").foregroundStyle(.secondary)
+            Text(words.checkingPlace).foregroundStyle(.secondary)
             Spacer()
         }
         .frame(maxWidth: .infinity)

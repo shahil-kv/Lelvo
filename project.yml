@@ -86,6 +86,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         NSPhotoLibraryUsageDescription: Lelvo backs up your photos and videos to your own private Telegram channel and shows them in one timeline.
         NSPhotoLibraryAddUsageDescription: Lelvo saves photos you download from your Telegram backup back into your library.
+        NSFaceIDUsageDescription: Lelvo uses Face ID to confirm it's you before it opens Locked folder or deletes a library.
         PHPhotoLibraryPreventAutomaticLimitedAccessAlert: true
         UIBackgroundModes:
           - fetch

@@ -158,6 +158,7 @@ struct BackupDashboardView: View {
         NavigationStack {
             List {
                 #if os(iOS)
+                BackgroundRefreshCard()
                 AutomationOfferCard(firstFullBackupDone: firstFullBackupDone, showGuide: $showAutomationGuide)
                 #endif
                 Section {
@@ -218,7 +219,7 @@ struct BackupDashboardView: View {
                         .modifier(BackupPrimaryButtonStyle(prominent: !hasStopAction))
                         .listRowSeparator(.hidden)
                         if paused {
-                            Label("Paused. Shortcuts and overnight backups won't run until you resume.", systemImage: "pause.circle")
+                            Label("Paused. Automatic backups won't run until you resume.", systemImage: "pause.circle")
                                 .font(.footnote).foregroundStyle(.orange)
                         }
                     } else if stats.retryable > 0 {
@@ -278,7 +279,7 @@ struct BackupDashboardView: View {
                             Text(message).font(.footnote).foregroundStyle(.secondary)
                         }
                         if wifiOnly || chargingOnly {
-                            Label([wifiOnly ? (photosOnMobile ? "Videos on Wi-Fi only" : "Wi-Fi only") : nil, chargingOnly ? "charging only" : nil].compactMap { $0 }.joined(separator: ", ") + ". Change in Settings.",
+                            Label([wifiOnly ? (photosOnMobile ? "Videos on Wi-Fi only" : "Wi-Fi only") : nil, chargingOnly ? "charging only" : nil].compactMap { $0 }.joined(separator: ", "),
                                   systemImage: "slider.horizontal.3")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
@@ -287,12 +288,13 @@ struct BackupDashboardView: View {
 
                 #if os(iOS)
                 // Its own row, like a switch in Settings (squeezed into the status card it overflowed the card).
-                Section {
-                    Toggle("Keep iPhone awake while backing up", isOn: $keepAwake)
-                } footer: {
-                    Text(keepAwake
-                         ? "While a backup runs and Lelvo is open, your iPhone won't lock. It locks as usual once the backup is done.\n\nTip: for a big backup, start it at night with your iPhone charging and Lelvo open. It locks on its own when the backup is done."
-                         : "Your iPhone may lock and pause a backup; open Lelvo to continue.")
+                // Only while there is something to back up: under "Backup complete" it has nothing to do.
+                if headerState == .running || headerState == .pending || headerState == .notBackedUp {
+                    Section {
+                        Toggle("Keep \(Device.name) awake", isOn: $keepAwake)
+                    } footer: {
+                        Text(keepAwake ? "Only while Lelvo is open and backing up." : "Your \(Device.name) may lock and pause the backup.")
+                    }
                 }
                 #endif
 
@@ -307,10 +309,18 @@ struct BackupDashboardView: View {
                 }
 
                 Section("Library") {
-                    statRow("On this \(Device.name)", stats.onDevice, Device.symbol, .secondary)
-                    statRow("Backed up (verified)", stats.backedUp, BackupBadge.backedUp.symbol, BackupBadge.backedUp.tint)
-                    statRow("Only in the cloud", stats.cloudOnly, BackupBadge.cloudOnly.symbol, BackupBadge.cloudOnly.tint)
-                    statRow("Waiting to upload", stats.pending, BackupBadge.waiting.symbol, .secondary)
+                    LazyVGrid(
+                        columns: [GridItem(.flexible(), spacing: DS.Spacing.xs), GridItem(.flexible(), spacing: DS.Spacing.xs)],
+                        spacing: DS.Spacing.xs
+                    ) {
+                        MetricTile(title: "On this \(Device.name)", value: stats.onDevice, symbol: Device.symbol, tint: .secondary)
+                        MetricTile(title: "Backed up", value: stats.backedUp, symbol: BackupBadge.backedUp.symbol, tint: DS.ColorToken.verified)
+                        MetricTile(title: "Only in cloud", value: stats.cloudOnly, symbol: BackupBadge.cloudOnly.symbol, tint: DS.ColorToken.brand)
+                        MetricTile(title: "Waiting", value: stats.pending, symbol: BackupBadge.waiting.symbol, tint: stats.pending > 0 ? DS.ColorToken.attention : .secondary)
+                    }
+                    .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                     CloudSpaceRow()
                     NavigationLink { FailedItemsView() } label: {
                         statRow("Failed", stats.failed, "exclamationmark.icloud.fill", stats.failed > 0 ? .red : .secondary)
@@ -328,19 +338,29 @@ struct BackupDashboardView: View {
                 }
 
                 Section("Tools") {
-                    NavigationLink { FreeUpSpaceView() } label: { Label("Free up space", systemImage: "internaldrive") }
-                    NavigationLink { SaveAllToPhotosView() } label: { Label("Save all to Photos", systemImage: "square.and.arrow.down.on.square") }
-                    NavigationLink { TakeoutGuideView(source: .photos) } label: { Label("Import from Google Photos", systemImage: "photo.stack") }
-                    NavigationLink { TakeoutGuideView(source: .drive) } label: { Label("Import from Google Drive", systemImage: "folder") }
+                    NavigationLink { FreeUpSpaceView() } label: {
+                        ToolLabel("Free up space", "Remove backed-up photos from this \(Device.name)", symbol: "internaldrive", tint: DS.ColorToken.brand)
+                    }
+                    NavigationLink { SaveAllToPhotosView() } label: {
+                        ToolLabel("Save all to Photos", "Download \(StorageWords.current.yourLibrary) here", symbol: "square.and.arrow.down.on.square", tint: .teal)
+                    }
+                    NavigationLink { ImportSourcesView() } label: {
+                        ToolLabel("Import", "From Google Photos or Google Drive", symbol: "photo.stack", tint: DS.ColorToken.attention)
+                    }
                     #if os(iOS)
-                    NavigationLink { AutomaticBackupExplainerView() } label: { Label("Automatic backup", systemImage: "bolt.badge.clock") }
+                    NavigationLink { AutomaticBackupExplainerView() } label: {
+                        ToolLabel("Automatic backup", "Back up without opening Lelvo", symbol: "bolt.fill", tint: DS.ColorToken.verified)
+                    }
                     #endif
                     Button {
                         Task {
                             await LibraryRescan.run()
                             stats.refresh()
                         }
-                    } label: { Label("Re-scan \(StorageWords.current.theLibrary)", systemImage: "arrow.triangle.2.circlepath") }
+                    } label: {
+                        ToolLabel("Re-scan \(StorageWords.current.theLibrary)", "Rebuild this list from \(StorageWords.current.yourLibrary)", symbol: "arrow.triangle.2.circlepath", tint: .gray)
+                    }
+                    .foregroundStyle(.primary)
                 }
             }
             .navigationTitle("Backup")
@@ -405,7 +425,7 @@ struct BackupDashboardView: View {
             (icon, tint, title) = ("checkmark.icloud.fill", .green, "Backup complete")
         case .completeWithFailures:
             (icon, tint, title) = ("exclamationmark.icloud.fill", .orange,
-                                   stats.failureWords.failedHeadline)
+                                   stats.failureWords.failedHeadline(storage: StorageWords.current))
         case .stopped:
             (icon, tint, title) = ("exclamationmark.icloud.fill", .orange, "Backup stopped")
         case .running, .pending:
@@ -1100,5 +1120,38 @@ private struct DuplicateThumb: View {
                 }.value
                 if let local { image = local } else { image = try? await env.media.thumbnail(for: item) }
             }
+    }
+}
+
+/// A Tools row like Settings: a coloured symbol tile, a title and one short line saying what it does.
+struct ToolLabel: View {
+    let title: String
+    let detail: String?
+    let symbol: String
+    let tint: Color
+
+    init(_ title: String, _ detail: String? = nil, symbol: String, tint: Color) {
+        self.title = title
+        self.detail = detail
+        self.symbol = symbol
+        self.tint = tint
+    }
+
+    @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 30
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: tile * 0.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: tile, height: tile)
+                .background(tint.gradient, in: RoundedRectangle(cornerRadius: tile * 0.26, style: .continuous))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                if let detail { Text(detail).font(.footnote).foregroundStyle(.secondary).lineLimit(2) }
+            }
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
     }
 }

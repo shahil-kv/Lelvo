@@ -8,13 +8,51 @@ struct TurnOnBackupCard: View {
     private let copy = OnboardingCopy.current
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 12) {
+        #if os(macOS)
+        HStack(spacing: DS.Spacing.md) {
+            Image(systemName: "icloud.and.arrow.up")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(DS.ColorToken.brand)
+                .frame(width: 36, height: 36)
+                .background(DS.ColorToken.brandSoft, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(copy.backupCardTitle)
+                    .font(.headline)
+                Text(copy.backupCardBody)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: DS.Spacing.sm)
+            Button(action: action) {
+                Text(copy.backupCardButton)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, DS.Spacing.md)
+                    .padding(.vertical, 7)
+                    .background(DS.ColorToken.brand, in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("turnOnBackup")
+        }
+        .padding(.horizontal, DS.Spacing.md)
+        .padding(.vertical, DS.Spacing.sm)
+        .background(DS.ColorToken.surface, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                .strokeBorder(DS.ColorToken.hairline, lineWidth: 0.75)
+        )
+        .accessibilityElement(children: .contain)
+        #else
+        VStack(alignment: .leading, spacing: DS.Spacing.sm) {
+            HStack(alignment: .center, spacing: DS.Spacing.sm) {
                 Image(systemName: "icloud.and.arrow.up")
                     .font(.title3.weight(.semibold))
-                    .foregroundStyle(Color.brandAccent)
+                    .foregroundStyle(DS.ColorToken.brand)
                     .frame(width: 40, height: 40)
-                    .background(Color.brandAccent.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(DS.ColorToken.brandSoft, in: RoundedRectangle(cornerRadius: DS.Radius.sm + 2, style: .continuous))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(copy.backupCardTitle).font(.headline)
@@ -26,16 +64,21 @@ struct TurnOnBackupCard: View {
                 Text(copy.backupCardButton)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, minHeight: 40)
-                    .background(Color.brandAccent, in: Capsule())
+                    .frame(maxWidth: .infinity, minHeight: 42)
+                    .background(DS.ColorToken.brand, in: Capsule())
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("turnOnBackup")
         }
-        .padding(14)
-        .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(DS.Spacing.md)
+        .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
+                .strokeBorder(DS.ColorToken.hairline, lineWidth: 0.5)
+        )
         .accessibilityElement(children: .contain)
+        #endif
     }
 }
 
@@ -61,18 +104,23 @@ struct StorageChooserSheet: View {
                 Section {
                     ForEach(rows, id: \.kind) { row in
                         Button { choose(row.kind) } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "lock.fill").foregroundStyle(Color.brandAccent)
+                            HStack(spacing: DS.Spacing.sm) {
+                                Image(systemName: row.kind == .drive ? "folder.fill" : "lock.fill")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(DS.ColorToken.brand)
+                                    .frame(width: 34, height: 34)
+                                    .background(DS.ColorToken.brandSoft, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                                     .accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(row.chooserTitle).font(.body.weight(.semibold)).foregroundStyle(.primary)
                                     Text(row.chooserDetail).font(.footnote).foregroundStyle(.secondary)
                                 }
-                                Spacer(minLength: 8)
+                                Spacer(minLength: DS.Spacing.xs)
                                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
                                     .foregroundStyle(.tertiary)
                                     .accessibilityHidden(true)
                             }
+                            .padding(.vertical, 3)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)

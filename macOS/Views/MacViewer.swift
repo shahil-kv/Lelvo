@@ -235,15 +235,16 @@ struct MacViewer: View {
     private func edgeButton(_ symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 20, weight: .semibold))
+                .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 46, height: 46)
-                .background(Color(white: 0.18), in: Circle())
-                .overlay(Circle().strokeBorder(.white.opacity(0.12)))
-                .shadow(color: .black.opacity(0.3), radius: 8)
+                .frame(width: 44, height: 44)
+                .background(.ultraThinMaterial, in: Circle())
+                .environment(\.colorScheme, .dark)
+                .overlay(Circle().strokeBorder(.white.opacity(0.16), lineWidth: 0.75))
+                .shadow(color: .black.opacity(0.25), radius: 10, y: 3)
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 22)
+        .padding(.horizontal, DS.Spacing.lg)
         .transition(.opacity)
     }
 

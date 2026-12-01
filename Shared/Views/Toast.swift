@@ -148,7 +148,7 @@ enum LibraryRescan {
         let env = AppEnvironment.shared
         if DemoMode.isActive {
             let count = await Task.detached { (try? env.store.itemCount()) ?? 0 }.value
-            let report = RescanReport(itemsBefore: count, itemsAfter: count, incomplete: 0, duplicates: 0)
+            let report = RescanReport(itemsBefore: count, itemsAfter: count, incomplete: 0, duplicates: 0, storage: StorageWords.current)
             toast.show(.success, report.title, detail: report.detail)
             Haptics.success()
             return
@@ -168,7 +168,7 @@ enum LibraryRescan {
                 return ((try? env.store.itemCount()) ?? 0, favorites)
             }.value
             let report = RescanReport(itemsBefore: before, itemsAfter: after, incomplete: summary.incomplete, duplicates: summary.orphans.count,
-                                      favoritesMatched: favorites)
+                                      favoritesMatched: favorites, storage: StorageWords.current)
             toast.show(report.upToDate ? .success : .info, report.title, detail: report.detail)
             Haptics.success()
         } catch {

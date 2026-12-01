@@ -145,6 +145,9 @@ final class MemoriesModel: ObservableObject {
                 return Card(memory: m, title: title, subtitle: long ? "\(span(m)) · \(days) days" : "\(month.string(from: m.start)) · \(days) days")
             case .theme(let theme):
                 return Card(memory: m, title: theme.title, subtitle: "\(m.allIds.count) photos · \(span(m))")
+            case .album:
+                // Made only by an album's Play button, which names it itself.
+                return Card(memory: m, title: "", subtitle: span(m))
             }
         }
     }
@@ -217,6 +220,8 @@ struct MemoriesView<Destination: View>: View {
 struct MemoryCover: View {
     let card: MemoriesModel.Card
     let cover: GalleryEntry?
+    /// The large card at the top of Collections: bigger words, and a sharper photo to fill it.
+    var large = false
     @State private var image: PlatformImage?
 
     var body: some View {
@@ -224,20 +229,20 @@ struct MemoryCover: View {
             .overlay { if let image { Image(platformImage: image).resizable().scaledToFill() } }
             .overlay(alignment: .bottomLeading) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(card.title).font(.subheadline.bold()).lineLimit(2)
-                    Text(card.subtitle).font(.caption2).lineLimit(1)
+                    Text(card.title).font(large ? .title3.bold() : .subheadline.bold()).lineLimit(2)
+                    Text(card.subtitle).font(large ? .footnote : .caption2).lineLimit(1)
                 }
                 .foregroundStyle(.white)
                 .shadow(radius: 3)
-                .padding(10)
+                .padding(large ? 14 : 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .top, endPoint: .bottom))
             }
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: large ? 16 : 12, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: large ? 16 : 12, style: .continuous))
             .task(id: cover?.id) {
                 guard let cover else { return }
-                for await img in ThumbnailPipeline.shared.images(for: cover, pixels: 450) { image = img }
+                for await img in ThumbnailPipeline.shared.images(for: cover, pixels: large ? 900 : 450) { image = img }
             }
     }
 }
@@ -290,9 +295,12 @@ struct MemoryStoryView: View {
     @State private var elapsed: Double = 0
     @State private var holding = false
     @State private var paused = false
+    private enum DragAxis { case horizontal, vertical }
     @State private var dragX: CGFloat = 0
     @State private var dragY: CGFloat = 0
+    @State private var dragAxis: DragAxis?
     @State private var pageWidth: CGFloat = 1
+    @State private var pageHeight: CGFloat = 900
     /// Bumped when a new drag or settle starts, so a finger can cancel a settle that has not landed yet.
     @State private var settleID = 0
     @State private var settling = false
@@ -315,36 +323,64 @@ struct MemoryStoryView: View {
     private var card: MemoriesModel.Card { cards[min(max(0, cardIndex), cards.count - 1)] }
     private var entries: [GalleryEntry] { cards.isEmpty ? [] : entriesFor(card) }
 
+    private var dismissScale: CGFloat {
+        reduceMotion ? 1 : 1 - min(0.10, max(0, dragY) / 1400)
+    }
+
+    private var dismissCornerRadius: CGFloat {
+        #if os(iOS)
+        min(32, max(0, dragY) / 4)
+        #else
+        min(16, max(0, dragY) / 6)
+        #endif
+    }
+
     var body: some View {
-        GeometryReader { geo in
-            let width = geo.size.width
-            // The pages move. The gesture stays on this reader, which does not, so a downward drag
-            // cannot slide the touch off the view and freeze the card halfway.
-            ZStack(alignment: .topLeading) {
-                HStack(spacing: Self.gap) {
-                    storyPage(cardIndex - 1, width: width)
-                    storyPage(cardIndex, width: width)
-                    storyPage(cardIndex + 1, width: width)
+        GeometryReader { safe in
+            let insets = safe.safeAreaInsets
+            let width = safe.size.width + insets.leading + insets.trailing
+            let height = safe.size.height + insets.top + insets.bottom
+            ZStack(alignment: .top) {
+                // The gesture stays on a still layer covering the screen, so a downward drag
+                // cannot slide the touch off the view and freeze the card halfway.
+                Color.clear
+                    .contentShape(Rectangle())
+                    .gesture(storyDrag(width: width))
+                    .simultaneousGesture(SpatialTapGesture().onEnded { value in
+                        guard !closing, abs(dragX) < 1, abs(dragY) < 1 else { return }
+                        move(value.location.x < width / 3 ? -1 : 1)
+                    })
+
+                // Clip the 3-page strip to the viewport before scaling and offsetting down, so
+                // scaling shrinks around the screen center and neighbour pages never peek in.
+                ZStack(alignment: .topLeading) {
+                    HStack(spacing: Self.gap) {
+                        storyPage(cardIndex - 1, width: width, insets: insets)
+                        storyPage(cardIndex, width: width, insets: insets)
+                        storyPage(cardIndex + 1, width: width, insets: insets)
+                    }
+                    .offset(x: -(width + Self.gap) + dragX)
                 }
-                .offset(x: -(width + Self.gap) + dragX, y: max(0, dragY))
-                .scaleEffect(reduceMotion ? 1 : 1 - min(0.08, max(0, dragY) / 1800), anchor: .center)
+                .frame(width: width, height: height, alignment: .topLeading)
+                .clipShape(RoundedRectangle(cornerRadius: dismissCornerRadius, style: .continuous))
+                .scaleEffect(dismissScale, anchor: .center)
+                .offset(y: max(0, dragY))
                 .allowsHitTesting(false)
+
+                if cards.indices.contains(cardIndex) {
+                    chrome(card, photos: entries, active: true, insets: insets)
+                        .offset(x: dragX)
+                        .opacity(dragY > 12 ? max(0, 1 - Double(dragY / 180)) : 1)
+                        .frame(width: width, height: height, alignment: .top)
+                        .clipped()
+                        .scaleEffect(dismissScale, anchor: .center)
+                        .offset(y: max(0, dragY))
+                }
             }
-            .frame(width: width, height: geo.size.height, alignment: .topLeading)
-            .contentShape(Rectangle())
-            .gesture(storyDrag(width: width))
-            .simultaneousGesture(SpatialTapGesture().onEnded { value in
-                guard !closing, abs(dragX) < 1, abs(dragY) < 1 else { return }
-                move(value.location.x < width / 3 ? -1 : 1)
-            })
+            .frame(width: width, height: height, alignment: .top)
+            .offset(x: -insets.leading, y: -insets.top)
             .onChange(of: width, initial: true) { _, new in pageWidth = new }
-        }
-        .overlay(alignment: .top) {
-            if cards.indices.contains(cardIndex) {
-                chrome(card, photos: entries, active: true)
-                    .offset(x: dragX, y: max(0, dragY))
-                    .opacity(dragY > 12 ? max(0, 1 - Double(dragY / 220)) : 1)
-            }
+            .onChange(of: height, initial: true) { _, new in pageHeight = new }
         }
         // The black behind the card fades with the finger. It used to stop at a dark veil, and the
         // cover then slid that veil off on its own, so a second black sheet followed the photo.
@@ -359,11 +395,11 @@ struct MemoryStoryView: View {
     }
 
     /// One memory in the pager. Only the memory under the finger has the controls; the others are what slides in.
-    @ViewBuilder private func storyPage(_ slot: Int, width: CGFloat) -> some View {
+    @ViewBuilder private func storyPage(_ slot: Int, width: CGFloat, insets: EdgeInsets) -> some View {
         let active = slot == cardIndex
         ZStack {
-            Color.black
             if cards.indices.contains(slot) {
+                Color.black
                 let item = cards[slot]
                 let photos = entriesFor(item)
                 let photo = active ? index : 0
@@ -373,7 +409,7 @@ struct MemoryStoryView: View {
                     Image(platformImage: image)
                         .resizable()
                         .scaledToFit()
-                        .scaleEffect(active && dragX == 0 && dragY == 0 && !reduceMotion ? 1 + 0.06 * elapsed / Self.seconds : 1)
+                        .scaleEffect(active && !reduceMotion ? 1 + 0.06 * elapsed / Self.seconds : 1)
                 } else if failed.contains(cacheKey(item, photo)) {
                     Label("This photo couldn't load", systemImage: "exclamationmark.icloud")
                         .font(.subheadline).foregroundStyle(.white)
@@ -387,14 +423,14 @@ struct MemoryStoryView: View {
         .overlay(alignment: .top) {
             // The open card's controls live in the safe area above. Neighbours carry their own so a swipe shows a header.
             if !active, cards.indices.contains(slot) {
-                chrome(cards[slot], photos: entriesFor(cards[slot]), active: false)
+                chrome(cards[slot], photos: entriesFor(cards[slot]), active: false, insets: insets)
             }
         }
         .accessibilityHidden(!active)
     }
 
     /// The open memory, in the shape of a highlight: one thin segment per photo, the cover, the title and the date.
-    private func chrome(_ item: MemoriesModel.Card, photos: [GalleryEntry], active: Bool) -> some View {
+    private func chrome(_ item: MemoriesModel.Card, photos: [GalleryEntry], active: Bool, insets: EdgeInsets) -> some View {
         let shown = active ? index : 0
         let cover = images[cacheKey(item, shown)]
         return VStack(alignment: .leading, spacing: 10) {
@@ -453,13 +489,14 @@ struct MemoryStoryView: View {
             .buttonStyle(.plain)
             .shadow(radius: 3)
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
+        .padding(.leading, 12 + insets.leading)
+        .padding(.trailing, 12 + insets.trailing)
+        .padding(.top, 8 + insets.top)
         .padding(.bottom, 28)
         .frame(maxWidth: .infinity, alignment: .top)
         .background(alignment: .top) {
             LinearGradient(colors: [.black.opacity(0.55), .black.opacity(0)], startPoint: .top, endPoint: .bottom)
-                .frame(height: 160)
+                .frame(height: 160 + insets.top)
                 .allowsHitTesting(false)
         }
     }
@@ -478,33 +515,38 @@ struct MemoryStoryView: View {
                 guard !closing else { return }
                 holding = true
                 settling = false
-                if abs(v.translation.width) + abs(v.translation.height) < 20 { settleID += 1 }
                 let dx = v.translation.width
                 let dy = v.translation.height
-                if dy > 0, dy > abs(dx) {
+                if dragAxis == nil {
+                    settleID += 1
+                    dragAxis = abs(dx) > abs(dy) ? .horizontal : .vertical
+                }
+                switch dragAxis {
+                case .vertical:
                     dragX = 0
-                    dragY = dy
-                } else if abs(dx) > abs(dy) {
+                    dragY = max(0, dy)
+                case .horizontal:
                     dragY = 0
                     let dest = cardIndex + (dx < 0 ? 1 : -1)
                     dragX = cards.indices.contains(dest) ? dx : dx * 0.28
+                case nil:
+                    break
                 }
             }
             .onEnded { v in
                 guard !closing else { return }
+                let axis = dragAxis
+                dragAxis = nil
                 holding = false
                 let dx = v.translation.width
                 let dy = v.translation.height
-                let horizontal = abs(dx) > abs(dy)
                 let flickAcross = abs(v.predictedEndTranslation.width) > width * 0.55
-                    && abs(v.predictedEndTranslation.width) > abs(v.predictedEndTranslation.height)
                 let flickDown = v.predictedEndTranslation.height > 280
-                    && v.predictedEndTranslation.height > abs(v.predictedEndTranslation.width)
-                if dy > 0, !horizontal, dy > 110 || flickDown {
+                if axis == .vertical, dy > 0, dy > 110 || flickDown {
                     close(animated: true)
                     return
                 }
-                if horizontal, abs(dx) > width * 0.22 || flickAcross {
+                if axis == .horizontal, abs(dx) > width * 0.22 || flickAcross {
                     beginShift(dx < 0 ? 1 : -1)
                     return
                 }
@@ -576,8 +618,8 @@ struct MemoryStoryView: View {
             withTransaction(transaction) { onClose() }
         }
         if animated && !reduceMotion {
-            withAnimation(.easeOut(duration: 0.28)) { dragY = max(900, pageWidth * 1.8) }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { finish() }
+            withAnimation(.easeOut(duration: 0.26)) { dragY = max(pageHeight, 900) + 40 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { finish() }
         } else {
             finish()
         }

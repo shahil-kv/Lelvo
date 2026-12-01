@@ -2,34 +2,148 @@ import SwiftUI
 import LelvoCore
 import ServiceManagement
 
-/// Lelvo → Settings… (⌘,): one pane per topic, like the system apps.
+/// Lelvo → Settings… (⌘,): native macOS sidebar-detail settings window.
 struct MacSettingsView: View {
     @EnvironmentObject private var app: AppModel
+    @State private var selectedPane: SettingsPane? = .general
+
+    enum SettingsPane: String, Identifiable, Hashable {
+        case general, backup, libraries, encryption, memories, locked, storage, saveAll, secondCopy, export, logs, about
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .general: return "General"
+            case .backup: return "Backup"
+            case .libraries: return "Libraries"
+            case .encryption: return "Encryption"
+            case .memories: return "Memories"
+            case .locked: return "Locked Folder"
+            case .storage: return "Storage"
+            case .saveAll: return "Save All to Photos"
+            case .secondCopy: return "Second Copy"
+            case .export: return "Export"
+            case .logs: return "Logs"
+            case .about: return "About"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .general: return "gearshape"
+            case .backup: return "icloud.and.arrow.up"
+            case .libraries: return "photo.stack"
+            case .encryption: return "lock.shield"
+            case .memories: return "sparkles"
+            case .locked: return "lock.fill"
+            case .storage: return "internaldrive"
+            case .saveAll: return "photo.on.rectangle.angled"
+            case .secondCopy: return "externaldrive.badge.checkmark"
+            case .export: return "square.and.arrow.down.on.square"
+            case .logs: return "doc.text.magnifyingglass"
+            case .about: return "info.circle"
+            }
+        }
+
+        var tint: Color {
+            switch self {
+            case .general: return .secondary
+            case .backup, .libraries: return DS.ColorToken.brand
+            case .encryption: return DS.ColorToken.verified
+            case .memories: return .orange
+            case .locked: return .indigo
+            case .storage, .saveAll, .secondCopy, .export: return .blue
+            case .logs, .about: return .secondary
+            }
+        }
+    }
 
     var body: some View {
-        TabView {
-            Tab("General", systemImage: "gearshape") { MacGeneralSettings() }
-            Tab("Backup", systemImage: "icloud.and.arrow.up") {
-                NavigationStack { BackupOptionsView().formStyle(.grouped) }
-            }
-            // Libraries and Export are about a library; they appear once storage is connected.
-            if app.onboardingComplete {
-                Tab("Libraries", systemImage: "photo.stack") {
-                    NavigationStack { LibrarySettingsView() }
+        NavigationSplitView {
+            List(selection: $selectedPane) {
+                Section("Account & Backup") {
+                    paneRow(.general)
+                    paneRow(.backup)
+                    if app.onboardingComplete {
+                        paneRow(.libraries)
+                        if AppEnvironment.shared.library.isEncrypted {
+                            paneRow(.encryption)
+                        }
+                    }
+                }
+                Section("Library & Data") {
+                    paneRow(.memories)
+                    if ProStore.offered {
+                        paneRow(.locked)
+                    }
+                    paneRow(.storage)
+                    if app.onboardingComplete {
+                        paneRow(.saveAll)
+                    }
+                    if ProStore.offered {
+                        paneRow(.secondCopy)
+                    }
+                    if app.onboardingComplete {
+                        paneRow(.export)
+                    }
+                }
+                Section("Diagnostics") {
+                    paneRow(.logs)
+                    paneRow(.about)
                 }
             }
-            Tab("Memories", systemImage: "sparkles") { MemoriesSettingsView() }
-            if ProStore.offered { Tab("Locked", systemImage: "lock.fill") { LockedFolderSettingsView().formStyle(.grouped) } }
-            Tab("Storage", systemImage: "internaldrive") { StorageSettingsView().formStyle(.grouped) }
-            if ProStore.offered { Tab("Second Copy", systemImage: "externaldrive.badge.checkmark") { MacSecondCopyView() } }
-            if app.onboardingComplete {
-                Tab("Export", systemImage: "square.and.arrow.down.on.square") { ExportLibraryView().formStyle(.grouped) }
-            }
-            Tab("Logs", systemImage: "doc.text.magnifyingglass") { NavigationStack { LogsView() } }
-            Tab("About", systemImage: "info.circle") { NavigationStack { AboutView() } }
+            .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(min: 185, ideal: 205, max: 235)
+        } detail: {
+            detailView(for: selectedPane ?? .general)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        // Wide enough for all ten tabs: at 620 pt the last ones (About) went into an overflow menu.
-        .frame(width: 860, height: 520)
+        .frame(width: 780, height: 560)
+        .onChange(of: app.onboardingComplete) { _, connected in
+            if !connected, [.libraries, .encryption, .saveAll, .export].contains(selectedPane) {
+                selectedPane = .general
+            }
+        }
+    }
+
+    private func paneRow(_ pane: SettingsPane) -> some View {
+        Label {
+            Text(pane.title)
+        } icon: {
+            Image(systemName: pane.symbol)
+                .foregroundStyle(pane.tint)
+        }
+        .tag(pane)
+    }
+
+    @ViewBuilder
+    private func detailView(for pane: SettingsPane) -> some View {
+        switch pane {
+        case .general:
+            MacGeneralSettings()
+        case .backup:
+            NavigationStack { BackupOptionsView().formStyle(.grouped) }
+        case .libraries:
+            NavigationStack { LibrarySettingsView() }
+        case .encryption:
+            NavigationStack { EncryptionSettingsView().formStyle(.grouped) }
+        case .memories:
+            MemoriesSettingsView()
+        case .locked:
+            LockedFolderSettingsView().formStyle(.grouped)
+        case .storage:
+            StorageSettingsView().formStyle(.grouped)
+        case .saveAll:
+            NavigationStack { SaveAllToPhotosView().formStyle(.grouped) }
+        case .secondCopy:
+            MacSecondCopyView()
+        case .export:
+            ExportLibraryView().formStyle(.grouped)
+        case .logs:
+            NavigationStack { LogsView() }
+        case .about:
+            NavigationStack { AboutView() }
+        }
     }
 }
 
@@ -41,6 +155,8 @@ private struct MacGeneralSettings: View {
     @State private var libraryName = LibraryService.titleDefault
     @State private var accountTtl: Int?
     @State private var confirmReset = false
+    @State private var confirmSwitch = false
+    @State private var deleting = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openWindow) private var openWindow
     @State private var error: String?
@@ -70,20 +186,34 @@ private struct MacGeneralSettings: View {
                         openWindow(id: MacNavigation.mainWindowId)
                         app.showStorageChooser = true
                     }
+                    .buttonStyle(.borderedProminent)
                 } header: { Text("Backup") } footer: { Text(OnboardingCopy.current.noStorageBackupBody) }
             } else {
                 Section(StorageWords.current.name) {
                     LabeledContent("Signed in as", value: accountName)
                     LabeledContent("Library", value: libraryName)
-                    LabeledContent("Encryption", value: env.library.isEncrypted ? "End-to-end" : "Standard")
+                    LabeledContent("Encryption") {
+                        StatusPill(
+                            text: env.library.isEncrypted
+                                ? (env.library.needsHeaderUpgrade ? "Add recovery key" : "End-to-end")
+                                : "Standard",
+                            symbol: env.library.isEncrypted
+                                ? (env.library.needsHeaderUpgrade ? "exclamationmark.triangle.fill" : "lock.fill")
+                                : "lock.open",
+                            tint: env.library.isEncrypted
+                                ? (env.library.needsHeaderUpgrade ? DS.ColorToken.attention : DS.ColorToken.verified)
+                                : .secondary
+                        )
+                    }
                     if let days = accountTtl {
                         if days >= 730 {
-                            Label("Account kept for 2 years without use", systemImage: "checkmark.shield.fill").foregroundStyle(.green)
+                            Label("Account kept for 2 years without use", systemImage: "checkmark.shield.fill")
+                                .foregroundStyle(DS.ColorToken.verified)
                         } else {
                             VStack(alignment: .leading, spacing: 6) {
                                 Label("Telegram deletes inactive accounts after \(days >= 365 ? "\(days / 365) year" : "\(days / 30) months"), and your library with them.",
                                       systemImage: "exclamationmark.triangle.fill")
-                                    .foregroundStyle(.orange)
+                                    .foregroundStyle(DS.ColorToken.attention)
                                 Button("Change to 2 years (the maximum)") {
                                     Task {
                                         do { try await env.td.setAccountTtl(days: 730); accountTtl = 730 }
@@ -93,7 +223,7 @@ private struct MacGeneralSettings: View {
                             }
                         }
                     }
-            }
+                }
             }
             Section {
                 // Does nothing without storage, so it comes with it, as on iPhone and Android.
@@ -107,13 +237,21 @@ private struct MacGeneralSettings: View {
                 }
             }
             if app.onboardingComplete {
-                Section {
+                Section("Account") {
+                    if OnboardingCopy.current.kinds.count > 1 {
+                        Button("Change Storage…") { confirmSwitch = true }
+                    }
                     Button("Sign Out and Reset This Mac…", role: .destructive) { confirmReset = true }
+                }
+                Section {
+                    Button("Delete Library…", role: .destructive) { deleting = true }
+                } header: {
+                    Text("Danger zone").foregroundStyle(.red)
                 } footer: {
-                    Text("Signs this Mac out of \(StorageWords.current.name) and removes Lelvo's local data. \(StorageWords.current.YourLibrary) isn't touched.")
+                    Text(StorageWords.current.deleteSummary(libraryName: libraryName, deviceName: "Mac"))
                 }
             }
-            if let error { Text(error).foregroundStyle(.red).font(.callout) }
+            if let error { Text(error).foregroundStyle(DS.ColorToken.destructive).font(.callout) }
         }
         .formStyle(.grouped)
         .task {
@@ -129,14 +267,34 @@ private struct MacGeneralSettings: View {
         }
         .alert("Sign out of Lelvo?", isPresented: $confirmReset) {
             Button("Cancel", role: .cancel) {}
-            Button("Sign Out", role: .destructive) {
-                app.reset()
-                // Settings is its own window: close it and show the welcome screen in the main window.
-                dismiss()
-                openWindow(id: MacNavigation.mainWindowId)
-            }
+            Button("Sign Out", role: .destructive) { leave(chooseStorage: false) }
         } message: {
             Text("This Mac is signed out of \(StorageWords.current.name) and Lelvo's local data is removed. Your backup in \(StorageWords.current.name) isn't touched; sign in again to get it back.")
+        }
+        .alert("Sign out of \(StorageWords.current.name)?", isPresented: $confirmSwitch) {
+            Button("Cancel", role: .cancel) {}
+            Button("Sign Out and Choose", role: .destructive) { leave(chooseStorage: true) }
+        } message: {
+            Text("\(StorageWords.current.YourLibrary) stays as it is. Next, choose where to back up.")
+        }
+        .sheet(isPresented: $deleting) {
+            DeleteLibraryView { chooseStorage in
+                deleting = false
+                leave(chooseStorage: chooseStorage)
+            }
+            .frame(minWidth: 460, minHeight: 420)
+        }
+    }
+
+    private func leave(chooseStorage: Bool) {
+        app.reset()
+        // Settings is its own window: close it and show the welcome screen in the main window.
+        dismiss()
+        openWindow(id: MacNavigation.mainWindowId)
+        guard chooseStorage else { return }
+        Task {
+            await app.waitForReset()
+            app.showStorageChooser = true
         }
     }
 }
@@ -159,58 +317,87 @@ struct MenuBarStatusView: View {
     @Environment(\.openWindow) private var openWindow
     @AppStorage(Prefs.Key.backupPaused) private var paused = false
 
+    private var statusColor: Color {
+        if !app.onboardingComplete { return .secondary }
+        if activity.isRunning { return DS.ColorToken.brand }
+        if paused { return DS.ColorToken.attention }
+        return DS.ColorToken.verified
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: DS.Spacing.sm) {
+            HStack(spacing: DS.Spacing.sm) {
                 Image(systemName: !app.onboardingComplete ? "icloud.slash" : (activity.isRunning ? "icloud.and.arrow.up.fill" : "checkmark.icloud.fill"))
-                    .font(.title2)
-                    .foregroundStyle(!app.onboardingComplete ? Color.secondary : (activity.isRunning ? Color.accentColor : .green))
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(statusColor)
+                    .frame(width: 34, height: 34)
+                    .background(statusColor.opacity(0.12), in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                     .symbolEffect(.pulse, isActive: activity.isRunning)
+
                 VStack(alignment: .leading, spacing: 2) {
                     Text(!app.onboardingComplete ? "Backup off" : (activity.isRunning ? "Backing up" : (paused ? "Backup paused" : "Lelvo")))
                         .font(.headline)
-                    Text(statusText).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    Text(statusText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
                 }
+                Spacer(minLength: 0)
             }
+
             if activity.isRunning && activity.total > 0 {
-                ProgressView(value: Double(activity.done), total: Double(max(activity.total, 1)))
-                ForEach(activity.lanes.sorted(by: { $0.key < $1.key }), id: \.key) { _, lane in
-                    HStack {
-                        Text(lane.name).lineLimit(1).truncationMode(.middle)
-                        Spacer()
-                        if lane.total > 0 {
-                            Text("\(Int(Double(lane.sent) / Double(max(lane.total, 1)) * 100))%").monospacedDigit()
+                VStack(alignment: .leading, spacing: 6) {
+                    ProgressView(value: Double(activity.done), total: Double(max(activity.total, 1)))
+                        .tint(DS.ColorToken.brand)
+                    ForEach(activity.lanes.sorted(by: { $0.key < $1.key }), id: \.key) { _, lane in
+                        HStack {
+                            Text(lane.name).lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            if lane.total > 0 {
+                                Text("\(Int(Double(lane.sent) / Double(max(lane.total, 1)) * 100))%").monospacedDigit()
+                            }
                         }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                     }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
                 }
+                .padding(10)
+                .background(DS.ColorToken.surfaceSubtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             }
-            Divider()
-            HStack {
+
+            HStack(spacing: DS.Spacing.xs) {
                 if app.onboardingComplete {
                     if activity.isRunning {
                         Button("Pause") { AppEnvironment.shared.engine.pause() }
+                            .frame(maxWidth: .infinity)
                     } else {
                         Button("Back Up Now") { ContinuedBackup.start(everything: true) }
                             .buttonStyle(.borderedProminent)
+                            .frame(maxWidth: .infinity)
                     }
                 }
-                Spacer()
                 Button("Open Lelvo") {
                     openWindow(id: MacNavigation.mainWindowId)
                     NSApp.activate()
                 }
+                .frame(maxWidth: app.onboardingComplete ? nil : .infinity)
             }
+
+            Divider()
+
             HStack {
-                SettingsLink { Text("Settings…") }.buttonStyle(.link)
+                SettingsLink { Text("Settings…") }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
                 Spacer()
-                Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.link)
+                Button("Quit") { NSApp.terminate(nil) }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
             }
             .font(.caption)
         }
-        .padding(16)
-        .frame(width: 300)
+        .padding(DS.Spacing.md)
+        .frame(width: 310)
     }
 
     private var statusText: String {

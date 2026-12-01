@@ -18,6 +18,8 @@ struct SettingsView: View {
     @State private var alert: GalleryAlert?
     @State private var busy = false
     @State private var confirmReset = false
+    @State private var confirmSwitch = false
+    @State private var deleting = false
 
     private var env: AppEnvironment { AppEnvironment.shared }
     @Environment(\.dismiss) private var dismiss
@@ -38,17 +40,12 @@ struct SettingsView: View {
                     } header: { Text("Backup") } footer: { Text(OnboardingCopy.current.noStorageBackupBody) }
                 } else {
                     Section {
-                        LabeledContent("Signed in as", value: accountName)
                         NavigationLink { LibrarySettingsView() } label: {
-                            LabeledContent("Library", value: libraryName)
+                            AccountCard(name: accountName, storage: StorageWords.current.name, library: libraryName,
+                                        isDrive: StorageWords.current.kind == .drive)
                         }
                         .onAppear { Task { libraryName = await env.library.title() } }
-                        LabeledContent("Encryption", value: env.library.isEncrypted ? "End-to-end" : "Standard")
-                        if let days = accountTtl, days >= 730 {
-                            Label("Account kept for 2 years without use", systemImage: "checkmark.shield.fill")
-                                .foregroundStyle(.green)
-                                .font(.subheadline)
-                        }
+                        // Only when Telegram would delete the account sooner than the maximum: a fix, not a status.
                         if let days = accountTtl, days < 730 {
                             VStack(alignment: .leading, spacing: 6) {
                                 Label("Telegram deletes your account after \(days >= 365 ? "\(days / 365) year" : "\(days / 30) months") of inactivity, and your library with it.",
@@ -64,72 +61,127 @@ struct SettingsView: View {
                             }
                             .padding(.vertical, 4)
                         }
-                    } header: { Text(StorageWords.current.name) }
+                    }
+                }
+
+                if ProStore.offered {
+                    Section {
+                        NavigationLink { ProPaywallView() } label: {
+                            ToolLabel("Lelvo Pro", pro.isPro ? "On" : "More tools for your library", symbol: "sparkles",
+                                      tint: DS.ColorToken.brand)
+                        }
+                    }
                 }
 
                 // Backup rules and export do nothing without storage, so they come with it, as on Android.
                 if app.onboardingComplete {
                     Section {
-                        Toggle("Back up new photos automatically", isOn: $autoBackup)
+                        Toggle(isOn: $autoBackup) {
+                            ToolLabel("Automatic backup", symbol: "icloud.and.arrow.up.fill", tint: .accentColor)
+                        }
                         NavigationLink { BackupOptionsView() } label: {
-                            LabeledContent("Backup options", value: backupSummary)
+                            ToolLabel("Backup options", backupSummary, symbol: "slider.horizontal.3", tint: .gray)
                         }
                     } header: { Text("Backup") } footer: {
                         Text(autoBackup
                              ? "Lelvo backs up when you open it, in short background moments and overnight."
-                             : "Nothing uploads on its own: use Back up now on the Backup tab, or Back up on the photos you choose.")
+                             : "Nothing uploads on its own. Use Back up now on the Backup tab.")
+                    }
+
+                    Section("Privacy") {
+                        if env.library.isEncrypted {
+                            NavigationLink { EncryptionSettingsView() } label: {
+                                LabeledContent {
+                                    Text(env.library.needsHeaderUpgrade ? "Add key" : "End-to-end")
+                                        .foregroundStyle(env.library.needsHeaderUpgrade ? DS.ColorToken.attention : .secondary)
+                                } label: {
+                                    ToolLabel("Encryption", symbol: "lock.fill", tint: DS.ColorToken.verified)
+                                }
+                            }
+                        } else {
+                            LabeledContent { Text("Standard") } label: {
+                                ToolLabel("Encryption", symbol: "lock.open.fill", tint: .gray)
+                            }
+                        }
+                        if ProStore.offered && pro.isPro {
+                            NavigationLink { LockedFolderSettingsView() } label: {
+                                ToolLabel("Locked Folder", symbol: "lock.rectangle.stack.fill", tint: .indigo)
+                            }
+                        }
                     }
                 }
 
-                Section {
-                    NavigationLink("Memories") { MemoriesSettingsView() }
-                    if ProStore.offered { proRows }
-                }
-
-                Section {
+                Section("Photos") {
+                    NavigationLink { MemoriesSettingsView() } label: {
+                        ToolLabel("Memories", symbol: "sparkles.rectangle.stack.fill", tint: .orange)
+                    }
                     NavigationLink { StorageSettingsView() } label: {
-                        LabeledContent("Storage", value: usage.map { Format.bytes($0.thumbnails + $0.originals + $0.telegram) } ?? "…")
+                        LabeledContent { Text(usage.map { Format.bytes($0.thumbnails + $0.originals + $0.telegram) } ?? "…") } label: {
+                            ToolLabel("Storage on this \(Device.name)", symbol: "internaldrive.fill", tint: .gray)
+                        }
                     }
-                } footer: {
-                    Text("Space used on this \(Device.name) by cloud previews you've viewed. Your photos aren't affected.")
                 }
 
                 if app.onboardingComplete {
                     Section {
+                        NavigationLink { SaveAllToPhotosView() } label: {
+                            ToolLabel("Save all to Photos", symbol: "photo.on.rectangle.angled", tint: .blue)
+                        }
                         NavigationLink { ExportLibraryView() } label: {
-                            Label("Download a copy of your library", systemImage: "square.and.arrow.down.on.square")
+                            ToolLabel("Download a copy", "To Files or an external drive", symbol: "square.and.arrow.down.fill", tint: .blue)
                         }
                     } header: { Text("Your data") } footer: {
-                        Text("Everything you've backed up, saved to Files or an external drive. Your library is never locked in.")
+                        Text("Your library is never locked in.")
                     }
                 }
 
                 Section("Help") {
-                    Link(destination: AppLinks.community) {
-                        Label {
-                            Text("Lelvo group on Telegram")
-                            Text("Bugs, ideas and help. \(AppLinks.developerName) reads every message.")
-                        } icon: { Image(systemName: "bubble.left.and.bubble.right") }
+                    Link(destination: AppLinks.faq) {
+                        ToolLabel("Questions and answers", symbol: "questionmark", tint: .blue)
                     }
-                    NavigationLink { FeedbackView(kind: .bug) } label: { Label("Report a problem", systemImage: "ladybug") }
-                    NavigationLink { FeedbackView(kind: .idea) } label: { Label("Suggest a feature", systemImage: "lightbulb") }
-                    NavigationLink { LogsView() } label: { Label("Logs", systemImage: "doc.text.magnifyingglass") }
-                    NavigationLink { AboutView() } label: { Label("About & licenses", systemImage: "info.circle") }
+                    Link(destination: AppLinks.community) {
+                        ToolLabel("Lelvo group on Telegram", "\(AppLinks.developerName) reads every message", symbol: "bubble.left.and.bubble.right.fill", tint: .blue)
+                    }
+                    NavigationLink { FeedbackView(kind: .bug) } label: { ToolLabel("Report a problem", symbol: "ladybug.fill", tint: .orange) }
+                    NavigationLink { FeedbackView(kind: .idea) } label: { ToolLabel("Suggest a feature", symbol: "lightbulb.fill", tint: .orange) }
+                    NavigationLink { AboutView() } label: { ToolLabel("About", "Version, licenses and logs", symbol: "info", tint: .gray) }
                 }
+                .foregroundStyle(.primary)
 
                 if app.onboardingComplete {
+                    Section("Account") {
+                        // Only when there's another kind to move to in this build (D-009: no rows that lead nowhere).
+                        if OnboardingCopy.current.kinds.count > 1 {
+                            Button { confirmSwitch = true } label: {
+                                ToolLabel("Change storage", "Sign out, then choose where to back up", symbol: "arrow.left.arrow.right", tint: .gray)
+                            }
+                        }
+                        Button { confirmReset = true } label: {
+                            ToolLabel("Sign out", symbol: "rectangle.portrait.and.arrow.right", tint: .gray)
+                        }
+                    }
+                    .foregroundStyle(.primary)
+
                     Section {
-                        Button("Sign out and reset this \(Device.name)", role: .destructive) { confirmReset = true }
+                        Button(role: .destructive) { deleting = true } label: {
+                            ToolLabel("Delete library", symbol: "trash.fill", tint: .red)
+                        }
+                        .foregroundStyle(.red)
+                    } header: {
+                        Text("Danger zone").foregroundStyle(.red)
                     } footer: {
-                        Text("Signs out of \(StorageWords.current.name) on this \(Device.name) and removes local data. \(StorageWords.current.YourLibrary) is not touched; sign in again to restore it.")
+                        Text(StorageWords.current.deleteSummary(libraryName: libraryName, deviceName: Device.name))
+                    }
                 }
-                }
+
+                Section {} footer: { SettingsFooter() }
             }
             .navigationTitle("Settings")
             // Opened as a sheet from the gear in Photos.
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .disabled(busy)
             .overlay { if busy { ProgressView().padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)) } }
+            .onAppear { refreshUsage() }
             .task {
                 refreshUsage()
                 if DemoMode.isActive {
@@ -154,30 +206,32 @@ struct SettingsView: View {
             } message: {
                 Text("This \(Device.name) is signed out of \(StorageWords.current.name) and Lelvo's local data is removed. Your backup in \(StorageWords.current.name) isn't touched; sign in again to get it back.")
             }
+            .alert("Sign out of \(StorageWords.current.name)?", isPresented: $confirmSwitch) {
+                Button("Cancel", role: .cancel) {}
+                Button("Sign Out and Choose", role: .destructive) { leave(chooseStorage: true) }
+            } message: {
+                Text("\(StorageWords.current.YourLibrary) stays as it is. Next, choose where to back up.")
+            }
+            .sheet(isPresented: $deleting) {
+                DeleteLibraryView { chooseStorage in
+                    deleting = false
+                    leave(chooseStorage: chooseStorage)
+                }
+            }
             .alert(item: $alert) { a in Alert(title: Text(a.title), message: Text(a.message)) }
         }
     }
 
-    @ViewBuilder private var proRows: some View {
-        NavigationLink {
-            ProPaywallView()
-        } label: {
-            HStack {
-                Text("Lelvo Pro")
-                ProBadge()
-                Spacer()
-                Text(pro.isPro ? "On" : "Off").foregroundStyle(.secondary)
-            }
-        }
-        if pro.isPro {
-            NavigationLink {
-                LockedFolderSettingsView()
-            } label: {
-                HStack {
-                    Text("Locked Folder")
-                    ProBadge()
-                }
-            }
+    /// Closes Settings, signs this device out and, when asked, opens the storage chooser once the reset is done.
+    private func leave(chooseStorage: Bool) {
+        dismiss()
+        app.reset()
+        guard chooseStorage else { return }
+        Task {
+            await app.waitForReset()
+            // After Settings has gone: one sheet at a time.
+            try? await Task.sleep(for: .milliseconds(450))
+            app.showStorageChooser = true
         }
     }
 
@@ -214,10 +268,14 @@ struct AlbumPickerView: View {
 
     var body: some View {
         List {
-            Picker("Back up", selection: $mode) {
-                ForEach(Prefs.AlbumMode.allCases) { Text($0.title).tag($0.rawValue) }
+            Section {
+                Picker("Back up", selection: $mode) {
+                    ForEach(Prefs.AlbumMode.allCases) { Text($0.title).tag($0.rawValue) }
+                }
+                .pickerStyle(.inline)
+            } footer: {
+                Text("Shared albums aren't backed up: they hold smaller copies. To back up a photo from one, save it to your library in Photos first.")
             }
-            .pickerStyle(.inline)
             if mode != Prefs.AlbumMode.all.rawValue {
                 Section(mode == Prefs.AlbumMode.include.rawValue ? "Include" : "Exclude") {
                     ForEach(albums) { album in
@@ -296,9 +354,7 @@ struct AboutView: View {
         List {
             Section {
                 LabeledContent("Version", value: Bundle.main.displayVersion)
-                Text(StorageWords.current.kind == .drive
-                     ? "Lelvo backs up your photos to a folder in your own Google Drive, end-to-end encrypted. No servers, no analytics, no ads."
-                     : "Lelvo backs up your photos to a private channel in your own Telegram account. No servers, no analytics, no ads.")
+                Text(StorageWords.current.aboutStorage)
             }
             #if DEBUG
             // Developer builds only, kept out of the main Settings list.
@@ -310,12 +366,21 @@ struct AboutView: View {
             }
             #endif
             Section {
+                #if os(macOS)
                 Link(destination: AppLinks.faq) { Label("Questions and answers", systemImage: "questionmark.circle") }
                 Link(destination: AppLinks.community) { Label("Lelvo group on Telegram", systemImage: "bubble.left.and.bubble.right") }
                 NavigationLink { FeedbackView(kind: .bug) } label: { Label("Report a problem", systemImage: "ladybug") }
                 NavigationLink { FeedbackView(kind: .idea) } label: { Label("Suggest a feature", systemImage: "lightbulb") }
+                #endif
                 Link(destination: AppLinks.privacyPolicy) { Label("Privacy policy", systemImage: "hand.raised") }
-            } header: { Text("Help") }
+                NavigationLink { LogsView() } label: { Label("Logs", systemImage: "doc.text.magnifyingglass") }
+            } header: {
+                #if os(macOS)
+                Text("Help")
+                #else
+                Text("Legal and diagnostics")
+                #endif
+            }
             Section {
                 Text("Lelvo is free software: you can redistribute it and modify it under the terms of the GNU General Public License, version 3. It comes with no warranty.")
                 Link(destination: AppLinks.repository) { Label("Source code", systemImage: "chevron.left.forwardslash.chevron.right") }
@@ -605,6 +670,9 @@ struct LibrarySettingsView: View {
 /// (iPhone, iCloud Drive, or an external drive), as Year/Month/filename. Encrypted items are decrypted.
 /// Resumable: files already there with the right size are skipped.
 struct ExportLibraryView: View {
+    /// Only these items (Save all to Photos hands over the ones Photos wouldn't take); nil for the whole library.
+    private let onlyIds: Set<String>?
+    init(onlyIds: Set<String>? = nil) { self.onlyIds = onlyIds }
     @State private var picking = false
     @State private var running: Task<Void, Never>?
     @State private var done = 0
@@ -646,7 +714,7 @@ struct ExportLibraryView: View {
                 }
             }
         }
-        .navigationTitle("Download a copy")
+        .navigationTitle(onlyIds == nil ? "Download a copy" : "Save to Files")
         #if os(iOS)
         .sheet(isPresented: $picking) {
             FolderPicker { url in start(url) }.ignoresSafeArea()
@@ -665,9 +733,10 @@ struct ExportLibraryView: View {
         running = Task {
             // Reading every backed-up item is slow on a big library: off the main actor, so the screen stays responsive.
             // Locked Folder items stay out of plaintext exports so Face ID isn't bypassed.
+            let only = onlyIds
             let items = await Task.detached(priority: .userInitiated) {
                 ((try? AppEnvironment.shared.store.items(status: .backedUp)) ?? [])
-                    .filter { $0.isViewableFromCloud && $0.locked != true }
+                    .filter { $0.isViewableFromCloud && $0.locked != true && (only?.contains($0.id) ?? true) }
             }.value
             total = items.count
             #if os(iOS)
@@ -881,7 +950,7 @@ struct StorageSettingsView: View {
             Section {
                 LabeledContent("Thumbnails", value: usage.map { Format.bytes($0.thumbnails) } ?? "…")
                 LabeledContent("Viewed photos", value: usage.map { Format.bytes($0.originals) } ?? "…")
-                LabeledContent("Videos & Telegram files", value: usage.map { Format.bytes($0.telegram) } ?? "…")
+                LabeledContent(StorageWords.current.cachedFilesLabel, value: usage.map { Format.bytes($0.telegram) } ?? "…")
                 Button("Clear", role: .destructive) {
                     Task {
                         await env.media.clearCaches()

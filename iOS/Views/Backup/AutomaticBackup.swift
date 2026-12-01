@@ -501,3 +501,58 @@ struct AutomationOfferCard: View {
         .task { status.refresh() }
     }
 }
+
+// MARK: - Background App Refresh
+
+/// Shown on the Backup tab when automatic backup is on but iOS won't let Lelvo run in the background: without it,
+/// backups only run while Lelvo is open (EDGE_CASES P1; Immich and Ente document the same requirement).
+struct BackgroundRefreshCard: View {
+    @AppStorage(Prefs.Key.autoBackup) private var autoBackup = false
+    @State private var refresh = Self.current
+
+    private static var current: BackgroundRefresh {
+        #if DEBUG
+        // Screenshots: the simulator can't turn Background App Refresh off for one app.
+        if ProcessInfo.processInfo.arguments.contains("-QABackgroundRefreshOff") { return .denied }
+        #endif
+        return switch UIApplication.shared.backgroundRefreshStatus {
+        case .available: .available
+        case .denied: .denied
+        case .restricted: .restricted
+        @unknown default: .available
+        }
+    }
+
+    var body: some View {
+        Group {
+            if let notice = BackgroundRuns.backgroundRefreshNotice(autoBackup: autoBackup, refresh: refresh) {
+                Section {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label("Background App Refresh is off", systemImage: "arrow.clockwise.icloud")
+                            .font(.headline)
+                        Text(notice == .turnOn
+                             ? "Backups only run while Lelvo is open. Turn on Background App Refresh for Lelvo in Settings to back up while it's closed."
+                             : "Backups only run while Lelvo is open. Background App Refresh is blocked on this iPhone, for example by Screen Time.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if notice == .turnOn {
+                            Button("Open Settings") {
+                                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .accessibilityElement(children: .contain)
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.backgroundRefreshStatusDidChangeNotification)) { _ in
+            refresh = Self.current
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            refresh = Self.current
+        }
+    }
+}

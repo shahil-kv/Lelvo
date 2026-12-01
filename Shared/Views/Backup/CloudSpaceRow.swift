@@ -11,7 +11,13 @@ struct CloudSpaceRow: View {
         if !AppEnvironment.shared.usesTelegram {
             LabeledContent {
                 if let free {
-                    Text(Format.bytes(free)).foregroundStyle(free < 1 << 30 ? .orange : .secondary)
+                    if free < 1 << 30 {
+                        StatusPill(text: "\(Format.bytes(free)) left", symbol: "exclamationmark.triangle.fill", tint: DS.ColorToken.attention)
+                    } else {
+                        Text(Format.bytes(free))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
                 } else if failed {
                     Text("Unknown").foregroundStyle(.secondary)
                 } else {

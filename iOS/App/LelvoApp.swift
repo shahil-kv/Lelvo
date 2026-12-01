@@ -4,13 +4,20 @@ import UserNotifications
 import LelvoCore
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
+    static let processStart = CFAbsoluteTimeGetCurrent()
+
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        let t0 = CFAbsoluteTimeGetCurrent()
         let env = AppEnvironment.shared
+        let tEnv = CFAbsoluteTimeGetCurrent()
         BackgroundTasks.register()
         UNUserNotificationCenter.current().delegate = NotificationRouter.shared
         // Nothing talks to Telegram before a library is set up (D-008); sign-in starts TDLib itself.
         if Prefs.onboardingComplete, env.usesTelegram { env.td.start() }
+        let tEnd = CFAbsoluteTimeGetCurrent()
+        appLog(String(format: "Startup: didFinishLaunching %.0f ms (env=%.0f ms, sinceProcess=%.0f ms)",
+                      (tEnd - t0) * 1000, (tEnv - t0) * 1000, (tEnd - Self.processStart) * 1000))
         return true
     }
 
@@ -51,6 +58,10 @@ struct LelvoApp: App {
                 .environmentObject(BackupActivity.shared)
                 .lockedFolderPrivacyCover()
                 .launchOverlay(isLaunching: $launching)
+                .onAppear {
+                    appLog(String(format: "Startup: first view appear %.0f ms since process start",
+                                  (CFAbsoluteTimeGetCurrent() - AppDelegate.processStart) * 1000))
+                }
         }
         .onChange(of: scenePhase) { _, phase in
             let env = AppEnvironment.shared
@@ -66,6 +77,7 @@ struct LelvoApp: App {
                     // Also when that stopped early (offline, a FLOOD_WAIT): changes waiting from last time still go.
                     await MetaSync.shared.send()
                 }
+                TrashSync.shared.startForegroundPolling()
                 env.search.indexInForeground()
                 Task.detached(priority: .utility) {
                     guard env.library.needsRepairScan, (try? await env.waitForStorage(timeout: 30)) != nil else { return }
@@ -91,8 +103,9 @@ struct LelvoApp: App {
             case .inactive:
                 // Don't lock here: Control Center and the app switcher fire `.inactive` and would
                 // force Face ID on every peek (Ente/Google wait for real background + grace).
-                break
+                TrashSync.shared.stopForegroundPolling()
             case .background:
+                TrashSync.shared.stopForegroundPolling()
                 LockedFolderStore.shared.noteEnteredBackground()
                 Task.detached(priority: .userInitiated) { await TrashSync.shared.send(); await MetaSync.shared.send() }
                 env.search.stopForeground()

@@ -29,6 +29,14 @@ enum SidebarItem: Hashable {
         }
     }
 
+    /// Albums and Favorites show their dates, Play and Show on Map, like an album page on iPhone.
+    var isAlbum: Bool {
+        switch self {
+        case .album, .favorites: true
+        default: false
+        }
+    }
+
     var symbol: String {
         switch self {
         case .library: return "photo.on.rectangle"
@@ -52,8 +60,8 @@ enum SidebarItem: Hashable {
         switch self {
         case .favorites: return .pink
         case .notBackedUp: return .orange
-        case .cloudOnly: return .cyan
         case .backup: return .green
+        case .recentlyDeleted: return .secondary
         default: return .accentColor
         }
     }
@@ -167,6 +175,7 @@ struct MainWindowView: View {
     @StateObject private var index = MacLibraryIndex()
     @State private var columnVisibility = NavigationSplitViewVisibility.all
     @StateObject private var memories = MemoriesModel()
+    @StateObject private var search = SearchModel()
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -177,9 +186,16 @@ struct MainWindowView: View {
         }
         .environmentObject(gallery)
         .environmentObject(index)
+        .environmentObject(search)
         .frame(minWidth: 900, minHeight: 600)
         .task { if !gallery.loaded { await gallery.reload() } }
-        .task(id: gallery.revision) { await index.refresh(entries: gallery.entries, revision: gallery.revision) }
+        .task(id: gallery.revision) {
+            let entries = gallery.entries, rev = gallery.revision
+            if gallery.loaded { search.update(entries: entries) }
+            async let idx: Void = index.refresh(entries: entries, revision: rev)
+            async let mem: Void = gallery.loaded ? memories.refresh(entries: entries, revision: rev) : ()
+            _ = await (idx, mem)
+        }
         .sheet(isPresented: $model.showStorageChooser, onDismiss: {
             if signInAfterChooser { signInAfterChooser = false; model.turningOnBackup = true }
         }) {
@@ -222,10 +238,8 @@ struct MainWindowView: View {
             VStack(spacing: 0) {
                 if !model.onboardingComplete && item == .library {
                     TurnOnBackupCard { model.showStorageChooser = true }
-                        .frame(maxWidth: 560)
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 12)
-                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, DS.Spacing.md)
+                        .padding(.vertical, DS.Spacing.sm)
                     Divider()
                 }
                 MacGalleryView(item: item, filter: index.filter(for: item))
@@ -342,14 +356,21 @@ struct SidebarBackupCard: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(10)
-            .background(.background.secondary.opacity(hovering ? 1 : 0.7), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.separator.opacity(0.6)))
-            .contentShape(RoundedRectangle(cornerRadius: 12))
+            .padding(.horizontal, DS.Spacing.sm)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                    .fill(hovering ? Color(nsColor: .controlBackgroundColor) : Color(nsColor: .quaternarySystemFill).opacity(0.8))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                    .strokeBorder(DS.ColorToken.hairline, lineWidth: 0.75)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.15), value: hovering)
+        .motion(Motion.tap, value: hovering)
         .help("Open Backup")
     }
 
@@ -395,17 +416,45 @@ struct MacNoStorageBackupView: View {
     private let copy = OnboardingCopy.current
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            TurnOnBackupCard { model.showStorageChooser = true }
-            Text(copy.noStorageBackupBody)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer()
+        ScrollView {
+            VStack(alignment: .leading, spacing: DS.Spacing.lg) {
+                SurfaceCard(padding: DS.Spacing.xl, radius: DS.Radius.xl) {
+                    VStack(alignment: .leading, spacing: DS.Spacing.md) {
+                        HStack(spacing: DS.Spacing.md) {
+                            CatchingMark(status: .idle, width: 64)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(copy.backupCardTitle)
+                                    .font(.title2.weight(.semibold))
+                                Text(copy.backupCardBody)
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: DS.Spacing.md)
+                            Button { model.showStorageChooser = true } label: {
+                                Text(copy.backupCardButton)
+                                    .font(.callout.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, DS.Spacing.lg)
+                                    .padding(.vertical, 8)
+                                    .background(DS.ColorToken.brand, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("turnOnBackup")
+                        }
+                        Divider()
+                        Text(copy.noStorageBackupBody)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .frame(maxWidth: 780)
+            .padding(DS.Spacing.xl)
+            .frame(maxWidth: .infinity, alignment: .top)
         }
-        .frame(maxWidth: 560)
-        .padding(24)
-        .frame(maxWidth: .infinity, alignment: .top)
+        .background(Color(nsColor: .windowBackgroundColor))
         .navigationTitle("Backup")
     }
 }

@@ -11,8 +11,12 @@ final class SearchModel: ObservableObject {
     @Published private(set) var isPending = false
     /// Free search found nothing, but Vision text/things would — show the Pro unlock row.
     @Published private(set) var needsProForQuery = false
-    @Published private(set) var places: [String] = []
-    @Published private(set) var months: [String] = []
+    /// Places, months and kinds under an empty field.
+    @Published private(set) var suggestions = SearchSuggestions.empty
+    /// The entries suggestions use as covers, by id.
+    @Published private(set) var covers: [String: GalleryEntry] = [:]
+    /// Suggestions matching the text being typed, shown above the results.
+    @Published private(set) var matches: [SearchSuggestions.Item] = []
     /// What was searched before, newest first (kept on this device only).
     @Published private(set) var recent: [String] = UserDefaults.standard.stringArray(forKey: SearchModel.recentKey) ?? []
     private static let recentKey = "recentSearches"
@@ -58,17 +62,22 @@ final class SearchModel: ObservableObject {
         let previous = self.lastFingerprint
         let search = AppEnvironment.shared.search!
         corpusTask = Task {
-            let result = await Task.detached(priority: .userInitiated) { () -> (Int, SearchService.Indexes, (places: [String], months: [String]))? in
+            let result = await Task.detached(priority: .userInitiated) { () -> (Int, SearchService.Indexes, SearchSuggestions, [String: GalleryEntry])? in
                 let fp = Self.fingerprint(entries)
                 if !force, fp == previous { return nil }
-                return (fp, search.index(for: entries), search.suggestions(for: entries))
+                let suggested = search.suggestions(for: entries)
+                let wanted = suggested.coverIds
+                var covers: [String: GalleryEntry] = [:]
+                covers.reserveCapacity(wanted.count)
+                for e in entries where wanted.contains(e.id) { covers[e.id] = e }
+                return (fp, search.index(for: entries), suggested, covers)
             }.value
-            guard !Task.isCancelled, let (fp, built, suggested) = result else { return }
+            guard !Task.isCancelled, let (fp, built, suggested, covers) = result else { return }
             lastFingerprint = fp
             freeIndex = built.free
             fullIndex = built.full
-            places = suggested.places
-            months = suggested.months
+            if suggested != suggestions { suggestions = suggested }
+            if covers != self.covers { self.covers = covers }
             run()
         }
     }
@@ -77,10 +86,14 @@ final class SearchModel: ObservableObject {
 
     var isSearching: Bool { !SearchMatcher.words(query).isEmpty }
 
+    /// Goes up each time a suggestion or recent search is chosen, so the screen can lower the keyboard to show the photos.
+    @Published private(set) var choices = 0
+
     /// A suggestion was tapped: search for it.
     func choose(_ text: String) {
         query = text
         remember(text)
+        choices += 1
     }
 
     /// Keeps a search that found something, so it's offered next time.
@@ -103,6 +116,12 @@ final class SearchModel: ObservableObject {
         }
     }
 
+    /// Takes one search off the recent list.
+    func removeRecent(_ text: String) {
+        recent.removeAll { $0 == text }
+        UserDefaults.standard.set(recent, forKey: Self.recentKey)
+    }
+
     func clearRecent() {
         recent = []
         UserDefaults.standard.removeObject(forKey: Self.recentKey)
@@ -111,6 +130,9 @@ final class SearchModel: ObservableObject {
     func run() {
         task?.cancel()
         let text = query
+        // A few hundred titles whose words were made in advance: quick enough to do on every letter.
+        let matched = suggestions.matching(text)
+        if matched != matches { matches = matched }
         guard !SearchMatcher.words(text).isEmpty else {
             results = []; isPending = false; needsProForQuery = false; return
         }

@@ -22,6 +22,10 @@ struct MacGalleryView: View {
     @State private var sections: [GallerySection] = []
     @State private var positions: [String: Int] = [:]
     @State private var ready = false
+    /// Albums and Favorites: dates for the subtitle, and what Play and Show on Map use (iOS `AlbumHeaderView`).
+    @State private var albumFacts: AlbumHeaderFacts?
+    @State private var playingAlbum: MemoriesModel.Card?
+    @State private var showingAlbumMap = false
     @State private var selection = Set<String>()
     @State private var selecting = false
     @State private var anchorId: String?
@@ -95,6 +99,24 @@ struct MacGalleryView: View {
         .navigationTitle(viewerEntry.map { Format.date($0.date, style: .long, time: .none) } ?? item.title)
         .navigationSubtitle(subtitle)
         .toolbar { toolbar }
+        .sheet(item: $playingAlbum) { card in
+            MemoryStoryView(
+                cards: [card], start: 0,
+                entriesFor: { c in c.memory.ids.compactMap { id in positions[id].map { flat[$0] } } },
+                onClose: { playingAlbum = nil },
+                // Show All from the story: the album is right underneath.
+                showAll: { _ in playingAlbum = nil }
+            )
+            .frame(minWidth: 760, minHeight: 560)
+        }
+        .sheet(isPresented: $showingAlbumMap) {
+            NavigationStack {
+                PhotoMapView(destination: { f in MacGalleryView(item: .map, filter: f) },
+                             only: Set(flat.map(\.id)), title: item.title)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showingAlbumMap = false } } }
+            }
+            .frame(minWidth: 820, minHeight: 600)
+        }
         .onChange(of: selection) { _, _ in refreshSelected() }
         .inspector(isPresented: $showInfo) {
             MacInfoPanel(entries: targets)
@@ -198,6 +220,7 @@ struct MacGalleryView: View {
             return [Format.date(e.date, style: .none, time: .short), e.badge.label].joined(separator: " · ")
         }
         guard ready else { return "" }
+        if let facts = albumFacts, !selecting { return facts.detail }
         let videos = videoCount, photos = photoCount
         var parts: [String] = []
         if photos > 0 { parts.append("\(photos.formatted()) Photo\(photos == 1 ? "" : "s")") }
@@ -281,9 +304,9 @@ struct MacGalleryView: View {
                 selectionBar.transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .padding(.bottom, 18)
-        .animation(.spring(duration: 0.3, bounce: 0.15), value: toast.current)
-        .animation(.spring(duration: 0.3, bounce: 0.15), value: selecting)
+        .padding(.bottom, DS.Spacing.lg)
+        .motion(Motion.standard, value: toast.current)
+        .motion(Motion.standard, value: selecting)
     }
 
     // MARK: - Selection bar
@@ -347,11 +370,11 @@ struct MacGalleryView: View {
                 .accessibilityLabel("Delete")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
-        .overlay(Capsule().strokeBorder(.separator.opacity(0.5)))
-        .shadow(color: .black.opacity(0.2), radius: 18, y: 8)
+        .padding(.horizontal, DS.Spacing.md)
+        .padding(.vertical, 9)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(DS.ColorToken.hairline, lineWidth: 0.75))
+        .shadow(color: .black.opacity(0.14), radius: 14, y: 6)
     }
 
     private func barButton(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
@@ -388,6 +411,16 @@ struct MacGalleryView: View {
             }
         }
         ToolbarItemGroup(placement: .primaryAction) {
+            if viewerId == nil, let facts = albumFacts, !selecting {
+                if facts.story != nil {
+                    Button { play(facts) } label: { Label("Play", systemImage: "play.fill") }
+                        .help("Play the album's best photos as a story")
+                }
+                if facts.hasPlaces {
+                    Button { showingAlbumMap = true } label: { Label("Show on Map", systemImage: "map") }
+                        .help("Show where these photos were taken")
+                }
+            }
             if viewerId == nil {
                 ZoomControl(tileSize: $tileSize, range: Self.tileRange)
                 Spacer()
@@ -544,14 +577,15 @@ struct MacGalleryView: View {
             }
             return model.entries
         }()
-        let (flat, sections) = await Task.detached(priority: .userInitiated) { () -> ([GalleryEntry], [GallerySection]) in
+        let wantsFacts = item.isAlbum
+        let (flat, sections, facts) = await Task.detached(priority: .userInitiated) { () -> ([GalleryEntry], [GallerySection], AlbumHeaderFacts?) in
             let flat: [GalleryEntry]
             if case .locked = filter {
                 flat = entries
             } else {
                 flat = filter.map { f in entries.filter(f.matches) } ?? entries
             }
-            return (flat, GalleryModel.group(flat, grouping: grouping))
+            return (flat, GalleryModel.group(flat, grouping: grouping), wantsFacts && !flat.isEmpty ? AlbumHeaderFacts.make(flat) : nil)
         }.value
         guard !Task.isCancelled else { return }
         var positions: [String: Int] = [:]
@@ -560,6 +594,7 @@ struct MacGalleryView: View {
         self.flat = flat
         self.sections = sections
         self.positions = positions
+        if facts != albumFacts { albumFacts = facts }
         videoCount = flat.reduce(0) { $0 + ($1.isVideo ? 1 : 0) }
         photoCount = flat.count - videoCount
         dataVersion += 1
@@ -567,6 +602,11 @@ struct MacGalleryView: View {
         refreshSelected()
         if let v = viewerId, positions[v] == nil { viewerId = nil }
         ready = true
+    }
+
+    private func play(_ facts: AlbumHeaderFacts) {
+        guard let story = facts.story else { return }
+        playingAlbum = MemoriesModel.Card(memory: story, title: item.title, subtitle: facts.detail)
     }
 
     // MARK: - Selection
@@ -716,6 +756,8 @@ struct MacGalleryView: View {
             case .toggleInfo: showInfo.toggle()
             case .selectAll: selectAll()
             case .find: return false
+            case .refresh:
+                Task { await model.reload() }
             }
             return true
         }

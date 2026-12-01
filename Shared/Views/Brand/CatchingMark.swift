@@ -20,6 +20,7 @@ struct CatchingMark: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
     @State private var flights: [Flight] = []
     @State private var catches = 0
     @State private var lastFlight = Date.distantPast
@@ -36,8 +37,8 @@ struct CatchingMark: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            LelvoMark(part: .camel).fill(Brand.gradient)
-            LelvoMark(part: .cloud).fill(Brand.gradient)
+            LelvoMark(part: .camel).fill(Brand.gradient(for: colorScheme))
+            LelvoMark(part: .cloud).fill(Brand.gradient(for: colorScheme))
                 .keyframeAnimator(initialValue: Squash(), trigger: catches) { view, s in
                     view.scaleEffect(x: s.x, y: s.y, anchor: .bottom)
                 } keyframes: { _ in
@@ -62,7 +63,8 @@ struct CatchingMark: View {
             }
         }
         .frame(width: width, height: height)
-        .opacity(status == .idle ? 0.6 : 1)
+        // Waiting reads as "at rest", not faded out: at 0.6 the mark was hard to see on the dark card.
+        .opacity(status == .idle ? 0.85 : 1)
         .motion(Motion.emphasis, value: status)
         .onAppear { visible = true }
         .onDisappear { visible = false; flights.removeAll() }
@@ -143,7 +145,8 @@ private struct FlightView: View {
             .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             .shadow(color: .black.opacity(0.2), radius: 6, y: 3)
             .keyframeAnimator(initialValue: Values(position: from), trigger: go) { view, v in
-                view.scaleEffect(v.scale).opacity(v.opacity).position(v.position)
+                // Offset from a fixed position: a render-only effect, so a flight never re-runs layout per frame.
+                view.scaleEffect(v.scale).opacity(v.opacity).offset(x: v.position.x - from.x, y: v.position.y - from.y)
             } keyframes: { _ in
                 let mid = CGPoint(x: (from.x + to.x) / 2, y: min(from.y, to.y) - 26)
                 KeyframeTrack(\.position) {
@@ -160,6 +163,7 @@ private struct FlightView: View {
                     LinearKeyframe(0, duration: 0.12)
                 }
             }
+            .position(from)
             .onAppear { go = true }
             .allowsHitTesting(false)
     }

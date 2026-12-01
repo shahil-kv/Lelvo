@@ -3,9 +3,8 @@ import LelvoCore
 
 /// Search in the sidebar, like Photos for Mac: suggestions under an empty field, matching photos as a grid while typing.
 struct MacSearchView: View {
-    @EnvironmentObject private var gallery: GalleryModel
+    @EnvironmentObject private var search: SearchModel
     @ObservedObject private var pro = ProStore.shared
-    @StateObject private var search = SearchModel()
     @State private var showProPaywall = false
 
     var body: some View {
@@ -22,7 +21,21 @@ struct MacSearchView: View {
                         .buttonStyle(.borderedProminent)
                 }
             } else if !search.results.isEmpty {
-                MacGalleryView(item: .search, filter: .matching(title: search.query, ids: search.results))
+                VStack(spacing: 0) {
+                    if !search.matches.isEmpty {
+                        HStack(spacing: 8) {
+                            ForEach(search.matches) { item in
+                                SuggestionMatchRow(item: item, cover: search.covers[item.coverId]) { search.choose(item.title) }
+                                    .frame(maxWidth: 280)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 4)
+                        Divider()
+                    }
+                    MacGalleryView(item: .search, filter: .matching(title: search.query, ids: search.results))
+                }
             } else if search.isPending {
                 Color.clear
             } else {
@@ -38,7 +51,6 @@ struct MacSearchView: View {
         .onChange(of: search.query) { _, _ in search.run() }
         .onChange(of: pro.isPro) { _, _ in search.run() }
         .onSubmit(of: .search) { search.submit() }
-        .task(id: gallery.revision) { search.update(entries: gallery.entries) }
         .task { search.load() }
         .sheet(isPresented: $showProPaywall) { ProPaywallView() }
     }

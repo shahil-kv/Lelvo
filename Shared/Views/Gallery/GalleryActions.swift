@@ -57,7 +57,7 @@ enum GalleryActions {
             var copy = item
             copy.albums = all
             let latest = MetaLog.latest((try? env.store.metaNotes()) ?? [])
-            let waiting = env.library.chatId.flatMap { try? env.store.queuedMetaChanges(chatId: $0)[item.id] }
+            let waiting = env.library.location.flatMap { try? env.store.queuedMetaChanges(libraryKey: $0.key)[item.id] }
             MetaLog.apply(MetaLog.values(for: item.id, latest: latest, waiting: waiting), to: &copy)
             albums = copy.albums ?? []
         }
@@ -158,7 +158,7 @@ enum GalleryActions {
         let deletedAt = CloudTrash.deletedAt(device: Date(), telegram: telegram)
         var moved = 0
         for item in items {
-            guard try env.store.changeTrashState(id: item.id, op: .delete, chatId: TrashSync.shared.noteChatId, { CloudTrash.trash(&$0, now: deletedAt) })?.status == .trashed else { continue }
+            guard try env.store.changeTrashState(id: item.id, op: .delete, libraryKey: TrashSync.shared.noteLibraryKey, { CloudTrash.trash(&$0, now: deletedAt) })?.status == .trashed else { continue }
             moved += 1
             appLog("Moved \(item.filename) to Recently Deleted")
         }
@@ -166,9 +166,10 @@ enum GalleryActions {
     }
 
     /// How far this device's clock is from Telegram's: explains a wrong "days left", and shows the clock check works.
-    private static func logClockGap(_ telegram: Date?) {
-        guard let telegram else { appLog("Telegram's time isn't known yet"); return }
-        appLog("Telegram's time differs from this device by \(Int(Date().timeIntervalSince(telegram))) s")
+    private static func logClockGap(_ server: Date?) {
+        let name = StorageWords.current.name
+        guard let server else { appLog("\(name)'s time isn't known yet"); return }
+        appLog("\(name)'s time differs from this device by \(Int(Date().timeIntervalSince(server))) s")
     }
 
     /// Recovers the items, except ones whose messages are being deleted right now or are already gone. Needs a connection:
@@ -200,7 +201,7 @@ enum GalleryActions {
             do { inChannel = foreign.union(try await withDeadline(seconds: 120) { try await storage.exists(mine) }) }
             catch { throw TrashError.needsConnection }
         }
-        let noteChat = TrashSync.shared.noteChatId
+        let noteKey = TrashSync.shared.noteLibraryKey
         for item in trashed {
             if !DemoMode.isActive, TrashLog.allObjectsGone(item, existing: inChannel) {
                 try env.store.forgetDeletedItem(item)
@@ -209,7 +210,7 @@ enum GalleryActions {
             }
             // Holding the gate means a deletion can't start on this item while it's recovered, and vice versa.
             let done = try TrashGate.shared.ifNotDeleting(item.id) {
-                try env.store.changeTrashState(id: item.id, op: .recover, chatId: noteChat) { CloudTrash.recover(&$0) }
+                try env.store.changeTrashState(id: item.id, op: .recover, libraryKey: noteKey) { CloudTrash.recover(&$0) }
             }
             if done {
                 back += 1
@@ -298,16 +299,16 @@ enum GalleryActions {
         let telegram = await env.storage?.serverTime(timeout: 30)
         logClockGap(telegram)
         guard let now = CloudTrash.expiryClock(device: Date(), telegram: telegram) else {
-            appLog("Kept Recently Deleted as it is: Telegram's time isn't known yet")
+            appLog("Kept Recently Deleted as it is: \(StorageWords.current.name)'s time isn't known yet")
             return
         }
         do {
             // A recover on another device must be seen before anything goes. Items no note keeps here anymore follow Telegram.
             try await env.library.catchUp()
-            guard !env.library.needsRepairScan, let chatId = env.library.chatId else { return }
+            guard !env.library.needsRepairScan, let location = env.library.location else { return }
             try await TrashSync.shared.followTelegram()
             let newest = TrashLog.latest(try env.store.trashNotes())
-            let waiting = Set(try env.store.queuedTrashChanges(chatId: chatId).values.flatMap { $0 })
+            let waiting = Set(try env.store.queuedTrashChanges(libraryKey: location.key).values.flatMap { $0 })
             let due = trashedItems().filter { CloudTrash.isExpired($0, now: now) && (!TrashSync.sendsNotes || TrashLog.mayPurge($0, latest: newest[$0.id], waiting: waiting)) }
             try await deletePermanently(due, expiredBy: now)
         } catch {
@@ -361,4 +362,7 @@ final class TrashGate: @unchecked Sendable {
 extension Notification.Name {
     /// An album was made or items were added to one: album lists read Photos again.
     static let albumsChanged = Notification.Name("LelvoAlbumsChanged")
+    /// Photos told us its library changed (a photo taken, an album another app made). Album lists read it again then,
+    /// rather than on every visit.
+    static let photoLibraryChanged = Notification.Name("LelvoPhotoLibraryChanged")
 }
