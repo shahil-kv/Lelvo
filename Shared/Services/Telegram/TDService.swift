@@ -133,12 +133,21 @@ final class TDService: @unchecked Sendable {
     let databaseDirectory: URL
     let filesDirectory: URL
 
+    #if DEBUG
+    /// Debug QA only (`-telegramTestDC`): Telegram's test servers, as Android's Debug build uses, so a simulator run
+    /// never touches a real account. Test numbers are 99966XYYYY (X = server 1–3) and the login code is X five times
+    /// (core.telegram.org/api/auth, "Test accounts"). Their own TDLib folders: test and real sessions never mix.
+    static let usesTestServers = ProcessInfo.processInfo.arguments.contains("-telegramTestDC")
+    #else
+    static let usesTestServers = false
+    #endif
+
     private init() {
         let fm = FileManager.default
         let support = AppPaths.support
         let caches = AppPaths.caches
-        databaseDirectory = support.appendingPathComponent("tdlib", isDirectory: true)
-        filesDirectory = caches.appendingPathComponent("tdlib-files", isDirectory: true)
+        databaseDirectory = support.appendingPathComponent(Self.usesTestServers ? "tdlib-test" : "tdlib", isDirectory: true)
+        filesDirectory = caches.appendingPathComponent(Self.usesTestServers ? "tdlib-files-test" : "tdlib-files", isDirectory: true)
         try? fm.createDirectory(at: databaseDirectory, withIntermediateDirectories: true)
         try? fm.createDirectory(at: filesDirectory, withIntermediateDirectories: true)
         var noBackup = URLResourceValues()
@@ -160,6 +169,8 @@ final class TDService: @unchecked Sendable {
 
     /// Posted when the session ended outside this app: removed in Telegram → Devices, or revoked by Telegram.
     static let sessionEndedElsewhere = Notification.Name("TDService.sessionEndedElsewhere")
+    /// Posted when TDLib transitions from offline/connecting to connected, so the library channel can re-open and catch up.
+    static let didReconnect = Notification.Name("TDService.didReconnect")
     private var sessionWatch = SessionWatch()
 
     /// The time according to Telegram, for decisions a wrong device clock must not be able to make. Nil unless connected
@@ -305,7 +316,14 @@ final class TDService: @unchecked Sendable {
             case .connectionStateReady, .connectionStateUpdating: online = true
             default: online = false
             }
-            lock.withLock { connected = online }
+            let reconnected: Bool = lock.withLock {
+                let was = connected
+                connected = online
+                return !was && online
+            }
+            if reconnected {
+                NotificationCenter.default.post(name: Self.didReconnect, object: nil)
+            }
         case .updateMessageSendSucceeded(let u):
             finishSend(oldId: u.oldMessageId, result: .success(u.message))
         case .updateMessageSendFailed(let u):
@@ -382,7 +400,7 @@ final class TDService: @unchecked Sendable {
                         systemLanguageCode: Locale.preferredLanguages.first ?? "en", systemVersion: "",
                         useChatInfoDatabase: true, useFileDatabase: true,
                         // No message database: interrupted sends are reconciled from history instead of auto-resent.
-                        useMessageDatabase: false, useSecretChats: false, useTestDc: false)
+                        useMessageDatabase: false, useSecretChats: false, useTestDc: Self.usesTestServers)
                 } catch {
                     let error = error.asTD
                     AppLog.shared.error("setTdlibParameters failed: \(error.localizedDescription)")
@@ -398,7 +416,15 @@ final class TDService: @unchecked Sendable {
         case .authorizationStateWaitPassword(let s): setAuth(.waitPassword(hint: s.passwordHint))
         case .authorizationStateWaitEmailAddress, .authorizationStateWaitEmailCode: setAuth(.waitEmail)
         case .authorizationStateWaitOtherDeviceConfirmation(let s): setAuth(.waitOtherDevice(link: s.link))
-        case .authorizationStateWaitRegistration, .authorizationStateWaitPremiumPurchase: setAuth(.waitRegistration)
+        case .authorizationStateWaitRegistration, .authorizationStateWaitPremiumPurchase:
+            #if DEBUG
+            // A new test-server number has no account yet. Only there does the app make one; never on the real servers.
+            if Self.usesTestServers, case .authorizationStateWaitRegistration = state {
+                Task { _ = try? await client.registerUser(disableNotification: true, firstName: "Lelvo QA", lastName: "") }
+                return
+            }
+            #endif
+            setAuth(.waitRegistration)
         case .authorizationStateReady:
             lock.withLock { sessionWatch.ready() }
             setAuth(.ready)
@@ -548,11 +574,13 @@ final class TDService: @unchecked Sendable {
         do { return try await requireClient().getMe() } catch { throw error.asTD }
     }
 
-    /// "First Last (+phone)" of the signed-in account.
+    /// Display name of the signed-in account (never includes the phone number).
     func displayName() async -> String? {
         guard let u = try? await me() else { return nil }
         let name = [u.firstName, u.lastName].filter { !$0.isEmpty }.joined(separator: " ")
-        return u.phoneNumber.isEmpty ? name : "\(name) (+\(u.phoneNumber))"
+        if !name.isEmpty { return name }
+        if let username = u.usernames?.editableUsername, !username.isEmpty { return "@\(username)" }
+        return nil
     }
 
     /// Per-file upload limit: 4000 MiB with Premium, otherwise 2000 MiB.
@@ -577,6 +605,20 @@ final class TDService: @unchecked Sendable {
 
     func chat(_ id: Int64) async throws -> Chat {
         do { return try await requireClient().getChat(chatId: id) } catch { throw error.asTD }
+    }
+
+    /// Deletes a channel and every message in it for all members. Only for a channel this account can delete for
+    /// everyone (it made it); otherwise it refuses rather than just leaving it, which would look deleted but isn't.
+    /// A channel that is already gone counts as deleted.
+    func deleteChannel(_ id: Int64) async throws {
+        let chat: Chat
+        do { chat = try await requireClient().getChat(chatId: id) } catch let e as TDLibKit.Error where e.code == 400 && e.message.localizedCaseInsensitiveContains("not found") {
+            appLog("Delete library: the channel was already gone")
+            return
+        } catch { throw error.asTD }
+        guard chat.canBeDeletedForAllUsers else { throw LibraryDeletionError.notOwner }
+        do { _ = try await requireClient().deleteChat(chatId: id) } catch { throw error.asTD }
+        appLog("Delete library: the channel was deleted")
     }
 
     // MARK: - Sending

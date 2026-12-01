@@ -61,25 +61,30 @@ final class SearchService: @unchecked Sendable {
         return Indexes(free: SearchIndex(entries: freePairs), full: SearchIndex(entries: fullPairs))
     }
 
-    /// Suggestions under an empty search field, like Ente's: the places with the most photos, and recent months.
-    func suggestions(for entries: [GalleryEntry], limit: Int = 10) -> (places: [String], months: [String]) {
+    /// Places, months and kinds for Search, each with its newest item as the cover, in one pass over the timeline.
+    func suggestions(for entries: [GalleryEntry]) -> SearchSuggestions {
         let places = loadPlaces()
-        var placeCounts: [String: Int] = [:]
-        var monthCounts: [String: Int] = [:]
-        var monthOrder: [String] = []
-        let month = DateFormatter()
-        month.setLocalizedDateFormatFromTemplate("MMMMyyyy")
+        var builder = SearchSuggestions.Builder()
+        let calendar = Calendar.current
+        let format = DateFormatter()
+        format.setLocalizedDateFormatFromTemplate("MMMMyyyy")
+        // The timeline is in date order, so each month's name is made once rather than once per photo.
+        var month: (start: Date, end: Date, name: String)?
         for e in entries {
-            if let cell = Self.cell(e), let name = places[cell]?.split(separator: ",").first {
-                placeCounts[name.trimmingCharacters(in: .whitespaces), default: 0] += 1
+            var monthName: String?
+            if let date = e.date {
+                if let m = month, date >= m.start, date < m.end {
+                    monthName = m.name
+                } else if let range = calendar.dateInterval(of: .month, for: date) {
+                    let name = format.string(from: date)
+                    month = (range.start, range.end, name)
+                    monthName = name
+                }
             }
-            if let date = e.date, monthOrder.count < limit || monthCounts[month.string(from: date)] != nil {
-                let m = month.string(from: date)
-                if monthCounts[m] == nil { monthOrder.append(m) }
-                monthCounts[m, default: 0] += 1
-            }
+            let place = Self.cell(e).flatMap { places[$0]?.split(separator: ",").first }.map(String.init)
+            builder.add(id: e.id, place: place, month: monthName, kinds: Self.kinds(e))
         }
-        return (placeCounts.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.prefix(limit).map(\.key), Array(monthOrder.prefix(limit)))
+        return builder.build()
     }
 
     /// The name found for a `SearchMatcher.placeCell` (first part, e.g. the city), if it was looked up.
@@ -91,6 +96,16 @@ final class SearchService: @unchecked Sendable {
         if let loc = e.asset?.location { return SearchMatcher.placeCell(latitude: loc.coordinate.latitude, longitude: loc.coordinate.longitude) }
         if let item = e.item, let lat = item.latitude, let lon = item.longitude { return SearchMatcher.placeCell(latitude: lat, longitude: lon) }
         return nil
+    }
+
+    /// The kinds Search suggests, from the same facts as `kindWords`, so a suggestion's search finds what it counted.
+    private static func kinds(_ e: GalleryEntry) -> Set<SearchSuggestions.Kind> {
+        var out: Set<SearchSuggestions.Kind> = []
+        if e.isVideo { out.insert(.videos) }
+        if e.isLive { out.insert(.livePhotos) }
+        if e.asset?.isFavorite == true || e.item?.favorite == true { out.insert(.favorites) }
+        if e.asset?.mediaSubtypes.contains(.photoScreenshot) == true { out.insert(.screenshots) }
+        return out
     }
 
     private static func kindWords(_ e: GalleryEntry) -> [String] {

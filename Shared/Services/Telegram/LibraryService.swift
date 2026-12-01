@@ -68,6 +68,13 @@ final class LibraryService: @unchecked Sendable {
             guard step == .ready, let self, let chatId = self.chatId else { return }
             Task { await self.td.openChat(chatId) }
         }
+        NotificationCenter.default.addObserver(forName: TDService.didReconnect, object: nil, queue: nil) { [weak self] _ in
+            guard let self, let chatId = self.chatId, self.isConfigured, self.isUnlocked else { return }
+            Task.detached(priority: .utility) {
+                await self.td.openChat(chatId)
+                await TrashSync.shared.onOpen()
+            }
+        }
     }
 
     // MARK: - State
@@ -721,10 +728,34 @@ final class LibraryService: @unchecked Sendable {
     /// read in automatic paths.
     /// Not yet (phase-3-drive.md, stage 2): Recently Deleted and favorites/albums notes on Drive. Their objects are
     /// skipped, never deleted.
+    /// Libraries whose header was checked this launch (EDGE_CASES F1).
+    private var headerCheckedFor: Set<String> = []
+
+    /// Puts back a Drive library's `library.cg` or its copy in the folder's tags when the user deleted one in Drive
+    /// (CLOUD_FORMAT §10.1), once a launch, from the header this unlocked device holds. Never blocks the scan.
+    private func repairDriveHeaderOnce(_ provider: DriveProvider, location: LibraryLocation) {
+        guard let header, header.encrypted else { return }
+        let first = lock.withLock { headerCheckedFor.insert(location.key).inserted }
+        guard first else { return }
+        let lines = header.messageText.split(whereSeparator: \.isNewline).map(String.init)
+        let staging = AppEnvironment.shared.stagingDirectory
+        Task.detached(priority: .utility) { [self] in
+            do {
+                let done = try await provider.repairHeader(lines, staging: staging)
+                if done.contains(.file) { appLog("Put back this Google Drive library's key file (library.cg), which was missing") }
+                if done.contains(.copy) { appLog("Saved a spare copy of this Google Drive library's key file") }
+            } catch {
+                // Offline or Drive busy: try again on the next scan.
+                lock.withLock { _ = headerCheckedFor.remove(location.key) }
+            }
+        }
+    }
+
     private func scanDrive(full requestedFull: Bool, progress: ((Int) -> Void)?) async throws -> ScanSummary {
         guard let location, case .drive = location else { throw LibraryError.noLibrary }
         guard isUnlocked else { throw LibraryError.locked }
         guard let provider = AppEnvironment.shared.storage(for: location) as? DriveProvider else { throw StorageError.authExpired }
+        repairDriveHeaderOnce(provider, location: location)
         let seenUpTo = store.meta(Self.driveSeenUpToKey).flatMap(Double.init).map(Foundation.Date.init(timeIntervalSince1970:))
         let full = requestedFull || seenUpTo == nil || store.meta(Self.repairedKey) == nil
         let since = seenUpTo.map { $0.addingTimeInterval(-Self.driveQuickOverlap) }
@@ -747,8 +778,12 @@ final class LibraryService: @unchecked Sendable {
         let keyed = objects.map { (DriveFormat.OrderKey(created: $0.date, fileId: $0.ref.id), $0) }
         let ranks = DriveFormat.orderedRanks(keyed.map(\.0))
         var cloud: [CloudMessage] = []
+        var trashFound: [StoredObject] = []
+        var metaFound: [StoredObject] = []
         for (key, object) in keyed {
             let caption = object.meta.caption
+            if TrashLog.isNote(caption) { trashFound.append(object); continue }
+            if MetaLog.isNote(caption) { metaFound.append(object); continue }
             guard CaptionCodec.isLelvo(caption) else { continue }
             do {
                 let meta = try CaptionCodec.decode(caption, captionKey: captionKey)
@@ -759,20 +794,131 @@ final class LibraryService: @unchecked Sendable {
             }
         }
         // Only a full listing Drive says is complete may decide that something is gone.
-        try merge(cloud: cloud, full: full && reachedEnd, summary: &summary)
-        // Ranks mean nothing after this listing: duplicates on Drive are not recorded for removal (stage 2).
+        let covered = full && reachedEnd
+        try merge(cloud: cloud, full: covered, summary: &summary)
+        // Ranks mean nothing after this listing: duplicates on Drive are not recorded for removal.
         summary.orphans = []
+        if !trashFound.isEmpty { try await readDriveTrashNotes(trashFound, provider: provider) }
+        skippedMetaNotes = false
+        let newMetaIds = metaFound.isEmpty ? Set<String>() : try await readDriveMetaNotes(metaFound, provider: provider)
+        try applyTrashNotes(messagesSeen: covered)
+        try applyMetaNotes(only: full ? nil : newMetaIds.union(cloud.map(\.meta.id)))
         if let newest = objects.map(\.date).max(), newest > (seenUpTo ?? .distantPast) {
             store.setMeta(Self.driveSeenUpToKey, String(newest.timeIntervalSince1970))
         }
-        if full && reachedEnd {
+        if covered {
             store.setMeta(Self.lastFullScanAtKey, String(Foundation.Date().timeIntervalSince1970))
             store.setMeta(Self.repairedKey, "1")
             let found = summary
             lock.withLock { lastFullScan = (location.key, Foundation.Date(), found) }
         }
         appLog("Drive library read (\(full ? "full" : "recent")): \(summary.messages) objects, \(summary.items) items, \(summary.incomplete) incomplete")
+        await followDriveChanges(provider)
         return summary
+    }
+
+    /// Downloads unread Recently Deleted notes from Google Drive (docs/CLOUD_FORMAT.md §10.2, §10.4).
+    private func readDriveTrashNotes(_ found: [StoredObject], provider: DriveProvider) async throws {
+        let known = Set(try store.trashNotes().map(\.storageKey))
+        for obj in found where !known.contains(obj.ref.id) {
+            let captionText = obj.meta.caption
+            guard isEncrypted == captionText.hasPrefix(TrashLog.encryptedPrefix),
+                  let caption = TrashLog.parseCaption(captionText, captionKey: captionKey),
+                  obj.size > 0 else {
+                AppLog.shared.warn("Skipped a Recently Deleted note that can't be read")
+                continue
+            }
+            var data = try await provider.read(obj.ref, range: 0..<obj.size, priority: 32)
+            if isEncrypted {
+                guard let master = keys?.master, let opened = try? FileCrypto.decrypt(data: data, masterKey: master) else {
+                    AppLog.shared.warn("Skipped a Recently Deleted note that can't be opened")
+                    continue
+                }
+                data = opened
+            }
+            guard let body = TrashLog.read(data, caption: caption) else {
+                AppLog.shared.warn("Skipped a Recently Deleted note that doesn't check out")
+                continue
+            }
+            try store.addTrashNote(TrashLog.Note(messageId: 0, date: obj.date, op: body.op, ids: body.ids, objectId: obj.ref.id))
+        }
+    }
+
+    /// Downloads unread favorites, albums and Locked Folder notes from Google Drive (docs/CLOUD_FORMAT.md §10.2, §10.4).
+    private func readDriveMetaNotes(_ found: [StoredObject], provider: DriveProvider) async throws -> Set<String> {
+        let known = Set(try store.metaNotes().map(\.storageKey))
+        var touched = Set<String>()
+        for obj in found where !known.contains(obj.ref.id) {
+            let captionText = obj.meta.caption
+            guard isEncrypted == captionText.hasPrefix(MetaLog.encryptedPrefix),
+                  let caption = MetaLog.parseCaption(captionText, captionKey: captionKey),
+                  obj.size > 0 else {
+                skippedMetaNotes = true
+                AppLog.shared.warn("Skipped a favorites and albums note that can't be read")
+                continue
+            }
+            var data = try await provider.read(obj.ref, range: 0..<obj.size, priority: 32)
+            if isEncrypted {
+                guard let master = keys?.master, let opened = try? FileCrypto.decrypt(data: data, masterKey: master) else {
+                    skippedMetaNotes = true
+                    AppLog.shared.warn("Skipped a favorites and albums note that can't be opened")
+                    continue
+                }
+                data = opened
+            }
+            guard let body = MetaLog.read(data, caption: caption) else {
+                skippedMetaNotes = true
+                AppLog.shared.warn("Skipped a favorites, albums or Locked Folder note that doesn't check out")
+                continue
+            }
+            try store.addMetaNote(MetaLog.Note(messageId: 0, date: obj.date, op: body.op, ids: body.ids, album: body.album, objectId: obj.ref.id))
+            touched.formUnion(body.ids)
+        }
+        return touched
+    }
+
+    private static let driveChangesKey = "driveChangesToken"
+
+    /// Files deleted or trashed in Drive since the last look (the Drive website, another device: EDGE_CASES F9). A
+    /// listing only finds new files, so without this an item deleted on the website stayed "backed up" until the
+    /// weekly full scan. Offline or Drive busy: the next scan tries again.
+    private func followDriveChanges(_ provider: DriveProvider) async {
+        do {
+            guard let found = try await provider.goneSince(store.meta(Self.driveChangesKey)) else {
+                // Drive no longer knows where this device was: the next scan reads the whole library, which finds it.
+                store.setMeta(Self.driveChangesKey, nil)
+                store.setMeta(Self.repairedKey, nil)
+                return
+            }
+            if !found.gone.isEmpty {
+                try? store.removeTrashNotes(keys: found.gone)
+                try? store.removeMetaNotes(keys: found.gone)
+                applyDriveDeletes(found.gone)
+            }
+            store.setMeta(Self.driveChangesKey, found.next)
+        } catch {
+            AppLog.shared.warn("Couldn't check Google Drive for changes: \(error.localizedDescription)")
+        }
+    }
+
+    /// `applyDeletes` for a Drive library: the same rules as a full scan for the items that owned these files.
+    private func applyDriveDeletes(_ objects: Set<String>) {
+        guard let items = try? store.allItems() else { return }
+        var changed: [MediaItem] = []
+        var removed = 0
+        for item in items {
+            switch LibraryIndexer.afterDeleting(objects: objects, from: item) {
+            case .unchanged: break
+            case .update(let rebuilt): changed.append(rebuilt)
+            case .remove:
+                if item.status == .trashed { try? store.forgetDeletedItem(item) } else { try? store.delete(id: item.id) }
+                removed += 1
+            }
+        }
+        try? store.upsert(changed)
+        if !changed.isEmpty || removed > 0 {
+            appLog("Deleted in Google Drive outside this device: \(removed) items removed, \(changed.count) updated")
+        }
     }
 
     // MARK: - Recently Deleted across devices (docs/CLOUD_FORMAT.md §7.2)
@@ -845,7 +991,7 @@ final class LibraryService: @unchecked Sendable {
         // This order, as a send may finish meanwhile: an item's change is queued with it, and its note is stored before the
         // row goes. So each item read here is either in `waiting` or its note is in `notes`.
         let items = try store.items(ids: Array(TrashLog.latest(earlier).keys))
-        let waiting = try chatId.map { Set(try store.queuedTrashChanges(chatId: $0).values.flatMap { $0 }) } ?? []
+        let waiting = try location.map { Set(try store.queuedTrashChanges(libraryKey: $0.key).values.flatMap { $0 }) } ?? []
         let notes = try store.trashNotes()
         let newest = TrashLog.latest(notes)
         var changed: [MediaItem] = []
@@ -865,34 +1011,52 @@ final class LibraryService: @unchecked Sendable {
         if !changed.isEmpty || removed > 0 { appLog("Recently Deleted synced: \(changed.count) items updated, \(removed) removed") }
     }
 
-    /// Sends one note and records it. Only a note Telegram confirmed with the expected size counts.
-    func sendTrashNote(_ op: TrashLog.Op, itemIds: [String], chatId: Int64) async throws {
+    /// Sends one note and records it. Only a note the storage confirmed counts.
+    func sendTrashNote(_ op: TrashLog.Op, itemIds: [String], location: LibraryLocation) async throws {
         // These ids belong to that library; a switch while this waited must not send them to the new one.
-        guard self.chatId == chatId else { throw LibraryError.noLibrary }
+        guard self.location?.isSameLibrary(as: location) == true else { throw LibraryError.noLibrary }
         guard isUnlocked else { throw LibraryError.locked }
         let plain = try TrashLog.encode(TrashLog.Body(op: op, ids: itemIds))
         let caption = try TrashLog.caption(.init(n: itemIds.count, h: IndexCodec.sha256Hex(plain)), captionKey: captionKey)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("note-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent(isEncrypted ? "recently-deleted.cge" : "recently-deleted.json")
+        let isDrive: Bool
+        if case .drive = location { isDrive = true } else { isDrive = false }
+        let fileName = isDrive ? DriveFormat.newObjectName() : (isEncrypted ? "recently-deleted.cge" : "recently-deleted.json")
+        let url = dir.appendingPathComponent(fileName)
+        let bytes: Data
         if isEncrypted {
             guard let master = keys?.master else { throw LibraryError.locked }
-            try FileCrypto.encrypt(data: plain, masterKey: master).write(to: url)
+            bytes = try FileCrypto.encrypt(data: plain, masterKey: master)
         } else {
-            try plain.write(to: url)
+            bytes = plain
         }
-        let size = try CloudUploader.size(of: url)
-        let message = try await td.sendDocument(chatId: chatId, fileURL: url, caption: caption, thumbnail: nil)
-        guard case .messageDocument(let doc) = message.content, doc.document.document.size == size else {
-            try? await td.deleteMessages(chatId: chatId, ids: [message.id])
-            throw TDServiceError.notReady
+        try bytes.write(to: url)
+        let size = Int64(bytes.count)
+        switch location {
+        case .telegram(let chatId):
+            let message = try await td.sendDocument(chatId: chatId, fileURL: url, caption: caption, thumbnail: nil)
+            guard case .messageDocument(let doc) = message.content, doc.document.document.size == size else {
+                try? await td.deleteMessages(chatId: chatId, ids: [message.id])
+                throw TDServiceError.notReady
+            }
+            guard self.location?.isSameLibrary(as: location) == true else { throw LibraryError.noLibrary }
+            try store.addTrashNote(TrashLog.Note(messageId: message.id, date: Foundation.Date(timeIntervalSince1970: TimeInterval(message.date)),
+                                                 op: op, ids: itemIds))
+            await td.deleteLocalCopy(fileId: doc.document.document.id)
+        case .drive:
+            guard let provider = AppEnvironment.shared.storage(for: location) else { throw LibraryError.noLibrary }
+            let outgoing = OutgoingObject(name: fileName, file: url, size: size, meta: .caption(caption),
+                                          sha256: IndexCodec.sha256Hex(bytes))
+            let stored = try await provider.put(outgoing) { _ in }
+            guard StorageConfirmation.confirms(stored, sent: outgoing, requireChecksum: provider.limits.requiresChecksum) else {
+                try? await provider.delete([stored.ref])
+                throw StorageError.integrityMismatch
+            }
+            guard self.location?.isSameLibrary(as: location) == true else { throw LibraryError.noLibrary }
+            try store.addTrashNote(TrashLog.Note(messageId: 0, date: stored.date, op: op, ids: itemIds, objectId: stored.ref.id))
         }
-        // Switched during the send: the index now belongs to the other library, whose message ids mean something else.
-        guard self.chatId == chatId else { throw LibraryError.noLibrary }
-        try store.addTrashNote(TrashLog.Note(messageId: message.id, date: Foundation.Date(timeIntervalSince1970: TimeInterval(message.date)),
-                                             op: op, ids: itemIds))
-        await td.deleteLocalCopy(fileId: doc.document.document.id)
         appLog("Sent a Recently Deleted note: \(op.rawValue), \(itemIds.count) items")
     }
 
@@ -958,7 +1122,7 @@ final class LibraryService: @unchecked Sendable {
     /// with changes waiting), so a live update while another device backs up doesn't walk every noted item.
     func applyMetaNotes(only: Set<String>? = nil) throws {
         let notes = try store.metaNotes()
-        let waiting = try chatId.map { try store.queuedMetaChanges(chatId: $0) } ?? [:]
+        let waiting = try location.map { try store.queuedMetaChanges(libraryKey: $0.key) } ?? [:]
         guard !notes.isEmpty || !waiting.isEmpty else { return }
         let latest = MetaLog.latest(notes)
         var ids = only.map { $0.intersection(latest.keys) } ?? Set(latest.keys)
@@ -983,32 +1147,52 @@ final class LibraryService: @unchecked Sendable {
         }
     }
 
-    /// Sends one favorites and albums note and records it. Only a note Telegram confirmed with the expected size counts.
-    func sendMetaNote(_ body: MetaLog.Body, chatId: Int64) async throws {
-        guard self.chatId == chatId else { throw LibraryError.noLibrary }
+    /// Sends one favorites and albums note and records it. Only a note the storage confirmed counts.
+    func sendMetaNote(_ body: MetaLog.Body, location: LibraryLocation) async throws {
+        guard self.location?.isSameLibrary(as: location) == true else { throw LibraryError.noLibrary }
         guard isUnlocked else { throw LibraryError.locked }
         let plain = try MetaLog.encode(body)
         let caption = try MetaLog.caption(.init(n: body.ids.count, h: IndexCodec.sha256Hex(plain)), captionKey: captionKey)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("note-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent(isEncrypted ? "favorites-albums.cge" : "favorites-albums.json")
+        let isDrive: Bool
+        if case .drive = location { isDrive = true } else { isDrive = false }
+        let fileName = isDrive ? DriveFormat.newObjectName() : (isEncrypted ? "favorites-albums.cge" : "favorites-albums.json")
+        let url = dir.appendingPathComponent(fileName)
+        let bytes: Data
         if isEncrypted {
             guard let master = keys?.master else { throw LibraryError.locked }
-            try FileCrypto.encrypt(data: plain, masterKey: master).write(to: url)
+            bytes = try FileCrypto.encrypt(data: plain, masterKey: master)
         } else {
-            try plain.write(to: url)
+            bytes = plain
         }
-        let size = try CloudUploader.size(of: url)
-        let message = try await td.sendDocument(chatId: chatId, fileURL: url, caption: caption, thumbnail: nil)
-        guard case .messageDocument(let doc) = message.content, doc.document.document.size == size else {
-            try? await td.deleteMessages(chatId: chatId, ids: [message.id])
-            throw TDServiceError.notReady
+        try bytes.write(to: url)
+        let size = Int64(bytes.count)
+        switch location {
+        case .telegram(let chatId):
+            let message = try await td.sendDocument(chatId: chatId, fileURL: url, caption: caption, thumbnail: nil)
+            guard case .messageDocument(let doc) = message.content, doc.document.document.size == size else {
+                try? await td.deleteMessages(chatId: chatId, ids: [message.id])
+                throw TDServiceError.notReady
+            }
+            guard self.location?.isSameLibrary(as: location) == true else { throw LibraryError.noLibrary }
+            try store.addMetaNote(MetaLog.Note(messageId: message.id, date: Foundation.Date(timeIntervalSince1970: TimeInterval(message.date)),
+                                               op: body.op, ids: body.ids, album: body.album))
+            await td.deleteLocalCopy(fileId: doc.document.document.id)
+        case .drive:
+            guard let provider = AppEnvironment.shared.storage(for: location) else { throw LibraryError.noLibrary }
+            let outgoing = OutgoingObject(name: fileName, file: url, size: size, meta: .caption(caption),
+                                          sha256: IndexCodec.sha256Hex(bytes))
+            let stored = try await provider.put(outgoing) { _ in }
+            guard StorageConfirmation.confirms(stored, sent: outgoing, requireChecksum: provider.limits.requiresChecksum) else {
+                try? await provider.delete([stored.ref])
+                throw StorageError.integrityMismatch
+            }
+            guard self.location?.isSameLibrary(as: location) == true else { throw LibraryError.noLibrary }
+            try store.addMetaNote(MetaLog.Note(messageId: 0, date: stored.date, op: body.op, ids: body.ids, album: body.album,
+                                               objectId: stored.ref.id))
         }
-        guard self.chatId == chatId else { throw LibraryError.noLibrary }
-        try store.addMetaNote(MetaLog.Note(messageId: message.id, date: Foundation.Date(timeIntervalSince1970: TimeInterval(message.date)),
-                                           op: body.op, ids: body.ids, album: body.album))
-        await td.deleteLocalCopy(fileId: doc.document.document.id)
         appLog("Sent a favorites and albums note: \(body.op.rawValue), \(body.ids.count) items")
     }
 
@@ -1034,7 +1218,9 @@ final class LibraryService: @unchecked Sendable {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 lock.withLock { liveScanScheduled = false }
                 guard isConfigured, isUnlocked else { return }
-                _ = try? await scan(full: false)
+                if (try? await scan(full: false)) != nil {
+                    _ = AppEnvironment.shared.engine.relinkRestoredItems()
+                }
             }
         case .deleted(let chat, let ids):
             guard chat == chatId, !ids.isEmpty else { return }
@@ -1169,9 +1355,14 @@ final class LibraryService: @unchecked Sendable {
         // and sync, so it reads just the items its messages belong to: not 40k rows each time.
         let known: [MediaItem] = full ? try store.allItems() : try store.items(ids: Set(cloud.map(\.meta.id)))
         if !full {
-            let scanned = Set(cloud.map(\.messageId))
+            // Telegram excludes by messageId; Drive excludes by objectRef (ranks are ephemeral per listing).
+            let scannedIds = Set(cloud.filter { $0.objectRef == nil }.map(\.messageId))
+            let scannedRefs = Set(cloud.compactMap(\.objectRef))
             for item in known {
-                messages += LibraryIndexer.knownMessages(of: item, excluding: scanned)
+                messages += LibraryIndexer.knownMessages(of: item, excluding: scannedIds).filter { msg in
+                    guard let ref = msg.objectRef else { return true }
+                    return !scannedRefs.contains(ref)
+                }
             }
         }
         let result = LibraryIndexer.build(messages)
@@ -1197,6 +1388,7 @@ final class LibraryService: @unchecked Sendable {
                     item.status = local.status
                     item.lastError = local.lastError
                 }
+                if item == local { continue }
             }
             merged.append(item)
         }
@@ -1217,7 +1409,7 @@ final class LibraryService: @unchecked Sendable {
                 }
             }
         }
-        try store.upsert(merged)
+        if !merged.isEmpty { try store.upsert(merged) }
     }
 
     /// Deletes the extra copies found by the last full scan.

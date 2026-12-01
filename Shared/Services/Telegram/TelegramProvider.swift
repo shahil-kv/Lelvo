@@ -180,6 +180,12 @@ actor TelegramProvider: StorageProvider {
 
     func signOut() async throws { await td.logOut() }
 
+    /// Deletes this library's channel for everyone (Settings › Delete library). Only `chatId`, the channel this
+    /// provider is pinned to, ever (AGENTS.md 3); Telegram has no trash, so the confirmation screens say it's final.
+    func removeLibrary() async throws {
+        do { try await td.deleteChannel(chatId) } catch let e as LibraryDeletionError { throw e } catch { throw Self.storageError(error) }
+    }
+
     // MARK: - Telegram only
 
     /// TDLib's local file id for an object, for the Telegram-only notes and snapshots the scan downloads at its own

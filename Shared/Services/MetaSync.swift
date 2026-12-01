@@ -16,21 +16,21 @@ final class MetaSync: @unchecked Sendable {
     private var env: AppEnvironment { AppEnvironment.shared }
 
     /// The library to queue notes for. Nil in the demo and before a library is chosen: the change stays on this device.
-    var noteChatId: Int64? {
+    var noteLibraryKey: String? {
         guard !DemoMode.isActive else { return nil }
-        return env.library.chatId
+        return env.library.location?.key
     }
 
-    /// Sets the favorite, Locked Folder membership, or an album on items in the Telegram library and queues the note.
+    /// Sets the favorite, Locked Folder membership, or an album on items in the library and queues the note.
     /// Items without a finished backup aren't touched: their favorite and albums go with their backup; Locked Folder
     /// keeps those as phone-only pending until backup finishes.
     @discardableResult
     func change(_ items: [MediaItem], key: MetaLog.Key, value: Bool) throws -> Int {
         let ids = items.filter { $0.status == .backedUp || $0.status == .trashed }.map(\.id)
         guard !ids.isEmpty else { return 0 }
-        let chatId = noteChatId
-        try env.store.changeMeta(ids: ids, key: key, value: value, chatId: chatId)
-        if chatId != nil { schedule() }
+        let libraryKey = noteLibraryKey
+        try env.store.changeMeta(ids: ids, key: key, value: value, libraryKey: libraryKey)
+        if libraryKey != nil { schedule() }
         return ids.count
     }
 
@@ -53,12 +53,12 @@ final class MetaSync: @unchecked Sendable {
         guard !DemoMode.isActive else { return }
         await gate.acquire()
         defer { Task { await gate.release() } }
-        guard env.isConfigured, env.library.isUnlocked, let chatId = env.library.chatId,
-              let queued = try? env.store.queuedMetaChanges(chatId: chatId), !queued.isEmpty else { return }
+        guard env.isConfigured, env.library.isUnlocked, let location = env.library.location,
+              let queued = try? env.store.queuedMetaChanges(libraryKey: location.key), !queued.isEmpty else { return }
         var failed = false
         for body in MetaLog.bodies(for: queued) {
             do {
-                try await env.engine.withNoteSlot { [env] in try await env.library.sendMetaNote(body, chatId: chatId) }
+                try await env.engine.withNoteSlot { [env] in try await env.library.sendMetaNote(body, location: location) }
                 lock.withLock { lastSent = Date() }
                 if let key = body.key { try env.store.clearMetaChange(itemIds: body.ids, key: key, value: body.op.value) }
             } catch {
@@ -71,7 +71,7 @@ final class MetaSync: @unchecked Sendable {
         try? env.library.applyMetaNotes(only: Set(queued.keys))
         await removeFinishedNotes()
         if failed { lock.withLock { lastSent = TrashLog.lastSentAfterFailure(now: Date()) } }
-        if failed || (try? env.store.queuedMetaChanges(chatId: chatId).isEmpty) == false { schedule() }
+        if failed || (try? env.store.queuedMetaChanges(libraryKey: location.key).isEmpty) == false { schedule() }
     }
 
     /// Before leaving a library or signing out: give waiting changes a moment.
@@ -100,14 +100,14 @@ final class MetaSync: @unchecked Sendable {
         // The whole index only when a note is old enough for its items to have been deleted for good.
         let anyOld = notes.contains { Date().timeIntervalSince($0.date) > MetaLog.goneAfter }
         let known = anyOld ? Set(((try? env.store.allItems()) ?? []).map(\.id)) : []
-        let finished = MetaLog.notesToRemove(notes, known: known.isEmpty ? nil : known).map(\.messageId)
+        let finished = MetaLog.notesToRemove(notes, known: known.isEmpty ? nil : known)
         for start in stride(from: 0, to: finished.count, by: CloudTrash.maxMessagesPerDelete) {
             let batch = Array(finished[start..<min(start + CloudTrash.maxMessagesPerDelete, finished.count)])
             if start > 0 { try? await Task.sleep(nanoseconds: UInt64(BackupEngine.uploadSpacing * 1_000_000_000)) }
             while true {
                 do {
-                    try await storage.delete(batch.map(ObjectRef.telegram))
-                    try? env.store.removeMetaNotes(messageIds: batch)
+                    try await storage.delete(batch.map(\.ref))
+                    try? env.store.removeMetaNotes(keys: batch.map(\.storageKey))
                     appLog("Removed \(batch.count) finished favorites, albums and Locked Folder notes")
                     break
                 } catch {
@@ -123,23 +123,23 @@ final class MetaSync: @unchecked Sendable {
     }
 
     /// With many notes left, sends the current state as fresh notes, which makes every older one removable. Only right
-    /// after the channel was read (`onOpen`), so it can't override a note from another device it hasn't seen.
+    /// after the library was read (`onOpen`), so it can't override a note from another device it hasn't seen.
     private func compactIfLong() async {
-        guard let chatId = env.library.chatId, (try? env.store.metaNotes().count).map({ $0 > MetaLog.compactAbove }) == true,
-              (try? env.store.queuedMetaChanges(chatId: chatId).isEmpty) == true else { return }
+        guard let location = env.library.location, (try? env.store.metaNotes().count).map({ $0 > MetaLog.compactAbove }) == true,
+              (try? env.store.queuedMetaChanges(libraryKey: location.key).isEmpty) == true else { return }
         await gate.acquire()
         defer { Task { await gate.release() } }
-        // Read the newest messages right before, so a change another device just sent is part of the state written.
+        // Read the newest objects right before, so a change another device just sent is part of the state written.
         guard (try? await env.library.scan(full: false)) != nil, let notes = try? env.store.metaNotes(),
               let all = try? env.store.allItems(), !all.isEmpty else { return }
         let fresh = MetaLog.compacted(notes, known: Set(all.map(\.id)))
-        // Only when it really shrinks the channel: a library with many albums can't get below the limit, and must not
+        // Only when it really shrinks the library: a library with many albums can't get below the limit, and must not
         // rewrite everything on every open. Nor after skipping a note this version can't read, whose effect it would
         // overwrite.
         guard fresh.count * 2 < notes.count, !env.library.skippedMetaNotes else { return }
         for body in fresh {
             do {
-                try await env.engine.withNoteSlot { [env] in try await env.library.sendMetaNote(body, chatId: chatId) }
+                try await env.engine.withNoteSlot { [env] in try await env.library.sendMetaNote(body, location: location) }
             } catch {
                 AppLog.shared.warn("Favorites and albums notes not compacted, will try again: \(error.localizedDescription)")
                 return

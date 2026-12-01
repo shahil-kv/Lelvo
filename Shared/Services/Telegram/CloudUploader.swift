@@ -60,9 +60,25 @@ final class CloudUploader: @unchecked Sendable {
         let limit = provider.kind == .telegram ? await td.uploadLimit() : provider.limits.partSize
         let layout = PartLayout.forUpload(size: streamSize, limit: limit)
 
-        // 2. Parts.
-        var done = existing.count == layout.partCount ? [] : Array(existing.prefix(layout.partCount))
-        if done.count == layout.partCount { return done }
+        // 2. Parts: only reuse existing parts when every one matches this upload's exact part sizes.
+        // If the account's upload limit or the file size changed, existing parts can't be continued and must be
+        // deleted before starting over (never truncated or overlapped).
+        let existingMatchesLayout = existing.count <= layout.partCount
+            && existing.enumerated().allSatisfy { $0.element.size == layout.size(ofPart: $0.offset) }
+        var done: [LelvoCore.RemoteFile]
+        if existingMatchesLayout && existing.count == layout.partCount {
+            // Every part of this role is already confirmed with the exact expected size.
+            return existing
+        } else if existingMatchesLayout {
+            done = existing
+        } else {
+            if !existing.isEmpty {
+                try await provider.delete(existing.map(\.ref))
+                try checkpoint([], layout.partCount, nil)
+                appLog("Starting the upload of \(resource.role) for an item over: existing parts don't match the current part layout")
+            }
+            done = []
+        }
         var encryptor: FileCrypto.Encryptor?
         var captionKey: SymmetricKeyBox?
         // Kept for the whole upload: a kept part must continue with the same key even if the library locks meanwhile.

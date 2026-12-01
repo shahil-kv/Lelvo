@@ -556,7 +556,7 @@ final class BackupEngine: @unchecked Sendable {
                     // Still in the channel (Recently Deleted): backing it up again is just recovering it.
                     // Holding the gate means this can't change the item while its messages are being deleted.
                     let recovered = try? TrashGate.shared.ifNotDeleting(existing.id) {
-                        try env.store.changeTrashState(id: existing.id, op: .recover, chatId: TrashSync.shared.noteChatId) { CloudTrash.recover(&$0) }
+                        try env.store.changeTrashState(id: existing.id, op: .recover, libraryKey: TrashSync.shared.noteLibraryKey) { CloudTrash.recover(&$0) }
                     }
                     if recovered == true {
                         recoveredCount += 1
@@ -947,7 +947,11 @@ final class BackupEngine: @unchecked Sendable {
 
     // MARK: - One item
 
-    private func save(_ item: MediaItem) { try? env.store.upsert(item) }
+    private func save(_ item: MediaItem) {
+        // Never write an item from a previous library into a newly switched library's index.
+        if let runLocation = BackupRun.location, env.library.location != runLocation { return }
+        try? env.store.upsert(item)
+    }
 
     private func process(_ queued: MediaItem, lane: Int, isCancelled: @escaping @Sendable () -> Bool) async -> Outcome {
         guard var item = try? env.store.item(id: queued.id), item.status == .queued || item.status == .uploading else { return .skipped }
@@ -1191,7 +1195,8 @@ final class BackupEngine: @unchecked Sendable {
     func cloudDuplicateGroups() -> [CloudDuplicateGroup] {
         let items = ((try? env.store.items(status: .backedUp)) ?? []).filter { !$0.sha256.isEmpty }
         let present = env.photos.existingIdentifiers(items.compactMap(\.localIdentifier))
-        return Dictionary(grouping: items, by: \.sha256).values.compactMap { group in
+        struct DupKey: Hashable { let sha256: String; let editHash: String?; let hasEdit: Bool }
+        return Dictionary(grouping: items, by: { DupKey(sha256: $0.sha256, editHash: $0.roleHashes?["e"], hasEdit: $0.hasEdit == true) }).values.compactMap { group in
             guard group.count > 1 else { return nil }
             // Keep the one linked to a photo on this iPhone, else the oldest upload.
             let sorted = group.sorted { a, b in

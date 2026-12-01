@@ -25,7 +25,12 @@ final class GoogleSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
         return GoogleOAuth(clientId: info?["GoogleClientID"] as? String) ?? GoogleOAuth(clientId: info?["GoogleClientIDFallback"] as? String)
     }
 
-    nonisolated static var isSignedIn: Bool { KeychainStore.data(for: .googleRefreshToken) != nil }
+    /// True also when the Keychain can't answer yet (before the first unlock after a restart): the token is most
+    /// likely there, and calling it signed out would ask the user to sign in again for nothing.
+    nonisolated static var isSignedIn: Bool {
+        if case .missing = KeychainStore.read(.googleRefreshToken) { return false }
+        return true
+    }
 
     /// Opens Google's consent page and keeps the refresh token. Throws `GoogleOAuth.SignInError` or a `StorageError`.
     func signIn() async throws -> GoogleTokenSource {
@@ -63,7 +68,13 @@ final class GoogleSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
 
     nonisolated private static func makeTokenSource(oauth: GoogleOAuth, initial: GoogleOAuth.Tokens?) -> GoogleTokenSource {
         GoogleTokenSource(oauth: oauth, transport: transport, initial: initial,
-                          loadRefresh: { KeychainStore.string(for: .googleRefreshToken) },
+                          loadRefresh: {
+                              switch KeychainStore.read(.googleRefreshToken) {
+                              case .found(let data): return String(decoding: data, as: UTF8.self)
+                              case .missing: return nil
+                              case .failed: throw KeychainUnavailable()
+                              }
+                          },
                           saveRefresh: { KeychainStore.set($0, for: .googleRefreshToken) })
     }
 
@@ -86,6 +97,9 @@ final class GoogleSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
         }
     }
 }
+
+/// The Keychain didn't answer (data protection before the first unlock, a busy daemon). The token stays.
+struct KeychainUnavailable: Error {}
 
 /// "Sign in to Google again" after Drive access ended: Google's page, then the backup carries on. Nothing on this device
 /// or in Drive is removed, unlike Telegram's "sign in again" (a reset).

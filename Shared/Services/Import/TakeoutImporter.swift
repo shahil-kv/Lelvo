@@ -732,8 +732,8 @@ final class TakeoutImporter: ObservableObject {
             plannedFavorite: recorded.sidecar?.favorite == true, hasConfirmedPart: hasParts)
         item.albums = mergedAlbums
         item.favorite = mergedFavorite
-        if !lateNotes.isEmpty, let chatId = MetaSync.shared.noteChatId {
-            try? env.store.queueMetaChanges([item.id: lateNotes], chatId: chatId)
+        if !lateNotes.isEmpty, let libraryKey = MetaSync.shared.noteLibraryKey {
+            try? env.store.queueMetaChanges([item.id: lateNotes], libraryKey: libraryKey)
             MetaSync.shared.schedule()
         }
         item.hasEdit = planned.edited == nil ? nil : true
@@ -1051,8 +1051,8 @@ final class TakeoutImporter: ObservableObject {
         let additions = TakeoutLateNotes.additions(existingAlbums: item.albums ?? [], existingFavorite: item.favorite == true,
                                                    albums: albums, favorite: favorite)
         guard !additions.isEmpty else { return }
-        if let chatId = MetaSync.shared.noteChatId {
-            try? env.store.queueMetaChanges([itemId: additions], chatId: chatId)
+        if let libraryKey = MetaSync.shared.noteLibraryKey {
+            try? env.store.queueMetaChanges([itemId: additions], libraryKey: libraryKey)
             MetaSync.shared.schedule()
         }
         _ = try? env.store.update(id: itemId) { MetaLog.apply(additions, to: &$0) }

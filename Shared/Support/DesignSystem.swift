@@ -1,0 +1,185 @@
+import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#else
+import AppKit
+#endif
+
+/// Shared design tokens and lightweight visual primitives for iOS and macOS.
+/// Built around Lelvo's Electric Violet brand identity (`design/tokens.json`, `docs/DESIGN.md`)
+/// and native platform surfaces. No heavy effects, no main-thread work.
+enum DS {
+    enum Spacing {
+        static let xxs: CGFloat = 4
+        static let xs: CGFloat = 8
+        static let sm: CGFloat = 12
+        static let md: CGFloat = 16
+        static let lg: CGFloat = 20
+        static let xl: CGFloat = 24
+        static let xxl: CGFloat = 32
+    }
+
+    enum Radius {
+        static let sm: CGFloat = 8
+        static let md: CGFloat = 12
+        static let lg: CGFloat = 16
+        static let xl: CGFloat = 20
+    }
+
+    enum ColorToken {
+        /// Lelvo's Electric Violet (`AccentColor` asset: #4E01F1 light / #9B7BFF dark).
+        static var brand: Color { Color.brandAccent }
+        /// Soft brand wash for subtle icon badges and active highlights.
+        static var brandSoft: Color { Color.brandAccent.opacity(0.12) }
+
+        /// Neutral grouped surface that adapts natively to iOS and macOS light/dark appearances.
+        static var surface: Color {
+            #if os(macOS)
+            Color(nsColor: .controlBackgroundColor)
+            #else
+            Color(.secondarySystemGroupedBackground)
+            #endif
+        }
+
+        /// Subtle secondary surface for nested pills, metric tiles, and code cells.
+        static var surfaceSubtle: Color {
+            #if os(macOS)
+            Color(nsColor: .quaternarySystemFill)
+            #else
+            Color(.tertiarySystemFill)
+            #endif
+        }
+
+        /// Hairline separator for quiet visual boundaries on desktop and cards.
+        static var hairline: Color {
+            #if os(macOS)
+            Color(nsColor: .separatorColor).opacity(0.55)
+            #else
+            Color(.separator).opacity(0.45)
+            #endif
+        }
+
+        static var verified: Color { .green }
+        static var attention: Color { .orange }
+        static var destructive: Color { .red }
+    }
+}
+
+/// Compact semantic status pill used in headers, inspectors, and backup summaries.
+struct StatusPill: View {
+    let text: String
+    let symbol: String
+    let tint: Color
+
+    var body: some View {
+        Label(text, systemImage: symbol)
+            .font(.caption.weight(.semibold))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(tint)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(tint.opacity(0.12), in: Capsule())
+    }
+}
+
+/// Quiet desktop/mobile surface card with hairline stroke and zero heavy drop shadows.
+struct SurfaceCard<Content: View>: View {
+    var padding: CGFloat = DS.Spacing.md
+    var radius: CGFloat = DS.Radius.lg
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .padding(padding)
+            .background(DS.ColorToken.surface, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(DS.ColorToken.hairline, lineWidth: 0.75)
+            )
+    }
+}
+
+/// Clickable compact metric tile for Backup dashboards (macOS 4-up strip, iOS 2x2 grid).
+struct MetricTile: View {
+    let title: String
+    let value: Int
+    let symbol: String
+    let tint: Color
+    var action: (() -> Void)? = nil
+
+    @State private var hovering = false
+
+    var body: some View {
+        Group {
+            if let action {
+                Button(action: action) { tileBody }
+                    .buttonStyle(.plain)
+            } else {
+                tileBody
+            }
+        }
+        #if os(macOS)
+        .onHover { hovering = $0 }
+        #endif
+    }
+
+    private var tileBody: some View {
+        VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(tint)
+                Spacer(minLength: 0)
+                if action != nil {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            Text(value.formatted())
+                .font(.title2.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.primary)
+                .contentTransition(.numericText())
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(DS.Spacing.sm)
+        .background(
+            RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                .fill(hovering ? DS.ColorToken.surfaceSubtle : DS.ColorToken.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                .strokeBorder(DS.ColorToken.hairline, lineWidth: 0.75)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Clean section heading for custom scrollable desktop canvases (Backup, Settings).
+struct SectionHeading: View {
+    let title: String
+    var detail: String? = nil
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+            if let detail {
+                Spacer()
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .accessibilityAddTraits(.isHeader)
+    }
+}

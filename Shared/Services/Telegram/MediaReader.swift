@@ -153,11 +153,22 @@ final class MediaReader: @unchecked Sendable {
             progress?(1)
             return
         }
+        let step: Int64 = 8 << 20
+        // Fast path for single-part encrypted non-Telegram (Drive) files up to 8 MiB: fetch and decrypt in one HTTPS
+        // round trip instead of fetching the 25-byte CGFE header first and the body second.
+        if isEncrypted(item), ps.count == 1, ps[0].provider != .telegram, ps[0].size > 0, ps[0].size <= step {
+            guard let master = library.keys?.master else { throw ReadError.locked }
+            let cipher = try await readStream(item, role: role, range: 0..<ps[0].size, priority: priority)
+            try Task.checkCancellation()
+            let plain = try FileCrypto.decrypt(data: cipher, masterKey: master)
+            try plain.write(to: destination, options: .atomic)
+            progress?(1)
+            return
+        }
         let total = try await plaintextSize(item, role: role)
         fm.createFile(atPath: destination.path, contents: nil)
         let out = try FileHandle(forWritingTo: destination)
         defer { try? out.close() }
-        let step: Int64 = 8 << 20
         var offset: Int64 = 0
         while offset < total {
             try Task.checkCancellation()

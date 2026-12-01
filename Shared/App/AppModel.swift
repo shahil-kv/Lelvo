@@ -98,6 +98,7 @@ final class AppModel: ObservableObject {
             await TrashSync.shared.onOpen()
             await MetaSync.shared.send()
         }
+        TrashSync.shared.startForegroundPolling()
         env.search.indexInForeground()
         #if os(iOS)
         if Prefs.autoBackup, !Prefs.backupPaused { AutoStart.onOpen() }
@@ -121,6 +122,7 @@ final class AppModel: ObservableObject {
     /// Shows the welcome screen at once, then wipes in the background. Waiting for the wipe first left Settings on
     /// screen for seconds, because signing out waits for Telegram to answer.
     func reset(keepingChoices: Bool = false) {
+        TrashSync.shared.stopForegroundPolling()
         onboardingComplete = false
         needsSignIn = false
         turningOnBackup = false

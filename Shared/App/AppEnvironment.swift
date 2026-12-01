@@ -189,6 +189,7 @@ final class AppEnvironment: @unchecked Sendable {
         lap("backup stopped, current index saved")
         await TrashSync.shared.sendBeforeLeaving()
         await MetaSync.shared.sendBeforeLeaving()
+        TrashSync.shared.resetState()
         let previousChat = library.chatId
         if let previousChat { LibrarySnapshots.saveChoices(chatId: previousChat, store: store) }
         reader.forgetCaches()
@@ -239,6 +240,7 @@ final class AppEnvironment: @unchecked Sendable {
         for _ in 0..<40 where engine.isRunning { try? await Task.sleep(nanoseconds: 250_000_000) }
         await TrashSync.shared.sendBeforeLeaving()
         await MetaSync.shared.sendBeforeLeaving()
+        TrashSync.shared.resetState()
         if let current = library.chatId { LibrarySnapshots.saveChoices(chatId: current, store: store) }
         // Made first: if that fails, the current library and its index stay exactly as they were.
         let recovery: RecoveryKey?
@@ -264,6 +266,7 @@ final class AppEnvironment: @unchecked Sendable {
         for _ in 0..<40 where engine.isRunning { try? await Task.sleep(nanoseconds: 250_000_000) }
         await TrashSync.shared.sendBeforeLeaving()
         await MetaSync.shared.sendBeforeLeaving()
+        TrashSync.shared.resetState()
         reader.forgetCaches()
         library.use(verified)
         try store.deleteAll()
@@ -284,10 +287,13 @@ final class AppEnvironment: @unchecked Sendable {
         DemoMode.exit()
         // Stop uploads before the session goes; the paused flag is wiped with the other settings below.
         engine.pause()
+        for _ in 0..<20 where engine.isRunning { try? await Task.sleep(nanoseconds: 250_000_000) }
         // The second copy's folder isn't touched; only the setting goes, with the others below.
         secondCopy.cancelRun()
         await TrashSync.shared.sendBeforeLeaving()
         await MetaSync.shared.sendBeforeLeaving()
+        TrashSync.shared.resetState()
+        dropStorageCache()
         if keepingChoices, let current = library.chatId { LibrarySnapshots.saveChoices(chatId: current, store: store) }
         await td.logOut()
         await td.destroyLocalData()

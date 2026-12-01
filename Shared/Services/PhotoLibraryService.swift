@@ -57,6 +57,7 @@ enum PhotoAvailability {
     #else
     private nonisolated(unsafe) static var state: State = .available
     #endif
+    private nonisolated(unsafe) static var lastProbe = Date.distantPast
 
     static var isAvailable: Bool { lock.withLock { state == .available } }
 
@@ -65,6 +66,7 @@ enum PhotoAvailability {
         let start: Bool = lock.withLock {
             guard state == .unknown else { return false }
             state = .probing
+            lastProbe = Date()
             return true
         }
         guard start else { return }
@@ -81,10 +83,31 @@ enum PhotoAvailability {
             let seconds = Date().timeIntervalSince(began)
             // A real library answers in milliseconds; a long wait with nothing found means there is no usable library.
             let usable = found > 0 || seconds < 5
-            lock.withLock { state = usable ? .available : .unavailable }
+            lock.withLock {
+                state = usable ? .available : .unavailable
+                lastProbe = Date()
+            }
             appLog(String(format: "Photos library %@ (probe %.1f s)", usable ? "available" : "not set up on this device", seconds))
             await MainActor.run { NotificationCenter.default.post(name: didChange, object: nil) }
         }
+    }
+
+    /// Re-checks when returning to the app (e.g. after granting Photos access or setting the System Photo Library).
+    /// Throttled when `.unavailable` so focusing the window repeatedly never stalls on a missing Photos daemon.
+    static func recheckIfNeeded(force: Bool = false) {
+        let shouldProbe: Bool = lock.withLock {
+            switch state {
+            case .unknown:
+                return true
+            case .unavailable:
+                guard force || Date().timeIntervalSince(lastProbe) >= 10 else { return false }
+                state = .unknown
+                return true
+            case .probing, .available:
+                return false
+            }
+        }
+        if shouldProbe { probeIfNeeded() }
     }
 
     /// After permission is granted (state goes back to unknown, then probes).
@@ -170,8 +193,17 @@ final class PhotoLibraryService: @unchecked Sendable {
         options.predicate = NSPredicate(format: "mediaType == %d OR mediaType == %d",
                                         PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
         options.includeHiddenAssets = includeHidden
+        options.includeAssetSourceTypes = Self.backedUpSources
+        // PhotoKit's default, said here because it is a choice: one photo per burst, the one Photos shows (the user
+        // keeps more frames by picking them in Photos, which makes them photos of their own). Ente does the same.
+        options.includeAllBurstAssets = false
         return PHAsset.fetchAssets(with: options)
     }
+
+    /// The library only, PhotoKit's default made explicit. Not iCloud Shared Albums: their items are reduced copies
+    /// (about 2048 px, videos 720p) owned by whoever shared them, and the user's own are already in their library.
+    /// Not photos synced from a computer with Finder: the computer has the originals, and iOS can't delete them.
+    static let backedUpSources: PHAssetSourceType = [.typeUserLibrary]
 
     /// Creation date of the newest photo or video; call off the main thread.
     func newestAssetDate() -> Date? {
@@ -206,8 +238,10 @@ final class PhotoLibraryService: @unchecked Sendable {
             let collections = PHAssetCollection.fetchAssetCollections(with: type, subtype: .any, options: nil)
             collections.enumerateObjects { c, _, _ in
                 let count = PHAsset.fetchAssets(in: c, options: nil).count
+                // Shared albums aren't backed up (`backedUpSources`), so picking one would back up nothing.
                 guard count > 0, c.assetCollectionSubtype != .smartAlbumAllHidden,
-                      c.assetCollectionSubtype != .smartAlbumRecentlyAdded else { return }
+                      c.assetCollectionSubtype != .smartAlbumRecentlyAdded, c.assetCollectionSubtype != .albumCloudShared,
+                      c.assetCollectionSubtype != .albumMyPhotoStream else { return }
                 result.append(AlbumInfo(id: c.localIdentifier, title: c.localizedTitle ?? "Album", count: count))
             }
         }
@@ -344,6 +378,8 @@ final class PhotoLibraryService: @unchecked Sendable {
             let options = PHFetchOptions()
             options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
             options.includeHiddenAssets = Prefs.includeHidden
+            options.includeAssetSourceTypes = Self.backedUpSources
+            options.includeAllBurstAssets = false
             source = PHAsset.fetchAssets(withLocalIdentifiers: Array(ids), options: options)
         } else {
             source = fetchAllAssets(includeHidden: Prefs.includeHidden)
