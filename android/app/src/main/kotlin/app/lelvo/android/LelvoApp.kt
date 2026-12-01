@@ -67,6 +67,9 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
     lateinit var secondCopy: app.lelvo.data.backup.SecondCopyService private set
     lateinit var sync: app.lelvo.data.sync.NoteSync private set
     lateinit var choices: app.lelvo.data.sync.LibraryChoices private set
+    /** Monotonic start time of `onCreate`, for cold-start timing logs across devices. */
+    var processStartMs: Long = 0L
+        private set
     /** The launch opening plays once per process (cold start only). */
     var openingPlayed = false
     private var startedActivities = 0
@@ -74,6 +77,8 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
     val isOnScreen: Boolean get() = startedActivities > 0
 
     override fun onCreate() {
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        processStartMs = t0
         super.onCreate()
         // Logs stay out of Android backup, like the secrets; only the user shares them (Settings → Logs).
         AppLog.install(
@@ -90,6 +95,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         )
         CrashReports.install(this)
         secrets = SecretStore(this)
+        val tSecrets = android.os.SystemClock.elapsedRealtime()
         val config = BuildConfig.TELEGRAM_API_ID.takeIf { it != 0 && BuildConfig.TELEGRAM_API_HASH.isNotBlank() }?.let {
             TelegramConfig(
                 apiId = it,
@@ -108,7 +114,9 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         library = LibraryService(this, telegram, secrets, drive)
         // Nothing talks to Telegram before a Telegram library is set up (D-008, bug #2).
         if (library.isConfigured && library.usesTelegram) telegram.start()
+        val tStorage = android.os.SystemClock.elapsedRealtime()
         store = LibraryStore(IndexDatabase.open(this))
+        val tStore = android.os.SystemClock.elapsedRealtime()
         demo = DemoMode(this, store)
         prefs = Prefs(this)
         // A run that never wrote its record was ended with the process (Android's kill, a force stop): count it.
@@ -173,6 +181,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
                     lockedFolder.noteBecameActive()
                     if (library.setupFinished) {
                         sync.onOpen { linker.relink() }
+                        sync.startForegroundPolling { linker.relink() }
                         AutoStart.onForeground(this@LelvoApp)
                     }
                 }
@@ -181,6 +190,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
                 startedActivities = maxOf(0, startedActivities - 1)
                 // To the background (iOS `.background`): Ente-style grace; changes go now, not after the pacing.
                 if (startedActivities == 0) {
+                    sync.stopForegroundPolling()
                     lockedFolder.noteEnteredBackground()
                     sync.onBackground()
                     // No handler on this scope: a throw from the index would end the process, so it is caught here.
@@ -191,7 +201,9 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
                 }
             }
             override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) {}
-            override fun onActivityResumed(activity: android.app.Activity) {}
+            override fun onActivityResumed(activity: android.app.Activity) {
+                photos.refreshIfPermissionChanged()
+            }
             override fun onActivityPaused(activity: android.app.Activity) {}
             override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) {}
             override fun onActivityDestroyed(activity: android.app.Activity) {}
@@ -208,6 +220,13 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             }
             media.enforceLimits()
         }
+        val tEnd = android.os.SystemClock.elapsedRealtime()
+        val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"
+        AppLog.info(
+            "Startup: LelvoApp.onCreate ${tEnd - t0} ms " +
+                "(secrets=${tSecrets - t0} ms, storage=${tStorage - tSecrets} ms, store=${tStore - tStorage} ms, " +
+                "services=${tEnd - tStore} ms, model=${Build.MODEL}, abi=$abi, debug=${BuildConfig.DEBUG})",
+        )
     }
 
     /**
@@ -235,8 +254,9 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         // Waiting changes get a moment (iOS `sendBeforeLeaving`); after a sign out the photos stay normal backups on
         // the other devices, which keeps data.
         if (!keepingChoices) sync.sendBeforeLeaving()
-        if (backup.isRunning) backup.pause()
+        sync.resetState()
         BackupScheduler.cancelAll(this)
+        backup.stopForSwitch()
         AppLog.info("Reset this phone: signing out and removing Lelvo's local data${if (keepingChoices) " (session ended elsewhere)" else ""}")
         demo.exit()
         // Sign out of the active provider only: Drive forgets this device's token without revoking (Q13).
@@ -257,6 +277,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             motion.clear()
             search.clear()
             app.lelvo.android.search.forgetSearchIndex()
+            app.lelvo.android.collections.forgetCollectionsCache()
             positions.clear()
         }
         AppLog.info("Reset finished")

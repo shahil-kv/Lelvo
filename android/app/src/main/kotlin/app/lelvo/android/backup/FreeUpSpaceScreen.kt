@@ -194,8 +194,12 @@ fun FreeUpSpaceScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mo
                                     val all = list.orEmpty()
                                     checked = 0
                                     val ok = ArrayList<LibraryItem>()
+                                    // Drive answers for the whole library in a few calls; Telegram is asked item by item.
+                                    val known = runCatching { service.describeParts(all) }
+                                        .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                                        .getOrNull()
                                     for (item in all) {
-                                        if (service.verify(item)) ok += item
+                                        if (service.verify(item, known)) ok += item
                                         checked++
                                         verified = ok.toList()
                                     }

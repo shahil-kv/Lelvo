@@ -2,6 +2,11 @@ package app.lelvo.android.settings
 
 import app.lelvo.data.ProStore
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
@@ -27,6 +32,7 @@ import app.lelvo.core.backup.BackgroundIssue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import app.lelvo.android.R
+import app.lelvo.android.backup.SaveAllScreen
 import app.lelvo.android.backup.SecondCopyScreen
 import app.lelvo.android.collections.MemoriesSettingsScreen
 import app.lelvo.android.shell.Messages
@@ -48,6 +54,7 @@ private sealed interface Page {
     data object Pro : Page
     data object Storage : Page
     data object DownloadCopy : Page
+    data object SaveAll : Page
     data object Encryption : Page
     data object Logs : Page
     data class Feedback(val kind: app.lelvo.core.support.Feedback.Kind) : Page
@@ -68,12 +75,16 @@ fun SettingsScreen(
     onCoreCheck: (() -> Unit)?, onBackgroundLab: (() -> Unit)?, onScrollLab: (() -> Unit)?,
     onLibrary: (() -> Unit)?, onBackupRulesChanged: (rules: Boolean) -> Unit,
     onTurnOnBackup: (() -> Unit)? = null,
+    onChangeStorage: (() -> Unit)? = null,
+    onLibraryDeleted: (chooseStorage: Boolean) -> Unit = {},
 ) {
     var pages by remember { mutableStateOf(emptyList<Page>()) }
+    var deleting by remember { mutableStateOf(false) }
     val open = { p: Page -> pages = pages + p }
     val back = { pages = pages.dropLast(1) }
 
-    Main(app, real, info, onClose, onSignOut, onCoreCheck, onBackgroundLab, onScrollLab, onLibrary, onBackupRulesChanged, onTurnOnBackup, open, visible = pages.isEmpty())
+    Main(app, real, info, onClose, onSignOut, onCoreCheck, onBackgroundLab, onScrollLab, onLibrary, onBackupRulesChanged, onTurnOnBackup,
+        onChangeStorage, onDelete = { deleting = true }, open, visible = pages.isEmpty() && !deleting)
     pages.forEachIndexed { i, page ->
         // Each page stays composed under the next, so Back returns to the same place.
         key(i, page) {
@@ -86,6 +97,7 @@ fun SettingsScreen(
                     Page.Pro -> ProSettingsScreen(app, onBack = back)
                     Page.Storage -> StorageScreen(app, onBack = back)
                     Page.DownloadCopy -> SecondCopyScreen(app, back)
+                    Page.SaveAll -> SaveAllScreen(app, back)
                     Page.Encryption -> EncryptionScreen(app, onBack = back)
                     Page.Logs -> LogsScreen(onBack = back)
                     is Page.Feedback -> FeedbackScreen(page.kind, onLogs = { open(Page.Logs) }, onBack = back)
@@ -95,6 +107,7 @@ fun SettingsScreen(
             }
         }
     }
+    if (deleting) DeleteLibraryScreen(app, onCancel = { deleting = false }, onDeleted = { choose -> deleting = false; onLibraryDeleted(choose) })
 }
 
 @Composable
@@ -103,8 +116,10 @@ private fun Main(
     onCoreCheck: (() -> Unit)?, onBackgroundLab: (() -> Unit)?, onScrollLab: (() -> Unit)?,
     onLibrary: (() -> Unit)?, onBackupRulesChanged: (rules: Boolean) -> Unit,
     onTurnOnBackup: (() -> Unit)?,
+    onChangeStorage: (() -> Unit)?, onDelete: () -> Unit,
     open: (Page) -> Unit, visible: Boolean,
 ) {
+    var confirmChange by remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
     var confirmSignOut by remember { mutableStateOf(false) }
     var ttl by remember { mutableStateOf<Int?>(null) }
@@ -118,76 +133,142 @@ private fun Main(
     // Back: SettingsPage closes Settings; a page composed above it takes Back first.
     SettingsPage("Settings", onClose) {
         if (!real && onTurnOnBackup != null) {
-            SectionHeader("Backup")
-            SettingRow("Turn on backup", "Choose where to keep your photos", icon = R.drawable.ic_cloud_upload) {
-                onClose()
-                onTurnOnBackup()
+            SettingsGroup(title = "Backup") {
+                SettingRow("Turn on backup", "Choose where to keep your photos", icon = R.drawable.ic_cloud_upload, showChevron = true) {
+                    onClose()
+                    onTurnOnBackup()
+                }
             }
         } else {
-            SectionHeader(words.name)
-            SettingRow("Signed in as", info.account, icon = R.drawable.ic_account_circle)
-            SettingRow("Library", info.library, icon = R.drawable.ic_photo_library, onClick = onLibrary)
-            SettingRow(
-                "Encryption", if (real && app.library.needsHeaderUpgrade) "End-to-end · add a recovery key" else "End-to-end",
-                icon = R.drawable.ic_lock, onClick = if (real) ({ open(Page.Encryption) }) else null,
+            AccountCard(
+                name = info.account,
+                storage = words.name.replaceFirstChar { it.uppercase() },
+                library = info.library,
+                drive = !app.library.usesTelegram,
+                onClick = onLibrary,
             )
+            // Only when Telegram would delete the account sooner than the maximum: a fix, not a status.
             if (app.library.usesTelegram) {
-                ttl?.let { AccountKept(app, it) { ttl = MAX_TTL_DAYS } }
+                ttl?.takeIf { it < MAX_TTL_DAYS }?.let { AccountKept(app, it) { ttl = MAX_TTL_DAYS } }
             }
         }
 
         if (real) {
-            SectionDivider()
-            SectionHeader("Backup")
-            val backgroundIssue by androidx.compose.runtime.produceState(BackgroundIssue.None, real) {
-                value = if (!real) BackgroundIssue.None
-                else withContext(Dispatchers.IO) { BackgroundStatus.issue(app, app.backup.readyCount()) }
+            SettingsGroup(
+                title = "Backup",
+                footer = if (auto) "Lelvo backs up soon after you take photos, and when you open it."
+                else "Nothing uploads on its own. Use Back up now on the Backup tab.",
+            ) {
+                ToggleRow("Automatic backup", null, auto, icon = R.drawable.ic_cloud_upload) {
+                    auto = it; app.prefs.autoBackup = it; onBackupRulesChanged(false)
+                }
+                if (auto) {
+                    RowDivider()
+                    val backgroundIssue by androidx.compose.runtime.produceState(BackgroundIssue.None, real, visible) {
+                        value = if (!real) BackgroundIssue.None
+                        else withContext(Dispatchers.IO) { BackgroundStatus.issue(app, app.backup.readyCount()) }
+                    }
+                    SettingRow("Background backup", BackgroundStatus.label(backgroundIssue), icon = R.drawable.ic_sync, showChevron = true) {
+                        open(Page.Background)
+                    }
+                }
+                RowDivider()
+                SettingRow("Backup options", summary, icon = R.drawable.ic_tune, showChevron = true) { open(Page.BackupOptions) }
             }
-            SettingRow("Background backup", BackgroundStatus.label(backgroundIssue), icon = R.drawable.ic_tune) { open(Page.Background) }
-            ToggleRow("Back up new photos automatically",
-                if (auto) "Lelvo backs up soon after you take photos, and when you open it."
-                else "Nothing uploads on its own: use Back up now on the Backup tab, or Back up on the photos you choose.",
-                auto, icon = R.drawable.ic_cloud_upload) { auto = it; app.prefs.autoBackup = it; onBackupRulesChanged(false) }
-            SettingRow("Backup options", summary, icon = R.drawable.ic_tune) { open(Page.BackupOptions) }
+
+            SettingsGroup(title = "Privacy") {
+                SettingRow(
+                    "Encryption",
+                    if (app.library.needsHeaderUpgrade) "End-to-end · add a recovery key" else "End-to-end",
+                    icon = R.drawable.ic_lock,
+                    showChevron = true,
+                ) { open(Page.Encryption) }
+            }
         }
 
-        SectionDivider()
-        SettingRow("Memories", icon = R.drawable.ic_schedule) { open(Page.Memories) }
-        val isPro by app.pro.isPro.collectAsState()
-        if (ProStore.OFFERED) SettingRow("Lelvo Pro", if (isPro) "On" else "Off", icon = R.drawable.ic_lock, pro = true) { open(Page.Pro) }
-        SettingRow("Storage", storage, icon = R.drawable.ic_storage) { open(Page.Storage) }
-        Footnote("Space used on this phone by cloud previews you've viewed. Your photos aren't affected.")
+        SettingsGroup(title = "Photos") {
+            SettingRow("Memories", icon = R.drawable.ic_auto_awesome, showChevron = true) { open(Page.Memories) }
+            val isPro by app.pro.isPro.collectAsState()
+            if (ProStore.OFFERED) {
+                RowDivider()
+                SettingRow("Lelvo Pro", if (isPro) "On" else "Off", icon = R.drawable.ic_verified, pro = true, showChevron = true) { open(Page.Pro) }
+            }
+            RowDivider()
+            SettingRow("Storage on this phone", storage, icon = R.drawable.ic_storage, showChevron = true) { open(Page.Storage) }
+        }
 
         if (real) {
-            SectionDivider()
-            SectionHeader("Your data")
-            SettingRow("Download a copy of your library", "Everything you've backed up, saved to a folder or a USB drive. Your library is never locked in.",
-                icon = R.drawable.ic_download) { open(Page.DownloadCopy) }
+            SettingsGroup(title = "Your data", footer = "Your library is never locked in.") {
+                // Also under Backup → Tools; here so it's easy to find (owner, 2026-12-01).
+                SettingRow("Save all to this phone", icon = R.drawable.ic_photo_library, showChevron = true) { open(Page.SaveAll) }
+                RowDivider()
+                SettingRow("Download a copy", "To a folder or a USB drive", icon = R.drawable.ic_download, showChevron = true) { open(Page.DownloadCopy) }
+            }
         }
 
-        SectionDivider()
-        SectionHeader("Help")
-        SettingRow("Lelvo group on Telegram", "Bugs, ideas and help. Shahil reads every message.", icon = R.drawable.ic_chat) {
-            openLink(context, AppLinks.COMMUNITY)
+        SettingsGroup(title = "Help") {
+            SettingRow("Questions and answers", icon = R.drawable.ic_help, showChevron = true) { openLink(context, AppLinks.FAQ) }
+            RowDivider()
+            SettingRow("Lelvo group on Telegram", "Shahil reads every message", icon = R.drawable.ic_chat, showChevron = true) {
+                openLink(context, AppLinks.COMMUNITY)
+            }
+            RowDivider()
+            SettingRow("Report a problem", icon = R.drawable.ic_error, showChevron = true) { open(Page.Feedback(Feedback.Kind.Bug)) }
+            RowDivider()
+            SettingRow("Suggest a feature", icon = R.drawable.ic_edit, showChevron = true) { open(Page.Feedback(Feedback.Kind.Idea)) }
+            RowDivider()
+            SettingRow("Logs", icon = R.drawable.ic_description, showChevron = true) { open(Page.Logs) }
+            RowDivider()
+            SettingRow("About", "Version and licences", icon = R.drawable.ic_info_outline, showChevron = true) { open(Page.About) }
         }
-        SettingRow("Report a problem", icon = R.drawable.ic_error) { open(Page.Feedback(Feedback.Kind.Bug)) }
-        SettingRow("Suggest a feature", icon = R.drawable.ic_auto_awesome) { open(Page.Feedback(Feedback.Kind.Idea)) }
-        SettingRow("Logs", icon = R.drawable.ic_description) { open(Page.Logs) }
-        SettingRow("About and licences", displayVersion, icon = R.drawable.ic_info_outline) { open(Page.About) }
 
         if (onCoreCheck != null || onBackgroundLab != null || onScrollLab != null) {
-            SectionDivider()
-            SectionHeader("Developer")
-            if (onCoreCheck != null) SettingRow("Core check", "Proves Android reads your library like the iPhone", onClick = onCoreCheck)
-            if (onBackgroundLab != null) SettingRow("Background lab", "Run each backup job and see why it stopped", onClick = onBackgroundLab)
-            if (onScrollLab != null) SettingRow("Scroll library", "Load 10k or 40k fake items to measure scrolling", onClick = onScrollLab)
+            SettingsGroup(title = "Developer") {
+                var first = true
+                if (onCoreCheck != null) {
+                    SettingRow("Core check", "Proves Android reads your library like the iPhone", showChevron = true, onClick = onCoreCheck)
+                    first = false
+                }
+                if (onBackgroundLab != null) {
+                    if (!first) RowDivider()
+                    SettingRow("Background lab", "Run each backup job and see why it stopped", showChevron = true, onClick = onBackgroundLab)
+                    first = false
+                }
+                if (onScrollLab != null) {
+                    if (!first) RowDivider()
+                    SettingRow("Scroll library", "Load 10k or 40k fake items to measure scrolling", showChevron = true, onClick = onScrollLab)
+                }
+            }
         }
 
         if (real || onTurnOnBackup == null) {
-            SectionDivider()
-            SettingRow("Sign out and reset this phone", icon = R.drawable.ic_logout, destructive = true) { confirmSignOut = true }
-            Footnote("Signs out of ${words.name} on this phone and removes local data. ${words.YourLibrary} is not touched; sign in again to restore it.")
+            SettingsGroup(title = "Account") {
+                if (onChangeStorage != null) {
+                    SettingRow("Change storage", "Sign out, then choose where to back up", icon = R.drawable.ic_sync) { confirmChange = true }
+                    RowDivider()
+                }
+                SettingRow("Sign out", icon = R.drawable.ic_logout) { confirmSignOut = true }
+            }
         }
+        if (real) {
+            SettingsGroup(
+                title = "Danger zone",
+                destructive = true,
+                footer = words.deleteSummary(info.library),
+            ) {
+                SettingRow("Delete library", icon = R.drawable.ic_delete, destructive = true, onClick = onDelete)
+            }
+        }
+        SettingsFooter()
+    }
+    if (confirmChange && onChangeStorage != null) {
+        AlertDialog(
+            onDismissRequest = { confirmChange = false },
+            title = { Text("Sign out of ${words.name}?") },
+            text = { Text("${words.YourLibrary} stays as it is. Next, choose where to back up.") },
+            confirmButton = { TextButton(onClick = { confirmChange = false; onChangeStorage() }) { Text("Sign out and choose") } },
+            dismissButton = { TextButton(onClick = { confirmChange = false }) { Text("Cancel") } },
+        )
     }
     if (confirmSignOut) {
         AlertDialog(
@@ -244,5 +325,47 @@ private fun AccountKept(app: LelvoApp, days: Int, onChanged: () -> Unit) {
                 }
             }
         }) { Text("Change to 2 years (the maximum)") }
+    }
+}
+
+/** The top of Settings: who is signed in and which library is open (iOS `AccountCard`). */
+@Composable
+private fun AccountCard(name: String, storage: String, library: String, drive: Boolean, onClick: (() -> Unit)?) {
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(app.lelvo.android.ui.theme.LelvoRadius.lg)
+    app.lelvo.android.ui.theme.LelvoSectionCard(
+        modifier = Modifier.padding(horizontal = app.lelvo.android.ui.theme.LelvoSpacing.md, vertical = app.lelvo.android.ui.theme.LelvoSpacing.xs)
+            .then(if (onClick != null) Modifier.clip(shape).clickable(onClick = onClick) else Modifier),
+    ) {
+        androidx.compose.foundation.layout.Row(Modifier.padding(16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            androidx.compose.foundation.layout.Box(
+                Modifier.size(48.dp).background(if (drive) Lelvo.colors.green else androidx.compose.ui.graphics.Color(0xFF29A0DE), androidx.compose.foundation.shape.CircleShape),
+                contentAlignment = androidx.compose.ui.Alignment.Center,
+            ) {
+                androidx.compose.material3.Icon(painterResource(if (drive) R.drawable.ic_cloud else R.drawable.ic_send), null,
+                    tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(22.dp))
+            }
+            Column(Modifier.padding(start = 16.dp).weight(1f)) {
+                Text(name.ifBlank { "—" }, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                Text("$storage · $library", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            }
+            if (onClick != null) {
+                androidx.compose.material3.Icon(
+                    painterResource(R.drawable.ic_chevron_right),
+                    contentDescription = "Manage libraries",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                )
+            }
+        }
+    }
+}
+
+/** The end of Settings: the mark, the version and that the code is open (iOS `SettingsFooter`). */
+@Composable
+private fun SettingsFooter() {
+    Column(Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 24.dp), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+        app.lelvo.android.brand.StaticMark()
+        Text("Lelvo", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+        Text("Version $displayVersion · Free and open source", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

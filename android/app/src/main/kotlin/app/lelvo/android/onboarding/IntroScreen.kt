@@ -397,21 +397,28 @@ private fun parseSheetKey(key: String?): IntroSheet? = when {
 @Composable
 private fun PageDots(current: Int, total: Int) {
     Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .clearAndSetSemantics { contentDescription = "Page ${current + 1} of $total" }
             .testTag("intro_dots"),
     ) {
-        val activeColor = MaterialTheme.colorScheme.onSurface
-        val inactiveColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.30f)
+        val activeColor = Lelvo.colors.accent
+        val inactiveColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
         repeat(total) { i ->
+            val selected = i == current
             val color by animateColorAsState(
-                targetValue = if (i == current) activeColor else inactiveColor,
+                targetValue = if (selected) activeColor else inactiveColor,
                 label = "dotColor",
+            )
+            val width by androidx.compose.animation.core.animateDpAsState(
+                targetValue = if (selected) 20.dp else 6.dp,
+                label = "dotWidth",
             )
             Box(
                 Modifier
-                    .size(7.dp)
+                    .width(width)
+                    .height(6.dp)
                     .clip(CircleShape)
                     .background(color),
             )

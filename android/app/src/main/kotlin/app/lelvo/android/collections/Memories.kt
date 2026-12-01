@@ -142,7 +142,7 @@ private fun storyModel(entry: GalleryEntry, app: LelvoApp): Any? =
     entry.asset?.let { app.photos.uri(it) }
         ?: entry.item?.let { DemoMode.assetUri(it) ?: if (app.media.hasScreenCopy(it)) CloudPhoto(it, screenCopy = true) else CloudThumbnail(it) }
 
-/** Memories as a row of tall covers at the top of Collections, like Google Photos. */
+/** Memories as a row of large covers at the top of Collections, like Google Photos. */
 @Composable
 internal fun MemoriesRow(
     cards: List<MemoryCard>,
@@ -151,9 +151,14 @@ internal fun MemoriesRow(
     onOpen: (CollectionPage) -> Unit,
     playlist: List<MemoryCard> = cards,
 ) {
-    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    // Large cards that snap into place with the next one peeking in, like Google Photos' memories.
+    val state = androidx.compose.foundation.lazy.rememberLazyListState()
+    LazyRow(
+        state = state, contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+        flingBehavior = androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior(state),
+    ) {
         items(cards, key = { it.id }) { card ->
-            MemoryCover(card, byId[card.memory.cover], app, Modifier.width(150.dp).height(200.dp), big = false) {
+            MemoryCover(card, byId[card.memory.cover], app, Modifier.fillParentMaxWidth(0.8f).height(230.dp), big = true) {
                 onOpen(storyPage(card, playlist, byId))
             }
         }
@@ -214,7 +219,7 @@ fun MemoriesScreen(app: LelvoApp, page: CollectionPage.MemoryList, onOpen: (Coll
                     DropdownMenu(expanded = menuFor == card, onDismissRequest = { menuFor = null }) {
                         DropdownMenuItem(text = { Text("Show all photos") }, onClick = {
                             menuFor = null
-                            onOpen(CollectionPage.Grid(GalleryFilter.Matching(card.title, card.memory.allIds.toSet())))
+                            onOpen(CollectionPage.Grid(GalleryFilter.Matching(card.title, card.memory.allIds.toSet()), albumHeader = true))
                         })
                     }
                 }
@@ -430,9 +435,9 @@ fun MemoryStoryScreen(app: LelvoApp, page: CollectionPage.Story, onShowAll: (Mem
                     }
                     if (axis != 0) {
                         change.consume()
-                        if (axis == 2 && totalY > 0f) {
+                        if (axis == 2) {
                             dragX = 0f
-                            dragY = totalY
+                            dragY = totalY.coerceAtLeast(0f)
                         } else if (axis == 1) {
                             dragY = 0f
                             val atEnd = (cardIndexNow == 0 && totalX > 0f) || (cardIndexNow == playlist.lastIndex && totalX < 0f)
@@ -459,31 +464,41 @@ fun MemoryStoryScreen(app: LelvoApp, page: CollectionPage.Story, onShowAll: (Mem
                 }
             }
         }) {
-            Row(
-                Modifier.layout { measurable, constraints ->
-                    val placeable = measurable.measure(constraints.copy(maxWidth = Constraints.Infinity))
-                    layout(constraints.maxWidth, constraints.maxHeight) {
-                        placeable.place((-(widthPx + gapPx) + dragX).roundToInt(), dragY.coerceAtLeast(0f).roundToInt())
+            // Clip the 3-card strip to the viewport before scaling and translating down so neighbours never peek in.
+            Box(
+                Modifier.fillMaxSize()
+                    .graphicsLayer {
+                        val y = dragY.coerceAtLeast(0f)
+                        val s = if (reduceMotion) 1f else 1f - min(0.08f, y / 1800f)
+                        scaleX = s
+                        scaleY = s
+                        translationY = y
                     }
-                }.graphicsLayer {
-                        val s = 1f - min(0.08f, dragY.coerceAtLeast(0f) / 1800f)
-                        scaleX = s; scaleY = s
-                    },
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    .clipToBounds(),
             ) {
-                for (slot in -1..1) {
-                    val item = playlist.getOrNull(cardIndex + slot)
-                    val photos = when {
-                        item == null -> emptyList()
-                        page.playlist.isEmpty() && slot == 0 -> page.entries
-                        else -> item.memory.ids.mapNotNull(page.byId::get)
+                Row(
+                    Modifier.layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints.copy(maxWidth = Constraints.Infinity))
+                        layout(constraints.maxWidth, constraints.maxHeight) {
+                            placeable.place((-(widthPx + gapPx) + dragX).roundToInt(), 0)
+                        }
+                    },
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    for (slot in -1..1) {
+                        val item = playlist.getOrNull(cardIndex + slot)
+                        val photos = when {
+                            item == null -> emptyList()
+                            page.playlist.isEmpty() && slot == 0 -> page.entries
+                            else -> item.memory.ids.mapNotNull(page.byId::get)
+                        }
+                        StoryCard(
+                            app, item, photos, photo = if (slot == 0) index else 0, elapsed = if (slot == 0) elapsed else 0f,
+                            active = slot == 0, paused = paused, reduceMotion = reduceMotion, loaded = loaded,
+                            onPause = { paused = !paused }, onShowAll = { item?.let(onShowAll) }, onClose = onClose,
+                            modifier = Modifier.width(pageWidth).fillMaxHeight(),
+                        )
                     }
-                    StoryCard(
-                        app, item, photos, photo = if (slot == 0) index else 0, elapsed = if (slot == 0) elapsed else 0f,
-                        active = slot == 0, paused = paused, reduceMotion = reduceMotion, loaded = loaded,
-                        onPause = { paused = !paused }, onShowAll = { item?.let(onShowAll) }, onClose = onClose,
-                        modifier = Modifier.width(pageWidth).fillMaxHeight(),
-                    )
                 }
             }
         }
@@ -500,10 +515,13 @@ private fun StoryCard(
     paused: Boolean, reduceMotion: Boolean, loaded: androidx.compose.runtime.snapshots.SnapshotStateMap<String, Boolean>,
     onPause: () -> Unit, onShowAll: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier,
 ) {
+    if (card == null) {
+        Box(modifier)
+        return
+    }
     val entry = entries.getOrNull(photo)
-    val key = if (card == null || entry == null) "" else "${card.id}#$photo"
+    val key = if (entry == null) "" else "${card.id}#$photo"
     Box(modifier.clip(RoundedCornerShape(16.dp)).background(Color.Black)) {
-        if (card == null) return@Box
         if (entry == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("No photos in this memory", color = Color.White, style = MaterialTheme.typography.bodyMedium)

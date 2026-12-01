@@ -2,11 +2,18 @@ package app.lelvo.android.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import app.lelvo.android.R
+import app.lelvo.android.ui.theme.Lelvo
+import app.lelvo.android.ui.theme.LelvoSectionCard
+import app.lelvo.android.ui.theme.LelvoSpacing
+import app.lelvo.android.ui.theme.LelvoStatusPill
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,18 +59,32 @@ internal fun EncryptionScreen(app: LelvoApp, onBack: () -> Unit) {
         return
     }
     SettingsPage("Passphrase and recovery key", onBack) {
-        if (needsUpgrade) {
-            Footnote(
-                "This library has no recovery key yet: if you forget its passphrase, your photos can't be opened. Add one " +
-                    "now. Your photos in Telegram stay exactly as they are.",
-            )
+        LelvoSectionCard(Modifier.padding(horizontal = LelvoSpacing.md, vertical = LelvoSpacing.sm)) {
+            Column(
+                Modifier.padding(LelvoSpacing.md),
+                verticalArrangement = Arrangement.spacedBy(LelvoSpacing.xs),
+            ) {
+                LelvoStatusPill(
+                    text = if (needsUpgrade) "Recovery key missing" else "End-to-end encrypted",
+                    iconRes = if (needsUpgrade) R.drawable.ic_warning else R.drawable.ic_lock,
+                    tint = if (needsUpgrade) Lelvo.colors.orange else Lelvo.colors.green,
+                )
+                Text(
+                    if (needsUpgrade) {
+                        "This library has no recovery key yet: if you forget its passphrase, your photos can't be opened. Add one now. Your photos in ${app.library.words.name} stay exactly as they are."
+                    } else {
+                        "Your photos are encrypted on your devices before upload. Your passphrase or recovery key unlocks them on a new device."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         SettingRow(if (needsUpgrade) "Add a recovery key" else "New recovery key",
-            if (needsUpgrade) null else "Your old recovery key stops working") { change = Change.RecoveryKey }
-        SettingRow("Change passphrase", if (needsUpgrade) "Your library also gets a recovery key" else "Your recovery key keeps working") {
+            if (needsUpgrade) null else "Your old recovery key stops working", icon = R.drawable.ic_key) { change = Change.RecoveryKey }
+        SettingRow("Change passphrase", if (needsUpgrade) "Your library also gets a recovery key" else "Your recovery key keeps working", icon = R.drawable.ic_lock) {
             change = Change.Passphrase
         }
-        Footnote("Your photos are encrypted on your devices. The passphrase or the recovery key opens them on a new device.")
     }
 
     when (change) {

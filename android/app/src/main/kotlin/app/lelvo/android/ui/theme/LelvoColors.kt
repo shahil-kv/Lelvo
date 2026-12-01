@@ -19,6 +19,11 @@ class LelvoPalette(
     val green: Color,
     val orange: Color,
     val red: Color,
+    val surfaceLow: Color,
+    val surfaceContainer: Color,
+    val surfaceHigh: Color,
+    val surfaceHighest: Color,
+    val hairline: Color,
 )
 
 val LightPalette = LelvoPalette(
@@ -35,6 +40,11 @@ val LightPalette = LelvoPalette(
     green = Color(0xFF34C759),
     orange = Color(0xFFFF9500),
     red = Color(0xFFFF3B30),
+    surfaceLow = Color(0xFFF8F8FA),
+    surfaceContainer = Color(0xFFF2F2F6),
+    surfaceHigh = Color(0xFFEAEAEF),
+    surfaceHighest = Color(0xFFE1E1E8),
+    hairline = Color(0xFFE3E3E8),
 )
 
 val DarkPalette = LelvoPalette(
@@ -51,6 +61,11 @@ val DarkPalette = LelvoPalette(
     green = Color(0xFF30D158),
     orange = Color(0xFFFF9F0A),
     red = Color(0xFFFF453A),
+    surfaceLow = Color(0xFF111114),
+    surfaceContainer = Color(0xFF19191E),
+    surfaceHigh = Color(0xFF232329),
+    surfaceHighest = Color(0xFF2E2E36),
+    hairline = Color(0xFF2C2C32),
 )
 
 /** The solid launch screen behind the white mark. */

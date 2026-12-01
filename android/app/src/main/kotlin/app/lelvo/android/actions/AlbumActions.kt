@@ -54,7 +54,7 @@ object AlbumActions {
         val items = inLibrary(chosen)
         val waiting = chosen.size - items.size
         if (items.isEmpty()) {
-            Messages.show(Messages.Style.Info, "Back up first", "Only backed-up photos can join an album in your Telegram library.", seconds = 5.0)
+            Messages.show(Messages.Style.Info, "Back up first", "Only backed-up photos can join an album in ${app.library.words.yourLibrary}.", seconds = 5.0)
             return false
         }
         return guarded("Couldn't add to the album") {
@@ -126,7 +126,7 @@ fun AddToAlbumDialog(app: LelvoApp, count: Int, onDismiss: () -> Unit, onChosen:
         text = {
             Column {
                 Text(
-                    "$count item${if (count == 1) "" else "s"}. Albums are kept in your Telegram library, so your other devices show them too.",
+                    "$count item${if (count == 1) "" else "s"}. Albums are kept in ${app.library.words.yourLibrary}, so your other devices show them too.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 LazyColumn(Modifier.heightIn(max = 320.dp).padding(top = 8.dp)) {

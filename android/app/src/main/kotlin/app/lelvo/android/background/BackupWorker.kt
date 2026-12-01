@@ -48,8 +48,13 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 postReminder()
                 return Result.success()
             }
+            val lib = app.library
+            if (!lib.isConfigured || !lib.isUnlocked || (kind != BackupScheduler.USER && !lib.setupFinished)) {
+                // No library set up yet (or locked): don't spin WorkManager in a retry loop.
+                return Result.success()
+            }
             if (!ready(kind)) {
-                AppLog.info("Background $kind: Telegram or the library isn't ready; trying later")
+                AppLog.info("Background $kind: Telegram isn't ready; trying later")
                 result = if (kind == BackupScheduler.USER) Result.success() else Result.retry()
                 return result
             }

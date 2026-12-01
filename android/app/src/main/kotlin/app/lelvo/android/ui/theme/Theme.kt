@@ -31,18 +31,18 @@ private fun scheme(p: LelvoPalette, dark: Boolean): ColorScheme {
         onBackground = p.label,
         surface = p.background,
         onSurface = p.label,
-        surfaceVariant = p.fill,
+        surfaceVariant = p.surfaceContainer,
         onSurfaceVariant = p.secondary,
         surfaceTint = Color.Transparent,
         surfaceBright = p.cell,
         surfaceDim = p.grouped,
         surfaceContainerLowest = p.background,
-        surfaceContainerLow = p.cell,
-        surfaceContainer = p.fill,
-        surfaceContainerHigh = p.fill,
-        surfaceContainerHighest = p.fillStrong,
+        surfaceContainerLow = p.surfaceLow,
+        surfaceContainer = p.surfaceContainer,
+        surfaceContainerHigh = p.surfaceHigh,
+        surfaceContainerHighest = p.surfaceHighest,
         outline = p.separator,
-        outlineVariant = p.separator,
+        outlineVariant = p.hairline,
         error = p.red,
         onError = Color.White,
         inverseSurface = p.label,
@@ -64,6 +64,11 @@ fun LelvoTheme(content: @Composable () -> Unit) {
     val dark = isSystemInDarkTheme()
     val palette = if (dark) DarkPalette else LightPalette
     CompositionLocalProvider(LocalLelvoPalette provides palette) {
-        MaterialTheme(colorScheme = scheme(palette, dark), content = content)
+        MaterialTheme(
+            colorScheme = scheme(palette, dark),
+            typography = LelvoTypography,
+            shapes = LelvoShapes,
+            content = content,
+        )
     }
 }

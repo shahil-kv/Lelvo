@@ -295,12 +295,10 @@ fun LibraryScreen(setup: LibrarySetup, onChosen: () -> Unit, onCreated: (Recover
         ) { SecondaryLinks(setup, showCreate = false, onCreate = {}, onSignOut = onSignOut) }
         libraries.isNotEmpty() -> {
             val chosen = libraries.firstOrNull { it.id == setup.selectedId } ?: libraries[0]
-            val foundSubtitle = if (setup.forDrive) {
-                if (libraries.size == 1) "We found your library in your Google Drive. Restore it to see everything you've backed up."
-                else "We found ${libraries.size} libraries in your Google Drive. Choose the one to use on this phone."
+            val foundSubtitle = if (libraries.size == 1) {
+                "We found your library in ${setup.words.yourPlace}. Restore it to see everything you've backed up."
             } else {
-                if (libraries.size == 1) "We found your library in Telegram. Restore it to see everything you've backed up."
-                else "We found ${libraries.size} libraries in your Telegram. Choose the one to use on this phone."
+                "We found ${libraries.size} libraries in ${setup.words.yourPlace}. Choose the one to use on this phone."
             }
             OnboardingPage(
                 icon = R.drawable.ic_cloud_done, title = "Welcome back",
@@ -323,11 +321,7 @@ fun LibraryScreen(setup: LibrarySetup, onChosen: () -> Unit, onCreated: (Recover
         // First time: one library is made for you. Every new library is end-to-end encrypted.
         else -> OnboardingPage(
             icon = R.drawable.ic_verified_user, title = "Your library",
-            subtitle = if (setup.forDrive) {
-                "Lelvo makes a folder named Lelvo in your Google Drive, with your library inside. Everything in it is end-to-end encrypted."
-            } else {
-                "Lelvo makes a private, encrypted channel in your Telegram. Only you can open what's in it."
-            },
+            subtitle = setup.words.createLibraryDescription,
             error = setup.error, busy = setup.busy,
             button = PrimaryButton(
                 "Create my library", enabled = setup.newPassphraseProblem == null && setup.newName.isNotBlank(),
@@ -376,7 +370,7 @@ private fun Searching(forDrive: Boolean) {
             CircularProgressIndicator(Modifier.size(40.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("Looking for your library…", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold))
             Text(
-                if (forDrive) "Checking your Google Drive" else "Checking your Telegram channels",
+                StorageWords(if (forDrive) StorageKind.OwnCloud else StorageKind.Telegram).checkingPlace,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

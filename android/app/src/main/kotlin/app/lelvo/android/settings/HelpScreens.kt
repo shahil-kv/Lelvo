@@ -264,10 +264,7 @@ internal fun AboutScreen(onFeedback: (Feedback.Kind) -> Unit, onAcknowledgements
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
         SectionDivider()
-        SectionHeader("Help")
-        SettingRow("Questions and answers", icon = R.drawable.ic_help) { openLink(context, AppLinks.FAQ) }
-        SettingRow("Report a problem", icon = R.drawable.ic_error) { onFeedback(Feedback.Kind.Bug) }
-        SettingRow("Suggest a feature", icon = R.drawable.ic_auto_awesome) { onFeedback(Feedback.Kind.Idea) }
+        SectionHeader("Legal")
         SettingRow("Privacy policy", icon = R.drawable.ic_lock) { openLink(context, AppLinks.PRIVACY) }
         SectionDivider()
         SectionHeader("Free and open source")

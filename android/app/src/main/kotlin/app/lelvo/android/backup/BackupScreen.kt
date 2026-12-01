@@ -22,6 +22,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -66,6 +69,8 @@ import app.lelvo.android.R
 import app.lelvo.android.shell.LelvoTopBar
 import app.lelvo.android.shell.Messages
 import app.lelvo.android.ui.theme.Lelvo
+import app.lelvo.android.ui.theme.LelvoMetricTile
+import app.lelvo.android.ui.theme.LelvoSpacing
 import app.lelvo.core.backup.BackupCounts
 import app.lelvo.core.backup.RunStopCause
 import app.lelvo.core.onboarding.OnboardingCopy
@@ -249,14 +254,14 @@ fun BackupScreen(
             item("buttons") {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val stopCause = activity.lastSummary?.stopCause?.takeIf { !activity.isRunning }
-                    val stopAction = stopCause?.actionLabel
+                    val stopAction = stopCause?.actionLabel(app.library.location?.kind)
                     if (stopCause != null && stopAction != null) {
                         Button(
                             onClick = {
                                 when (stopCause) {
                                     RunStopCause.SessionEnded -> app.model.reset(keepingChoices = true)
                                     RunStopCause.ChannelUnavailable -> onLibrary()
-                                    RunStopCause.DeviceStorageFull -> Unit
+                                    RunStopCause.DeviceStorageFull, RunStopCause.StorageFull -> Unit
                                 }
                             },
                             modifier = Modifier.fillMaxWidth(),
@@ -308,36 +313,87 @@ fun BackupScreen(
             // Only while something is going up or waiting, as on iOS: under "Backup complete" it read like a problem.
             val busy = shown.isRunning || stats.counts.activeQueue > 0 || stats.counts.notQueued > 0
             if (rules.isNotEmpty() && busy) item("rules") {
-                Text(rules.joinToString(", ").replaceFirstChar { it.uppercase() } + ". Change in Settings.",
+                Text(rules.joinToString(", ").replaceFirstChar { it.uppercase() },
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
             }
             item("library") {
-                HorizontalDivider(Modifier.padding(top = 8.dp))
-                Text("Library", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp).semantics { heading() })
-                StatRow("On this phone", stats.onPhone, R.drawable.ic_phone, MaterialTheme.colorScheme.onSurfaceVariant, ready = stats.ready)
-                StatRow("Backed up (verified)", stats.backedUp, R.drawable.ic_cloud_done, Lelvo.colors.green, ready = stats.ready)
-                StatRow("Only in the cloud", stats.cloudOnly, R.drawable.ic_cloud, MaterialTheme.colorScheme.onSurfaceVariant, ready = stats.ready)
-                StatRow("Waiting to upload", stats.counts.pending(app.prefs.autoBackup), R.drawable.ic_schedule, MaterialTheme.colorScheme.onSurfaceVariant, ready = stats.ready)
-                if (stats.counts.failed > 0) {
-                    StatRow("Failed", stats.counts.failed, R.drawable.ic_error, Lelvo.colors.red, onClick = { page = Page.Failed })
+                HorizontalDivider(
+                    Modifier.padding(horizontal = LelvoSpacing.md, vertical = LelvoSpacing.xs),
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
+                Text(
+                    "Library",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = LelvoSpacing.md, top = LelvoSpacing.sm, bottom = LelvoSpacing.sm).semantics { heading() },
+                )
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = LelvoSpacing.md),
+                    verticalArrangement = Arrangement.spacedBy(LelvoSpacing.xs),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(LelvoSpacing.xs),
+                    ) {
+                        LelvoMetricTile(
+                            title = "On this phone",
+                            count = if (stats.ready) stats.onPhone else 0,
+                            iconRes = R.drawable.ic_phone,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        LelvoMetricTile(
+                            title = "Backed up",
+                            count = if (stats.ready) stats.backedUp else 0,
+                            iconRes = R.drawable.ic_cloud_done,
+                            tint = Lelvo.colors.green,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(LelvoSpacing.xs),
+                    ) {
+                        LelvoMetricTile(
+                            title = "Only in cloud",
+                            count = if (stats.ready) stats.cloudOnly else 0,
+                            iconRes = R.drawable.ic_cloud,
+                            tint = Lelvo.colors.accent,
+                            modifier = Modifier.weight(1f),
+                        )
+                        val pendingCount = stats.counts.pending(app.prefs.autoBackup)
+                        LelvoMetricTile(
+                            title = "Waiting",
+                            count = if (stats.ready) pendingCount else 0,
+                            iconRes = R.drawable.ic_schedule,
+                            tint = if (pendingCount > 0) Lelvo.colors.orange else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
+                // Always shown, as on iOS: "Failed 0" is the reassurance people look for.
+                StatRow("Failed", stats.counts.failed, R.drawable.ic_error,
+                    if (stats.counts.failed > 0) Lelvo.colors.red else MaterialTheme.colorScheme.onSurfaceVariant,
+                    onClick = { page = Page.Failed }, ready = stats.ready)
                 if (stats.skipped > 0) StatRow("Skipped photos", stats.skipped, R.drawable.ic_visibility_off, MaterialTheme.colorScheme.onSurfaceVariant,
                     onClick = { page = Page.Skipped })
                 if (stats.removed > 0) StatRow("Removed from backup", stats.removed, R.drawable.ic_cloud_off, MaterialTheme.colorScheme.onSurfaceVariant,
                     onClick = { page = Page.Removed })
             }
             item("awake") {
-                HorizontalDivider(Modifier.padding(top = 8.dp))
-                ListItem(
-                    headlineContent = { Text("Keep the screen on while backing up") },
-                    supportingContent = {
-                        Text(if (keepAwake) "While a backup runs and Lelvo is open, your phone won't lock. It locks as usual once the backup is done."
-                            else "Your phone may lock and pause a backup; open Lelvo to continue.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    },
-                    trailingContent = { androidx.compose.material3.Switch(keepAwake, { keepAwake = it; app.prefs.keepAwakeDuringBackup = it }) },
-                )
+                // Only while there is something to back up, as on iOS: under "Backup complete" it has nothing to do.
+                if (busy) {
+                    HorizontalDivider(Modifier.padding(top = 8.dp))
+                    ListItem(
+                        headlineContent = { Text("Keep the screen on") },
+                        supportingContent = {
+                            Text(if (keepAwake) "Only while Lelvo is open and backing up." else "Your phone may lock and pause the backup.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        },
+                        trailingContent = { androidx.compose.material3.Switch(keepAwake, { keepAwake = it; app.prefs.keepAwakeDuringBackup = it }) },
+                    )
+                }
                 if (access == PhotoAccess.Status.Partial) {
                     ListItem(
                         leadingContent = { Icon(painterResource(R.drawable.ic_warning), null, tint = Lelvo.colors.orange) },
@@ -354,13 +410,13 @@ fun BackupScreen(
                 HorizontalDivider(Modifier.padding(top = 8.dp))
                 Text("Tools", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp).semantics { heading() })
-                ToolRow("Free up space", R.drawable.ic_phone) { page = Page.FreeUp }
-                ToolRow("Save all to this phone", R.drawable.ic_download) { page = Page.SaveAll }
+                ToolRow("Free up space", "Remove backed-up photos from this phone", R.drawable.ic_phone) { page = Page.FreeUp }
+                ToolRow("Save all to this phone", "Download ${app.library.words.yourLibrary} here", R.drawable.ic_download) { page = Page.SaveAll }
                 if (ProStore.OFFERED) {
-                    ToolRow("Extra copies and duplicates", R.drawable.ic_collections) { page = Page.Duplicates }
-                    ToolRow("Second copy to a folder", R.drawable.ic_folder) { page = Page.SecondCopy }
+                    ToolRow("Extra copies and duplicates", "Find copies you don't need", R.drawable.ic_collections) { page = Page.Duplicates }
+                    ToolRow("Second copy to a folder", "Keep another copy on a drive you choose", R.drawable.ic_folder) { page = Page.SecondCopy }
                 }
-                ToolRow("Re-scan ${app.library.words.theLibrary}", R.drawable.ic_sync) {
+                ToolRow("Re-scan ${app.library.words.theLibrary}", "Rebuild this list from ${app.library.words.yourLibrary}", R.drawable.ic_sync) {
                     scope.launch {
                         Messages.progress("Re-scanning…")
                         try {
@@ -402,7 +458,7 @@ private fun StatusHeader(
         stopReason != null -> Triple(R.drawable.ic_error, Lelvo.colors.orange, "Backup stopped")
         activity.isRunning || pending > 0 -> Triple(R.drawable.ic_cloud_upload, Lelvo.colors.accent, "${"%,d".format(left)} item${if (left == 1) "" else "s"} left to back up")
         c.notQueued > 0 -> Triple(R.drawable.ic_cloud_off, MaterialTheme.colorScheme.onSurfaceVariant, "${"%,d".format(c.notQueued)} item${if (c.notQueued == 1) "" else "s"} not in the cloud")
-        c.failed > 0 -> Triple(R.drawable.ic_error, Lelvo.colors.orange, BackupCounts.failedHeadline(c.failed, stats.missingFromCloud))
+        c.failed > 0 -> Triple(R.drawable.ic_error, Lelvo.colors.orange, BackupCounts.failedHeadline(c.failed, stats.missingFromCloud, words))
         emptyPhone -> Triple(R.drawable.ic_photo_library, MaterialTheme.colorScheme.onSurfaceVariant, "No photos on this phone")
         else -> Triple(R.drawable.ic_cloud_done, Lelvo.colors.green, "Backup complete")
     }
@@ -487,8 +543,18 @@ private fun RunProgress(a: BackupActivity) {
 private enum class Page { Main, Failed, Skipped, FreeUp, SaveAll, Removed, Duplicates, SecondCopy }
 
 @Composable
-private fun ToolRow(title: String, icon: Int, onClick: () -> Unit) {
-    ListItem(headlineContent = { Text(title) }, leadingContent = { Icon(painterResource(icon), null) }, modifier = Modifier.clickable(onClick = onClick))
+private fun ToolRow(title: String, detail: String, icon: Int, onClick: () -> Unit) {
+    // A tonal circle behind the icon and one line on what it does, like Google Photos' tool lists.
+    ListItem(
+        headlineContent = { Text(title) },
+        supportingContent = { Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+        leadingContent = {
+            Box(Modifier.size(40.dp).background(Lelvo.colors.accentSoft, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(painterResource(icon), null, tint = Lelvo.colors.accent, modifier = Modifier.size(22.dp))
+            }
+        },
+        modifier = Modifier.clickable(onClick = onClick),
+    )
 }
 
 @Composable

@@ -124,7 +124,7 @@ internal fun InfoSheet(entry: GalleryEntry, onDismiss: () -> Unit) {
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp).semantics { heading() },
             )
             val badge = entry.badge
-            Row(badge.icon, badge.label, badge.explanation, tint = badge.listTint())
+            Row(badge.icon, badge.label, badge.explanation(app.library.words), tint = badge.listTint())
             if (item != null) {
                 item.uploadedAt?.let { Row(R.drawable.ic_cloud_upload, "Uploaded", DateUtils.formatDateTime(context, it, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_SHOW_TIME)) }
                 if (item.encrypted) Row(R.drawable.ic_lock, "End-to-end encrypted", "Only your passphrase can open it.")

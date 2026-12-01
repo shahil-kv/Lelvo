@@ -108,10 +108,11 @@ class ShareActivity : ComponentActivity() {
         ) {
             AnimatedContent(step, contentKey = { it::class }, label = "share step") { s ->
                 Column(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    val words = app.library.words
                     when (s) {
                         Step.NotReady -> {
                             Title(R.drawable.ic_cloud_upload, "Set up Lelvo first")
-                            Body("Open Lelvo and finish setting up your Telegram library. Then share these photos again.")
+                            Body("Open Lelvo and finish setting up ${words.yourLibrary}. Then share these photos again.")
                             Primary("Open Lelvo") { openLelvo(null); finish() }
                             Secondary("Not now") { close() }
                         }
@@ -124,7 +125,7 @@ class ShareActivity : ComponentActivity() {
                             val n = s.uris.size
                             Title(R.drawable.ic_cloud_upload, "Back up ${count(n)}")
                             Previews(s.uris)
-                            Body("They go to your Telegram library, end-to-end encrypted. Ones that aren't in this phone's photos yet are saved to Pictures › Lelvo too.")
+                            Body("They go to ${words.yourLibrary}, end-to-end encrypted. Ones that aren't in this phone's photos yet are saved to Pictures › Lelvo too.")
                             Primary("Back up") {
                                 step = Step.Working(0, n)
                                 lifecycleScope.launch {
@@ -157,7 +158,7 @@ class ShareActivity : ComponentActivity() {
                                 }
                                 s.skipped == 0 -> {
                                     Title(R.drawable.ic_cloud_done, "Already backed up")
-                                    Body("These are in your Telegram library already.")
+                                    Body("These are in ${words.yourLibrary} already.")
                                 }
                                 else -> {
                                     Title(R.drawable.ic_cloud_off, "Couldn't add these")

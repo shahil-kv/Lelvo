@@ -7,6 +7,7 @@ import app.lelvo.android.timeline.throttled
 import app.lelvo.android.timeline.visibleGallery
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -78,9 +79,14 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.text.NumberFormat
 
+/** Albums, phone folders and Favorites open with the album header (cover, Play, Map); days and media types don't. */
+internal val GalleryFilter.isAlbum: Boolean
+    get() = this is GalleryFilter.Album || this is GalleryFilter.Folder || this == GalleryFilter.Favorites
+
 /** Where a tap in Collections goes; the screens open over the tabs (Google Photos hides the tab bar there too). */
 sealed interface CollectionPage {
-    data class Grid(val filter: GalleryFilter) : CollectionPage
+    /** [albumHeader]: an album or memory, shown with its cover, Play and Map above the photos. */
+    data class Grid(val filter: GalleryFilter, val albumHeader: Boolean = filter.isAlbum) : CollectionPage
     data class All(val title: String, val rows: List<Collections.Row>, val list: Boolean = false) : CollectionPage
     data object RecentlyDeleted : CollectionPage
     data class MemoryList(val cards: List<MemoryCard>, val byId: Map<String, GalleryEntry>) : CollectionPage
@@ -97,6 +103,7 @@ sealed interface CollectionPage {
     data class Places(val entries: List<GalleryEntry>) : CollectionPage
     /** Extra copies and similar photos, also on the Backup tab (iOS lists it under Utilities in Albums). */
     data object Duplicates : CollectionPage
+    data object SaveAll : CollectionPage
     data object Locked : CollectionPage
 }
 
@@ -111,6 +118,12 @@ private class MemoryCache(
     val cards: List<MemoryCard>,
 )
 
+/** The last collections build, kept while the app runs so switching tabs never flashes a spinner. */
+@Volatile private var lastCollections: Pair<Boolean, CollectionsState>? = null
+
+/** Sign out and reset: the next library mustn't show this one's collections, even for a moment. */
+internal fun forgetCollectionsCache() { lastCollections = null }
+
 /** How many covers a section shows before "See all", like iOS. */
 private const val SHOWN = 4
 
@@ -123,7 +136,7 @@ private const val SHOWN = 4
 @Composable
 fun CollectionsScreen(app: LelvoApp, onOpen: (CollectionPage) -> Unit, onSettings: () -> Unit, modifier: Modifier = Modifier) {
     val isDemo by app.demo.active.collectAsState()
-    val state by produceState<CollectionsState?>(null, isDemo) {
+    val state by produceState(lastCollections?.takeIf { it.first == isDemo }?.second, isDemo) {
         val dayTitle = DateTimeFormatter.ofPattern("EEE, d MMM")
         // Memories are made again when a memory type is turned on or off.
         val memorySettings = app.prefs.changes().filter { it.startsWith("memories.") }.onStart { emit("") }
@@ -155,7 +168,10 @@ fun CollectionsScreen(app: LelvoApp, onOpen: (CollectionPage) -> Unit, onSetting
                 )
             }
             .flowOn(Dispatchers.Default)
-            .collect { value = it }
+            .collect {
+                lastCollections = isDemo to it
+                value = it
+            }
     }
     val trashed by produceState(0, isDemo) {
         app.store.trashedCountFlow().collect { value = it }
@@ -177,6 +193,13 @@ fun CollectionsScreen(app: LelvoApp, onOpen: (CollectionPage) -> Unit, onSetting
         }
         val c = st.content
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 24.dp + padding.calculateBottomPadding())) {
+            item("pinned") {
+                PinnedRow(
+                    favorites = c.albums.firstOrNull { it.filter == GalleryFilter.Favorites },
+                    videos = c.media.firstOrNull { it.filter == GalleryFilter.Videos }, app = app,
+                    onOpen = onOpen, onMap = { onOpen(CollectionPage.Places(st.byId.values.toList())) },
+                )
+            }
             if (st.memories.isNotEmpty()) item("memories") {
                 Section("Memories", seeAll = { onOpen(CollectionPage.MemoryList(st.memories, st.byId)) }) {
                     MemoriesRow(st.memories.take(SHOWN), st.byId, app, onOpen, playlist = st.memories)
@@ -204,7 +227,15 @@ fun CollectionsScreen(app: LelvoApp, onOpen: (CollectionPage) -> Unit, onSetting
             }
             if (c.media.isNotEmpty()) item("media") {
                 Section("Media types") {
-                    c.media.forEach { row -> LinkRow(row.filter.title, iconFor(row.filter), row.count) { onOpen(CollectionPage.Grid(row.filter)) } }
+                    // Two across on tonal cards, like the media types in Search.
+                    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        c.media.chunked(2).forEach { pair ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                pair.forEach { row -> MediaTile(row, Modifier.weight(1f)) { onOpen(CollectionPage.Grid(row.filter)) } }
+                                if (pair.size == 1) Box(Modifier.weight(1f))
+                            }
+                        }
+                    }
                 }
             }
             item("utilities") {
@@ -233,6 +264,61 @@ private fun iconFor(f: GalleryFilter): Int = when (f) {
 }
 
 private val countFormat: NumberFormat = NumberFormat.getIntegerInstance()
+
+/**
+ * Shortcuts to what people open most, like Google Photos' row of collection buttons: Favorites, Videos, the map and
+ * Recently deleted.
+ */
+@Composable
+private fun PinnedRow(
+    favorites: Collections.Row?, videos: Collections.Row?, app: LelvoApp, onOpen: (CollectionPage) -> Unit, onMap: () -> Unit,
+) {
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        PinnedTile("Favorites", R.drawable.ic_favorite, favorites?.cover, app, Modifier.weight(1f)) { onOpen(CollectionPage.Grid(GalleryFilter.Favorites)) }
+        PinnedTile("Videos", R.drawable.ic_videocam, videos?.cover, app, Modifier.weight(1f)) { onOpen(CollectionPage.Grid(GalleryFilter.Videos)) }
+        PinnedTile("Map", R.drawable.ic_map, null, app, Modifier.weight(1f), onMap)
+        PinnedTile("Recently deleted", R.drawable.ic_delete, null, app, Modifier.weight(1f)) { onOpen(CollectionPage.RecentlyDeleted) }
+    }
+}
+
+@Composable
+private fun PinnedTile(title: String, icon: Int, cover: GalleryEntry?, app: LelvoApp, modifier: Modifier, onClick: () -> Unit) {
+    Column(
+        modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).semantics(mergeDescendants = true) { contentDescription = title },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
+            Cover(cover, app, icon, Modifier.fillMaxSize())
+            // On a photo the icon sits on a soft shade; without one, Cover already shows it.
+            if (cover != null) {
+                Box(Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.22f)))
+                Icon(painterResource(icon), null, tint = Color.White)
+            }
+        }
+        Text(
+            title, style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+        )
+    }
+}
+
+/** A media type: icon, name and count on a tonal card. */
+@Composable
+private fun MediaTile(row: Collections.Row, modifier: Modifier, onClick: () -> Unit) {
+    Row(
+        modifier.clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).clickable(onClick = onClick)
+            .heightIn(min = 56.dp).padding(horizontal = 14.dp)
+            .semantics(mergeDescendants = true) { contentDescription = "${row.filter.title}, ${row.count} ${if (row.count == 1) "item" else "items"}" },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(iconFor(row.filter)), null, tint = MaterialTheme.colorScheme.primary)
+        Text(
+            row.filter.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(start = 12.dp),
+        )
+        Text(countFormat.format(row.count), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
 
 @Composable
 private fun Section(title: String, seeAll: (() -> Unit)? = null, content: @Composable () -> Unit) {

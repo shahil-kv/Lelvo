@@ -1,6 +1,7 @@
 package app.lelvo.android
 
 import app.lelvo.android.background.BackupScheduler
+import app.lelvo.android.backup.SaveAllScreen
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -217,6 +218,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val tActivity = android.os.SystemClock.elapsedRealtime()
         // The manifest's launch theme draws the launch screen; the app itself uses the plain one.
         setTheme(R.style.Theme_Lelvo)
         super.onCreate(savedInstanceState)
@@ -229,6 +231,12 @@ class MainActivity : ComponentActivity() {
         app.openingPlayed = true
         // The opening's first frame is drawn under the system splash, which then goes at once so nothing jumps.
         if (opening && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) splashScreen.setOnExitAnimationListener { it.remove() }
+        window.decorView.post {
+            android.view.Choreographer.getInstance().postFrameCallback {
+                val now = android.os.SystemClock.elapsedRealtime()
+                AppLog.info("Startup: first frame in ${now - tActivity} ms (since process ${now - app.processStartMs} ms)")
+            }
+        }
         setContent {
             LelvoTheme { LaunchHost(play = opening) {
                 val step by app.telegram.auth.collectAsState()
@@ -281,6 +289,11 @@ class MainActivity : ComponentActivity() {
 private fun SignedOut(app: LelvoApp, step: AuthStep, copy: OnboardingCopy) {
     var page by rememberSaveable { mutableIntStateOf(0) }
     var showChooser by rememberSaveable { mutableStateOf(false) }
+    // Change storage and Delete library sign out first, then open the chooser here (iOS `showStorageChooser`).
+    val chooserRequested by app.model.storageChooserRequested.collectAsState()
+    LaunchedEffect(chooserRequested) {
+        if (chooserRequested) { app.model.storageChooserRequested.value = false; showChooser = true }
+    }
     val introDone by app.model.introFinished.collectAsState()
     val signingIn by app.model.telegramSignInRequested.collectAsState()
     val driveSigningIn by app.model.driveSignInRequested.collectAsState()
@@ -439,9 +452,19 @@ private fun Library(
     val isDemo by app.demo.active.collectAsState()
     LaunchedEffect(lifecycle, isDemo) {
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            // Let cold launch and initial scrolling settle before starting CPU-heavy ML Kit labeling on budget phones.
+            kotlinx.coroutines.delay(4_000)
             // New backups bring new places to name; a library scan finishing after launch counts too.
             val library = app.store.countFlow().distinctUntilChanged()
             app.photos.changes().combine(library) { _, _ -> }.conflate().collect { app.search.index(phone = !isDemo) }
+        }
+    }
+    val currentTab by app.model.tab.collectAsState()
+    LaunchedEffect(currentTab) {
+        val tTab = android.os.SystemClock.elapsedRealtime()
+        android.view.Choreographer.getInstance().postFrameCallback {
+            val dt = android.os.SystemClock.elapsedRealtime() - tTab
+            if (dt >= 32L) AppLog.info("Perf: tab ${currentTab.name} frame took $dt ms")
         }
     }
     PhoneFavoritePrompt(app)
@@ -456,6 +479,7 @@ private fun Library(
                     modifier = modifier,
                     onboardingCopy = onboardingCopy,
                     onTurnOnBackup = onTurnOnBackup,
+                    onSaveAll = if (real) ({ openPage(CollectionPage.SaveAll) }) else null,
                 )
                 Tab.Collections -> CollectionsScreen(app, onOpen = openPage, onSettings = openSettings, modifier = modifier)
                 Tab.Search -> SearchScreen(
@@ -487,6 +511,7 @@ private fun Library(
                             TimelineScreen(
                                 app.store, app.photos, app.demo, app.prefs, onOpen = { list, index -> open = list to index }, onSettings = openSettings,
                                 collection = page.filter, onBack = closePage, onTurnOnBackup = onTurnOnBackup,
+                                albumHeader = page.albumHeader, onOpenPage = openPage,
                             )
                         }
                         is CollectionPage.All -> AllCollectionsScreen(app, page, onOpen = openPage, onBack = closePage)
@@ -495,13 +520,14 @@ private fun Library(
                         CollectionPage.MemorySettings -> MemoriesSettingsScreen(app, onBack = closePage)
                         is CollectionPage.Places -> PhotoMapScreen(app, page.entries, onOpen = openPage, onBack = closePage)
                         CollectionPage.Duplicates -> DuplicatesScreen(app, onBack = closePage)
+                        CollectionPage.SaveAll -> SaveAllScreen(app, closePage)
                         CollectionPage.Locked -> LockedFolderScreen(
                             app, onBack = closePage,
                             onOpenPro = { /* Settings → Pro; open settings for now */ settings = true; pages = emptyList() },
                         )
                         is CollectionPage.Story -> MemoryStoryScreen(
                             app, page,
-                            onShowAll = { card -> pages = pages.dropLast(1) + CollectionPage.Grid(GalleryFilter.Matching(card.title, card.memory.allIds.toSet())) },
+                            onShowAll = { card -> pages = pages.dropLast(1) + CollectionPage.Grid(GalleryFilter.Matching(card.title, card.memory.allIds.toSet()), albumHeader = true) },
                             onClose = closePage,
                         )
                     }
@@ -523,6 +549,17 @@ private fun Library(
                 onLibrary = if (real) ({ libraries = true }) else null,
                 onBackupRulesChanged = { rules -> BackupScheduler.schedule(app, app.prefs, rulesChanged = rules) },
                 onTurnOnBackup = onTurnOnBackup,
+                // Only when there's another kind to move to in this build (D-009: no rows that lead nowhere).
+                onChangeStorage = if (real && app.drive.isAvailable) ({
+                    settings = false
+                    app.model.reset()
+                    app.model.storageChooserRequested.value = true
+                }) else null,
+                onLibraryDeleted = { chooseStorage ->
+                    settings = false
+                    app.model.reset()
+                    if (chooseStorage) app.model.storageChooserRequested.value = true
+                },
             )
             if (libraries) LibrariesScreen(app, onClose = { libraries = false })
         }

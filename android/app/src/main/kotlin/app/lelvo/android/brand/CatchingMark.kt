@@ -90,14 +90,17 @@ fun CatchingMark(
     val camel = remember { PathParser().parsePathString(LelvoMark.CAMEL).toPath() }
     val cloud = remember { PathParser().parsePathString(LelvoMark.CLOUD).toPath() }
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    // iOS `Brand.gradient` (violet to deep). On black the deep end disappears, so dark mode ends on the lighter accent.
-    val brush = Brush.linearGradient(listOf(VIOLET, if (dark) Lelvo.colors.accent else DEEP), start = Offset(0f, hPx), end = Offset(wPx, 0f))
+    // iOS `Brand.gradient(for:)`: violet to deep on light; on a dark card both ends lighter (iOS `gradientOnDark`),
+    // or the mark sinks into the background. Remembered so a recomposition doesn't build a new brush.
+    val brush = remember(dark, wPx, hPx) {
+        Brush.linearGradient(if (dark) listOf(VIOLET_ON_DARK, LILAC_ON_DARK) else listOf(VIOLET, DEEP), start = Offset(0f, hPx), end = Offset(wPx, 0f))
+    }
 
     val squashX = remember { Animatable(1f) }
     val squashY = remember { Animatable(1f) }
     val flights = remember { mutableStateListOf<Flight>() }
     var lastFlight by remember { mutableLongStateOf(0L) }
-    val dim by animateFloatAsState(if (status == CatchingStatus.Idle) 0.6f else 1f, label = "mark dim")
+    val dim by animateFloatAsState(if (status == CatchingStatus.Idle) 0.85f else 1f, label = "mark dim")
 
     fun squashOnce() {
         scope.launch {
@@ -215,6 +218,8 @@ private const val FLIGHT_MS = 520L
 private val EASE = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
 private val VIOLET = Color(0xFF5200FF)
 private val DEEP = Color(0xFF2A1A41)
+private val VIOLET_ON_DARK = Color(0xFF8B5CFF)
+private val LILAC_ON_DARK = Color(0xFFC4B0FF)
 /** The middle of the mark's cloud, as a fraction of the mark (iOS `LelvoMark.cloudCenter`). */
 private const val CLOUD_X = 0.74f
 private const val CLOUD_Y = 0.5f

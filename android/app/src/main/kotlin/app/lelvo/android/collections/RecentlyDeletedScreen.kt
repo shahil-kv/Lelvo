@@ -128,9 +128,12 @@ fun RecentlyDeletedScreen(app: LelvoApp, onBack: () -> Unit) {
             if (list.isNotEmpty()) {
                 val targets = if (selection.isEmpty()) list else list.filter { it.id in selection }
                 val all = selection.isEmpty()
-                Surface(tonalElevation = 3.dp, shadowElevation = 6.dp) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    tonalElevation = 2.dp,
+                ) {
                     Row(
-                        Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp),
+                        Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         TextButton(onClick = { confirmDelete = targets }, enabled = !busy) {

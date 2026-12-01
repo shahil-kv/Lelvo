@@ -43,7 +43,7 @@ internal fun StorageScreen(app: LelvoApp, onBack: () -> Unit) {
         SectionHeader("Used on this phone")
         SettingRow("Thumbnails", size { it.thumbnails })
         SettingRow("Viewed photos", size { it.originals })
-        SettingRow(if (app.library.usesTelegram) "Videos and Telegram files" else "Videos and cached files", size { it.telegram })
+        SettingRow(app.library.words.cachedFilesLabel, size { it.telegram })
         SettingRow("Clear", if (clearing) "Clearing…" else null, destructive = true, enabled = !clearing) {
             clearing = true
             scope.launch {

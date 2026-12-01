@@ -46,16 +46,27 @@ android {
                 rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
             }
             buildConfigField("boolean", "TELEGRAM_TEST_DC", local.getProperty("telegram.testDc", "true"))
-            // TDLib's two builds: arm64 and x86_64 (emulators on Intel machines).
-            ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+            // Pass -Pabi=armeabi-v7a (or arm64-v8a) for a fast single-ABI wireless install; otherwise bundle every
+            // ABI that has a built libtdjni.so (arm64-v8a, x86_64, and armeabi-v7a when built).
+            val requestedAbi = providers.gradleProperty("abi").orNull
+            val jniDir = rootProject.file("telegram/src/main/jniLibs")
+            val debugAbis = if (!requestedAbi.isNullOrBlank()) {
+                listOf(requestedAbi)
+            } else {
+                listOf("arm64-v8a", "armeabi-v7a", "x86_64").filter { File(jniDir, "$it/libtdjni.so").exists() }
+                    .ifEmpty { listOf("arm64-v8a", "x86_64") }
+            }
+            ndk { abiFilters += debugAbis }
         }
         release {
             buildConfigField("boolean", "TELEGRAM_TEST_DC", "false")
             if (keystore != null) signingConfig = signingConfigs.getByName("release")
-            // Only where TDLib is built (Scripts/build-tdlib.sh): MapLibre and ML Kit also ship 32-bit ARM and x86, and
-            // on such a phone the app would install and then have no TDLib. Phones and Apple Silicon emulators are
-            // arm64; one copy of the native code halves the APK.
-            ndk { abiFilters += "arm64-v8a" }
+            // Only where TDLib is built (Scripts/build-tdlib.sh): Play Store AAB splits per ABI so 64-bit phones
+            // never download 32-bit native code, while 32-bit phones (e.g. Galaxy A02s) still run cleanly.
+            val jniDir = rootProject.file("telegram/src/main/jniLibs")
+            val releaseAbis = listOf("arm64-v8a", "armeabi-v7a").filter { File(jniDir, "$it/libtdjni.so").exists() }
+                .ifEmpty { listOf("arm64-v8a") }
+            ndk { abiFilters += releaseAbis }
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }

@@ -52,6 +52,9 @@ class AppModel(private val app: LelvoApp) {
     /** True after the user chooses Google Drive from "Turn on backup" until consent finishes or is cancelled. */
     val driveSignInRequested = MutableStateFlow(false)
 
+    /** Set by Change storage and Delete library: the storage chooser opens once the reset has finished. */
+    val storageChooserRequested = MutableStateFlow(false)
+
     /** True once Google Drive consent succeeded in this setup flow (before a Drive library is chosen/created). */
     val driveSignedIn = MutableStateFlow(false)
 
@@ -138,6 +141,7 @@ class AppModel(private val app: LelvoApp) {
         scope.launch {
             app.sync.onOpen(force = true) { app.linker.relink() }
         }
+        app.sync.startForegroundPolling { app.linker.relink() }
         AutoStart.onForeground(app)
     }
 
@@ -165,6 +169,7 @@ class AppModel(private val app: LelvoApp) {
     private suspend fun switchToOpened(opened: app.lelvo.data.LibraryService.Opened) {
         // Waiting changes belong to the library being left: stop uploads and let notes go first.
         prepareForLibraryChange()
+        app.sync.resetState()
         withContext(Dispatchers.IO) { app.store.deleteAll() }
         app.library.switchTo(opened)
         app.backup.clearLastSummary()
@@ -226,10 +231,12 @@ class AppModel(private val app: LelvoApp) {
     }
 
     fun reset(keepingChoices: Boolean = false) {
+        app.sync.stopForegroundPolling()
         // Nothing of the old account stays in memory.
         synchronized(galleries) { galleries.clear() }
         tab.value = Tab.Photos
-        introFinished.value = false
+        // Someone who has seen the welcome pages lands on their photos after a sign out, not on the pages again (iOS).
+        val introWasDone = introFinished.value
         telegramSignInRequested.value = false
         driveSignInRequested.value = false
         driveSignedIn.value = false
@@ -242,7 +249,10 @@ class AppModel(private val app: LelvoApp) {
         job = scope.launch(start = CoroutineStart.LAZY) {
             previous?.join()
             // Only the last reset asked for clears the flag; an earlier one finishing mustn't.
-            try { app.resetEverything(keepingChoices) } finally { if (resetJob === job) _resetting.value = false }
+            try {
+                app.resetEverything(keepingChoices)
+                if (introWasDone) app.prefs.introFinished = true
+            } finally { if (resetJob === job) _resetting.value = false }
         }
         resetJob = job
         job.start()

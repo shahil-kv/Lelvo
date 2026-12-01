@@ -8,7 +8,7 @@ set -euo pipefail
 TD_COMMIT=18c8f7a0
 NDK_VERSION=27.1.12297006
 MIN_API=29
-ABIS="arm64-v8a x86_64"
+ABIS="${ABIS:-arm64-v8a armeabi-v7a x86_64}"
 
 ANDROID_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
