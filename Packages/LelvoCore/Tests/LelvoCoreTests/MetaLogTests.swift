@@ -214,4 +214,31 @@ import CryptoKit
         #expect(MetaLog.Key(stored: "a:") == nil)
         #expect(MetaLog.Key(stored: "x") == nil)
     }
+
+    @Test func driveNotesOrderByCreatedTimeThenFileIdAndStoreByObjectId() throws {
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_700_000_001)
+        let fav = MetaLog.Note(messageId: 0, date: t1, op: .favorite, ids: ["a", "b"], objectId: "file-a")
+        let unfavSameSec = MetaLog.Note(messageId: 0, date: t1, op: .unfavorite, ids: ["a"], objectId: "file-b")
+        let refavLater = MetaLog.Note(messageId: 0, date: t2, op: .favorite, ids: ["a"], objectId: "file-0")
+        #expect(unfavSameSec.isNewer(than: fav), "Same timestamp breaks ties by UTF-8 file id")
+        #expect(refavLater.isNewer(than: unfavSameSec), "Later timestamp wins over higher file id")
+        #expect(fav.ref == ObjectRef(provider: .drive, id: "file-a"))
+
+        let latest = MetaLog.latest([refavLater, fav, unfavSameSec])
+        #expect(latest["a"]?[.favorite]?.value == true)
+        #expect(latest["b"]?[.favorite]?.value == true)
+        // `unfavSameSec` only lists "a" and is superseded by `refavLater`, so it's removable; `fav` still decides "b".
+        #expect(MetaLog.notesToRemove([fav, unfavSameSec, refavLater]).map(\.storageKey) == ["file-b"])
+
+        let store = try LibraryStore(url: nil)
+        try store.addMetaNote(fav)
+        try store.addMetaNote(unfavSameSec)
+        #expect(Set(try store.metaNotes().map(\.storageKey)) == ["file-a", "file-b"])
+        try store.removeMetaNotes(keys: ["file-a"])
+        #expect(try store.metaNotes().map(\.storageKey) == ["file-b"])
+
+        try store.queueMetaChanges(["a": [.favorite: true]], libraryKey: "drive:lib1")
+        #expect(try store.queuedMetaChanges(libraryKey: "drive:lib1")["a"]?[.favorite] == true)
+    }
 }

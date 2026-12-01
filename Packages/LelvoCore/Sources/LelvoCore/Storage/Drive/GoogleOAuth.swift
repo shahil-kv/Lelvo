@@ -106,6 +106,9 @@ public struct GoogleOAuth: Sendable {
             case "invalid_grant": throw StorageError.authRevoked
             case _ where resp.status >= 500: throw StorageError.transientServerError
             case _ where resp.status == 429: throw StorageError.rateLimited(retryAfterSeconds: 0)
+            // Only Google's own JSON error says the sign-in is wrong. Anything else (a hotel or airport Wi-Fi login
+            // page answering in Google's place, an empty answer) means Google wasn't reached: wait, don't sign out.
+            case nil: throw StorageError.networkUnavailable
             default: throw StorageError.authExpired
             }
         }
@@ -140,13 +143,15 @@ public struct GoogleOAuth: Sendable {
 public actor GoogleTokenSource: DriveTokenSource {
     private let oauth: GoogleOAuth
     private let transport: DriveTransport
-    private let loadRefresh: @Sendable () -> String?
+    /// nil when this device isn't signed in. Throws when the Keychain can't answer right now (before the first unlock
+    /// after a restart): that is a wait, never a sign-out.
+    private let loadRefresh: @Sendable () throws -> String?
     private let saveRefresh: @Sendable (String) -> Void
     private var cached: GoogleOAuth.Tokens?
     private var refreshing: Task<GoogleOAuth.Tokens, Error>?
 
     public init(oauth: GoogleOAuth, transport: DriveTransport, initial: GoogleOAuth.Tokens? = nil,
-                loadRefresh: @escaping @Sendable () -> String?, saveRefresh: @escaping @Sendable (String) -> Void) {
+                loadRefresh: @escaping @Sendable () throws -> String?, saveRefresh: @escaping @Sendable (String) -> Void) {
         self.oauth = oauth
         self.transport = transport
         self.cached = initial
@@ -157,7 +162,11 @@ public actor GoogleTokenSource: DriveTokenSource {
     public func accessToken(forceRefresh: Bool) async throws -> String {
         if !forceRefresh, let cached, cached.expires > Date() { return cached.access }
         if let refreshing { return try await refreshing.value.access }
-        guard let refresh = cached?.refresh ?? loadRefresh() else { throw StorageError.authExpired }
+        let saved: String?
+        if let kept = cached?.refresh { saved = kept } else {
+            do { saved = try loadRefresh() } catch { throw StorageError.transientServerError }
+        }
+        guard let refresh = saved else { throw StorageError.authExpired }
         let oauth = oauth, transport = transport
         let task = Task { try await oauth.refresh(refresh, transport: transport) }
         refreshing = task

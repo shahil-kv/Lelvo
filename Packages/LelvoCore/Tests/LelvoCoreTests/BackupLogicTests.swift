@@ -530,14 +530,16 @@ import LelvoCore
         #expect(compute(failed: [setAside, other]).retryable == 2, "nothing set aside: both retryable as before")
     }
 
-    @Test func photosGoneFromTelegramAreOfferedAgain() {
+    @Test func photosGoneFromCloudAreOfferedAgain() {
         var gone = item(.failed); gone.lastError = MediaItem.notInCloudError
-        var gone2 = item(.failed, local: "B"); gone2.lastError = MediaItem.notInCloudError
+        var goneLegacy = item(.failed, local: "B"); goneLegacy.lastError = MediaItem.legacyNotInCloudError
         var other = item(.failed, local: "C"); other.lastError = "timeout"
         let one = compute(failed: [gone])
-        #expect(one.failedHeadline == "1 photo is no longer in your Telegram library. Back it up again?")
+        #expect(one.failedHeadline == "1 photo is no longer in your library. Back it up again?")
+        #expect(one.failedHeadline(storage: StorageWords(kind: .telegram)) == "1 photo is no longer in your Telegram library. Back it up again?")
+        #expect(one.failedHeadline(storage: StorageWords(kind: .drive)) == "1 photo is no longer in your Google Drive library. Back it up again?")
         #expect(one.retryLabel == "Back up again")
-        #expect(compute(failed: [gone, gone2]).failedHeadline == "2 photos are no longer in your Telegram library. Back them up again?")
+        #expect(compute(failed: [gone, goneLegacy]).failedHeadline(storage: StorageWords(kind: .drive)) == "2 photos are no longer in your Google Drive library. Back them up again?")
         let mixed = compute(failed: [gone, other])
         #expect(mixed.missingFromCloud == 1)
         #expect(mixed.failedHeadline == "Backup complete, 2 items couldn't be backed up")
@@ -887,10 +889,19 @@ import LelvoCore
 
 @Suite struct RescanReportTests {
     @Test func nothingChangedSaysSo() {
-        let report = RescanReport(itemsBefore: 3, itemsAfter: 3, incomplete: 0, duplicates: 0)
-        #expect(report.upToDate)
-        #expect(report.title == "Everything is up to date")
-        #expect(report.detail == "3 items in your Telegram library.")
+        let neutral = RescanReport(itemsBefore: 3, itemsAfter: 3, incomplete: 0, duplicates: 0)
+        #expect(neutral.upToDate)
+        #expect(neutral.title == "Everything is up to date")
+        #expect(neutral.detail == "3 items in your library.")
+
+        let drive = RescanReport(itemsBefore: 74, itemsAfter: 74, incomplete: 0, duplicates: 0, storage: StorageWords(kind: .drive))
+        #expect(drive.detail == "74 items in your Google Drive library.")
+
+        let telegram = RescanReport(itemsBefore: 1, itemsAfter: 1, incomplete: 0, duplicates: 0, storage: StorageWords(kind: .telegram))
+        #expect(telegram.detail == "1 item in your Telegram library.")
+
+        let cloud = RescanReport(itemsBefore: 5, itemsAfter: 5, incomplete: 0, duplicates: 0, storage: StorageWords(kind: .lelvoCloud))
+        #expect(cloud.detail == "5 items in your Lelvo Cloud library.")
     }
 
     @Test func newAndMissingItemsAreCounted() {
@@ -964,11 +975,12 @@ import LelvoCore
     @Test func everyCauseHasAPlainMessage() {
         let all = [RunStopCause.sessionEnded, .channelUnavailable, .deviceStorageFull, .storageFull]
         for c in all {
-            // Telegram and no library read exactly as before.
-            #expect(c.message(for: .telegram) == c.message && c.message(for: nil) == c.message)
+            #expect(c.message(for: .telegram) == c.message)
             #expect(c.actionLabel(for: .telegram) == c.actionLabel)
-            // A Drive library never reads "Telegram", and never offers Telegram's reset.
-            #expect(!c.message(for: .drive).contains("Telegram") && !c.message(for: .drive).contains("!"))
+            // Non-Telegram libraries never read "Telegram".
+            for kind: StorageKind? in [.drive, .lelvoCloud, nil] {
+                #expect(!c.message(for: kind).contains("Telegram") && !c.message(for: kind).contains("!"))
+            }
             #expect(c.actionLabel(for: .drive) != "Sign in again")
         }
         #expect(RunStopCause.sessionEnded.actionLabel(for: .drive) == "Sign in to Google again")

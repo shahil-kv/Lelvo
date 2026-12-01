@@ -292,12 +292,15 @@ public struct MediaItem: Codable, Equatable, Identifiable, Sendable {
         return (original?.size ?? 0) + (pairedVideo?.size ?? 0)
     }
 
-    /// The reason stored on a backed-up item whose messages were deleted from Telegram. Kept word for word: rows saved
-    /// by earlier builds are matched by it.
-    public static let notInCloudError = "Not found in the Telegram channel any more. Tap Retry to upload it again."
+    /// The reason stored on a backed-up item whose cloud copy was deleted.
+    public static let notInCloudError = "Not found in the cloud library any more. Tap Retry to upload it again."
+    /// Legacy wording saved by earlier builds; still matched by `isMissingFromCloud`.
+    public static let legacyNotInCloudError = "Not found in the Telegram channel any more. Tap Retry to upload it again."
 
-    /// Failed only because its messages are gone from Telegram; the photo is still here to back up again.
-    public var isMissingFromCloud: Bool { status == .failed && lastError == Self.notInCloudError }
+    /// Failed only because its cloud copy is gone; the photo is still here to back up again.
+    public var isMissingFromCloud: Bool {
+        status == .failed && (lastError == Self.notInCloudError || lastError == Self.legacyNotInCloudError)
+    }
 
     /// Job-queue view of `status`.
     public var job: JobStatus {

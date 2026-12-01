@@ -392,4 +392,40 @@ import CryptoKit
         #expect(try store.queuedTrashChanges(chatId: 1).isEmpty)
         #expect(try store.offBackupLocalIdentifiers().isEmpty)
     }
+
+    @Test func driveTrashNotesOrderByObjectOrderAndStoreByObjectId() throws {
+        let t1 = day0
+        let t2 = day0.addingTimeInterval(1)
+        let del = TrashLog.Note(messageId: 0, date: t1, op: .delete, ids: ["a"], objectId: "file-a")
+        let recSameSec = TrashLog.Note(messageId: 0, date: t1, op: .recover, ids: ["a"], objectId: "file-b")
+        let delLater = TrashLog.Note(messageId: 0, date: t2, op: .delete, ids: ["a"], objectId: "file-0")
+        #expect(recSameSec.isNewer(than: del))
+        #expect(delLater.isNewer(than: recSameSec))
+        #expect(TrashLog.latest([delLater, del, recSameSec])["a"]?.storageKey == "file-0")
+        #expect(del.ref == ObjectRef(provider: .drive, id: "file-a"))
+
+        // When the recover note is newest, both delete and recover notes can be removed once the item is back.
+        var photo = item(.backedUp)
+        photo.id = "a"
+        #expect(Set(TrashLog.notesToRemove([del, recSameSec], known: [photo]).map(\.storageKey)) == ["file-a", "file-b"])
+
+        // When the delete note is newest and still in Drive, it must be confirmed by its Drive ref.
+        var trashed = item(.trashed)
+        trashed.id = "a"
+        let toConfirm = TrashLog.notesToConfirmNotes(trashed: [trashed], notes: [del, recSameSec, delLater], waiting: [])
+        #expect(toConfirm.map(\.ref) == [ObjectRef(provider: .drive, id: "file-0")])
+        #expect(TrashLog.uncovered(trashed: [trashed], notes: [delLater], stillInStorage: ["file-0"], waiting: []).isEmpty)
+        #expect(TrashLog.uncovered(trashed: [trashed], notes: [delLater], stillInStorage: [], waiting: []).map(\.id) == [trashed.id])
+
+        // Store persists Drive notes by objectId and outbox by libraryKey.
+        let store = try LibraryStore(url: nil)
+        try store.upsert(photo)
+        try store.addTrashNote(del)
+        try store.addTrashNote(recSameSec)
+        #expect(Set(try store.trashNotes().map(\.storageKey)) == ["file-a", "file-b"])
+        try store.removeTrashNotes(keys: ["file-a"])
+        #expect(try store.trashNotes().map(\.storageKey) == ["file-b"])
+        _ = try store.changeTrashState(id: photo.id, op: .delete, libraryKey: "drive:lib1") { CloudTrash.trash(&$0, now: day0) }
+        #expect(try store.queuedTrashChanges(libraryKey: "drive:lib1")[.delete] == [photo.id])
+    }
 }

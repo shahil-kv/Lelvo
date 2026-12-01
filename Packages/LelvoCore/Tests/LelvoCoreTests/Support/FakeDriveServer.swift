@@ -17,7 +17,16 @@ final class FakeDriveServer: DriveTransport, DriveTokenSource, @unchecked Sendab
     }
 
     private let lock = NSLock()
-    private(set) var files: [String: File] = [:]
+    private(set) var files: [String: File] = [:] {
+        didSet {
+            // Drive's change list: a file made, deleted, trashed or restored, or moved.
+            for (id, f) in files where oldValue[id].map({ $0.trashed != f.trashed || $0.parents != f.parents }) ?? true { changeLog.append(id) }
+            for id in oldValue.keys where files[id] == nil { changeLog.append(id) }
+        }
+    }
+    private var changeLog: [String] = []
+    /// Change tokens Drive has forgotten (answers 404).
+    var forgottenChangeTokens: Set<String> = []
     private var sessions: [String: Session] = [:]
     private var nextId = 1
     private var clock = Date(timeIntervalSince1970: 1_800_000_000)
@@ -30,6 +39,10 @@ final class FakeDriveServer: DriveTransport, DriveTokenSource, @unchecked Sendab
     /// Stores this many bytes fewer than sent on the next finished upload.
     var truncateNext: Int64 = 0
     var omitChecksumInUploadAnswer = false
+    /// Drive works the checksum out after the upload: this many file reads answer without it.
+    var checksumLateForReads = 0
+    /// Requests ("METHOD /path") that Drive carries out but whose answer is lost on the way back (network drop).
+    var loseAnswerOf: [String] = []
     /// Accept only the first N bytes of every chunk (Drive may keep less than sent).
     var keepPerChunk: Int?
     var token = "test-access-token"
@@ -64,9 +77,19 @@ final class FakeDriveServer: DriveTransport, DriveTokenSource, @unchecked Sendab
                 return queued.remove(at: i).response
             }
             clock.addTimeInterval(1)
-            return handle(request, url: url, body: body)
+            let answer = handle(request, url: url, body: body)
+            if let i = loseAnswerOf.firstIndex(of: "\(request.httpMethod!) \(path)") {
+                loseAnswerOf.remove(at: i)
+                throw URLError(.networkConnectionLost)
+            }
+            return answer
         }
     }
+
+    /// What a user does in Drive's own app: delete a file for good, or move it to the trash.
+    func userDeletes(_ id: String) { lock.withLock { files[id] = nil } }
+    func userTrashes(_ id: String) { lock.withLock { files[id]?.trashed = true } }
+    func userSetsTag(_ id: String, _ key: String, _ value: String?) { lock.withLock { files[id]?.appProperties[key] = value } }
 
     // MARK: - Routing
 
@@ -80,14 +103,37 @@ final class FakeDriveServer: DriveTransport, DriveTokenSource, @unchecked Sendab
             var quota: [String: Any] = ["usage": String(quotaUsage)]
             if let quotaLimit { quota["limit"] = String(quotaLimit) }
             return json(["user": ["displayName": "Test User"], "storageQuota": quota], headers: date)
+        case ("GET", "/drive/v3/files/generateIds"):
+            let count = Int(q["count"] ?? "1") ?? 1
+            let ids = (0..<count).map { _ in "g\(UUID().uuidString.prefix(12))" }
+            return json(["ids": ids, "space": q["space"] ?? "drive", "kind": "drive#generatedIds"])
         case ("POST", "/drive/v3/files"):
             let meta = (try? JSONSerialization.jsonObject(with: body ?? Data())) as? [String: Any] ?? [:]
+            let wanted = meta["id"] as? String
+            // A second create with an id already in use is refused, never a second file.
+            if let wanted, files[wanted] != nil { return DriveHTTPResponse(status: 409, body: Self.err("fileIdInUse")) }
             var f = add(name: meta["name"] as? String ?? "", parents: meta["parents"] as? [String] ?? ["root"],
-                        mime: meta["mimeType"] as? String, description: nil, data: Data())
+                        mime: meta["mimeType"] as? String, description: nil, data: Data(), id: wanted)
             f.appProperties = meta["appProperties"] as? [String: String] ?? [:]
             f.color = meta["folderColorRgb"] as? String
             files[f.id] = f
             return json(Self.meta(f))
+        case ("GET", "/drive/v3/changes/startPageToken"):
+            return json(["startPageToken": String(changeLog.count)])
+        case ("GET", "/drive/v3/changes"):
+            let token = q["pageToken"] ?? ""
+            guard !forgottenChangeTokens.contains(token), let start = Int(token), start <= changeLog.count else {
+                return DriveHTTPResponse(status: 404, body: Self.err("notFound"))
+            }
+            let size = Int(q["pageSize"] ?? "100") ?? 100
+            let end = min(start + size, changeLog.count)
+            let changes: [[String: Any]] = changeLog[start..<end].map { id in
+                guard let f = files[id] else { return ["fileId": id, "removed": true] }
+                return ["fileId": id, "removed": false, "file": ["trashed": f.trashed, "parents": f.parents]]
+            }
+            var out: [String: Any] = ["changes": changes]
+            if end < changeLog.count { out["nextPageToken"] = String(end) } else { out["newStartPageToken"] = String(changeLog.count) }
+            return json(out)
         case ("GET", "/drive/v3/files"):
             return listFiles(q)
         case ("POST", "/upload/drive/v3/files"):
@@ -106,6 +152,13 @@ final class FakeDriveServer: DriveTransport, DriveTokenSource, @unchecked Sendab
                 let id = String(p.dropFirst("/drive/v3/files/".count))
                 guard let f = files[id] else { return DriveHTTPResponse(status: 404, body: Self.err("notFound")) }
                 if r.httpMethod == "DELETE" { files[id] = nil; return DriveHTTPResponse(status: 204) }
+                if r.httpMethod == "PATCH" {
+                    let meta = (body.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]) ?? [:]
+                    if let name = meta["name"] as? String { files[id]?.name = name }
+                    if let trashed = meta["trashed"] as? Bool { files[id]?.trashed = trashed }
+                    for (k, v) in meta["appProperties"] as? [String: Any] ?? [:] { files[id]?.appProperties[k] = v as? String }
+                    return json(["id": id])
+                }
                 if q["alt"] == "media" {
                     if let range = r.value(forHTTPHeaderField: "Range"), let rr = Self.range(range) {
                         let end = min(rr.upperBound, Int64(f.data.count))
@@ -113,7 +166,9 @@ final class FakeDriveServer: DriveTransport, DriveTokenSource, @unchecked Sendab
                     }
                     return DriveHTTPResponse(status: 200, body: f.data)
                 }
-                return json(Self.meta(f))
+                var m = Self.meta(f)
+                if checksumLateForReads > 0, f.mime != DriveClient.folderMime { checksumLateForReads -= 1; m["sha256Checksum"] = nil }
+                return json(m)
             }
             return DriveHTTPResponse(status: 400, body: Self.err("badRequest"))
         }

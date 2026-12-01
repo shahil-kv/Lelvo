@@ -27,7 +27,8 @@ import Testing
                                  maxRetries: maxRetries, chunkSize: chunk, jitter: { 0 }, sleep: { sleeps.add($0) })
             folder = server.add(name: DriveFormat.defaultLibraryTitle, parents: ["root"], mime: DriveClient.folderMime,
                                 description: nil, data: Data()).id
-            provider = DriveProvider(client: client, folderId: folder, sessions: sessions, hadItems: { hadItems }, forgetSignIn: {})
+            provider = DriveProvider(client: client, folderId: folder, sessions: sessions, hadItems: { hadItems }, forgetSignIn: {},
+                                     ownDeletes: DriveProvider.IdSet())
         }
     }
 
@@ -69,6 +70,37 @@ import Testing
         let stored = try await rig.provider.put(out) { _ in }
         #expect(stored.sha256 == out.sha256)
         #expect(StorageConfirmation.confirms(stored, sent: out, requireChecksum: true))
+    }
+
+    /// EDGE_CASES F3: Drive can take a few seconds to work the checksum out. A good upload is never deleted for that.
+    @Test func lateChecksumIsWaitedForNotDeleted() async throws {
+        let rig = Rig()
+        rig.server.omitChecksumInUploadAnswer = true
+        rig.server.checksumLateForReads = 2
+        let out = try Self.outgoing(Self.bytes)
+        let stored = try await rig.provider.put(out) { _ in }
+        #expect(stored.sha256 == out.sha256)
+        #expect(rig.sleeps.all == [1, 2])
+        #expect(rig.server.files.values.filter { $0.parents == [rig.folder] }.count == 1)
+        #expect(!rig.server.requests.contains { $0.hasPrefix("DELETE") })
+    }
+
+    /// A checksum that never comes is still not a confirmation (CLOUD_FORMAT §10.3), after about 7 s of asking.
+    @Test func checksumThatNeverComesIsNotAConfirmation() async throws {
+        let rig = Rig()
+        rig.server.omitChecksumInUploadAnswer = true
+        rig.server.checksumLateForReads = 99
+        await #expect(throws: StorageError.integrityMismatch) { try await rig.provider.put(try Self.outgoing(Self.bytes)) { _ in } }
+        #expect(rig.sleeps.all == [1, 2, 4])
+    }
+
+    /// A wrong size is wrong at once: no waiting for a checksum.
+    @Test func wrongSizeIsNotWaitedFor() async throws {
+        let rig = Rig()
+        rig.server.truncateNext = 1
+        rig.server.omitChecksumInUploadAnswer = true
+        await #expect(throws: StorageError.integrityMismatch) { try await rig.provider.put(try Self.outgoing(Self.bytes)) { _ in } }
+        #expect(rig.sleeps.all.isEmpty)
     }
 
     @Test func confirmationNeedsChecksumWhenRequired() {
@@ -262,6 +294,19 @@ import Testing
         #expect(try await DriveProvider.libraries(rig.client).map(\.libraryId) == [a.libraryId, b.libraryId])
     }
 
+    /// EDGE_CASES F2: the network drops after Drive made the folder but before the answer arrived. The create is sent
+    /// again and must not make a second folder (rclone: duplicate folders).
+    @Test func lostAnswerOnCreateMakesNoDuplicateFolder() async throws {
+        let rig = Rig()
+        rig.server.loseAnswerOf = ["POST /drive/v3/files", "POST /drive/v3/files"]
+        let lib = try await DriveProvider.createLibrary(rig.client, title: "Family", staging: FileManager.default.temporaryDirectory)
+        let roots = rig.server.files.values.filter { $0.appProperties[DriveFormat.Tag.kind] == DriveFormat.Tag.root }
+        let libraries = rig.server.files.values.filter { $0.appProperties[DriveFormat.Tag.kind] == DriveFormat.Tag.library }
+        #expect(roots.count == 1)
+        #expect(libraries.count == 1 && libraries.first?.id == lib.folderId)
+        #expect(try await DriveProvider.libraries(rig.client).map(\.libraryId) == [lib.libraryId])
+    }
+
     @Test func renamedOrMovedFoldersStillWork() async throws {
         let rig = Rig()
         let staging = FileManager.default.temporaryDirectory
@@ -308,6 +353,27 @@ import Testing
         await #expect(throws: StorageError.libraryUnavailable) { try await fresh.title() }
         #expect(try await DriveProvider.libraries(rig.client).isEmpty)
         #expect(try await DriveProvider.librariesInTrash(rig.client).map(\.libraryId) == [lib.libraryId])
+    }
+
+    @Test func removeLibraryMovesItsFolderToDriveTrash() async throws {
+        let rig = Rig()
+        let staging = FileManager.default.temporaryDirectory
+        let lib = try await DriveProvider.createLibrary(rig.client, title: "Family", staging: staging)
+        let other = try await DriveProvider.createLibrary(rig.client, title: "Work", staging: staging)
+        let p = DriveProvider(client: rig.client, folderId: lib.folderId, sessions: rig.sessions, hadItems: { true }, forgetSignIn: {})
+        let stored = try await p.put(try Self.outgoing(Self.bytes)) { _ in }
+        try await p.removeLibrary()
+        // Trashed, not deleted (Q14): the folder and its objects can still be restored from Drive for 30 days.
+        #expect(rig.server.files[lib.folderId]?.trashed == true)
+        #expect(rig.server.files[stored.ref.id] != nil)
+        #expect(try await DriveProvider.libraries(rig.client).map(\.libraryId) == [other.libraryId])
+        #expect(try await DriveProvider.librariesInTrash(rig.client).map(\.libraryId) == [lib.libraryId])
+        // Only this library's folder: the other one is untouched.
+        #expect(rig.server.files[other.folderId]?.trashed == false)
+        // Again, and for a folder that no longer exists at all: both succeed.
+        try await p.removeLibrary()
+        let gone = DriveProvider(client: rig.client, folderId: "no-such-folder", sessions: rig.sessions, hadItems: { true }, forgetSignIn: {})
+        try await gone.removeLibrary()
     }
 
     @Test func quickListingReturnsOnlyNewerObjects() async throws {
@@ -360,6 +426,149 @@ import Testing
         await #expect(throws: StorageError.refused) {
             try await rig.provider.writeHeader(["cg:1"], staging: FileManager.default.temporaryDirectory)
         }
+    }
+
+    // MARK: - F9: deleted in Drive outside Lelvo
+
+    @Test func changesFindFilesDeletedTrashedOrMovedOutsideThisApp() async throws {
+        let rig = Rig()
+        let start = try #require(try await rig.provider.goneSince(nil))
+        #expect(start.gone.isEmpty)
+        var refs: [ObjectRef] = []
+        for i in 0..<5 { refs.append(try await rig.provider.put(try Self.outgoing(Data([UInt8(i)]))) { _ in }.ref) }
+        rig.server.userDeletes(refs[0].id)
+        rig.server.userTrashes(refs[1].id)
+        rig.server.edit(refs[2].id) { $0.parents = ["root"] }
+        try await rig.provider.delete([refs[3]])
+        let found = try #require(try await rig.provider.goneSince(start.next))
+        #expect(found.gone == Set([refs[0].id, refs[1].id, refs[2].id]))
+        // Nothing new since: one call, nothing gone.
+        let before = rig.server.requests.count
+        let again = try #require(try await rig.provider.goneSince(found.next))
+        #expect(again.gone.isEmpty && rig.server.requests.count - before == 1)
+        // Trashed, then restored: not gone.
+        rig.server.userTrashes(refs[4].id)
+        rig.server.edit(refs[4].id) { $0.trashed = false }
+        #expect(try await rig.provider.goneSince(again.next)?.gone.isEmpty == true)
+    }
+
+    @Test func aForgottenChangeTokenAsksForAFullScan() async throws {
+        let rig = Rig()
+        rig.server.forgottenChangeTokens = ["7"]
+        #expect(try await rig.provider.goneSince("7") == nil)
+    }
+
+    // MARK: - F8: many files checked in a few calls
+
+    @Test func manyFilesAreDescribedWithOneListingNotACallEach() async throws {
+        let rig = Rig()
+        var refs: [ObjectRef] = []
+        for i in 0..<120 { refs.append(try await rig.provider.put(try Self.outgoing(Data([UInt8(i), 1, 2]))) { _ in }.ref) }
+        let gone = refs[7], alsoGone = refs[80]
+        rig.server.userDeletes(gone.id)
+        rig.server.userTrashes(alsoGone.id)
+        let before = rig.server.requests.count
+        let found = try await rig.provider.describeAll(refs)
+        let calls = rig.server.requests.count - before
+        #expect(calls == 1)
+        #expect(found.count == 118 && found[gone] == nil && found[alsoGone] == nil)
+        #expect(found[refs[0]] == ObjectInfo(size: 3, sha256: IndexCodec.sha256Hex(Data([0, 1, 2]))))
+        let existing = try await rig.provider.exists(refs)
+        #expect(rig.server.requests.count - before == 2)
+        #expect(existing == Set(refs).subtracting([gone, alsoGone]))
+    }
+
+    @Test func fewFilesAreStillAskedOneByOne() async throws {
+        let rig = Rig()
+        let a = try await rig.provider.put(try Self.outgoing(Self.bytes)) { _ in }.ref
+        let before = rig.server.requests.count
+        #expect(try await rig.provider.describeAll([a]) == [a: ObjectInfo(size: Int64(Self.bytes.count), sha256: IndexCodec.sha256Hex(Self.bytes))])
+        #expect(rig.server.requests.count - before == 1)
+        #expect(rig.server.requests.last?.hasPrefix("GET /drive/v3/files/") == true)
+    }
+
+    // MARK: - F1: the header's second copy (CLOUD_FORMAT §10.1)
+
+    static let headerLines = ["#cloudgallery-library cg:2;e2e:1;a2:2,19456,1;s:QUFB;wk:" + String(repeating: "Qk", count: 40) + ";rk:" + String(repeating: "Q0", count: 40)]
+
+    private func headerFileId(_ rig: Rig) -> String? {
+        rig.server.files.values.first { $0.appProperties[DriveFormat.Tag.kind] == DriveFormat.Tag.header && !$0.trashed }?.id
+    }
+
+    @Test func libraryStillOpensAfterTheUserDeletesTheHeaderFile() async throws {
+        let rig = Rig()
+        try await rig.provider.writeHeader(Self.headerLines, staging: FileManager.default.temporaryDirectory)
+        #expect(DriveFormat.HeaderCopy.lines(rig.server.files[rig.folder]!.appProperties) == Self.headerLines)
+        rig.server.userDeletes(try #require(headerFileId(rig)))
+        #expect(try await rig.provider.readHeader()?.lines == Self.headerLines)
+        // A header is still there, so nobody may write a new one over it.
+        await #expect(throws: StorageError.refused) {
+            try await rig.provider.writeHeader(["cg:2;e2e:1;other"], staging: FileManager.default.temporaryDirectory)
+        }
+    }
+
+    @Test func trashedHeaderFileIsPutBackByAnUnlockedDevice() async throws {
+        let rig = Rig()
+        let staging = FileManager.default.temporaryDirectory
+        try await rig.provider.writeHeader(Self.headerLines, staging: staging)
+        rig.server.userTrashes(try #require(headerFileId(rig)))
+        #expect(try await rig.provider.repairHeader(Self.headerLines, staging: staging) == .file)
+        #expect(headerFileId(rig) != nil)
+        #expect(try await rig.provider.readHeader()?.lines == Self.headerLines)
+        // Nothing left to do the second time.
+        #expect(try await rig.provider.repairHeader(Self.headerLines, staging: staging) == [])
+    }
+
+    @Test func olderLibraryGetsTheCopyOnOpen() async throws {
+        let rig = Rig()
+        let staging = FileManager.default.temporaryDirectory
+        try await rig.provider.writeHeader(Self.headerLines, staging: staging)
+        // A library made before the copy existed.
+        for key in DriveFormat.HeaderCopy.tags(Self.headerLines)!.keys { rig.server.userSetsTag(rig.folder, key, nil) }
+        #expect(try await rig.provider.repairHeader(Self.headerLines, staging: staging) == .copy)
+        #expect(DriveFormat.HeaderCopy.lines(rig.server.files[rig.folder]!.appProperties) == Self.headerLines)
+    }
+
+    @Test func repairNeverWritesADifferentHeader() async throws {
+        let rig = Rig()
+        let staging = FileManager.default.temporaryDirectory
+        try await rig.provider.writeHeader(Self.headerLines, staging: staging)
+        let fileId = try #require(headerFileId(rig))
+        // The file is there: a device holding other lines changes neither the file nor the copy.
+        #expect(try await rig.provider.repairHeader(["cg:2;e2e:1;other"], staging: staging) == [])
+        #expect(rig.server.files[fileId] != nil)
+        #expect(try await rig.provider.readHeader()?.lines == Self.headerLines)
+        // The file is gone and the copy holds another header: keep out.
+        let rig2 = Rig()
+        try await rig2.provider.writeHeader(Self.headerLines, staging: staging)
+        rig2.server.userDeletes(try #require(headerFileId(rig2)))
+        #expect(try await rig2.provider.repairHeader(["cg:2;e2e:1;other"], staging: staging) == [])
+        #expect(headerFileId(rig2) == nil)
+        #expect(try await rig2.provider.readHeader()?.lines == Self.headerLines)
+    }
+
+    /// A device rebuilds the header text with a new random decoy line each time; that is still the same header.
+    @Test func repairWorksWithARealHeaderAndPutsBackTheSameText() async throws {
+        let rig = Rig()
+        let staging = FileManager.default.temporaryDirectory
+        let cheap = Argon2id.Parameters(iterations: 1, memoryKiB: Argon2id.Parameters.minimumMemoryKiB)
+        let (header, _, _) = try LibraryHeader.newLibrary(passphrase: "made up", argon: cheap)
+        let written = header.messageText.split(whereSeparator: \.isNewline).map(String.init)
+        try await rig.provider.writeHeader(written, staging: staging)
+        rig.server.userDeletes(try #require(headerFileId(rig)))
+        let held = header.messageText.split(whereSeparator: \.isNewline).map(String.init)
+        #expect(held != written)
+        #expect(try await rig.provider.repairHeader(held, staging: staging) == .file)
+        let fileId = try #require(headerFileId(rig))
+        #expect(DriveFormat.headerLines(rig.server.files[fileId]!.data) == written)
+    }
+
+    @Test func editedCopyIsNotReadAsAHeader() async throws {
+        let rig = Rig()
+        try await rig.provider.writeHeader(Self.headerLines, staging: FileManager.default.temporaryDirectory)
+        rig.server.userDeletes(try #require(headerFileId(rig)))
+        rig.server.userSetsTag(rig.folder, DriveFormat.HeaderCopy.key(1), "changed")
+        #expect(try await rig.provider.readHeader() == nil)
     }
 
     @Test func downloadComesDownInRanges() async throws {
@@ -463,6 +672,20 @@ import Testing
         #expect(throws: StorageError.transientServerError) { try GoogleOAuth.tokens(down, keepRefresh: nil, now: now) }
     }
 
+    /// EDGE_CASES F4: a hotel or airport Wi-Fi login page answers in Google's place. That is "offline", never "signed out".
+    @Test func captivePortalIsOfflineNotSignedOut() throws {
+        let now = Date(timeIntervalSince1970: 0)
+        let portal = DriveHTTPResponse(status: 200, body: Data("<html><body>Accept the terms</body></html>".utf8))
+        #expect(throws: StorageError.networkUnavailable) { try GoogleOAuth.tokens(portal, keepRefresh: nil, now: now) }
+        let redirected = DriveHTTPResponse(status: 403, body: Data("<html>Blocked</html>".utf8))
+        #expect(throws: StorageError.networkUnavailable) { try GoogleOAuth.tokens(redirected, keepRefresh: nil, now: now) }
+        let empty = DriveHTTPResponse(status: 200, body: Data())
+        #expect(throws: StorageError.networkUnavailable) { try GoogleOAuth.tokens(empty, keepRefresh: nil, now: now) }
+        // Google's own JSON error still means the sign-in is wrong.
+        let bad = DriveHTTPResponse(status: 400, body: Data(#"{"error":"invalid_client"}"#.utf8))
+        #expect(throws: StorageError.authExpired) { try GoogleOAuth.tokens(bad, keepRefresh: nil, now: now) }
+    }
+
     final class TokenServer: DriveTransport, @unchecked Sendable {
         private let lock = NSLock()
         var calls = 0
@@ -482,6 +705,15 @@ import Testing
         }
         #expect(Set(tokens) == ["ya29.t1"])
         #expect(server.calls == 1)
+    }
+
+    /// EDGE_CASES F5: before the first unlock after a restart the Keychain can't be read. That is a wait, never a
+    /// sign-out (which would stop the backup and ask the user to sign in again for nothing).
+    @Test func unreadableKeychainIsAWaitNotASignOut() async {
+        struct Locked: Error {}
+        let source = GoogleTokenSource(oauth: oauth, transport: TokenServer(), loadRefresh: { throw Locked() }, saveRefresh: { _ in })
+        await #expect(throws: StorageError.transientServerError) { try await source.accessToken(forceRefresh: false) }
+        #expect(StorageError.transientServerError.runStopCause == nil)
     }
 
     @Test func noRefreshTokenMeansSignedOut() async {
@@ -504,5 +736,71 @@ final class KillAfter: DriveTransport, @unchecked Sendable {
         }
         if dead { throw CancellationError() }
         return try await inner.send(request, body: body)
+    }
+}
+
+/// EDGE_CASES F7: the real transport against a server that ignores `Range` and sends the whole file in pieces.
+@Suite(.serialized) struct DriveRangeTransportTests {
+    final class WholeFileServer: URLProtocol, @unchecked Sendable {
+        nonisolated(unsafe) static var file = Data()
+        nonisolated(unsafe) static var status = 200
+        nonisolated(unsafe) static var piecesSent = 0
+        static let piece = 1_000
+        private let stopped = NSLock()
+        private var isStopped = false
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            let response = HTTPURLResponse(url: request.url!, statusCode: Self.status, httpVersion: "HTTP/1.1", headerFields: [:])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            DispatchQueue.global().async { [self] in
+                var at = 0
+                while at < Self.file.count {
+                    if stopped.withLock({ isStopped }) { return }
+                    let end = min(at + Self.piece, Self.file.count)
+                    client?.urlProtocol(self, didLoad: Self.file.subdata(in: at..<end))
+                    Self.piecesSent += 1
+                    at = end
+                    Thread.sleep(forTimeInterval: 0.01)
+                }
+                client?.urlProtocolDidFinishLoading(self)
+            }
+        }
+
+        override func stopLoading() { stopped.withLock { isStopped = true } }
+    }
+
+    func transport() -> URLSessionDriveTransport {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WholeFileServer.self]
+        return URLSessionDriveTransport(configuration: config)
+    }
+
+    @Test func wholeFileAnswerKeepsOnlyTheRangeAndStopsEarly() async throws {
+        WholeFileServer.file = Data((0..<100_000).map { UInt8($0 % 251) })
+        WholeFileServer.status = 200
+        WholeFileServer.piecesSent = 0
+        let r = try await transport().receive(URLRequest(url: URL(string: "https://fake.test/f")!), keeping: 1_500..<4_200)
+        #expect(r.status == 200)
+        #expect(r.body == WholeFileServer.file.subdata(in: 1_500..<4_200))
+        // 100 pieces in the file; the range ends in the 5th. A few more may be in flight when the task is cancelled.
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(WholeFileServer.piecesSent < 20)
+    }
+
+    @Test func rangeBeyondTheFileComesBackShort() async throws {
+        WholeFileServer.file = Data(repeating: 7, count: 2_500)
+        WholeFileServer.status = 200
+        let r = try await transport().receive(URLRequest(url: URL(string: "https://fake.test/f")!), keeping: 2_000..<3_000)
+        #expect(r.body.count == 500)
+    }
+
+    @Test func partialAnswerIsKeptAsSent() async throws {
+        WholeFileServer.file = Data(repeating: 3, count: 1_200)
+        WholeFileServer.status = 206
+        let r = try await transport().receive(URLRequest(url: URL(string: "https://fake.test/f")!), keeping: 5_000..<6_200)
+        #expect(r.status == 206 && r.body.count == 1_200)
     }
 }

@@ -22,6 +22,18 @@ public struct DriveHTTPResponse: Sendable {
 /// Sends one request. Throws only for "no answer" (offline, timeout); any HTTP status is a response.
 public protocol DriveTransport: Sendable {
     func send(_ request: URLRequest, body: Data?) async throws -> DriveHTTPResponse
+    /// A ranged GET. When the server ignores `Range` and answers 200 with the whole file, only the bytes of `range`
+    /// are kept and the rest is never held (EDGE_CASES F7: a part can be 2 GB); any other answer comes as it is.
+    func receive(_ request: URLRequest, keeping range: Range<Int64>) async throws -> DriveHTTPResponse
+}
+
+extension DriveTransport {
+    /// For transports that hold the whole answer anyway (tests): cut a 200 down to `range`.
+    public func receive(_ request: URLRequest, keeping range: Range<Int64>) async throws -> DriveHTTPResponse {
+        var r = try await send(request, body: nil)
+        if r.status == 200 { r.body = DriveClient.window(r.body, range) }
+        return r
+    }
 }
 
 /// The signed-in Google account's access token. Throws `StorageError.authRevoked` when the grant is gone
@@ -141,14 +153,30 @@ public struct DriveClient: Sendable {
     /// A folder in `parent` (My Drive's root when nil), with Lelvo's hidden tags and a colour.
     public func createFolder(named name: String, parent: String? = nil, appProperties: [String: String] = [:],
                              colorRgb: String? = nil) async throws -> DriveFile {
-        var meta: [String: Any] = ["name": name, "mimeType": Self.folderMime]
+        // The id is ours before the create: when the answer is lost (network drop) and the create is sent again, Drive
+        // refuses the second one instead of making a duplicate folder (rclone: duplicate folders on Drive), and the
+        // folder the first one made is looked up by that id.
+        let id = try await generateId()
+        var meta: [String: Any] = ["id": id, "name": name, "mimeType": Self.folderMime]
         if let parent { meta["parents"] = [parent] }
         if !appProperties.isEmpty { meta["appProperties"] = appProperties }
         if let colorRgb { meta["folderColorRgb"] = colorRgb }
         let body = try JSONSerialization.data(withJSONObject: meta)
-        let r = try await call("POST", "/drive/v3/files", query: ["fields": Self.fileFields], body: body,
-                               contentType: "application/json; charset=UTF-8")
-        return try Self.file(Self.object(r.body))
+        do {
+            let r = try await call("POST", "/drive/v3/files", query: ["fields": Self.fileFields], body: body,
+                                   contentType: "application/json; charset=UTF-8")
+            return try Self.file(Self.object(r.body))
+        } catch StorageError.refused {
+            if let made = try await file(id) { return made }
+            throw StorageError.refused
+        }
+    }
+
+    /// One file id from Drive for a create we may have to send twice.
+    func generateId() async throws -> String {
+        let r = try await call("GET", "/drive/v3/files/generateIds", query: ["count": "1", "space": "drive", "type": "files"])
+        guard let id = (try Self.object(r.body)["ids"] as? [String])?.first, !id.isEmpty else { throw StorageError.transientServerError }
+        return id
     }
 
     /// Folders with this name in My Drive that this app made (drive.file sees only those), oldest first.
@@ -159,6 +187,21 @@ public struct DriveClient: Sendable {
     /// Renames a file or folder. Only the name changes; its tags, place and contents stay.
     public func rename(_ id: String, to name: String) async throws {
         let body = try JSONSerialization.data(withJSONObject: ["name": name])
+        _ = try await call("PATCH", "/drive/v3/files/\(Self.pathSafe(id))", query: ["fields": "id"], body: body,
+                           contentType: "application/json; charset=UTF-8")
+    }
+
+    /// Sets hidden tags on a file or folder; a nil value removes that tag. Other tags, the name and the contents stay.
+    public func setAppProperties(_ id: String, _ properties: [String: String?]) async throws {
+        let values = properties.mapValues { $0.map { $0 as Any } ?? NSNull() }
+        let body = try JSONSerialization.data(withJSONObject: ["appProperties": values])
+        _ = try await call("PATCH", "/drive/v3/files/\(Self.pathSafe(id))", query: ["fields": "id"], body: body,
+                           contentType: "application/json; charset=UTF-8")
+    }
+
+    /// Moves a file or folder to Drive's trash, or back out of it. Google empties the trash after 30 days.
+    public func setTrashed(_ id: String, _ trashed: Bool) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["trashed": trashed])
         _ = try await call("PATCH", "/drive/v3/files/\(Self.pathSafe(id))", query: ["fields": "id"], body: body,
                            contentType: "application/json; charset=UTF-8")
     }
@@ -204,6 +247,61 @@ public struct DriveClient: Sendable {
                              nextPageToken: json["nextPageToken"] as? String)
     }
 
+    /// Size and checksum of every file in a folder (not in the trash), by id: a few calls for a whole library, where
+    /// asking file by file would take one call each (EDGE_CASES F8). Captions aren't asked for: they can be 16 KB each.
+    public func sizes(in folder: String) async throws -> [String: (size: Int64?, sha256: String?)] {
+        var out: [String: (size: Int64?, sha256: String?)] = [:]
+        var token: String?
+        repeat {
+            var query = ["q": "'\(Self.quoted(folder))' in parents and trashed = false",
+                         "fields": "nextPageToken,files(id,size,sha256Checksum)", "pageSize": "1000", "spaces": "drive"]
+            if let token { query["pageToken"] = token }
+            let json = try Self.object(try await call("GET", "/drive/v3/files", query: query).body)
+            for f in json["files"] as? [[String: Any]] ?? [] {
+                guard let id = f["id"] as? String else { continue }
+                out[id] = (Self.int64(f["size"]), (f["sha256Checksum"] as? String)?.lowercased())
+            }
+            token = json["nextPageToken"] as? String
+        } while token != nil
+        return out
+    }
+
+    /// Where Drive's change list starts now (`changes.getStartPageToken`).
+    public func startPageToken() async throws -> String {
+        let json = try Self.object(try await call("GET", "/drive/v3/changes/startPageToken", query: ["fields": "startPageToken"]).body)
+        guard let token = json["startPageToken"] as? String, !token.isEmpty else { throw StorageError.transientServerError }
+        return token
+    }
+
+    /// One change to a file this app can see: gone for good (`removed`), or still there with its trash state and folders.
+    public struct Change: Sendable, Equatable {
+        public var fileId: String
+        public var removed: Bool
+        public var trashed: Bool
+        public var parents: [String]
+    }
+
+    /// Every change since `token` (`changes.list`, all pages) and the token to ask from next time. Throws `notFound`
+    /// or `refused` when Drive no longer knows the token.
+    public func changes(since token: String) async throws -> (changes: [Change], next: String) {
+        var out: [Change] = []
+        var page = token
+        while true {
+            let query = ["pageToken": page, "pageSize": "1000", "spaces": "drive", "includeRemoved": "true",
+                         "fields": "nextPageToken,newStartPageToken,changes(fileId,removed,file(trashed,parents))"]
+            let json = try Self.object(try await call("GET", "/drive/v3/changes", query: query).body)
+            for c in json["changes"] as? [[String: Any]] ?? [] {
+                guard let id = c["fileId"] as? String else { continue }
+                let file = c["file"] as? [String: Any]
+                out.append(Change(fileId: id, removed: c["removed"] as? Bool ?? false, trashed: file?["trashed"] as? Bool ?? false,
+                                  parents: file?["parents"] as? [String] ?? []))
+            }
+            if let next = json["newStartPageToken"] as? String { return (out, next) }
+            guard let next = json["nextPageToken"] as? String else { throw StorageError.transientServerError }
+            page = next
+        }
+    }
+
     /// nil when the file is gone (`404`) or in the trash. Any other failure throws: never "gone" by mistake.
     public func file(_ id: String) async throws -> DriveFile? {
         do {
@@ -217,13 +315,9 @@ public struct DriveClient: Sendable {
 
     public func read(_ id: String, range: Range<Int64>) async throws -> Data {
         guard !range.isEmpty else { return Data() }
+        // A 200 means Drive ignored the range and sent the whole file: the transport keeps only `range` of it.
         let r = try await call("GET", "/drive/v3/files/\(Self.pathSafe(id))", query: ["alt": "media"],
-                               headers: ["Range": "bytes=\(range.lowerBound)-\(range.upperBound - 1)"])
-        // A 200 means Drive ignored the range and sent the whole file: cut it rather than trust the length.
-        if r.status == 200, r.body.count > range.count {
-            guard r.body.count >= Int(range.upperBound) else { throw StorageError.integrityMismatch }
-            return r.body.subdata(in: Int(range.lowerBound)..<Int(range.upperBound))
-        }
+                               headers: ["Range": "bytes=\(range.lowerBound)-\(range.upperBound - 1)"], keeping: range)
         guard r.body.count == range.count else { throw StorageError.integrityMismatch }
         return r.body
     }
@@ -409,7 +503,7 @@ public struct DriveClient: Sendable {
     /// One API call with Drive's retry rules: one token refresh on `401`; `min(2^n + jitter, 64)` s on 403 rate
     /// limits, `429`, `5xx` and no answer; anything else throws at once as a canonical error.
     func call(_ method: String, _ path: String, query: [String: String] = [:], body: Data? = nil,
-              contentType: String? = nil, headers: [String: String] = [:]) async throws -> DriveHTTPResponse {
+              contentType: String? = nil, headers: [String: String] = [:], keeping range: Range<Int64>? = nil) async throws -> DriveHTTPResponse {
         var c = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty {
             c.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
@@ -428,7 +522,9 @@ public struct DriveClient: Sendable {
             if let contentType { req.setValue(contentType, forHTTPHeaderField: "Content-Type") }
             for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
             let r: DriveHTTPResponse
-            do { r = try await transport.send(req, body: body) } catch let e as StorageError { throw e } catch is CancellationError {
+            do {
+                if let range { r = try await transport.receive(req, keeping: range) } else { r = try await transport.send(req, body: body) }
+            } catch let e as StorageError { throw e } catch is CancellationError {
                 throw StorageError.cancelled
             } catch {
                 attempt = try await backoff(.networkUnavailable, attempt: attempt)
@@ -481,6 +577,12 @@ public struct DriveClient: Sendable {
     }
 
     /// `Range: bytes=0-8388607` → 8388608 bytes received; none → 0.
+    /// The bytes of `range` in `whole`, or as many as there are (a short answer is the caller's to catch).
+    static func window(_ whole: Data, _ range: Range<Int64>) -> Data {
+        let lower = min(Int(range.lowerBound), whole.count), upper = min(Int(range.upperBound), whole.count)
+        return whole.subdata(in: (whole.startIndex + lower)..<(whole.startIndex + upper))
+    }
+
     static func received(_ range: String?) -> Int64 {
         guard let range, let dash = range.lastIndex(of: "-"), let last = Int64(range[range.index(after: dash)...]) else { return 0 }
         return last + 1
@@ -547,6 +649,72 @@ public final class URLSessionDriveTransport: DriveTransport, @unchecked Sendable
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.waitsForConnectivity = false
         session = URLSession(configuration: configuration)
+    }
+
+    public func receive(_ request: URLRequest, keeping range: Range<Int64>) async throws -> DriveHTTPResponse {
+        let keeper = RangeKeeper(range: range)
+        let task = session.dataTask(with: request)
+        task.delegate = keeper
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { c in
+                keeper.start(c)
+                task.resume()
+            }
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    /// Collects one ranged answer as it arrives. A 206 (or an error answer) is kept whole: it is the range, or small.
+    /// A 200 is the whole file: bytes before the range are dropped, and the download stops once the range is in.
+    final class RangeKeeper: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private let range: Range<Int64>
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<DriveHTTPResponse, Error>?
+        private var status = 0
+        private var headers: [String: String] = [:]
+        private var data = Data()
+        private var offset: Int64 = 0
+        private var complete = false
+
+        init(range: Range<Int64>) { self.range = range }
+
+        func start(_ c: CheckedContinuation<DriveHTTPResponse, Error>) { lock.withLock { continuation = c } }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+            lock.withLock {
+                if let http = response as? HTTPURLResponse {
+                    status = http.statusCode
+                    for (k, v) in http.allHeaderFields {
+                        if let k = k as? String, let v = v as? String { headers[k.lowercased()] = v }
+                    }
+                }
+            }
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+            let done: Bool = lock.withLock {
+                guard status == 200 else { data.append(chunk); return false }
+                let start = offset, end = offset + Int64(chunk.count)
+                offset = end
+                let lo = max(start, range.lowerBound), hi = min(end, range.upperBound)
+                if lo < hi { data.append(chunk.subdata(in: (chunk.startIndex + Int(lo - start))..<(chunk.startIndex + Int(hi - start)))) }
+                if end >= range.upperBound { complete = true }
+                return complete
+            }
+            if done { dataTask.cancel() }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            let (c, result): (CheckedContinuation<DriveHTTPResponse, Error>?, Result<DriveHTTPResponse, Error>) = lock.withLock {
+                defer { continuation = nil }
+                if let error, !complete { return (continuation, .failure(error)) }
+                return (continuation, .success(DriveHTTPResponse(status: status, headers: headers, body: data)))
+            }
+            c?.resume(with: result)
+        }
     }
 
     public func send(_ request: URLRequest, body: Data?) async throws -> DriveHTTPResponse {

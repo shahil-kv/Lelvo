@@ -32,6 +32,30 @@ import LelvoCore
         #expect(part.ref == ObjectRef(provider: .drive, id: "first-copy"))
     }
 
+    /// EDGE_CASES F9: files deleted in Drive outside Lelvo, matched by object id (Drive parts have no message id).
+    @Test func driveFilesDeletedOutsideLelvoUpdateTheirItemsOnly() throws {
+        func drive(_ role: CaptionMeta.Role, _ fileId: String, item: String) -> CloudMessage {
+            var m = msg(0, role: role).meta
+            m.id = item
+            return CloudMessage(messageId: 0, meta: m, fileId: "", uniqueId: "", size: 100, objectRef: ObjectRef(provider: .drive, id: fileId))
+        }
+        let items = LibraryIndexer.build([drive(.original, "a-o", item: "a"), drive(.thumbnail, "a-t", item: "a"),
+                                          drive(.original, "b-o", item: "b"), drive(.thumbnail, "b-t", item: "b")]).items
+        var a = try #require(items.first { $0.id == "a" })
+        let b = try #require(items.first { $0.id == "b" })
+        a.localIdentifier = "asset-a"
+        // B's thumbnail went: B keeps its original; A is untouched although every part has message id 0.
+        #expect(LibraryIndexer.afterDeleting(objects: ["b-t"], from: a) == .unchanged)
+        let bOutcome = LibraryIndexer.afterDeleting(objects: ["b-t"], from: b)
+        guard case .update(let bAfter) = bOutcome else { Issue.record("expected update, got \(bOutcome)"); return }
+        #expect(bAfter.parts("t").isEmpty && bAfter.parts("o").first?.objectId == "b-o")
+        // A's original went; it is still on the phone, so it is backed up again rather than forgotten.
+        guard case .update(let aAfter) = LibraryIndexer.afterDeleting(objects: ["a-o"], from: a) else { Issue.record("expected update"); return }
+        #expect(aAfter.status == .failed && aAfter.cloudParts == nil && aAfter.localIdentifier == "asset-a")
+        // A cloud-only item whose original went is removed from the index.
+        #expect(LibraryIndexer.afterDeleting(objects: ["b-o"], from: b) == .remove)
+    }
+
     @Test func libraryLocationsRoundTripAndKeepTelegramKeys() throws {
         let tg = LibraryLocation.telegram(chatId: -1001234567890)
         let dr = LibraryLocation.drive(folderId: "folder-1", libraryId: "0123456789abcdef0123456789abcdef")

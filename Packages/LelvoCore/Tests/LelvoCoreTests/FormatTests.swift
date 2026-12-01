@@ -536,6 +536,28 @@ func sampleMeta() -> CaptionMeta {
         #expect(DriveFormat.headerLines(DriveFormat.headerData(lines)) == lines)
     }
 
+    @Test func headerCopy() throws {
+        let h = try #require(try json["headerCopy"] as? [String: Any])
+        #expect(h["keyPrefix"] as? String == DriveFormat.HeaderCopy.keyPrefix)
+        #expect(h["shaKey"] as? String == DriveFormat.HeaderCopy.shaKey)
+        #expect(h["chunkBytes"] as? Int == DriveFormat.HeaderCopy.chunkBytes)
+        #expect(h["maxChunks"] as? Int == DriveFormat.HeaderCopy.maxChunks)
+        let lines = h["lines"] as! [String]
+        let written = try #require(DriveFormat.HeaderCopy.tags(lines))
+        #expect(written.compactMapValues { $0 } == h["tags"] as! [String: String])
+        #expect(written.count == DriveFormat.HeaderCopy.maxChunks + 1)
+        for c in objects(h["read"]) {
+            #expect(DriveFormat.HeaderCopy.lines(c["tags"] as! [String: String]) == c["lines"] as! [String], "\(c["about"]!)")
+        }
+        for c in objects(h["choose"]) {
+            #expect(DriveFormat.chosenHeader(file: c["file"] as! [String], copy: c["copy"] as! [String]) == c["use"] as! [String], "\(c["about"]!)")
+        }
+        let long = try #require(h["tooLong"] as? [String: Any])
+        #expect(DriveFormat.HeaderCopy.tags([String(repeating: long["repeat"] as! String, count: long["count"] as! Int)]) == nil)
+        let wide = try #require(h["notAscii"] as? [String: Any])
+        #expect(DriveFormat.HeaderCopy.tags(wide["lines"] as! [String]) == nil)
+    }
+
     @Test func objectOrder() throws {
         let o = try #require(try json["order"] as? [String: Any])
         let sorted = try objects(o["objects"]).map(key).sorted().map(\.fileId)

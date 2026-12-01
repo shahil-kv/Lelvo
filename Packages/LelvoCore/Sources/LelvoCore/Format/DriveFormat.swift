@@ -79,6 +79,50 @@ public enum DriveFormat {
 
     public static func headerData(_ lines: [String]) -> Data { Data(lines.joined(separator: "\n").utf8) }
 
+    /// §10.1: the header's second copy, in the library folder's hidden tags (`lelvoHeader00`, `lelvoHeader01`, … plus
+    /// `lelvoHeaderSha`). A user can delete `library.cg` in Drive but can't see or edit a folder's tags, and the
+    /// recovery key is no help without a header. Drive allows 124 bytes for a tag's key and value together and 30 tags
+    /// per app on a file; a library folder already has 2.
+    public enum HeaderCopy {
+        public static let keyPrefix = "lelvoHeader"
+        public static let shaKey = "lelvoHeaderSha"
+        public static let chunkBytes = 100
+        public static let maxChunks = 25
+
+        public static func key(_ index: Int) -> String { keyPrefix + String(format: "%02d", index) }
+
+        /// The tags that hold `lines`: each chunk, the text's SHA-256 (first 16 hex), and nil for every unused chunk key
+        /// (Drive removes a tag set to null, so a shorter header never keeps an old tail). nil when the text isn't
+        /// ASCII or doesn't fit.
+        public static func tags(_ lines: [String]) -> [String: String?]? {
+            let text = Array(headerData(lines))
+            guard !text.isEmpty, text.allSatisfy({ $0 < 0x80 }), text.count <= chunkBytes * maxChunks else { return nil }
+            var out: [String: String?] = [shaKey: sha(text)]
+            for i in 0..<maxChunks {
+                let start = i * chunkBytes
+                out[key(i)] = start < text.count ? String(decoding: text[start..<min(start + chunkBytes, text.count)], as: UTF8.self) : String?.none
+            }
+            return out
+        }
+
+        /// The header lines in a folder's tags; empty when there is no copy or it doesn't match its checksum (a missing
+        /// or edited chunk is never read as a shorter header).
+        public static func lines(_ appProperties: [String: String]) -> [String] {
+            var text = ""
+            for i in 0..<maxChunks {
+                guard let chunk = appProperties[key(i)] else { break }
+                text += chunk
+            }
+            guard !text.isEmpty, appProperties[shaKey] == sha(Array(text.utf8)) else { return [] }
+            return headerLines(Data(text.utf8))
+        }
+
+        static func sha(_ bytes: [UInt8]) -> String { String(IndexCodec.sha256Hex(Data(bytes)).prefix(16)) }
+    }
+
+    /// §10.1: the header a reader uses: `library.cg`'s lines when it has any, else the folder's copy.
+    public static func chosenHeader(file: [String], copy: [String]) -> [String] { file.isEmpty ? copy : file }
+
     /// Where an object sits in the object order (§10.4), in place of a Telegram message id.
     public struct OrderKey: Comparable, Hashable, Sendable {
         public let created: Date

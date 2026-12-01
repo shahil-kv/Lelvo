@@ -212,6 +212,9 @@ public protocol StorageProvider: Actor {
     /// Size (and checksum) of a fully stored object; nil when it is gone or not complete. Free Up Space checks every
     /// part with this right before deleting a phone copy (CLOUD_FORMAT §8). Throws when the provider can't say.
     func describe(_ ref: ObjectRef) async throws -> ObjectInfo?
+    /// `describe` for many refs at once; a ref that is gone or incomplete is left out. Providers that can answer for
+    /// many objects in a few calls do (Drive lists the folder: EDGE_CASES F8); the default asks one at a time.
+    func describeAll(_ refs: [ObjectRef]) async throws -> [ObjectRef: ObjectInfo]
     /// Idempotent: deleting an object that is already gone succeeds.
     func delete(_ refs: [ObjectRef]) async throws
 
@@ -220,6 +223,18 @@ public protocol StorageProvider: Actor {
     /// `timeout` seconds: callers then never trust the device clock for a delete.
     func serverTime(timeout: TimeInterval) async -> Date?
     func signOut() async throws
+    /// Removes the whole library, only at the user's request (Settings › Delete library, after they typed its name).
+    /// Telegram deletes the channel for everyone; Drive moves the library folder to Drive's trash, which Google empties
+    /// after 30 days (QUESTIONS Q14). Idempotent: a library that is already gone succeeds.
+    func removeLibrary() async throws
+}
+
+extension StorageProvider {
+    public func describeAll(_ refs: [ObjectRef]) async throws -> [ObjectRef: ObjectInfo] {
+        var out: [ObjectRef: ObjectInfo] = [:]
+        for ref in Set(refs) { if let info = try await describe(ref) { out[ref] = info } }
+        return out
+    }
 }
 
 /// The one rule for "this part is stored" (AGENTS.md 1), shared by every provider.
@@ -270,9 +285,9 @@ extension StorageError {
     public var telegramKind: TelegramErrorKind {
         switch self {
         case .rateLimited(let seconds): .floodWait(seconds: seconds)
-        case .networkUnavailable, .transientServerError: .transient
+        case .networkUnavailable, .transientServerError, .integrityMismatch: .transient
         case .authExpired, .authRevoked: .auth
-        case .quotaExceeded, .integrityMismatch, .notFound, .cancelled, .refused, .noLibrary, .libraryUnavailable: .permanent
+        case .quotaExceeded, .notFound, .cancelled, .refused, .noLibrary, .libraryUnavailable: .permanent
         }
     }
 }
@@ -281,8 +296,10 @@ extension StorageError {
     /// Errors every file would hit, which stop the whole run (`RunStopCause`), like the Telegram ones do.
     public var runStopCause: RunStopCause? {
         switch self {
-        case .authRevoked: .sessionEnded
+        case .authExpired, .authRevoked: .sessionEnded
         case .libraryUnavailable: .channelUnavailable
+        // Not `noLibrary`: a provider pinned to a library says that after a switch, and the switch stops the run itself.
+        // Stopping with "library unavailable" would show a problem with the new library that isn't there.
         // A full cloud stops every file, not just this one; nothing on the device is touched.
         case .quotaExceeded: .storageFull
         default: nil

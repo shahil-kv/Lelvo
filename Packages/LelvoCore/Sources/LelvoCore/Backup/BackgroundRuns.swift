@@ -44,7 +44,29 @@ public struct NightTotals: Codable, Equatable, Sendable {
     }
 }
 
+/// iOS's Background App Refresh setting for Lelvo (`UIApplication.backgroundRefreshStatus`), without UIKit.
+public enum BackgroundRefresh: Sendable { case available, denied, restricted }
+
+/// Why backups won't run while Lelvo is closed, shown on the Backup tab (EDGE_CASES P1; Immich and Ente document the
+/// same requirement, and users without it get no background backup and no explanation).
+public enum BackgroundRefreshNotice: Equatable, Sendable {
+    /// Off for Lelvo, or for every app: the user can turn it on in Settings.
+    case turnOn
+    /// Blocked by Screen Time or a profile: the user can't change it here.
+    case restricted
+}
+
 public enum BackgroundRuns {
+    /// Only when automatic backup is on: without it nothing would run in the background anyway.
+    public static func backgroundRefreshNotice(autoBackup: Bool, refresh: BackgroundRefresh) -> BackgroundRefreshNotice? {
+        guard autoBackup else { return nil }
+        switch refresh {
+        case .available: return nil
+        case .denied: return .turnOn
+        case .restricted: return .restricted
+        }
+    }
+
     /// The stop text for a run whose process ended before it could write its own record.
     public static let killed = "ended with the process"
 

@@ -89,3 +89,58 @@ import LelvoCore
         }
     }
 }
+
+@Suite struct SearchSuggestionsTests {
+    /// Newest first, like the timeline.
+    func sample() -> SearchSuggestions {
+        var b = SearchSuggestions.Builder()
+        b.add(id: "a", place: "Kochi", month: "December 2026", kinds: [.videos])
+        b.add(id: "b", place: " Kozhikode ", month: "December 2026", kinds: [.favorites, .livePhotos])
+        b.add(id: "c", place: "Kozhikode", month: "November 2026", kinds: [])
+        b.add(id: "d", place: nil, month: "November 2026", kinds: [.videos])
+        b.add(id: "e", place: "Kozhikode", month: nil, kinds: [])
+        b.add(id: "f", place: "", month: "", kinds: [])
+        return b.build()
+    }
+
+    @Test func countsAndNewestCovers() {
+        let s = sample()
+        #expect(s.places.map(\.title) == ["Kozhikode", "Kochi"])
+        #expect(s.places.map(\.count) == [3, 1])
+        #expect(s.places.map(\.coverId) == ["b", "a"])
+        #expect(s.months.map(\.title) == ["December 2026", "November 2026"])
+        #expect(s.months.map(\.coverId) == ["a", "c"])
+        #expect(s.kinds.map(\.kind) == [.videos, .favorites, .livePhotos])
+        #expect(s.kinds.first?.count == 2)
+        #expect(s.coverIds == ["a", "b", "c"])
+        #expect(SearchSuggestions.empty.places.isEmpty && SearchSuggestions.empty.coverIds.isEmpty)
+    }
+
+    @Test func placesTieBreakByName() {
+        var b = SearchSuggestions.Builder()
+        b.add(id: "1", place: "Wayanad", month: nil, kinds: [])
+        b.add(id: "2", place: "Kochi", month: nil, kinds: [])
+        #expect(b.build().places.map(\.title) == ["Kochi", "Wayanad"])
+    }
+
+    @Test func matchingWhileTyping() {
+        let s = sample()
+        #expect(s.matching("ko").map(\.title) == ["Kozhikode", "Kochi"])
+        #expect(s.matching("KÓZ").map(\.title) == ["Kozhikode"])
+        #expect(s.matching("2026").map(\.title) == ["December 2026", "November 2026"])
+        #expect(s.matching("nov 2026").map(\.title) == ["November 2026"])
+        #expect(s.matching("vid").map(\.category) == [.kind])
+        #expect(s.matching("live ph").map(\.title) == ["Live Photos"])
+        #expect(s.matching("ko", limit: 1).map(\.title) == ["Kozhikode"])
+        #expect(s.matching("").isEmpty)
+        #expect(s.matching("zzz").isEmpty)
+    }
+
+    /// Chosen or typed in full: its photos are showing, so it isn't offered again.
+    @Test func exactTextIsLeftOut() {
+        let s = sample()
+        #expect(s.matching("Kochi").isEmpty)
+        #expect(s.matching("kozhikode ").isEmpty)
+        #expect(s.matching("december 2026").isEmpty)
+    }
+}

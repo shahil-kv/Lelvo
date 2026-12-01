@@ -35,6 +35,10 @@ public enum LibraryIndexer {
     /// item's newer messages. Each role's caption comes from the item itself (that role's own name, size and hash),
     /// never from whichever message happened to be new: a fast version uploaded later must not become the original.
     public static func knownMessages(of item: MediaItem, excluding scanned: Set<Int64>) -> [CloudMessage] {
+        knownMessages(of: item) { scanned.contains($0.messageId) }
+    }
+
+    static func knownMessages(of item: MediaItem, without gone: (RemoteFile) -> Bool) -> [CloudMessage] {
         let kind: CaptionMeta.Kind = item.kind == .livePhoto ? .live : (item.kind == .video ? .video : .photo)
         var out: [CloudMessage] = []
         for (role, parts) in item.cloudParts ?? [:] {
@@ -64,7 +68,7 @@ public enum LibraryIndexer {
             meta.ed = role == "o" && item.hasEdit == true ? 1 : nil
             meta.e = item.encrypted ? 1 : nil
             let count = item.expectedParts?[role] ?? parts.count
-            for (i, f) in parts.enumerated() where !scanned.contains(f.messageId) {
+            for (i, f) in parts.enumerated() where !gone(f) {
                 var m = meta
                 m.p = count > 1 ? [Int64(i), Int64(count), parts.first?.size ?? 0] : nil
                 out.append(CloudMessage(messageId: f.messageId, meta: m, fileId: f.fileId, uniqueId: f.fileUniqueId, size: f.size,
@@ -84,11 +88,20 @@ public enum LibraryIndexer {
     /// deleted them): rebuilt from the messages left, or handled like an item that vanished. Phone-linked items are never
     /// removed; they become "not found" so they upload again.
     public static func afterDeleting(_ deleted: Set<Int64>, from item: MediaItem) -> DeleteOutcome {
-        let owned = (item.cloudParts ?? [:]).values.flatMap { $0.map(\.messageId) }
-        guard owned.contains(where: deleted.contains) else { return .unchanged }
+        afterDeleting(item) { deleted.contains($0.messageId) }
+    }
+
+    /// The same for a library without message ids (Drive): the objects with these ids are gone, deleted or trashed
+    /// outside Lelvo (EDGE_CASES F9). Object ids, never ranks: a rank from one listing means nothing in the next.
+    public static func afterDeleting(objects deleted: Set<String>, from item: MediaItem) -> DeleteOutcome {
+        afterDeleting(item) { $0.provider != .telegram && deleted.contains($0.objectId) }
+    }
+
+    static func afterDeleting(_ item: MediaItem, gone: (RemoteFile) -> Bool) -> DeleteOutcome {
+        guard (item.cloudParts ?? [:]).values.contains(where: { $0.contains(where: gone) }) else { return .unchanged }
         // Being uploaded by this device: the upload path owns its parts and checks them itself.
         guard item.status != .uploading, item.status != .queued else { return .unchanged }
-        if var rebuilt = build(knownMessages(of: item, excluding: deleted)).items.first(where: { $0.id == item.id }) {
+        if var rebuilt = build(knownMessages(of: item, without: gone)).items.first(where: { $0.id == item.id }) {
             rebuilt = rebuilt.keepingLocalState(from: item)
             // Incomplete ones too: part of the item going doesn't take it out of Recently Deleted.
             if item.status == .trashed {

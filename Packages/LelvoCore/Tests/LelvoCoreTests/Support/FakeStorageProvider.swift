@@ -90,4 +90,9 @@ actor FakeStorageProvider: StorageProvider {
     func account() async throws -> AccountSummary { try check(); return AccountSummary(displayName: "Test", freeBytes: 1 << 30) }
     func serverTime(timeout: TimeInterval) async -> Date? { (try? check()).map { now } }
     func signOut() async throws { try check() }
+    private(set) var removed = false
+    func removeLibrary() async throws {
+        try check()
+        objects.removeAll(); order.removeAll(); header = nil; removed = true
+    }
 }

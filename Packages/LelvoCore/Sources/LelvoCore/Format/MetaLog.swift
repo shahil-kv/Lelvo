@@ -75,23 +75,40 @@ public enum MetaLog {
 
     public typealias Caption = TrashLog.Caption
 
-    /// A note as read from the channel.
+    /// A note as read from the library (Telegram message or Drive object).
     public struct Note: Codable, Equatable, Sendable {
         public var messageId: Int64
         public var date: Date
         public var op: Op
         public var ids: [String]
         public var album: String?
+        /// Set for Drive notes (format 2, §10.4); nil for Telegram notes.
+        public var objectId: String?
 
-        public init(messageId: Int64, date: Date, op: Op, ids: [String], album: String? = nil) {
+        public init(messageId: Int64, date: Date, op: Op, ids: [String], album: String? = nil, objectId: String? = nil) {
             self.messageId = messageId
             self.date = date
             self.op = op
             self.ids = ids
             self.album = album
+            self.objectId = objectId
         }
 
         public var key: Key? { Body(op: op, ids: [], album: album).key }
+
+        /// Stable primary key in `LibraryStore`: Drive file id, or Telegram message id as text.
+        public var storageKey: String { objectId ?? String(messageId) }
+
+        /// Provider reference for `delete`.
+        public var ref: ObjectRef { objectId.map { ObjectRef(provider: .drive, id: $0) } ?? .telegram(messageId) }
+
+        /// Whether `self` comes after `other`: message id on Telegram, `DriveFormat.OrderKey` (§10.4) on Drive.
+        public func isNewer(than other: Note) -> Bool {
+            if objectId == nil && other.objectId == nil { return messageId > other.messageId }
+            let a = DriveFormat.OrderKey(created: other.date, fileId: other.objectId ?? String(other.messageId))
+            let b = DriveFormat.OrderKey(created: date, fileId: objectId ?? String(messageId))
+            return a < b
+        }
     }
 
     /// Album names as Photos keeps them: surrounding spaces don't make a different album. Empty is no album.
@@ -151,16 +168,22 @@ public enum MetaLog {
 
     // MARK: - Which note wins
 
-    /// For each item and key, the value of the note with the highest message id, and that id.
-    public static func latest(_ notes: [Note]) -> [String: [Key: (value: Bool, messageId: Int64)]] {
-        var result: [String: [Key: (value: Bool, messageId: Int64)]] = [:]
+    /// For each item and key, the newest note: highest message id on Telegram, latest object order (§10.4) on Drive.
+    public static func latestNotes(_ notes: [Note]) -> [String: [Key: Note]] {
+        var result: [String: [Key: Note]] = [:]
         for note in notes {
             guard let key = note.key else { continue }
-            for id in note.ids where (result[id]?[key]?.messageId ?? .min) < note.messageId {
-                result[id, default: [:]][key] = (note.op.value, note.messageId)
+            for id in note.ids {
+                if let current = result[id]?[key], !note.isNewer(than: current) { continue }
+                result[id, default: [:]][key] = note
             }
         }
         return result
+    }
+
+    /// For each item and key, the value of the newest note and its message id.
+    public static func latest(_ notes: [Note]) -> [String: [Key: (value: Bool, messageId: Int64)]] {
+        latestNotes(notes).mapValues { $0.mapValues { ($0.op.value, $0.messageId) } }
     }
 
     /// Sets the item's favorite, Locked Folder flag and albums to `values`. Albums not named keep what the backup
@@ -233,12 +256,12 @@ public enum MetaLog {
     /// and the note is older than `goneAfter`. A note that still decides one item stays, whole. A newer note about an
     /// unknown item stays: that item may be uploading on another device.
     public static func notesToRemove(_ notes: [Note], known: Set<String>? = nil, now: Date = Date()) -> [Note] {
-        let newest = latest(notes)
+        let newest = latestNotes(notes)
         return notes.filter { note in
             guard let key = note.key else { return true }
             let old = now.timeIntervalSince(note.date) > goneAfter
             return note.ids.allSatisfy { id in
-                if (newest[id]?[key]?.messageId ?? .min) > note.messageId { return true }
+                if let top = newest[id]?[key], top.isNewer(than: note) { return true }
                 guard let known, old else { return false }
                 return !known.contains(id)
             }

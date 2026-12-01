@@ -6,8 +6,9 @@ public struct RescanReport: Equatable, Sendable {
     public let detail: String
     public let upToDate: Bool
 
-    /// `favoritesMatched`: photos whose favorite was brought in line between Photos and the Telegram library (#99).
-    public init(itemsBefore: Int, itemsAfter: Int, incomplete: Int, duplicates: Int, favoritesMatched: Int = 0) {
+    /// `favoritesMatched`: photos whose favorite was brought in line between Photos and the cloud library (#99).
+    public init(itemsBefore: Int, itemsAfter: Int, incomplete: Int, duplicates: Int, favoritesMatched: Int = 0,
+                storage: StorageWords = StorageWords(kind: nil)) {
         let change = itemsAfter - itemsBefore
         var notes: [String] = []
         if change > 0 { notes.append("\(change.formatted()) new item\(change == 1 ? "" : "s")") }
@@ -18,7 +19,7 @@ public struct RescanReport: Equatable, Sendable {
         upToDate = notes.isEmpty
         if upToDate {
             title = "Everything is up to date"
-            detail = "\(itemsAfter.formatted()) item\(itemsAfter == 1 ? "" : "s") in your Telegram library."
+            detail = "\(itemsAfter.formatted()) item\(itemsAfter == 1 ? "" : "s") in \(storage.yourLibrary)."
         } else {
             title = change == 0 ? "Library checked" : "Library updated"
             detail = notes.joined(separator: ", ") + "."

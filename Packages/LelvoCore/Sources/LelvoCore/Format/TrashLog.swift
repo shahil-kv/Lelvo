@@ -39,18 +39,35 @@ public enum TrashLog {
         }
     }
 
-    /// A note as read from the channel.
+    /// A note as read from the library (Telegram message or Drive object).
     public struct Note: Codable, Equatable, Sendable {
         public var messageId: Int64
         public var date: Date
         public var op: Op
         public var ids: [String]
+        /// Set for Drive notes (format 2, §10.4); nil for Telegram notes.
+        public var objectId: String?
 
-        public init(messageId: Int64, date: Date, op: Op, ids: [String]) {
+        public init(messageId: Int64, date: Date, op: Op, ids: [String], objectId: String? = nil) {
             self.messageId = messageId
             self.date = date
             self.op = op
             self.ids = ids
+            self.objectId = objectId
+        }
+
+        /// Stable primary key in `LibraryStore`: Drive file id, or Telegram message id as text.
+        public var storageKey: String { objectId ?? String(messageId) }
+
+        /// Provider reference for `exists` / `delete`.
+        public var ref: ObjectRef { objectId.map { ObjectRef(provider: .drive, id: $0) } ?? .telegram(messageId) }
+
+        /// Whether `self` comes after `other`: message id on Telegram, `DriveFormat.OrderKey` (§10.4) on Drive.
+        public func isNewer(than other: Note) -> Bool {
+            if objectId == nil && other.objectId == nil { return messageId > other.messageId }
+            let a = DriveFormat.OrderKey(created: other.date, fileId: other.objectId ?? String(other.messageId))
+            let b = DriveFormat.OrderKey(created: date, fileId: objectId ?? String(messageId))
+            return a < b
         }
     }
 
@@ -101,11 +118,14 @@ public enum TrashLog {
         return body
     }
 
-    /// The newest note for each item: the highest message id wins, whichever device sent it.
+    /// The newest note for each item: highest message id on Telegram, latest object order (§10.4) on Drive.
     public static func latest(_ notes: [Note]) -> [String: Note] {
         var result: [String: Note] = [:]
         for note in notes {
-            for id in note.ids where (result[id]?.messageId ?? .min) < note.messageId { result[id] = note }
+            for id in note.ids {
+                if let current = result[id], !note.isNewer(than: current) { continue }
+                result[id] = note
+            }
         }
         return result
     }
@@ -164,21 +184,36 @@ public enum TrashLog {
         return trashed.filter { !waiting.contains($0.id) && newest[$0.id]?.op != .delete && newest[$0.id]?.op != .gone }
     }
 
-    /// The notes a device must confirm are still in the channel: those that keep its items in Recently Deleted.
-    public static func notesToConfirm(trashed: [MediaItem], notes: [Note], waiting: Set<String>) -> Set<Int64> {
+    /// The notes a device must confirm are still in storage: those that keep its items in Recently Deleted.
+    public static func notesToConfirmNotes(trashed: [MediaItem], notes: [Note], waiting: Set<String>) -> [Note] {
         let newest = latest(notes)
-        return Set(trashed.filter { !waiting.contains($0.id) }.compactMap { newest[$0.id]?.messageId })
+        var seen = Set<String>()
+        var result: [Note] = []
+        for item in trashed where !waiting.contains(item.id) {
+            if let note = newest[item.id], seen.insert(note.storageKey).inserted { result.append(note) }
+        }
+        return result
     }
 
-    /// Items in Recently Deleted that no note in the channel keeps there, because another device finished with the note
-    /// while this one wasn't listening. Telegram decides what they are: messages gone means deleted for good, and
-    /// messages still there means recovered. They never get a new note: that could delete a photo the user recovered.
-    public static func uncovered(trashed: [MediaItem], notes: [Note], stillInChannel: Set<Int64>, waiting: Set<String>) -> [MediaItem] {
-        let newest = latest(notes.filter { stillInChannel.contains($0.messageId) })
+    /// Telegram-only convenience for `notesToConfirmNotes`.
+    public static func notesToConfirm(trashed: [MediaItem], notes: [Note], waiting: Set<String>) -> Set<Int64> {
+        Set(notesToConfirmNotes(trashed: trashed, notes: notes, waiting: waiting).map(\.messageId))
+    }
+
+    /// Items in Recently Deleted that no note in storage keeps there, because another device finished with the note
+    /// while this one wasn't listening. Storage decides what they are: objects gone means deleted for good, and
+    /// objects still there means recovered. They never get a new note: that could delete a photo the user recovered.
+    public static func uncovered(trashed: [MediaItem], notes: [Note], stillInStorage: Set<String>, waiting: Set<String>) -> [MediaItem] {
+        let newest = latest(notes.filter { stillInStorage.contains($0.storageKey) })
         return trashed.filter { item in
             guard !waiting.contains(item.id) else { return false }
             return newest[item.id].map { $0.op != .delete && $0.op != .gone } ?? true
         }
+    }
+
+    /// Telegram-only convenience for `uncovered`.
+    public static func uncovered(trashed: [MediaItem], notes: [Note], stillInChannel: Set<Int64>, waiting: Set<String>) -> [MediaItem] {
+        uncovered(trashed: trashed, notes: notes, stillInStorage: Set(stillInChannel.map(String.init)), waiting: waiting)
     }
 
     /// Whether Telegram has none of the item's messages left. One message going isn't enough: the rest are still the
@@ -208,7 +243,7 @@ public enum TrashLog {
         let newest = latest(notes)
         let present = Set(known.map(\.id))
         let unfinished = notes.filter { note in
-            note.op == .delete && note.ids.contains { newest[$0]?.messageId == note.messageId && present.contains($0) }
+            note.op == .delete && note.ids.contains { newest[$0]?.storageKey == note.storageKey && present.contains($0) }
         }
         return notes.filter { note in
             switch note.op {
@@ -216,7 +251,7 @@ public enum TrashLog {
             case .gone: return true
             case .recover:
                 let ids = Set(note.ids)
-                return !unfinished.contains { $0.messageId < note.messageId && !ids.isDisjoint(with: $0.ids) }
+                return !unfinished.contains { note.isNewer(than: $0) && !ids.isDisjoint(with: $0.ids) }
             }
         }
     }

@@ -45,12 +45,16 @@ public struct BackupCounts: Equatable, Sendable {
         return counts
     }
 
-    /// The Backup header when a run is done but some items failed. When every one of them only lost its messages in
-    /// Telegram, say that and offer to back them up again (D2), rather than calling it a failure.
+    /// The Backup header when a run is done but some items failed. When every one of them only lost its cloud copy,
+    /// say that and offer to back them up again (D2), rather than calling it a failure.
     public var failedHeadline: String {
+        failedHeadline(storage: StorageWords(kind: nil))
+    }
+
+    public func failedHeadline(storage: StorageWords) -> String {
         if missingFromCloud > 0, missingFromCloud == failed {
             let one = failed == 1
-            return "\(failed.formatted()) \(one ? "photo is" : "photos are") no longer in your Telegram library. Back \(one ? "it" : "them") up again?"
+            return "\(failed.formatted()) \(one ? "photo is" : "photos are") no longer in \(storage.yourLibrary). Back \(one ? "it" : "them") up again?"
         }
         return "Backup complete, \(failed.formatted()) item\(failed == 1 ? "" : "s") couldn't be backed up"
     }

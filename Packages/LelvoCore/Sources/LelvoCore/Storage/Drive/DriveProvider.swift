@@ -19,6 +19,8 @@ public actor DriveProvider: StorageProvider {
     /// Same part size rule as Telegram's standard limit (CLOUD_FORMAT §5): one part on disk at a time next to the export
     /// stays as small as it is today. Drive itself would take up to 5 TB.
     public static let partLimit = DriveFormat.partLimit
+    /// Seconds between asks for a checksum Drive hasn't worked out yet (0 = at once): about 7 s in all.
+    static let checksumWaits: [Double] = [0, 1, 2, 4]
 
     public nonisolated let kind: StorageKind = .drive
     public nonisolated let limits = ProviderLimits(parallelUploads: DriveProvider.parallelUploads,
@@ -37,7 +39,9 @@ public actor DriveProvider: StorageProvider {
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
     public init(client: DriveClient, folderId: String, sessions: DriveUploadSessionStore,
-                hadItems: @escaping @Sendable () -> Bool, forgetSignIn: @escaping @Sendable () async -> Void) {
+                hadItems: @escaping @Sendable () -> Bool, forgetSignIn: @escaping @Sendable () async -> Void,
+                ownDeletes: IdSet = DriveProvider.sharedOwnDeletes) {
+        self.ownDeletes = ownDeletes
         self.client = client
         self.folderId = folderId
         self.sessions = sessions
@@ -103,10 +107,56 @@ public actor DriveProvider: StorageProvider {
         return Library(folderId: folder.id, libraryId: libraryId, title: folder.name)
     }
 
-    /// Writes `library.cg` (CLOUD_FORMAT §10.1). Never replaces one that is there: library flags never change.
+    /// Writes `library.cg` and its copy in the folder's tags (CLOUD_FORMAT §10.1). Never replaces a header that is
+    /// there: library flags never change.
     public func writeHeader(_ lines: [String], staging: URL) async throws {
         try await ensureFolderUsable()
         if try await readHeader() != nil { throw StorageError.refused }
+        try await uploadHeaderFile(lines, staging: staging)
+        // The copy is the spare: if this fails, `repairHeader` adds it the next time the library is opened.
+        if let tags = DriveFormat.HeaderCopy.tags(lines) { try? await client.setAppProperties(folderId, tags) }
+    }
+
+    /// Puts back whichever header copy is missing (§10.1): `library.cg` deleted or trashed in Drive, or a folder made
+    /// before the copy existed. `lines` is the header this device unlocked the library with. Never replaces a
+    /// `library.cg` that is there, and never writes a header that differs from the one Drive still holds.
+    @discardableResult
+    public func repairHeader(_ lines: [String], staging: URL) async throws -> HeaderRepair {
+        guard !lines.isEmpty else { return [] }
+        try await ensureFolderUsable()
+        guard let folder = try await client.file(folderId) else { throw StorageError.libraryUnavailable }
+        let copy = DriveFormat.HeaderCopy.lines(folder.appProperties)
+        var file = try await headerFileLines()
+        var done: HeaderRepair = []
+        if file.isEmpty {
+            // The copy is what other devices read now; a device holding another header keeps out of it. With the
+            // same header, the copy's own text goes back (a format 2 header's decoy line differs on every write).
+            guard copy.isEmpty || Self.sameHeader(copy, lines) else { return [] }
+            file = copy.isEmpty ? lines : copy
+            try await uploadHeaderFile(file, staging: staging)
+            done.insert(.file)
+        }
+        if copy != file, let tags = DriveFormat.HeaderCopy.tags(file) {
+            try await client.setAppProperties(folderId, tags)
+            done.insert(.copy)
+        }
+        return done
+    }
+
+    /// Same library header: the line readers use, not the text (the decoy line is random each time it's written).
+    static func sameHeader(_ a: [String], _ b: [String]) -> Bool {
+        guard let x = LibraryHeader.parse(a.joined(separator: "\n")), let y = LibraryHeader.parse(b.joined(separator: "\n")) else { return a == b }
+        return x.line == y.line
+    }
+
+    public struct HeaderRepair: OptionSet, Sendable {
+        public let rawValue: Int
+        public init(rawValue: Int) { self.rawValue = rawValue }
+        public static let file = HeaderRepair(rawValue: 1)
+        public static let copy = HeaderRepair(rawValue: 2)
+    }
+
+    private func uploadHeaderFile(_ lines: [String], staging: URL) async throws {
         let data = DriveFormat.headerData(lines)
         let file = staging.appendingPathComponent("header-\(UUID().uuidString).cg")
         try data.write(to: file)
@@ -114,7 +164,7 @@ public actor DriveProvider: StorageProvider {
         var stored = try await client.upload(file: file, size: Int64(data.count), name: Self.headerName, description: nil,
                                              parent: folderId, appProperties: [DriveFormat.Tag.kind: DriveFormat.Tag.header],
                                              sessions: nil, sessionKey: nil) { _ in }
-        if stored.sha256 == nil, let again = try await client.file(stored.id) { stored = again }
+        stored = try await withChecksum(stored, size: Int64(data.count))
         guard DriveFormat.confirms(sentSize: Int64(data.count), sentSha256: IndexCodec.sha256Hex(data),
                                    storedSize: stored.size ?? -1, storedSha256: stored.sha256) else {
             try? await client.delete(stored.id)
@@ -133,15 +183,21 @@ public actor DriveProvider: StorageProvider {
     // MARK: - Contract
 
     public func readHeader() async throws -> LibraryHeaderRecord? {
+        let file = try await headerFileLines()
+        // `library.cg` wins; the folder's copy is read only when the file is gone (§10.1).
+        let copy = file.isEmpty ? DriveFormat.HeaderCopy.lines(try await client.file(folderId)?.appProperties ?? [:]) : []
+        let lines = DriveFormat.chosenHeader(file: file, copy: copy)
+        return lines.isEmpty ? nil : LibraryHeaderRecord(lines: lines)
+    }
+
+    /// `library.cg`'s lines; empty when there is no such file (deleted or in Drive's trash).
+    private func headerFileLines() async throws -> [String] {
         // By its tag, then by name (a header written before tags). The oldest wins, like the lowest message id.
         let tagged = try await client.tagged(DriveFormat.Tag.kind, DriveFormat.Tag.header, in: folderId)
         let found = (tagged.isEmpty ? try await client.files(named: Self.headerName, in: folderId) : tagged)
             .sorted { DriveFormat.OrderKey(created: $0.createdTime ?? .distantPast, fileId: $0.id) < DriveFormat.OrderKey(created: $1.createdTime ?? .distantPast, fileId: $1.id) }
-        guard let header = found.first,
-              let size = header.size, size > 0 else { return nil }
-        let data = try await client.read(header.id, range: 0..<size)
-        let lines = DriveFormat.headerLines(data)
-        return lines.isEmpty ? nil : LibraryHeaderRecord(lines: lines)
+        guard let header = found.first, let size = header.size, size > 0 else { return [] }
+        return DriveFormat.headerLines(try await client.read(header.id, range: 0..<size))
     }
 
     /// The folder's name as it is now in Drive (the user may rename it there).
@@ -162,8 +218,7 @@ public actor DriveProvider: StorageProvider {
         let key = "\(folderId):\(sha):\(object.size)"
         var file = try await client.upload(file: object.file, size: object.size, name: object.name, description: caption,
                                            parent: folderId, sessions: sessions, sessionKey: key, progress: progress)
-        // Drive computes the checksum after the upload; the answer can come without it.
-        if file.sha256 == nil, let again = try await client.file(file.id) { file = again }
+        file = try await withChecksum(file, size: object.size)
         guard file.size == object.size, file.sha256 == sha else {
             try? await client.delete(file.id)
             throw StorageError.integrityMismatch
@@ -222,9 +277,30 @@ public actor DriveProvider: StorageProvider {
     }
 
     public func exists(_ refs: [ObjectRef]) async throws -> Set<ObjectRef> {
+        let mine = refs.filter { $0.provider == .drive && !$0.id.isEmpty }
+        if mine.count >= Self.listInsteadFrom {
+            return Set(try await describeAll(mine).keys)
+        }
         var out = Set<ObjectRef>()
-        for ref in refs where ref.provider == .drive && !ref.id.isEmpty {
-            if try await client.file(ref.id) != nil { out.insert(ref) }
+        for ref in mine where try await client.file(ref.id) != nil { out.insert(ref) }
+        return out
+    }
+
+    /// From this many refs, one folder listing (1,000 files a call) is cheaper than a call per file (EDGE_CASES F8).
+    static let listInsteadFrom = 50
+
+    public func describeAll(_ refs: [ObjectRef]) async throws -> [ObjectRef: ObjectInfo] {
+        let mine = Set(refs.filter { $0.provider == .drive && !$0.id.isEmpty })
+        var out: [ObjectRef: ObjectInfo] = [:]
+        guard mine.count >= Self.listInsteadFrom else {
+            for ref in mine { if let info = try await describe(ref) { out[ref] = info } }
+            return out
+        }
+        // A file that isn't in the folder counts as gone, even if the user moved it elsewhere in Drive (owner,
+        // 2026-11-30: single files moved out are the user's care). That only ever keeps a phone copy.
+        let listed = try await client.sizes(in: folderId)
+        for ref in mine {
+            if let f = listed[ref.id], let size = f.size { out[ref] = ObjectInfo(size: size, sha256: f.sha256) }
         }
         return out
     }
@@ -236,8 +312,44 @@ public actor DriveProvider: StorageProvider {
 
     public func delete(_ refs: [ObjectRef]) async throws {
         for ref in refs where ref.provider == .drive && !ref.id.isEmpty {
+            ownDeletes.insert(ref.id)
             try await client.delete(ref.id)
         }
+    }
+
+    // MARK: - Changes made outside this device (EDGE_CASES F9)
+
+    /// Files this app deleted: their changes aren't news. Shared by every provider of this app run (a provider is
+    /// made per use), so a delete through one is known to the one that reads the changes.
+    public static let sharedOwnDeletes = IdSet()
+    private let ownDeletes: IdSet
+
+    public final class IdSet: @unchecked Sendable {
+        public init() {}
+        private let lock = NSLock()
+        private var ids = Set<String>()
+        func insert(_ id: String) { lock.withLock { _ = ids.insert(id) } }
+        /// Removes and returns the ones in `candidates`.
+        func take(_ candidates: Set<String>) -> Set<String> { lock.withLock { let hit = ids.intersection(candidates); ids.subtract(hit); return hit } }
+    }
+
+    /// Files of this library deleted, trashed or moved out of its folder since `token`, by someone other than this app
+    /// run (the Drive website, another device), from Drive's change list: one call when nothing changed, never a
+    /// listing of the library. With no `token`, starts following from now. nil when Drive no longer knows the token:
+    /// the caller then needs a full scan to catch up.
+    public func goneSince(_ token: String?) async throws -> (gone: Set<String>, next: String)? {
+        guard let token else { return ([], try await client.startPageToken()) }
+        let found: (changes: [DriveClient.Change], next: String)
+        do { found = try await client.changes(since: token) } catch StorageError.notFound { return nil } catch StorageError.refused { return nil }
+        var gone = Set<String>()
+        // Only the last change of a file counts (trashed, then restored, is there).
+        var last: [String: DriveClient.Change] = [:]
+        for c in found.changes { last[c.fileId] = c }
+        for (id, c) in last where c.removed || c.trashed || (!c.parents.isEmpty && !c.parents.contains(folderId)) {
+            gone.insert(id)
+        }
+        gone.subtract(ownDeletes.take(gone))
+        return (gone, found.next)
     }
 
     public func account() async throws -> AccountSummary {
@@ -262,7 +374,27 @@ public actor DriveProvider: StorageProvider {
     /// Forgets this device's sign-in only. Never revokes the grant: a revoke signs every device out (spike 3.1, Q13).
     public func signOut() async throws { await forgetSignIn() }
 
+    /// To Drive's trash, not a real delete (Q14): a mistake can still be undone from drive.google.com for 30 days.
+    /// A folder that is already gone or already in the trash counts as removed.
+    public func removeLibrary() async throws {
+        guard try await client.file(folderId) != nil else { return }
+        do { try await client.setTrashed(folderId, true) } catch StorageError.notFound {}
+    }
+
     // MARK: - Helpers
+
+    /// Drive works the checksum out after the upload: the answer, and the first reads after it, can come without it.
+    /// Asks again a few times before the caller calls it wrong, since deleting a good upload means sending it all again
+    /// (rclone: SHA-256 missing on some files). A wrong size needs no waiting.
+    private func withChecksum(_ file: DriveFile, size: Int64) async throws -> DriveFile {
+        var file = file
+        for wait in Self.checksumWaits {
+            guard file.sha256 == nil, file.size == size else { break }
+            if wait > 0 { try await client.sleep(wait) }
+            if let again = try await client.file(file.id) { file = again }
+        }
+        return file
+    }
 
     private func fileId(_ ref: ObjectRef) throws -> String {
         guard ref.provider == .drive, !ref.id.isEmpty else { throw StorageError.notFound }

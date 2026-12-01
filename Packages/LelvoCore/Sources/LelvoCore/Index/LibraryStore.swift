@@ -479,14 +479,14 @@ public final class LibraryStore: @unchecked Sendable {
 
     public func addTrashNote(_ note: TrashLog.Note) throws {
         let json = String(decoding: try JSONEncoder().encode(note), as: UTF8.self)
-        try writeAll("INSERT OR REPLACE INTO trash_notes (message_id, json) VALUES (?, ?);", rows: [[String(note.messageId), json]])
+        try writeAll("INSERT OR REPLACE INTO trash_notes (message_id, json) VALUES (?, ?);", rows: [[note.storageKey, json]])
     }
 
     /// Changes an item's Recently Deleted state and queues its note in one transaction. Written apart, a scan between the
     /// two sees a change with no note waiting, and follows the channel: that undid the user's delete or recover.
-    /// `chatId` nil: no note, for when notes aren't being sent. A change that didn't take queues nothing.
+    /// `libraryKey` nil: no note, for when notes aren't being sent. A change that didn't take queues nothing.
     @discardableResult
-    public func changeTrashState(id: String, op: TrashLog.Op, chatId: Int64?, _ change: (inout MediaItem) -> Void) throws -> MediaItem? {
+    public func changeTrashState(id: String, op: TrashLog.Op, libraryKey: String?, _ change: (inout MediaItem) -> Void) throws -> MediaItem? {
         lock.lock(); defer { lock.unlock() }
         guard var item = try writerItem(id: id) else { return nil }
         let wasTrashed = item.status == .trashed
@@ -495,10 +495,10 @@ public final class LibraryStore: @unchecked Sendable {
         try exec("BEGIN IMMEDIATE;")
         do {
             try insert(item)
-            if changed, let chatId {
+            if changed, let libraryKey {
                 try withStatement("INSERT OR REPLACE INTO trash_outbox (item_id, chat_id, op) VALUES (?, ?, ?);", bind: { s in
                     bindText(s, 1, id)
-                    bindText(s, 2, String(chatId))
+                    bindText(s, 2, libraryKey)
                     bindText(s, 3, op.rawValue)
                 }) { s in
                     guard sqlite3_step(s) == SQLITE_DONE else { throw StoreError.sqlite(String(cString: sqlite3_errmsg(db))) }
@@ -511,6 +511,11 @@ public final class LibraryStore: @unchecked Sendable {
         }
         notifyChanged(ids: [id])
         return item
+    }
+
+    @discardableResult
+    public func changeTrashState(id: String, op: TrashLog.Op, chatId: Int64?, _ change: (inout MediaItem) -> Void) throws -> MediaItem? {
+        try changeTrashState(id: id, op: op, libraryKey: chatId.map(String.init), change)
     }
 
     /// Drops rows for changes no longer sent. Test builds queued `gone`; nothing would ever clear those, and they'd keep
@@ -539,20 +544,28 @@ public final class LibraryStore: @unchecked Sendable {
         }
     }
 
+    public func removeTrashNotes(keys: some Collection<String>) throws {
+        try writeAll("DELETE FROM trash_notes WHERE message_id = ?;", rows: keys.map { [$0] })
+    }
+
     public func removeTrashNotes(messageIds: some Collection<Int64>) throws {
-        try writeAll("DELETE FROM trash_notes WHERE message_id = ?;", rows: messageIds.map { [String($0)] })
+        try removeTrashNotes(keys: messageIds.map(String.init))
     }
 
     /// Queues a change to send. One row per item: only its latest change matters.
-    public func queueTrashChange(_ op: TrashLog.Op, itemIds: some Collection<String>, chatId: Int64) throws {
+    public func queueTrashChange(_ op: TrashLog.Op, itemIds: some Collection<String>, libraryKey: String) throws {
         try writeAll("INSERT OR REPLACE INTO trash_outbox (item_id, chat_id, op) VALUES (?, ?, ?);",
-                     rows: itemIds.map { [$0, String(chatId), op.rawValue] })
+                     rows: itemIds.map { [$0, libraryKey, op.rawValue] })
+    }
+
+    public func queueTrashChange(_ op: TrashLog.Op, itemIds: some Collection<String>, chatId: Int64) throws {
+        try queueTrashChange(op, itemIds: itemIds, libraryKey: String(chatId))
     }
 
     /// Changes waiting to be sent to this library, by action. Each library has its own, so a switch can't send them to
-    /// the wrong channel.
-    public func queuedTrashChanges(chatId: Int64) throws -> [TrashLog.Op: [String]] {
-        try withReadStatement("SELECT item_id, op FROM trash_outbox WHERE chat_id = ? ORDER BY item_id;", bind: { bindText($0, 1, String(chatId)) }) { s in
+    /// the wrong library.
+    public func queuedTrashChanges(libraryKey: String) throws -> [TrashLog.Op: [String]] {
+        try withReadStatement("SELECT item_id, op FROM trash_outbox WHERE chat_id = ? ORDER BY item_id;", bind: { bindText($0, 1, libraryKey) }) { s in
             var result: [TrashLog.Op: [String]] = [:]
             while sqlite3_step(s) == SQLITE_ROW {
                 if let a = sqlite3_column_text(s, 0), let b = sqlite3_column_text(s, 1), let op = TrashLog.Op(rawValue: String(cString: b)) {
@@ -561,6 +574,10 @@ public final class LibraryStore: @unchecked Sendable {
             }
             return result
         }
+    }
+
+    public func queuedTrashChanges(chatId: Int64) throws -> [TrashLog.Op: [String]] {
+        try queuedTrashChanges(libraryKey: String(chatId))
     }
 
     /// Clears sent changes. Only rows still holding `op`: the user may have changed their mind during the send.
@@ -584,18 +601,22 @@ public final class LibraryStore: @unchecked Sendable {
 
     public func addMetaNote(_ note: MetaLog.Note) throws {
         let json = String(decoding: try JSONEncoder().encode(note), as: UTF8.self)
-        try writeAll("INSERT OR REPLACE INTO meta_notes (message_id, json) VALUES (?, ?);", rows: [[String(note.messageId), json]])
+        try writeAll("INSERT OR REPLACE INTO meta_notes (message_id, json) VALUES (?, ?);", rows: [[note.storageKey, json]])
+    }
+
+    public func removeMetaNotes(keys: some Collection<String>) throws {
+        try writeAll("DELETE FROM meta_notes WHERE message_id = ?;", rows: keys.map { [$0] })
     }
 
     public func removeMetaNotes(messageIds: some Collection<Int64>) throws {
-        try writeAll("DELETE FROM meta_notes WHERE message_id = ?;", rows: messageIds.map { [String($0)] })
+        try removeMetaNotes(keys: messageIds.map(String.init))
     }
 
     /// Sets `key` to `value` on the items and queues the change in one transaction, as `changeTrashState` does: written
-    /// apart, a scan in between would follow the channel and undo the user's change. `chatId` nil: this device only.
+    /// apart, a scan in between would follow the library and undo the user's change. `libraryKey` nil: this device only.
     /// Returns the items that changed.
     @discardableResult
-    public func changeMeta(ids: some Collection<String>, key: MetaLog.Key, value: Bool, chatId: Int64?) throws -> [MediaItem] {
+    public func changeMeta(ids: some Collection<String>, key: MetaLog.Key, value: Bool, libraryKey: String?) throws -> [MediaItem] {
         lock.lock(); defer { lock.unlock() }
         var changed: [MediaItem] = []
         try exec("BEGIN IMMEDIATE;")
@@ -607,11 +628,11 @@ public final class LibraryStore: @unchecked Sendable {
                     changed.append(item)
                 }
                 // Queued even when the index already agrees: another device may still have the old value.
-                if let chatId {
+                if let libraryKey {
                     try withStatement("INSERT OR REPLACE INTO meta_outbox (item_id, key, chat_id, value) VALUES (?, ?, ?, ?);", bind: { s in
                         bindText(s, 1, id)
                         bindText(s, 2, key.stored)
-                        bindText(s, 3, String(chatId))
+                        bindText(s, 3, libraryKey)
                         bindText(s, 4, value ? "1" : "0")
                     }) { s in
                         guard sqlite3_step(s) == SQLITE_DONE else { throw StoreError.sqlite(String(cString: sqlite3_errmsg(db))) }
@@ -623,20 +644,29 @@ public final class LibraryStore: @unchecked Sendable {
             try? exec("ROLLBACK;")
             throw error
         }
-        if !changed.isEmpty || chatId != nil { notifyChanged(ids: Set(ids)) }
+        if !changed.isEmpty || libraryKey != nil { notifyChanged(ids: Set(ids)) }
         return changed
+    }
+
+    @discardableResult
+    public func changeMeta(ids: some Collection<String>, key: MetaLog.Key, value: Bool, chatId: Int64?) throws -> [MediaItem] {
+        try changeMeta(ids: ids, key: key, value: value, libraryKey: chatId.map(String.init))
     }
 
     /// Puts waiting changes back after a library switch, before the items are back in the index: they're applied once a
     /// scan brings the items, and sent like any other.
-    public func queueMetaChanges(_ changes: [String: [MetaLog.Key: Bool]], chatId: Int64) throws {
-        let rows = changes.flatMap { id, keys in keys.map { [id, $0.key.stored, String(chatId), $0.value ? "1" : "0"] } }
+    public func queueMetaChanges(_ changes: [String: [MetaLog.Key: Bool]], libraryKey: String) throws {
+        let rows = changes.flatMap { id, keys in keys.map { [id, $0.key.stored, libraryKey, $0.value ? "1" : "0"] } }
         try writeAll("INSERT OR REPLACE INTO meta_outbox (item_id, key, chat_id, value) VALUES (?, ?, ?, ?);", rows: rows)
     }
 
+    public func queueMetaChanges(_ changes: [String: [MetaLog.Key: Bool]], chatId: Int64) throws {
+        try queueMetaChanges(changes, libraryKey: String(chatId))
+    }
+
     /// Changes waiting to be sent to this library: item → key → value.
-    public func queuedMetaChanges(chatId: Int64) throws -> [String: [MetaLog.Key: Bool]] {
-        try withReadStatement("SELECT item_id, key, value FROM meta_outbox WHERE chat_id = ?;", bind: { bindText($0, 1, String(chatId)) }) { s in
+    public func queuedMetaChanges(libraryKey: String) throws -> [String: [MetaLog.Key: Bool]] {
+        try withReadStatement("SELECT item_id, key, value FROM meta_outbox WHERE chat_id = ?;", bind: { bindText($0, 1, libraryKey) }) { s in
             var result: [String: [MetaLog.Key: Bool]] = [:]
             while sqlite3_step(s) == SQLITE_ROW {
                 if let a = sqlite3_column_text(s, 0), let b = sqlite3_column_text(s, 1), let key = MetaLog.Key(stored: String(cString: b)) {
@@ -645,6 +675,10 @@ public final class LibraryStore: @unchecked Sendable {
             }
             return result
         }
+    }
+
+    public func queuedMetaChanges(chatId: Int64) throws -> [String: [MetaLog.Key: Bool]] {
+        try queuedMetaChanges(libraryKey: String(chatId))
     }
 
     /// Clears a sent change. Only rows still holding `value`: the user may have changed their mind during the send.

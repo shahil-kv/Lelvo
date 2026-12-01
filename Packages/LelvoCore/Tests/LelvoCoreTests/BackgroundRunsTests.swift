@@ -148,4 +148,13 @@ import Testing
         let list = try JSONDecoder().decode([RunRecord].self, from: Data(old.utf8))
         #expect(list.first?.stop == nil && list.first?.uploaded == 1)
     }
+
+    /// EDGE_CASES P1: with Background App Refresh off, automatic backup never runs while Lelvo is closed. Say so.
+    @Test func backgroundRefreshOffIsExplained() {
+        #expect(BackgroundRuns.backgroundRefreshNotice(autoBackup: true, refresh: .denied) == .turnOn)
+        #expect(BackgroundRuns.backgroundRefreshNotice(autoBackup: true, refresh: .restricted) == .restricted)
+        #expect(BackgroundRuns.backgroundRefreshNotice(autoBackup: true, refresh: .available) == nil)
+        // Automatic backup off: nothing would run in the background anyway.
+        #expect(BackgroundRuns.backgroundRefreshNotice(autoBackup: false, refresh: .denied) == nil)
+    }
 }

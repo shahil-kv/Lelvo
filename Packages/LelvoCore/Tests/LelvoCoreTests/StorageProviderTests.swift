@@ -98,8 +98,10 @@ import LelvoCore
 
     @Test func stopCauses() {
         #expect(StorageError.authRevoked.runStopCause == .sessionEnded)
+        #expect(StorageError.authExpired.runStopCause == .sessionEnded)
         #expect(StorageError.libraryUnavailable.runStopCause == .channelUnavailable)
-        #expect(StorageError.authExpired.runStopCause == nil)
+        // After a library switch: the switch stops the run, not a library problem.
+        #expect(StorageError.noLibrary.runStopCause == nil)
         #expect(StorageError.rateLimited(retryAfterSeconds: 5).runStopCause == nil)
         // A full Drive stops the run; nothing on the device is touched.
         #expect(StorageError.quotaExceeded.runStopCause == .storageFull)
@@ -198,5 +200,36 @@ import LelvoCore
             let got = StorageRetry.delay(for: error(r.error, retryAfter: r.retryAfter), attempt: r.attempt, jitter: r.jitter)
             #expect(got == r.expectSeconds, "\(r)")
         }
+    }
+}
+
+@Suite struct LibraryDeletionTests {
+    @Test func onlyTheExactNameConfirms() {
+        let title = "Family Photos"
+        #expect(LibraryDeletionCheck.nameMatches(typed: "Family Photos", title: title))
+        // A keyboard's trailing space is fine; anything else isn't.
+        #expect(LibraryDeletionCheck.nameMatches(typed: " Family Photos ", title: title))
+        #expect(!LibraryDeletionCheck.nameMatches(typed: "family photos", title: title))
+        #expect(!LibraryDeletionCheck.nameMatches(typed: "Family Photo", title: title))
+        #expect(!LibraryDeletionCheck.nameMatches(typed: "Family  Photos", title: title))
+        #expect(!LibraryDeletionCheck.nameMatches(typed: "", title: title))
+        // A library with no name can't be confirmed by typing nothing.
+        #expect(!LibraryDeletionCheck.nameMatches(typed: "", title: "  "))
+        #expect(LibraryDeletionCheck.nameMatches(typed: "Lelvo 📷", title: "Lelvo 📷"))
+    }
+
+    @Test func removingALibraryEmptiesItAndCanRunTwice() async throws {
+        let p = FakeStorageProvider()
+        _ = try await p.put(OutgoingObject(name: "a", file: try Self.file(Data([1, 2, 3])), size: 3, meta: .caption("{}"))) { _ in }
+        try await p.removeLibrary()
+        #expect(await p.removed)
+        #expect(try await p.list(after: nil, pageSize: 10).objects.isEmpty)
+        try await p.removeLibrary()
+    }
+
+    private static func file(_ data: Data) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try data.write(to: url)
+        return url
     }
 }
