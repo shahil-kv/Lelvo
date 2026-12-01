@@ -93,7 +93,7 @@ final class BackupButtonsTests: XCTestCase {
     }
 
     func testKeepAwakeSwitch() {
-        let toggle = app.switches["Keep iPhone awake while backing up"]
+        let toggle = app.switches["Keep iPhone awake"]
         for _ in 0..<4 where !toggle.isHittable { app.swipeUp() }
         XCTAssertTrue(toggle.exists)
         let before = toggle.value as? String

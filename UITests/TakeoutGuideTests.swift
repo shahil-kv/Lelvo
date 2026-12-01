@@ -33,7 +33,7 @@ final class TakeoutGuideTests: XCTestCase {
             "Good to know",
         ]
 
-        openGuide("Import from Google Photos", title: "Google Photos")
+        openGuide("Google Photos", title: "Google Photos")
         shot("guide-photos-light")
         requireTexts(shared + ["select only Google Photos"])
         shot("guide-photos-light-scrolled")
@@ -42,23 +42,26 @@ final class TakeoutGuideTests: XCTestCase {
         app.swipeUp()
         shot("import-light-actions")
         pop(to: "Google Photos")
+        pop(to: "Import photos")
         pop(to: "Backup")
 
-        openGuide("Import from Google Drive", title: "Google Drive")
+        openGuide("Google Drive", title: "Google Drive")
         shot("guide-drive-light")
         requireTexts(shared + ["select only Drive"])
         shot("guide-drive-light-scrolled")
+        pop(to: "Import photos")
         pop(to: "Backup")
 
         XCUIDevice.shared.appearance = .dark
         sleep(1)
 
-        openGuide("Import from Google Photos", title: "Google Photos")
+        openGuide("Google Photos", title: "Google Photos")
         shot("guide-photos-dark")
         requireTexts(["select only Google Photos", "Ask Google for a copy"])
+        pop(to: "Import photos")
         pop(to: "Backup")
 
-        openGuide("Import from Google Drive", title: "Google Drive")
+        openGuide("Google Drive", title: "Google Drive")
         shot("guide-drive-dark")
         requireTexts(["select only Drive", "Download the zips"])
         openImport()
@@ -68,10 +71,15 @@ final class TakeoutGuideTests: XCTestCase {
     }
 
     private func openGuide(_ label: String, title: String) {
+        // Tools has one Import row; it opens a list of sources.
         for _ in 0..<4 { app.swipeDown() }
+        let importRow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Import")).firstMatch
+        for _ in 0..<8 where !(importRow.exists && importRow.isHittable) { app.swipeUp() }
+        XCTAssertTrue(importRow.isHittable, "Import should be on the Backup tab")
+        importRow.tap()
+        XCTAssertTrue(app.navigationBars["Import photos"].waitForExistence(timeout: 5))
         let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
-        for _ in 0..<8 where !(row.exists && row.isHittable) { app.swipeUp() }
-        XCTAssertTrue(row.isHittable, "\(label) should be on the Backup tab")
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "\(label) should be listed under Import")
         row.tap()
         XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5))
     }
