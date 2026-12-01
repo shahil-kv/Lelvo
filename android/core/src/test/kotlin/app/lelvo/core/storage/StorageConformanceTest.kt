@@ -62,7 +62,7 @@ class StorageConformanceTest {
     }
 
     @Test
-    fun scenarios() = runBlocking {
+    fun scenarios() = runBlocking<Unit> {
         val scenarios = loadVectors().getValue("scenarios").jsonArray
         for (element in scenarios) {
             play(element.jsonObject, FakeStorageProvider())

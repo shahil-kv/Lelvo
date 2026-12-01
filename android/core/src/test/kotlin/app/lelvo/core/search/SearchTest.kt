@@ -140,7 +140,58 @@ class SearchCorpusTest {
 
     @Test fun suggestionsCountPlacesByCityWithTheNewestAsCover() {
         val s = SearchCorpus.suggestions(entries, places, phone::get, zone = ZoneOffset.UTC, locale = Locale.US)
-        assertEquals(listOf(SearchCorpus.Place("Kochi", 2, "p2")), s.places)
-        assertEquals(listOf("June 2023"), s.months)
+        assertEquals(listOf(SearchCorpus.Item(SearchCorpus.Category.PLACE, "Kochi", 2, "p2")), s.places)
+        assertEquals(listOf("June 2023"), s.months.map { it.title })
+    }
+
+    /** The iOS `SearchSuggestionsTests`, case for case. */
+    private fun sample(): SearchCorpus.Suggestions {
+        val b = SearchCorpus.Builder()
+        b.add("a", "Kochi", "December 2026", setOf(SearchCorpus.Kind.VIDEOS))
+        b.add("b", " Kozhikode ", "December 2026", setOf(SearchCorpus.Kind.FAVORITES, SearchCorpus.Kind.LIVE_PHOTOS))
+        b.add("c", "Kozhikode", "November 2026", emptySet())
+        b.add("d", null, "November 2026", setOf(SearchCorpus.Kind.VIDEOS))
+        b.add("e", "Kozhikode", null, emptySet())
+        b.add("f", "", "", emptySet())
+        return b.build()
+    }
+
+    @Test fun suggestionCountsAndNewestCovers() {
+        val s = sample()
+        assertEquals(listOf("Kozhikode", "Kochi"), s.places.map { it.title })
+        assertEquals(listOf(3, 1), s.places.map { it.count })
+        assertEquals(listOf("b", "a"), s.places.map { it.coverId })
+        assertEquals(listOf("December 2026", "November 2026"), s.months.map { it.title })
+        assertEquals(listOf("a", "c"), s.months.map { it.coverId })
+        assertEquals(listOf(SearchCorpus.Kind.VIDEOS, SearchCorpus.Kind.FAVORITES, SearchCorpus.Kind.LIVE_PHOTOS), s.kinds.map { it.kind })
+        assertEquals(2, s.kinds.first().count)
+        assertEquals(setOf("a", "b", "c"), s.coverIds)
+    }
+
+    @Test fun suggestionPlacesTieBreakByName() {
+        val b = SearchCorpus.Builder()
+        b.add("1", "Wayanad", null, emptySet())
+        b.add("2", "Kochi", null, emptySet())
+        assertEquals(listOf("Kochi", "Wayanad"), b.build().places.map { it.title })
+    }
+
+    @Test fun suggestionsMatchWhileTyping() {
+        val s = sample()
+        assertEquals(listOf("Kozhikode", "Kochi"), s.matching("ko").map { it.title })
+        assertEquals(listOf("Kozhikode"), s.matching("KÓZ").map { it.title })
+        assertEquals(listOf("December 2026", "November 2026"), s.matching("2026").map { it.title })
+        assertEquals(listOf("November 2026"), s.matching("nov 2026").map { it.title })
+        assertEquals(listOf(SearchCorpus.Category.KIND), s.matching("vid").map { it.category })
+        assertEquals(listOf("Live photos"), s.matching("live ph").map { it.title })
+        assertEquals(listOf("Kozhikode"), s.matching("ko", limit = 1).map { it.title })
+        assertEquals(emptyList(), s.matching(""))
+        assertEquals(emptyList(), s.matching("zzz"))
+    }
+
+    @Test fun suggestionTypedInFullIsLeftOut() {
+        val s = sample()
+        assertEquals(emptyList(), s.matching("Kochi"))
+        assertEquals(emptyList(), s.matching("kozhikode "))
+        assertEquals(emptyList(), s.matching("december 2026"))
     }
 }

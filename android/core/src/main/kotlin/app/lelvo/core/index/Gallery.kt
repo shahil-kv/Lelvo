@@ -43,13 +43,20 @@ fun captureDate(taken: Long?, modifiedSeconds: Long?, added: Long?): Long? {
 
 /** What a tile's small badge says about its backup (iOS `BackupBadge`, same meanings and words). */
 enum class BackupBadge(val label: String, val explanation: String) {
-    BackedUp("On phone and in the cloud", "Safe: on this phone and verified in your Telegram library."),
+    BackedUp("On phone and in the cloud", "Safe: on this phone and verified in your library."),
     PhoneOnly("Only on this phone", "Not backed up. It isn't in your backup selection (Settings) or isn't queued yet."),
-    CloudOnly("Only in the cloud", "Not on this phone (deleted here or from another device). Opens from Telegram."),
+    CloudOnly("Only in the cloud", "Not on this phone (deleted here or from another device). Opens from your storage."),
     Waiting("Waiting to upload", "Queued. It uploads on the next backup run."),
     Uploading("Uploading now", "Being uploaded right now."),
     Failed("Backup failed", "The upload didn't go through. Backup → Failed shows why; tap Retry."),
-    TooLarge("Too large to back up", "Larger than Telegram allows, so it stays on this phone only."),
+    TooLarge("Too large to back up", "Larger than your storage allows, so it stays on this phone only.");
+
+    fun explanation(storage: app.lelvo.core.support.StorageWords): String = when (this) {
+        BackedUp -> "Safe: on this phone and verified in ${storage.yourLibrary}."
+        CloudOnly -> "Not on this phone (deleted here or from another device). Opens from ${storage.name}."
+        TooLarge -> "Larger than ${storage.name} allows, so it stays on this phone only."
+        PhoneOnly, Waiting, Uploading, Failed -> explanation
+    }
 }
 
 /** One tile in the unified timeline: a phone photo, a cloud item, or both (iOS `GalleryEntry`). */

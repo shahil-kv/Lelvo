@@ -37,7 +37,7 @@ class StorageProviderTest {
         )
 
     @Test
-    fun putListReadDeleteRoundTrip() = runBlocking {
+    fun putListReadDeleteRoundTrip() = runBlocking<Unit> {
         val p = FakeStorageProvider()
         val file = tempFile(ByteArray(100) { it.toByte() })
         val sent = outgoing(file, size = 100)
@@ -61,11 +61,10 @@ class StorageProviderTest {
         assertThrows<StorageError.NotFound> {
             p.read(stored.ref, range = 0L until 1L, priority = 32)
         }
-        Unit
     }
 
     @Test
-    fun shortStoreIsNeverConfirmed() = runBlocking {
+    fun shortStoreIsNeverConfirmed() = runBlocking<Unit> {
         val p = FakeStorageProvider()
         p.setTruncateNextPut(1)
         val sent = outgoing(tempFile(ByteArray(50) { 7 }), size = 50)
@@ -98,7 +97,7 @@ class StorageProviderTest {
     }
 
     @Test
-    fun listPagesThroughEverything() = runBlocking {
+    fun listPagesThroughEverything() = runBlocking<Unit> {
         val p = FakeStorageProvider()
         for (i in 0 until 5) {
             p.put(outgoing(tempFile(byteArrayOf(i.toByte())), size = 1)) {}
@@ -141,15 +140,19 @@ class StorageProviderTest {
             StorageError.AuthExpired,
             StorageError.fromTelegram(TelegramErrorKind.Auth),
         )
-        assertEquals(
-            StorageError.Refused,
-            StorageError.fromTelegram(TelegramErrorKind.Permanent),
-        )
+        assertEquals(StorageError.Refused, StorageError.fromTelegram(TelegramErrorKind.Permanent))
         assertFalse(StorageError.Refused.isRetryable)
+        assertEquals(app.lelvo.core.backup.RunStopCause.SessionEnded, StorageError.AuthExpired.runStopCause)
+        assertEquals(app.lelvo.core.backup.RunStopCause.SessionEnded, StorageError.AuthRevoked.runStopCause)
+        assertEquals(app.lelvo.core.backup.RunStopCause.StorageFull, StorageError.QuotaExceeded.runStopCause)
+        // After a library switch: the switch stops the run, not a library problem.
+        assertNull(StorageError.NoLibrary.runStopCause)
+        assertEquals(app.lelvo.core.backup.RunStopCause.ChannelUnavailable, StorageError.LibraryUnavailable.runStopCause)
+        assertEquals(TelegramErrorKind.Transient, StorageError.IntegrityMismatch.telegramKind)
     }
 
     @Test
-    fun errorsReachTheCaller() = runBlocking {
+    fun errorsReachTheCaller() = runBlocking<Unit> {
         val p = FakeStorageProvider()
         p.setFailNext(StorageError.RateLimited(retryAfterSeconds = 12))
         val thrown = assertThrows<StorageError.RateLimited> { p.title() }
@@ -163,5 +166,29 @@ class StorageProviderTest {
         val json = ref.toJson()
         assertTrue(json.contains("\"telegram\""), "Expected wire provider name in $json")
         assertEquals(ref, ObjectRef.fromJson(json))
+    }
+
+    @Test
+    fun onlyTheExactLibraryNameConfirmsDeletion() {
+        val title = "Family Photos"
+        assertTrue(LibraryDeletionCheck.nameMatches("Family Photos", title))
+        // A keyboard's trailing space is fine; anything else isn't (same cases as iOS LibraryDeletionTests).
+        assertTrue(LibraryDeletionCheck.nameMatches(" Family Photos ", title))
+        assertFalse(LibraryDeletionCheck.nameMatches("family photos", title))
+        assertFalse(LibraryDeletionCheck.nameMatches("Family Photo", title))
+        assertFalse(LibraryDeletionCheck.nameMatches("Family  Photos", title))
+        assertFalse(LibraryDeletionCheck.nameMatches("", title))
+        assertFalse(LibraryDeletionCheck.nameMatches("", "  "))
+        assertTrue(LibraryDeletionCheck.nameMatches("Lelvo 📷", "Lelvo 📷"))
+    }
+
+    @Test
+    fun removingALibraryEmptiesItAndCanRunTwice() = runBlocking<Unit> {
+        val p = FakeStorageProvider()
+        p.put(outgoing(tempFile(byteArrayOf(1, 2, 3)), 3)) {}
+        p.removeLibrary()
+        assertTrue(p.removed)
+        assertTrue(p.list(null, 10).objects.isEmpty())
+        p.removeLibrary()
     }
 }

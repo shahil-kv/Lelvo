@@ -183,16 +183,19 @@ sealed class StorageError(message: String) : Exception(message) {
     val telegramKind: TelegramErrorKind
         get() = when (this) {
             is RateLimited -> TelegramErrorKind.FloodWait(retryAfterSeconds)
-            NetworkUnavailable, TransientServerError -> TelegramErrorKind.Transient
+            NetworkUnavailable, TransientServerError, IntegrityMismatch -> TelegramErrorKind.Transient
             AuthExpired, AuthRevoked -> TelegramErrorKind.Auth
-            QuotaExceeded, IntegrityMismatch, NotFound, Cancelled, Refused, NoLibrary, LibraryUnavailable -> TelegramErrorKind.Permanent
+            QuotaExceeded, NotFound, Cancelled, Refused, NoLibrary, LibraryUnavailable -> TelegramErrorKind.Permanent
         }
 
     /** Errors every file would hit, which stop the whole run ([RunStopCause]), like the Telegram ones do. */
     val runStopCause: RunStopCause?
         get() = when (this) {
-            AuthRevoked -> RunStopCause.SessionEnded
+            AuthExpired, AuthRevoked -> RunStopCause.SessionEnded
             LibraryUnavailable -> RunStopCause.ChannelUnavailable
+            // Not NoLibrary: a provider pinned to a library says that after a switch, and the switch stops the run
+            // itself. Stopping with "library unavailable" would show a problem with the new library that isn't there.
+            QuotaExceeded -> RunStopCause.StorageFull
             else -> null
         }
 
@@ -250,11 +253,31 @@ interface StorageProvider {
     suspend fun exists(refs: List<ObjectRef>): Set<ObjectRef>
 
     /**
+     * Objects created after [createdAfter], for quick delta scans (Drive). Never used to decide something is gone;
+     * only a full [list] may. Providers without time-filtered listing fall back to [list].
+     */
+    suspend fun listCreatedAfter(
+        createdAfter: Instant,
+        after: ListCursor? = null,
+        pageSize: Int = 1000,
+    ): ObjectPage = list(after = after, pageSize = pageSize)
+
+    /**
      * Size (and checksum) of a fully stored object; null when it is gone or not complete. Free Up Space
      * checks every part with this right before deleting a phone copy (CLOUD_FORMAT §8). Throws when the
      * provider can't say.
      */
     suspend fun describe(ref: ObjectRef): ObjectInfo?
+
+    /**
+     * [describe] for many refs at once; a ref that is gone or incomplete is left out. Providers that can answer for
+     * many objects in a few calls do (Drive lists the folder: EDGE_CASES F8); the default asks one at a time.
+     */
+    suspend fun describeAll(refs: List<ObjectRef>): Map<ObjectRef, ObjectInfo> {
+        val out = LinkedHashMap<ObjectRef, ObjectInfo>()
+        for (ref in refs.toSet()) describe(ref)?.let { out[ref] = it }
+        return out
+    }
 
     /** Idempotent: deleting an object that is already gone succeeds. */
     suspend fun delete(refs: List<ObjectRef>)
@@ -267,6 +290,28 @@ interface StorageProvider {
      */
     suspend fun serverTime(timeoutMs: Long = 0L): Instant?
     suspend fun signOut()
+
+    /**
+     * Removes the whole library, only at the user's request (Settings › Delete library, after they typed its name).
+     * Telegram deletes the channel for everyone; Drive moves the library folder to Drive's trash, which Google empties
+     * after 30 days (QUESTIONS Q14). Idempotent: a library that is already gone succeeds. iOS `removeLibrary()`.
+     */
+    suspend fun removeLibrary()
+}
+
+/** Telegram lets only the account that made a channel delete it for everyone. Nothing was deleted. */
+class LibraryNotOwnedException : Exception("Only the account that made this library can delete it. Nothing was deleted.")
+
+/** The "type the library's name" step of Delete library, as GitHub does for a repository (iOS `LibraryDeletionCheck`). */
+object LibraryDeletionCheck {
+    /**
+     * True only when [typed] is the library's name exactly, apart from spaces at either end that a keyboard may add.
+     * Case counts and nothing is guessed: a near miss must never delete a library. An empty name never matches.
+     */
+    fun nameMatches(typed: String, title: String): Boolean {
+        val want = title.trim()
+        return want.isNotEmpty() && typed.trim() == want
+    }
 }
 
 /** The one rule for "this part is stored" (AGENTS.md 1), shared by every provider. */

@@ -171,6 +171,20 @@ class MemoriesTest {
         assertEquals("-33.87,151.21", Memories.placeCell(-33.8688, 151.2093))
         assertEquals("0.13,-0.13", Memories.placeCell(0.125, -0.125))
     }
+
+    /** iOS `albumPlaysASpreadOfItsPhotos`, case for case. */
+    @Test fun albumPlaysASpreadOfItsPhotos() {
+        val photos = (0 until 60).map { i -> at("p$i", day(2025, 3, 1, hour = 8) + i * 3_600_000L, if (i < 30) home else null) }
+        val album = Memories.album(photos.reversed())
+        assertEquals(Memories.Kind.Album, album?.kind)
+        assertEquals(Memories.STORY_LENGTH, album?.ids?.size)
+        assertEquals(photos.map { it.id }, album?.allIds)
+        assertEquals(album?.ids?.sortedBy { it.drop(1).toInt() }, album?.ids)
+        assertTrue(album!!.allIds.contains(album.cover))
+        assertEquals(Memories.placeCell(home.first, home.second), album.placeCell)
+        assertEquals(null, Memories.album(emptyList()))
+        assertTrue(Memories.all(photos, day(2025, 3, 5), ZoneOffset.UTC).none { it.kind == Memories.Kind.Album })
+    }
 }
 
 class MemoryCardsTest {

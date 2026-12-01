@@ -176,6 +176,26 @@ class IndexerTest {
         assertEquals(LibraryIndexer.DeleteOutcome.Unchanged, LibraryIndexer.afterDeleting(setOf(10L), item.copy(status = ItemStatus.Uploading)))
     }
 
+    /** EDGE_CASES F9: files deleted in Drive outside Lelvo, matched by object id (Drive parts have no message id). */
+    @Test fun driveFilesDeletedOutsideLelvoUpdateTheirItemsOnly() {
+        fun drive(role: Role, fileId: String, item: String) = CloudMessage(
+            0, meta(role).copy(id = item), "", "", 100,
+            objectRef = app.lelvo.core.storage.ObjectRef(app.lelvo.core.onboarding.StorageKind.OwnCloud, fileId),
+        )
+        val items = LibraryIndexer.build(listOf(drive(Role.ORIGINAL, "a-o", "a"), drive(Role.of("t")!!, "a-t", "a"),
+            drive(Role.ORIGINAL, "b-o", "b"), drive(Role.of("t")!!, "b-t", "b"))).items
+        val a = items.first { it.id == "a" }.copy(localId = "asset-a")
+        val b = items.first { it.id == "b" }
+        assertEquals(LibraryIndexer.DeleteOutcome.Unchanged, LibraryIndexer.afterDeletingObjects(setOf("b-t"), a))
+        val bAfter = (LibraryIndexer.afterDeletingObjects(setOf("b-t"), b) as LibraryIndexer.DeleteOutcome.Update).item
+        assertTrue(bAfter.parts["t"].isNullOrEmpty())
+        assertEquals("b-o", bAfter.parts.getValue("o").first().objectId)
+        val aAfter = (LibraryIndexer.afterDeletingObjects(setOf("a-o"), a) as LibraryIndexer.DeleteOutcome.Update).item
+        assertEquals(ItemStatus.Failed, aAfter.status)
+        assertEquals("asset-a", aAfter.localId)
+        assertEquals(LibraryIndexer.DeleteOutcome.Remove, LibraryIndexer.afterDeletingObjects(setOf("b-o"), b))
+    }
+
     @Test fun trashedAtSurvivesTheIndexRow() {
         val item = LibraryIndexer.build(listOf(msg(10))).items[0].copy(status = ItemStatus.Trashed, trashedAt = 1_800_000_000_000)
         assertEquals(item.trashedAt, ItemExtras.apply(item.copy(trashedAt = null), ItemExtras.decode(ItemExtras.encode(item))).trashedAt)

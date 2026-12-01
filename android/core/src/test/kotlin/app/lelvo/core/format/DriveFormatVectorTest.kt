@@ -55,6 +55,27 @@ class DriveFormatVectorTest {
     }
 
     @Test
+    fun headerCopy() {
+        val h = v.getValue("headerCopy").jsonObject
+        assertEquals(DriveFormat.HeaderCopy.KEY_PREFIX, h.str("keyPrefix"))
+        assertEquals(DriveFormat.HeaderCopy.SHA_KEY, h.str("shaKey"))
+        assertEquals(DriveFormat.HeaderCopy.CHUNK_BYTES, h.getValue("chunkBytes").jsonPrimitive.int)
+        assertEquals(DriveFormat.HeaderCopy.MAX_CHUNKS, h.getValue("maxChunks").jsonPrimitive.int)
+        fun strings(o: JsonObject, k: String) = o.getValue(k).jsonArray.map { it.jsonPrimitive.content }
+        fun tags(o: JsonObject, k: String) = o.getValue(k).jsonObject.mapValues { it.value.jsonPrimitive.content }
+        val written = DriveFormat.HeaderCopy.tags(strings(h, "lines"))!!
+        assertEquals(tags(h, "tags"), written.filterValues { it != null })
+        assertEquals(DriveFormat.HeaderCopy.MAX_CHUNKS + 1, written.size)
+        for (c in list(h, "read")) assertEquals(strings(c, "lines"), DriveFormat.HeaderCopy.lines(tags(c, "tags")), c.str("about"))
+        for (c in list(h, "choose")) {
+            assertEquals(strings(c, "use"), DriveFormat.chosenHeader(strings(c, "file"), strings(c, "copy")), c.str("about"))
+        }
+        val long = h.getValue("tooLong").jsonObject
+        assertEquals(null, DriveFormat.HeaderCopy.tags(listOf(long.str("repeat").repeat(long.getValue("count").jsonPrimitive.int))))
+        assertEquals(null, DriveFormat.HeaderCopy.tags(strings(h.getValue("notAscii").jsonObject, "lines")))
+    }
+
+    @Test
     fun objectOrder() {
         val o = v.getValue("order").jsonObject
         assertEquals(o.getValue("sorted").jsonArray.map { it.jsonPrimitive.content }, list(o, "objects").map(::key).sorted().map { it.fileId })

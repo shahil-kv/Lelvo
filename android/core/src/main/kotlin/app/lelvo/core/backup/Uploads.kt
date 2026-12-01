@@ -142,12 +142,12 @@ data class BackupCounts(val activeQueue: Int = 0, val notQueued: Int = 0, val fa
     companion object {
         /**
          * The Backup header when a run is done but some items failed (iOS `BackupCounts.failedHeadline`). When every one
-         * of them only lost its messages in Telegram ([missing]), say that and offer to back them up again (D2).
+         * of them only lost its cloud copy ([missing]), say that and offer to back them up again (D2).
          */
-        fun failedHeadline(failed: Int, missing: Int): String {
+        fun failedHeadline(failed: Int, missing: Int, storage: app.lelvo.core.support.StorageWords = app.lelvo.core.support.StorageWords(null)): String {
             val one = failed == 1
             return if (missing > 0 && missing == failed) {
-                "${"%,d".format(failed)} ${if (one) "photo is" else "photos are"} no longer in your Telegram library. Back ${if (one) "it" else "them"} up again?"
+                "${"%,d".format(failed)} ${if (one) "photo is" else "photos are"} no longer in ${storage.yourLibrary}. Back ${if (one) "it" else "them"} up again?"
             } else "Backup complete, ${"%,d".format(failed)} item${if (one) "" else "s"} couldn't be backed up"
         }
 
@@ -155,9 +155,10 @@ data class BackupCounts(val activeQueue: Int = 0, val notQueued: Int = 0, val fa
         fun retryLabel(retryable: Int, failed: Int, missing: Int): String =
             if (missing > 0 && missing == failed) "Back up again" else "Retry ${"%,d".format(retryable)} failed"
 
-        /** Failed only because its messages are gone from Telegram (iOS `MediaItem.isMissingFromCloud`). */
+        /** Failed only because its cloud copy is gone (iOS `MediaItem.isMissingFromCloud`). */
         fun isMissingFromCloud(item: LibraryItem): Boolean =
-            item.status == ItemStatus.Failed && item.lastError == LibraryIndexer.NOT_FOUND
+            item.status == ItemStatus.Failed &&
+                (item.lastError == LibraryIndexer.NOT_FOUND || item.lastError == LibraryIndexer.LEGACY_NOT_FOUND)
 
         /**
          * [queued]: items in the queue, uploading included. [candidates]: phone ids the backup covers. [known]: phone

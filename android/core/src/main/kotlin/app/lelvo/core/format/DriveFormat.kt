@@ -66,6 +66,48 @@ object DriveFormat {
 
     fun headerData(lines: List<String>): ByteArray = lines.joinToString("\n").toByteArray(Charsets.UTF_8)
 
+    /**
+     * §10.1: the header's second copy, in the library folder's hidden tags (`lelvoHeader00`, … plus `lelvoHeaderSha`).
+     * A user can delete `library.cg` in Drive but can't see or edit a folder's tags, and the recovery key is no help
+     * without a header. Drive allows 124 bytes for a tag's key and value together and 30 tags per app on a file.
+     */
+    object HeaderCopy {
+        const val KEY_PREFIX = "lelvoHeader"
+        const val SHA_KEY = "lelvoHeaderSha"
+        const val CHUNK_BYTES = 100
+        const val MAX_CHUNKS = 25
+
+        fun key(index: Int): String = KEY_PREFIX + index.toString().padStart(2, '0')
+
+        /** The tags holding [lines], null for every unused chunk key (Drive removes it); null when not ASCII or too long. */
+        fun tags(lines: List<String>): Map<String, String?>? {
+            val text = headerData(lines)
+            if (text.isEmpty() || text.any { it < 0 } || text.size > CHUNK_BYTES * MAX_CHUNKS) return null
+            val out = linkedMapOf<String, String?>(SHA_KEY to sha(text))
+            for (i in 0 until MAX_CHUNKS) {
+                val start = i * CHUNK_BYTES
+                out[key(i)] = if (start < text.size) String(text, start, minOf(CHUNK_BYTES, text.size - start), Charsets.US_ASCII) else null
+            }
+            return out
+        }
+
+        /** The header lines in a folder's tags; empty when there is no copy or it fails its checksum. */
+        fun lines(appProperties: Map<String, String>): List<String> {
+            val text = StringBuilder()
+            for (i in 0 until MAX_CHUNKS) text.append(appProperties[key(i)] ?: break)
+            if (text.isEmpty()) return emptyList()
+            val bytes = text.toString().toByteArray(Charsets.UTF_8)
+            if (appProperties[SHA_KEY] != sha(bytes)) return emptyList()
+            return headerLines(bytes)
+        }
+
+        private fun sha(bytes: ByteArray): String =
+            java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }.take(16)
+    }
+
+    /** §10.1: the header a reader uses: `library.cg`'s lines when it has any, else the folder's copy. */
+    fun chosenHeader(file: List<String>, copy: List<String>): List<String> = file.ifEmpty { copy }
+
     /** Where an object sits in the object order (§10.4), in place of a Telegram message id. */
     data class OrderKey(val created: Instant, val fileId: String) : Comparable<OrderKey> {
         override fun compareTo(other: OrderKey): Int {

@@ -59,9 +59,33 @@ object MetaLog {
         val key: Key? get() = keyOf(op, album)
     }
 
-    /** A note as read from the channel. `date` is Telegram's message date, in Unix seconds. */
-    data class Note(val messageId: Long, val date: Long, val op: Op, val ids: List<String>, val album: String? = null) {
+    /**
+     * A note as read from the library (Telegram message or Drive object).
+     * `date` is Unix seconds; `objectId` is set for Drive notes (format 2, §10.4) and null for Telegram notes;
+     * `dateMs` preserves millisecond `createdTime` precision on Drive.
+     */
+    data class Note(
+        val messageId: Long,
+        val date: Long,
+        val op: Op,
+        val ids: List<String>,
+        val album: String? = null,
+        val objectId: String? = null,
+        val dateMs: Long = date * 1000L,
+    ) {
         val key: Key? get() = keyOf(op, album)
+        val storageKey: String get() = objectId ?: messageId.toString()
+        val ref: app.lelvo.core.storage.ObjectRef
+            get() = if (objectId != null) app.lelvo.core.storage.ObjectRef(app.lelvo.core.onboarding.StorageKind.OwnCloud, objectId)
+            else app.lelvo.core.storage.ObjectRef.telegram(messageId)
+
+        /** Whether this note comes after [other]: message id on Telegram, `DriveFormat.OrderKey` (§10.4) on Drive. */
+        fun isNewerThan(other: Note): Boolean {
+            if (objectId == null && other.objectId == null) return messageId > other.messageId
+            val a = DriveFormat.OrderKey(java.time.Instant.ofEpochMilli(other.dateMs), other.objectId ?: other.messageId.toString())
+            val b = DriveFormat.OrderKey(java.time.Instant.ofEpochMilli(dateMs), objectId ?: messageId.toString())
+            return a < b
+        }
     }
 
     private fun keyOf(op: Op, album: String?): Key? = when {
@@ -120,19 +144,24 @@ object MetaLog {
 
     data class Decided(val value: Boolean, val messageId: Long)
 
-    /** For each item and key, the value of the note with the highest message id, and that id. */
-    fun latest(notes: List<Note>): Map<String, Map<Key, Decided>> {
-        val result = HashMap<String, MutableMap<Key, Decided>>()
+    /** For each item and key, the newest note: highest message id on Telegram, latest object order (§10.4) on Drive. */
+    fun latestNotes(notes: List<Note>): Map<String, Map<Key, Note>> {
+        val result = HashMap<String, MutableMap<Key, Note>>()
         for (note in notes) {
             val key = note.key ?: continue
             for (id in note.ids) {
-                if ((result[id]?.get(key)?.messageId ?: Long.MIN_VALUE) < note.messageId) {
-                    result.getOrPut(id) { HashMap() }[key] = Decided(note.op.value, note.messageId)
+                val current = result[id]?.get(key)
+                if (current == null || note.isNewerThan(current)) {
+                    result.getOrPut(id) { HashMap() }[key] = note
                 }
             }
         }
         return result
     }
+
+    /** For each item and key, the value of the newest note, and its message id. */
+    fun latest(notes: List<Note>): Map<String, Map<Key, Decided>> =
+        latestNotes(notes).mapValues { (_, keys) -> keys.mapValues { (_, n) -> Decided(n.op.value, n.messageId) } }
 
     /** What the notes say about one item, with changes this device hasn't sent yet on top: they're newer than any note. */
     fun values(id: String, latest: Map<String, Map<Key, Decided>>, waiting: Map<Key, Boolean>?): Map<Key, Boolean> {
@@ -228,13 +257,14 @@ object MetaLog {
      * newer note about an unknown item stays: that item may be uploading on another device.
      */
     fun notesToRemove(notes: List<Note>, known: Set<String>?, nowEpochSeconds: Long): List<Note> {
-        val newest = latest(notes)
+        val newest = latestNotes(notes)
         return notes.filter { note ->
             val key = note.key ?: return@filter true
             val old = nowEpochSeconds - note.date > GONE_AFTER_SECONDS
             note.ids.all { id ->
+                val top = newest[id]?.get(key)
                 when {
-                    (newest[id]?.get(key)?.messageId ?: Long.MIN_VALUE) > note.messageId -> true
+                    top != null && top.isNewerThan(note) -> true
                     known == null || !old -> false
                     else -> id !in known
                 }

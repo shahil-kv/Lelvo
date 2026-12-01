@@ -164,4 +164,12 @@ class FakeStorageProvider(
     override suspend fun signOut() = synchronized(lock) {
         check()
     }
+
+    @Volatile var removed = false
+        private set
+
+    override suspend fun removeLibrary() = synchronized(lock) {
+        check()
+        objects.clear(); order.clear(); header = null; removed = true
+    }
 }

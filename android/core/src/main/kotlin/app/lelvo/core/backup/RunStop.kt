@@ -1,19 +1,54 @@
 package app.lelvo.core.backup
 
+import app.lelvo.core.onboarding.StorageKind
+import app.lelvo.core.support.StorageWords
+
 /**
  * Why a whole backup run has to stop, as opposed to one file failing (iOS `RunStopCause`). Retrying the next file would
  * fail the same way, and a 40k queue would walk every item into Failed. The item that hit it goes back to waiting with no
  * attempt used.
  */
 enum class RunStopCause(val message: String, val actionLabel: String?) {
-    /** Telegram ended the session (signed out on another device, revoked, account deactivated). */
+    /** Storage provider ended the session (signed out on another device, revoked, account deactivated). */
     SessionEnded("Telegram signed you out. Open Lelvo and sign in again. Your photos and the waiting list are kept.", "Sign in again"),
 
-    /** The library channel can't be written to (deleted, left, no rights, banned). */
+    /** The library destination can't be written to (deleted, left, no rights, banned). */
     ChannelUnavailable("Lelvo can't write to your Telegram library channel. Check that you are still in it and can post, then back up again.", "Open library settings"),
 
     /** The device itself is out of space while reading or encrypting a file. */
     DeviceStorageFull("This device is out of storage. Free some space, then back up again. Nothing was lost.", null),
+
+    /** The cloud storage account is full (Google Drive quota exceeded). Nothing on this device is touched. */
+    StorageFull("Your cloud storage is full. Free up space there, then back up again. Nothing on this device was touched.", null);
+
+    /** Provider-aware wording so a Drive or Lelvo Cloud library never reads "Telegram". */
+    fun message(kind: StorageKind?): String {
+        val words = StorageWords(kind)
+        return when (this) {
+            SessionEnded -> when (kind) {
+                StorageKind.Telegram -> message
+                StorageKind.OwnCloud -> "Lelvo no longer has access to your Google Drive. Sign in to Google again. Your photos and the waiting list are kept."
+                StorageKind.LelvoCloud, null -> "Lelvo no longer has access to ${words.yourPlace}. Sign in again. Your photos and the waiting list are kept."
+            }
+            ChannelUnavailable -> when (kind) {
+                StorageKind.Telegram -> message
+                StorageKind.OwnCloud -> "Lelvo can't add to your Google Drive library. If its folder is in Drive's trash, restore it from there, then back up again."
+                StorageKind.LelvoCloud, null -> "Lelvo can't write to ${words.yourLibrary}. Check your library settings, then back up again."
+            }
+            DeviceStorageFull -> message
+            StorageFull -> when (kind) {
+                StorageKind.OwnCloud -> "Your Google Drive is full. Free up space there or get more storage, then back up again. Every photo stays on this device."
+                StorageKind.Telegram, StorageKind.LelvoCloud, null ->
+                    "${words.YourLibrary} is full. Free up space there or get more storage, then back up again. Every photo stays on this device."
+            }
+        }
+    }
+
+    fun actionLabel(kind: StorageKind?): String? = when (this) {
+        SessionEnded -> if (kind == StorageKind.OwnCloud) "Sign in to Google again" else "Sign in again"
+        ChannelUnavailable -> if (kind == StorageKind.OwnCloud) null else "Open library settings"
+        DeviceStorageFull, StorageFull -> null
+    }
 }
 
 object RunStopClassifier {

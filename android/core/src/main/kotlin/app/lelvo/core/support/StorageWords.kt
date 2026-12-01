@@ -38,4 +38,52 @@ data class StorageWords(val kind: StorageKind?) {
             null -> "the library"
             else -> "the $name library"
         }
+
+    /** "your Telegram", "your Google Drive", "Lelvo Cloud", or "your storage". */
+    val yourPlace: String
+        get() = when (kind) {
+            StorageKind.Telegram -> "your Telegram"
+            StorageKind.OwnCloud -> "your Google Drive"
+            StorageKind.LelvoCloud -> "Lelvo Cloud"
+            null -> "your storage"
+        }
+
+    /** Status line while looking for existing libraries during setup. */
+    val checkingPlace: String
+        get() = when (kind) {
+            StorageKind.Telegram -> "Checking your Telegram channels"
+            StorageKind.OwnCloud -> "Checking your Google Drive"
+            StorageKind.LelvoCloud -> "Checking Lelvo Cloud"
+            null -> "Checking your storage"
+        }
+
+    /** Subtitle when creating the first library on this storage. */
+    val createLibraryDescription: String
+        get() = when (kind) {
+            StorageKind.Telegram -> "Lelvo makes a private, encrypted channel in your Telegram. Only you can open what's in it."
+            StorageKind.OwnCloud -> "Lelvo makes a folder named Lelvo in your Google Drive, with your library inside. Only you can open what's in it."
+            StorageKind.LelvoCloud -> "Lelvo creates an encrypted library in Lelvo Cloud. Only you can open what's in it."
+            null -> "Lelvo creates an encrypted library in your storage. Only you can open what's in it."
+        }
+
+    /** Danger-zone footer in Settings before deleting a library. */
+    fun deleteSummary(libraryName: String): String = when (kind) {
+        StorageKind.OwnCloud -> "Moves “$libraryName” and every photo in it to your Google Drive trash. Photos on this phone stay."
+        StorageKind.Telegram, StorageKind.LelvoCloud, null ->
+            "Deletes “$libraryName” and every photo in it from $yourLibrary. Photos on this phone stay."
+    }
+
+    /** Confirmation line after a library has been deleted. */
+    fun deletedConfirmation(title: String): String = when (kind) {
+        StorageKind.OwnCloud -> "“$title” is in your Google Drive trash. Your photos are still on this phone."
+        StorageKind.Telegram, StorageKind.LelvoCloud, null ->
+            "“$title” is gone from $name. Your photos are still on this phone."
+    }
+
+    /** Cache row label in Settings › Storage. */
+    val cachedFilesLabel: String
+        get() = when (kind) {
+            StorageKind.Telegram -> "Videos and Telegram files"
+            StorageKind.OwnCloud, StorageKind.LelvoCloud, null -> "Videos and cached files"
+        }
 }
