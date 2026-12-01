@@ -40,7 +40,7 @@ class DriveLibraryIntegrationTest {
     lateinit var tempDir: File
 
     @Test
-    fun bug4FreeUpSpaceVerifiesDrivePartsByRefAndRejectsOtherProviderParts() = runBlocking {
+    fun bug4FreeUpSpaceVerifiesDrivePartsByRefAndRejectsOtherProviderParts() = runBlocking<Unit> {
         val drive = FakeStorageProvider(
             kind = StorageKind.OwnCloud,
             limits = ProviderLimits(2, DriveFormat.PART_LIMIT, DriveFormat.PART_LIMIT, requiresChecksum = true),
@@ -77,7 +77,7 @@ class DriveLibraryIntegrationTest {
     }
 
     @Test
-    fun bug7StalePartDeleteRemovesDriveObjectByRef() = runBlocking {
+    fun bug7StalePartDeleteRemovesDriveObjectByRef() = runBlocking<Unit> {
         val drive = FakeStorageProvider(
             kind = StorageKind.OwnCloud,
             limits = ProviderLimits(2, DriveFormat.PART_LIMIT, DriveFormat.PART_LIMIT, requiresChecksum = true),
@@ -92,7 +92,7 @@ class DriveLibraryIntegrationTest {
     }
 
     @Test
-    fun bug8ScanDriveProviderOrdersByObjectOrderSkipsNotesAndStoresDriveRefs() = runBlocking {
+    fun bug8ScanDriveProviderOrdersByObjectOrderSkipsNotesAndStoresDriveRefs() = runBlocking<Unit> {
         val captionKey = ByteArray(32) { (it + 5).toByte() }
         val drive = FakeStorageProvider(
             kind = StorageKind.OwnCloud,

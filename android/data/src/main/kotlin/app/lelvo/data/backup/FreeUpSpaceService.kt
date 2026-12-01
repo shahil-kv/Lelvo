@@ -3,6 +3,9 @@ package app.lelvo.data.backup
 import app.lelvo.core.backup.FreeUpSpace
 import app.lelvo.core.index.ItemStatus
 import app.lelvo.core.index.LibraryItem
+import app.lelvo.core.onboarding.StorageKind
+import app.lelvo.core.storage.ObjectInfo
+import app.lelvo.core.storage.ObjectRef
 import app.lelvo.core.storage.StorageProvider
 import app.lelvo.core.support.AppLog
 import app.lelvo.core.support.StorageWords
@@ -30,12 +33,28 @@ class FreeUpSpaceService(
     }
 
     /** Checks in storage that every required part is still there with its recorded size; stamps `verifiedAt` if so. */
-    suspend fun verify(item: LibraryItem): Boolean = withContext(Dispatchers.IO) {
+    suspend fun verify(item: LibraryItem, known: Map<ObjectRef, ObjectInfo>? = null): Boolean = withContext(Dispatchers.IO) {
         val provider = storage.current() ?: return@withContext false
-        if (!verifyParts(provider, item)) return@withContext false
+        if (!verifyParts(provider, item, known)) return@withContext false
         store.update(item.id) { it.copy(verifiedAt = System.currentTimeMillis()) }
         true
     }
+
+    /**
+     * What storage says about every part of [items], asked in one go where that takes a few calls instead of one per
+     * part (Drive lists the folder: EDGE_CASES F8); null where asking part by part is the way (Telegram). Fresh: call it
+     * right before the checks it feeds, never keep it.
+     */
+    suspend fun describeParts(items: List<LibraryItem>, skippingFresh: Boolean = true): Map<ObjectRef, ObjectInfo>? =
+        withContext(Dispatchers.IO) {
+            val provider = storage.current() ?: return@withContext null
+            if (provider.kind != StorageKind.OwnCloud) return@withContext null
+            val now = System.currentTimeMillis()
+            val refs = items.filter { !skippingFresh || !FreeUpSpace.isFreshlyVerified(it, now) }
+                .flatMap { item -> item.requiredRoles.flatMap { item.parts[it].orEmpty() } }
+                .filter { it.provider == provider.kind }.map { it.ref }
+            if (refs.isEmpty()) emptyMap() else provider.describeAll(refs)
+        }
 
     /**
      * What may go now: the library is read again first (it may have been deleted from the backup on another device),
@@ -51,11 +70,16 @@ class FreeUpSpaceService(
         val now = System.currentTimeMillis()
         val current = store.items(items.map { it.id })
         val files = phone.files(current.mapNotNull { it.localId })
+        // Asked again right now, all at once where the storage can.
+        val known = try { describeParts(current, skippingFresh = false) } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            throw IllegalStateException("Lelvo couldn't reach ${words.name} just now. Try again when you're online.")
+        }
         current.filter { item ->
             FreeUpSpace.isCandidate(item) && FreeUpSpace.isFreshlyVerified(item, now) &&
                 files[item.localId]?.let { !FreeUpSpace.mayHaveChanged(item, it.size, it.modifiedAt) } == true &&
                 // Checked in storage again right now: a check from earlier today isn't enough to delete on.
-                verify(item)
+                verify(item, known)
         }
     }
 
@@ -70,7 +94,7 @@ class FreeUpSpaceService(
          * Verifies every required part of [item] via `provider.describe(part.ref)` (bug #4).
          * A part belonging to a different provider than [provider] is never verified as safe to delete (keep the photo).
          */
-        suspend fun verifyParts(provider: StorageProvider, item: LibraryItem): Boolean {
+        suspend fun verifyParts(provider: StorageProvider, item: LibraryItem, known: Map<ObjectRef, ObjectInfo>? = null): Boolean {
             if (!FreeUpSpace.isCandidate(item)) return false
             return try {
                 for (role in item.requiredRoles) {
@@ -81,7 +105,8 @@ class FreeUpSpaceService(
                             AppLog.warn("Verification: part belongs to another provider; keeping photo")
                             return false
                         }
-                        val info = provider.describe(part.ref)
+                        // [known] is what describeParts just said: a part missing from it is gone.
+                        val info = if (known != null) known[part.ref] else provider.describe(part.ref)
                         if (info == null) { AppLog.warn("Verification: a part of an item is gone from the library"); return false }
                         if (info.size != part.size) { AppLog.warn("Verification: size mismatch for an item"); return false }
                     }

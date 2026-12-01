@@ -47,7 +47,7 @@ class LibraryScannerTest {
         return stored.ref.id
     }
 
-    @Test fun threePageListingOrdersAndDedupesAndStoresProviderRef(@TempDir dir: File) = runBlocking {
+    @Test fun threePageListingOrdersAndDedupesAndStoresProviderRef(@TempDir dir: File) = runBlocking<Unit> {
         val provider = FakeStorageProvider(kind = StorageKind.OwnCloud)
         val id1 = "00000000-0000-0000-0000-000000000001"
         val id2 = "00000000-0000-0000-0000-000000000002"
@@ -82,7 +82,7 @@ class LibraryScannerTest {
         assertEquals(firstObjId.toLong(), item1Part.messageId)
     }
 
-    @Test fun cursorResumeContinuesFromGivenCursor(@TempDir dir: File) = runBlocking {
+    @Test fun cursorResumeContinuesFromGivenCursor(@TempDir dir: File) = runBlocking<Unit> {
         val provider = FakeStorageProvider(kind = StorageKind.Telegram)
         val p1 = "00000000-0000-0000-0000-000000000011"
         val p2 = "00000000-0000-0000-0000-000000000012"
@@ -110,7 +110,7 @@ class LibraryScannerTest {
         assertTrue(resumed.cloud.none { it.objectId == id1 })
     }
 
-    @Test fun emptyLibraryReachesEndWithZeroItems() = runBlocking {
+    @Test fun emptyLibraryReachesEndWithZeroItems() = runBlocking<Unit> {
         val provider = FakeStorageProvider(kind = StorageKind.Telegram)
 
         val scan = LibraryScanner.scanProvider(provider = provider, captionKey = captionKey, pageSize = 2)
@@ -120,7 +120,7 @@ class LibraryScannerTest {
         assertTrue(scan.cloud.isEmpty())
     }
 
-    @Test fun scanProviderDoesNotCallReadHeader(@TempDir dir: File) = runBlocking {
+    @Test fun scanProviderDoesNotCallReadHeader(@TempDir dir: File) = runBlocking<Unit> {
         val base = FakeStorageProvider(kind = StorageKind.Telegram)
         putPhoto(base, dir, "p1", 100L)
         val throwingHeaderProvider = object : StorageProvider by base {
@@ -142,7 +142,7 @@ class LibraryScannerTest {
         }
     }
 
-    @Test fun rateLimitedWaitsExactRetryAfterSeconds(@TempDir dir: File) = runBlocking {
+    @Test fun rateLimitedWaitsExactRetryAfterSeconds(@TempDir dir: File) = runBlocking<Unit> {
         val provider = FakeStorageProvider(kind = StorageKind.Telegram)
         putPhoto(provider, dir, "p1", 100L)
         provider.setFailNext(StorageError.RateLimited(retryAfterSeconds = 17))

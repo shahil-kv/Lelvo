@@ -97,6 +97,15 @@ internal class DebugDriveBridge(
         DriveProvider(http = http, auth = auth, folderId = folderId, sessionStore = sessionStore)
             .readHeader()?.lines
 
+    override suspend fun repairHeader(folderId: String, lines: List<String>, staging: File): Boolean {
+        val done = DriveProvider(http = http, auth = auth, folderId = folderId, sessionStore = sessionStore)
+            .repairHeader(lines, staging)
+        return done.file || done.copy
+    }
+
+    override suspend fun goneSince(folderId: String, token: String?): Pair<Set<String>, String>? =
+        DriveProvider(http = http, auth = auth, folderId = folderId, sessionStore = sessionStore).goneSince(token)
+
     override suspend fun renameFolder(folderId: String, newTitle: String) {
         http.renameFile(folderId, newTitle)
     }

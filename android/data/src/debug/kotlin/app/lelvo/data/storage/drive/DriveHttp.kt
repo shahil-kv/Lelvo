@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -145,7 +146,12 @@ class DriveHttp(
         colorRgb: String? = null,
     ): DriveFileMeta {
         val url = "$apiBaseUrl/drive/v3/files?fields=${enc(FILE_FIELDS)}"
+        // The id is ours before the create: when the answer is lost (network drop) and the create is sent again, Drive
+        // refuses the second one instead of making a duplicate folder (rclone: duplicate folders on Drive), and the
+        // folder the first one made is looked up by that id. Same as iOS `DriveClient.createFolder`.
+        val id = generateId()
         val fields = linkedMapOf<String, JsonElement>(
+            "id" to JsonPrimitive(id),
             "name" to JsonPrimitive(name),
             "mimeType" to JsonPrimitive(FOLDER_MIME),
         )
@@ -159,15 +165,58 @@ class DriveHttp(
             fields["folderColorRgb"] = JsonPrimitive(colorRgb)
         }
         val body = JsonObject(fields).toString().toByteArray(Charsets.UTF_8)
-        val resp = executeWithRetry("POST", url, contentType = JSON_CONTENT_TYPE, body = body)
+        val resp = try {
+            executeWithRetry("POST", url, contentType = JSON_CONTENT_TYPE, body = body)
+        } catch (e: StorageError.Refused) {
+            return getFileMeta(id) ?: throw e
+        }
         return parseFileMeta(parseJsonObject(resp.body))
     }
+
+    /** One file id from Drive for a create that may have to be sent twice. */
+    suspend fun generateId(): String {
+        val url = "$apiBaseUrl/drive/v3/files/generateIds?count=1&space=drive&type=files"
+        val resp = executeWithRetry("GET", url)
+        val ids = parseJsonObject(resp.body)["ids"] as? JsonArray
+        return (ids?.firstOrNull() as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: throw StorageError.TransientServerError
+    }
+
+    /** The same pause the retries use, so tests see every wait. */
+    internal suspend fun pause(ms: Long) = sleeper(ms)
 
     /** Renames a file or folder in Drive without touching its hidden `appProperties` (§10.1). */
     suspend fun renameFile(fileId: String, newName: String) {
         val url = "$apiBaseUrl/drive/v3/files/${enc(fileId)}?fields=id"
         val body = JsonObject(mapOf("name" to JsonPrimitive(newName))).toString().toByteArray(Charsets.UTF_8)
         // Use POST + X-HTTP-Method-Override: PATCH because JVM HttpURLConnection rejects "PATCH" directly.
+        executeWithRetry(
+            method = "POST",
+            url = url,
+            contentType = JSON_CONTENT_TYPE,
+            body = body,
+            extraHeaders = mapOf("X-HTTP-Method-Override" to "PATCH"),
+        )
+    }
+
+    /** Moves a file or folder to Drive's trash, or back out of it. Google empties the trash after 30 days. */
+    suspend fun setTrashed(fileId: String, trashed: Boolean) {
+        val url = "$apiBaseUrl/drive/v3/files/${enc(fileId)}?fields=id"
+        val body = JsonObject(mapOf("trashed" to JsonPrimitive(trashed))).toString().toByteArray(Charsets.UTF_8)
+        executeWithRetry(
+            method = "POST",
+            url = url,
+            contentType = JSON_CONTENT_TYPE,
+            body = body,
+            extraHeaders = mapOf("X-HTTP-Method-Override" to "PATCH"),
+        )
+    }
+
+    /** Sets hidden tags on a file or folder; a null value removes that tag. Name, place and other tags stay. */
+    suspend fun setAppProperties(fileId: String, properties: Map<String, String?>) {
+        val url = "$apiBaseUrl/drive/v3/files/${enc(fileId)}?fields=id"
+        val values = properties.mapValues { (_, v) -> if (v == null) JsonNull else JsonPrimitive(v) }
+        val body = JsonObject(mapOf("appProperties" to JsonObject(values))).toString().toByteArray(Charsets.UTF_8)
         executeWithRetry(
             method = "POST",
             url = url,
@@ -239,14 +288,85 @@ class DriveHttp(
         return if (meta.trashed) null else meta
     }
 
+    /**
+     * Size and checksum of every non-trashed file in [folderId], by id: a few calls for a whole library where asking
+     * file by file takes one call each (EDGE_CASES F8). Captions aren't asked for: they can be 16 KB each.
+     */
+    suspend fun sizes(folderId: String): Map<String, Pair<Long?, String?>> {
+        val out = HashMap<String, Pair<Long?, String?>>()
+        var token: String? = null
+        do {
+            val url = buildString {
+                append("$apiBaseUrl/drive/v3/files?q=").append(enc("'${quoted(folderId)}' in parents and trashed = false"))
+                append("&pageSize=1000&spaces=drive&fields=").append(enc("nextPageToken,files(id,size,sha256Checksum)"))
+                if (token != null) append("&pageToken=").append(enc(token))
+            }
+            val root = parseJsonObject(executeWithRetry("GET", url).body)
+            for (f in (root["files"] as? JsonArray).orEmpty()) {
+                val o = f as? JsonObject ?: continue
+                val id = (o["id"] as? JsonPrimitive)?.contentOrNull ?: continue
+                out[id] = (o["size"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() to
+                    (o["sha256Checksum"] as? JsonPrimitive)?.contentOrNull?.lowercase()
+            }
+            token = (root["nextPageToken"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        } while (token != null)
+        return out
+    }
+
+    /** Where Drive's change list starts now (`changes.getStartPageToken`). */
+    suspend fun startPageToken(): String {
+        val root = parseJsonObject(executeWithRetry("GET", "$apiBaseUrl/drive/v3/changes/startPageToken?fields=startPageToken").body)
+        return (root["startPageToken"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: throw StorageError.TransientServerError
+    }
+
+    /** One change to a file this app can see: gone for good ([removed]), or still there with its trash state and folders. */
+    data class Change(val fileId: String, val removed: Boolean, val trashed: Boolean, val parents: List<String>)
+
+    /**
+     * Every change since [token] (`changes.list`, all pages) and the token to ask from next time. Throws
+     * [StorageError.NotFound] or [StorageError.Refused] when Drive no longer knows the token.
+     */
+    suspend fun changes(token: String): Pair<List<Change>, String> {
+        val out = ArrayList<Change>()
+        var page = token
+        while (true) {
+            val url = buildString {
+                append("$apiBaseUrl/drive/v3/changes?pageToken=").append(enc(page))
+                append("&pageSize=1000&spaces=drive&includeRemoved=true&fields=")
+                append(enc("nextPageToken,newStartPageToken,changes(fileId,removed,file(trashed,parents))"))
+            }
+            val root = parseJsonObject(executeWithRetry("GET", url).body)
+            for (c in (root["changes"] as? JsonArray).orEmpty()) {
+                val o = c as? JsonObject ?: continue
+                val id = (o["fileId"] as? JsonPrimitive)?.contentOrNull ?: continue
+                val file = o["file"] as? JsonObject
+                out += Change(
+                    fileId = id,
+                    removed = (o["removed"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                    trashed = (file?.get("trashed") as? JsonPrimitive)?.booleanOrNull ?: false,
+                    parents = (file?.get("parents") as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
+                )
+            }
+            (root["newStartPageToken"] as? JsonPrimitive)?.contentOrNull?.let { return out to it }
+            page = (root["nextPageToken"] as? JsonPrimitive)?.contentOrNull ?: throw StorageError.TransientServerError
+        }
+    }
+
     /** Paged listing of non-trashed files inside [folderId], oldest first (`orderBy=createdTime`, §10.5). */
     suspend fun listFiles(
         folderId: String,
         pageToken: String? = null,
         pageSize: Int = 1000,
+        createdAfter: Instant? = null,
     ): DriveFilePage {
         val clamped = pageSize.coerceIn(1, 1000)
-        val q = "'${quoted(folderId)}' in parents and trashed = false"
+        val q = buildString {
+            append("'${quoted(folderId)}' in parents and trashed = false")
+            if (createdAfter != null) {
+                append(" and createdTime > '${DateTimeFormatter.ISO_INSTANT.format(createdAfter)}'")
+            }
+        }
         val url = buildString {
             append("$apiBaseUrl/drive/v3/files?q=").append(enc(q))
             append("&pageSize=").append(clamped)
@@ -273,17 +393,13 @@ class DriveHttp(
         require(range.first >= 0 && range.last >= range.first) { "Invalid byte range: $range" }
         val expectedLen = (range.last - range.first + 1L).toInt()
         val url = "$apiBaseUrl/drive/v3/files/${enc(fileId)}?alt=media"
+        // A 200 means Drive ignored the range and sends the whole file: only [range] of it is kept (EDGE_CASES F7).
         val resp = executeWithRetry(
             method = "GET",
             url = url,
             extraHeaders = mapOf("Range" to "bytes=${range.first}-${range.last}"),
+            keeping = range,
         )
-        if (resp.code == 200 && resp.body.size > expectedLen) {
-            // Some servers return 200 with full bytes when the file is small; slice to the requested range.
-            val endExclusive = (range.last + 1L).toInt()
-            if (resp.body.size < endExclusive) throw StorageError.IntegrityMismatch
-            return resp.body.copyOfRange(range.first.toInt(), endExclusive)
-        }
         if (resp.body.size != expectedLen) throw StorageError.IntegrityMismatch
         return resp.body
     }
@@ -309,6 +425,7 @@ class DriveHttp(
                                 tmp.outputStream().use { out ->
                                     val buf = ByteArray(64 * 1024)
                                     while (true) {
+                                        coroutineContext.ensureActive()
                                         val n = input.read(buf)
                                         if (n < 0) break
                                         out.write(buf, 0, n)
@@ -639,6 +756,7 @@ class DriveHttp(
         contentType: String? = null,
         body: ByteArray? = null,
         extraHeaders: Map<String, String> = emptyMap(),
+        keeping: LongRange? = null,
     ): HttpResult {
         var attempt = 0
         var refreshedAuth = false
@@ -646,7 +764,7 @@ class DriveHttp(
             coroutineContext.ensureActive()
             val token = auth.accessToken(forceRefresh = refreshedAuth)
             val resp = try {
-                executeRaw(method, url, token, contentType, body, extraHeaders)
+                executeRaw(method, url, token, contentType, body, extraHeaders, keeping)
             } catch (_: IOException) {
                 attempt = retryOrThrow(StorageError.NetworkUnavailable, attempt)
                 continue
@@ -698,6 +816,7 @@ class DriveHttp(
         contentType: String?,
         body: ByteArray?,
         extraHeaders: Map<String, String>,
+        keeping: LongRange? = null,
     ): HttpResult = withContext(Dispatchers.IO) {
         val conn = openConnection(method, url, token)
         try {
@@ -712,7 +831,7 @@ class DriveHttp(
             }
             val code = conn.responseCode
             val stream = if (code in 200..399) conn.inputStream else conn.errorStream
-            val bytes = readStream(stream)
+            val bytes = if (code == 200 && keeping != null) readWindow(stream, keeping) else readStream(stream)
             HttpResult(
                 code = code,
                 body = bytes,
@@ -743,6 +862,28 @@ class DriveHttp(
             raf.readFully(buf)
         }
         buf
+    }
+
+    /**
+     * The bytes of [range] from a whole-file answer: earlier bytes are skipped, and reading stops once the range is
+     * in (the connection is closed after), so a 2 GB part never sits in memory. Short when the file is.
+     */
+    internal fun readWindow(stream: java.io.InputStream?, range: LongRange): ByteArray {
+        if (stream == null) return ByteArray(0)
+        return stream.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var offset = 0L
+            while (offset <= range.last) {
+                val n = input.read(buf)
+                if (n < 0) break
+                val lo = maxOf(offset, range.first)
+                val hi = minOf(offset + n, range.last + 1)
+                if (lo < hi) out.write(buf, (lo - offset).toInt(), (hi - lo).toInt())
+                offset += n
+            }
+            out.toByteArray()
+        }
     }
 
     private fun readStream(stream: java.io.InputStream?): ByteArray {

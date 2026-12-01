@@ -39,7 +39,7 @@ class MediaReaderTest {
         )
     }
 
-    @Test fun rangeBoundsSingleAndMultiPart(@TempDir dir: File) = runBlocking {
+    @Test fun rangeBoundsSingleAndMultiPart(@TempDir dir: File) = runBlocking<Unit> {
         val provider = FakeStorageProvider(kind = StorageKind.OwnCloud)
         val part0Bytes = ByteArray(10) { it.toByte() } // 0..9
         val part1Bytes = ByteArray(6) { (10 + it).toByte() } // 10..15
@@ -59,7 +59,7 @@ class MediaReaderTest {
         assertContentEquals(part0Bytes + part1Bytes, MediaReader.readRange(provider, parts, ByteRange(0, 16)))
     }
 
-    @Test fun cancellationStaysCancellationException(@TempDir dir: File) = runBlocking {
+    @Test fun cancellationStaysCancellationException(@TempDir dir: File) = runBlocking<Unit> {
         val base = FakeStorageProvider(kind = StorageKind.OwnCloud)
         val part = storeBytes(base, dir, ByteArray(16) { 1 }, "part.cge")
         val started = CompletableDeferred<Unit>()

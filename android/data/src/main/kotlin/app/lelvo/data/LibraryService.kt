@@ -147,6 +147,38 @@ class LibraryService(
     }
 
     /** Selects an existing Drive library; caller unlocks it next. */
+    private val headerCheckedFor: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
+
+    /**
+     * EDGE_CASES F1: once a launch, puts back a Drive library's `library.cg` or its copy in the folder's tags when the
+     * user deleted one in Drive (CLOUD_FORMAT §10.1), from the header this unlocked device holds. Never throws: a
+     * failure is tried again on the next scan.
+     */
+    suspend fun repairDriveHeaderOnce() {
+        val loc = location as? LibraryLocation.Drive ?: return
+        // Drive libraries are format 2 only (§10.1).
+        val h = header as? LibraryHeader.V2 ?: return
+        val d = drive ?: return
+        if (!isUnlocked || !headerCheckedFor.add(loc.key)) return
+        try {
+            val staging = File(context.cacheDir, "staging").apply { mkdirs() }
+            if (d.repairHeader(loc.folderId, h.messageText.lines().filter { it.isNotBlank() }, staging)) {
+                AppLog.info("Put back a missing copy of this Google Drive library's key file")
+            }
+        } catch (e: CancellationException) {
+            headerCheckedFor.remove(loc.key)
+            throw e
+        } catch (e: Exception) {
+            headerCheckedFor.remove(loc.key)
+        }
+    }
+
+    /** Drive's change list for the current Drive library (EDGE_CASES F9); see [DriveBridge.goneSince]. */
+    suspend fun driveGoneSince(token: String?): Pair<Set<String>, String>? {
+        val loc = location as? LibraryLocation.Drive ?: return null
+        return drive?.goneSince(loc.folderId, token)
+    }
+
     suspend fun useExistingDrive(lib: DriveLibraryChoice): LibraryHeader = withContext(Dispatchers.IO) {
         val d = drive?.takeIf { it.isAvailable } ?: throw StorageError.Refused
         val lines = d.readHeaderLines(lib.folderId) ?: throw LibraryException.notALibrary

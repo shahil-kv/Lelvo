@@ -17,7 +17,7 @@ import kotlin.test.assertTrue
 class BackupEngineFixTest {
 
     @Test
-    fun rateLimitedFromFastVersionSetsPausedUntilAndNextPutWaits(@TempDir dir: File) = runBlocking {
+    fun rateLimitedFromFastVersionSetsPausedUntilAndNextPutWaits(@TempDir dir: File) = runBlocking<Unit> {
         var nowMs = 1_000_000L
         var persistedUntil = 0L
         val floodGate = FloodPauseGate(

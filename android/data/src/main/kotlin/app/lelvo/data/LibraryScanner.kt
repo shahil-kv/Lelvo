@@ -87,8 +87,8 @@ class LibraryScanner(
     }
 
     /**
-     * Brings the index up to date after launch or sign-in: on Telegram a full scan once a week, otherwise recent;
-     * on Drive one `files.list` pass (no TDLib, bug #8).
+     * Brings the index up to date after launch, foreground, or sign-in: a full scan once a week, otherwise a quick
+     * delta scan (Telegram: messages newer than `lastScan`; Drive: objects created since `driveSeenUpTo - 6 h`).
      */
     suspend fun catchUp(): Summary {
         val loc = library.location ?: throw LibraryException.notALibrary
@@ -97,10 +97,9 @@ class LibraryScanner(
             // Opening the chat makes TDLib ask Telegram what changed while it wasn't listening, and sends live updates.
             runCatching { td.send(TdApi.OpenChat(loc.chatId)) }
                 .onFailure { if (it is CancellationException) throw it }
-            val lastFullAt = store.meta(LAST_FULL_SCAN_AT)?.toLongOrNull()
-            return scan(full = TrashLog.needsFullScan(lastFullAt, System.currentTimeMillis()))
         }
-        return scan(full = true)
+        val lastFullAt = store.meta(LAST_FULL_SCAN_AT)?.toLongOrNull()
+        return scan(full = TrashLog.needsFullScan(lastFullAt, System.currentTimeMillis()))
     }
 
     /** Extra copies of already-stored parts found by the last full scan; safe to delete, the first copy stays. */
@@ -108,7 +107,16 @@ class LibraryScanner(
 
     suspend fun forgetDuplicateMessages() = store.setMeta(DUPLICATES, null)
 
-    internal class FoundNote(val messageId: Long, val date: Long, val caption: String, val ref: ObjectRef)
+    internal class FoundNote(
+        val messageId: Long,
+        val date: Long,
+        val caption: String,
+        val ref: ObjectRef,
+        val objectId: String? = null,
+        val dateMs: Long = date * 1000L,
+    ) {
+        val storageKey: String get() = objectId ?: messageId.toString()
+    }
 
     internal data class ProviderScanResult(
         val cloud: List<CloudMessage>,
@@ -138,7 +146,8 @@ class LibraryScanner(
             }
         }
         if (loc is LibraryLocation.Drive) {
-            return scanDrive(loc, provider, keys.captionKey, progress)
+            library.repairDriveHeaderOnce()
+            return scanDrive(loc, provider, keys.captionKey, requestedFull, progress)
         }
         val chatId = (loc as LibraryLocation.Telegram).chatId
         // The first scan of this index is always full, so every item is built from its own captions.
@@ -221,31 +230,95 @@ class LibraryScanner(
     }
 
     /**
-     * Restore scan for Google Drive (CLOUD_FORMAT §10.4–§10.5, bug #8): lists the whole folder (1,000 a page),
-     * orders by DriveFormat object order, uses rank as messageId for the indexer only, stores `RemoteFile` with
-     * `provider = drive`, `objectId`, `messageId = 0`, never writes/reads snapshots, skips trash/meta notes without
-     * deleting them, and only marks items missing when `reachedEnd` (`next == null`).
+     * Restore and delta scan for Google Drive (CLOUD_FORMAT §10.4–§10.5):
+     * - `full`: lists the whole folder (1,000 a page); only when `reachedEnd` (`next == null`) may missing items be marked gone.
+     * - `!full`: lists only objects created after `driveSeenUpTo - 6 h` (tiny delta query, never drops rows).
      */
     private suspend fun scanDrive(
         loc: LibraryLocation.Drive,
         provider: StorageProvider,
         captionKey: ByteArray,
+        requestedFull: Boolean,
         progress: (Int) -> Unit,
     ): Summary {
-        val scanned = scanDriveProvider(provider, captionKey, progress)
+        val seenUpToMs = store.meta(DRIVE_SEEN_UP_TO)?.toLongOrNull()
+        val full = requestedFull || seenUpToMs == null || store.meta(REPAIRED) == null
+        val createdAfter = if (full) null else java.time.Instant.ofEpochMilli((seenUpToMs - DRIVE_QUICK_OVERLAP_MS).coerceAtLeast(0L))
+        val scanned = scanDriveProvider(provider, captionKey, progress, createdAfter = createdAfter)
         if (library.location != loc) throw StorageError.NoLibrary
+        val covered = full && scanned.reachedEnd
         var s = Summary(
             messages = scanned.objects,
             unreadable = scanned.unreadable,
+            trashNotes = scanned.trash.size,
+            metaNotes = scanned.meta.size,
         )
-        s = merge(scanned.cloud, full = scanned.reachedEnd, summary = s).copy(orphans = 0)
-        if (scanned.reachedEnd) {
+        s = merge(scanned.cloud, full = covered, summary = s).copy(orphans = 0)
+        val master = library.keys?.master
+        if (master != null) {
+            if (scanned.trash.isNotEmpty()) readTrashNotes(provider, scanned.trash, master, captionKey)
+            skippedMetaNotes = false
+            val newMetaIds = if (scanned.meta.isEmpty()) emptySet() else readMetaNotes(provider, scanned.meta, master, captionKey)
+            applyTrashNotes(messagesSeen = covered)
+            applyMetaNotes(only = if (full) null else newMetaIds + scanned.cloud.map { it.meta.id })
+        }
+        val newestMs = scanned.newestEpochMs
+        if (newestMs != null && newestMs > (seenUpToMs ?: Long.MIN_VALUE)) {
+            store.setMeta(DRIVE_SEEN_UP_TO, newestMs.toString())
+        }
+        if (covered) {
             store.setMeta(LAST_FULL_SCAN_AT, System.currentTimeMillis().toString())
             store.setMeta(REPAIRED, "1")
             lastFull = Triple(loc.key, System.currentTimeMillis(), s)
         }
-        AppLog.info("Drive library read: ${s.messages} objects, ${s.items} items, ${s.incomplete} incomplete, ${s.unreadable} unreadable")
+        AppLog.info("Drive library read (${if (full) "full" else "recent"}): ${s.messages} objects, ${s.items} items, ${s.incomplete} incomplete, ${s.unreadable} unreadable")
+        followDriveChanges()
         return s
+    }
+
+    /**
+     * Files deleted or trashed in Drive since the last look (the Drive website, another device: EDGE_CASES F9). A quick
+     * listing only finds new files, so without this an item deleted on the website stayed "backed up" until the weekly
+     * full scan. Offline or Drive busy: the next scan tries again.
+     */
+    private suspend fun followDriveChanges() {
+        try {
+            val found = library.driveGoneSince(store.meta(DRIVE_CHANGES))
+            if (found == null) {
+                // Drive no longer knows where this phone was: the next scan reads the whole library, which finds it.
+                store.setMeta(DRIVE_CHANGES, null)
+                store.setMeta(REPAIRED, null)
+                return
+            }
+            val (gone, next) = found
+            if (gone.isNotEmpty()) {
+                store.removeTrashNoteKeys(gone)
+                store.removeMetaNoteKeys(gone)
+                applyDriveDeletes(gone)
+            }
+            store.setMeta(DRIVE_CHANGES, next)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            AppLog.warn("Couldn't check Google Drive for changes: ${e::class.simpleName}")
+        }
+    }
+
+    /** [applyDeletes] for a Drive library: the same rules as a full scan for the items that owned these files. */
+    private suspend fun applyDriveDeletes(objects: Set<String>) {
+        val changed = ArrayList<LibraryItem>()
+        var removed = 0
+        for (item in store.allItems()) {
+            when (val outcome = LibraryIndexer.afterDeletingObjects(objects, item)) {
+                LibraryIndexer.DeleteOutcome.Unchanged -> Unit
+                is LibraryIndexer.DeleteOutcome.Update -> changed += outcome.item
+                LibraryIndexer.DeleteOutcome.Remove -> {
+                    if (item.status == ItemStatus.Trashed) store.forgetDeletedItem(item) else store.delete(item.id)
+                    removed++
+                }
+            }
+        }
+        store.upsert(changed)
+        if (changed.isNotEmpty() || removed > 0) AppLog.info("Deleted in Google Drive outside this phone: $removed items removed, ${changed.size} updated")
     }
 
     /** Merges scanned items into the index, keeping what only this phone knows (iOS `merge`). */
@@ -254,9 +327,12 @@ class LibraryScanner(
         // and sync, so it reads just the items its messages belong to: not 40k rows each time.
         val existing = (if (full) store.allItems() else store.items(cloud.map { it.meta.id }.toHashSet())).associateBy { it.id }
         // A recent scan only sees new messages; combine them with the parts already known.
+        // Telegram excludes by messageId; Drive excludes by objectRef (ranks are ephemeral per listing).
         val messages = if (full) cloud else {
-            val scanned = cloud.map { it.messageId }.toHashSet()
-            cloud + existing.values.flatMap { LibraryIndexer.knownMessages(it, scanned) }
+            val scannedIds = cloud.filter { it.objectRef == null }.map { it.messageId }.toHashSet()
+            val scannedRefs = cloud.mapNotNull { it.objectRef }.toHashSet()
+            cloud + existing.values.flatMap { LibraryIndexer.knownMessages(it, scannedIds) }
+                .filter { msg -> msg.objectRef == null || msg.objectRef !in scannedRefs }
         }
         val result = LibraryIndexer.build(messages)
         val merged = ArrayList<LibraryItem>(result.items.size)
@@ -289,6 +365,7 @@ class LibraryScanner(
                     item = item.copy(status = local.status, lastError = local.lastError, attempts = local.attempts, notBefore = local.notBefore,
                         transientFailure = local.transientFailure, autoRetriedAt = local.autoRetriedAt)
                 }
+                if (item == local) continue
             }
             merged += item
         }
@@ -306,7 +383,7 @@ class LibraryScanner(
                 }
             }
         }
-        store.upsert(merged)
+        if (merged.isNotEmpty()) store.upsert(merged)
         // Extra copies of stored parts, for Backup → Extra copies (Telegram only; Drive ranks are ephemeral).
         if (full) {
             store.setMeta(
@@ -324,13 +401,13 @@ class LibraryScanner(
 
     /** Downloads notes this phone hasn't read. A network failure throws; a damaged note changes nothing. */
     private suspend fun readTrashNotes(provider: StorageProvider, found: List<FoundNote>, master: ByteArray, captionKey: ByteArray) {
-        val known = store.trashNotes().map { it.messageId }.toHashSet()
+        val known = store.trashNotes().map { it.storageKey }.toHashSet()
         for (note in found) {
-            if (note.messageId in known) continue
+            if (note.storageKey in known) continue
             val caption = note.caption.takeIf { it.startsWith(TrashLog.ENCRYPTED_PREFIX) }?.let { TrashLog.parseCaption(it, captionKey) }
             val body = caption?.let { c -> download(provider, note.ref, master)?.let { TrashLog.read(it, c) } }
             if (body == null) { AppLog.warn("Skipped a Recently Deleted note that can't be read"); continue }
-            store.addTrashNote(TrashLog.Note(note.messageId, note.date, body.op, body.ids))
+            store.addTrashNote(TrashLog.Note(note.messageId, note.date, body.op, body.ids, note.objectId, note.dateMs))
         }
     }
 
@@ -344,7 +421,7 @@ class LibraryScanner(
         // This order, as a send may finish meanwhile: an item's change is queued with it, and its note is stored
         // before the row goes. So each item read here is either waiting or its note is in `notes` (iOS).
         val items = store.items(TrashLog.latest(earlier).keys)
-        val waiting = library.chatId?.let { store.queuedTrashChanges(it).values.flatten().toHashSet() } ?: emptySet()
+        val waiting = library.location?.let { store.queuedTrashChanges(it.key).values.flatten().toHashSet() } ?: emptySet()
         val newest = TrashLog.latest(store.trashNotes())
         val changed = ArrayList<LibraryItem>()
         var removed = 0
@@ -364,14 +441,14 @@ class LibraryScanner(
 
     /** Downloads notes this phone hasn't read; returns the items they're about. */
     private suspend fun readMetaNotes(provider: StorageProvider, found: List<FoundNote>, master: ByteArray, captionKey: ByteArray): Set<String> {
-        val known = store.metaNotes().map { it.messageId }.toHashSet()
+        val known = store.metaNotes().map { it.storageKey }.toHashSet()
         val touched = HashSet<String>()
         for (note in found) {
-            if (note.messageId in known) continue
+            if (note.storageKey in known) continue
             val caption = note.caption.takeIf { it.startsWith(MetaLog.ENCRYPTED_PREFIX) }?.let { MetaLog.parseCaption(it, captionKey) }
             val body = caption?.let { c -> download(provider, note.ref, master)?.let { MetaLog.read(it, c) } }
             if (body == null) { skippedMetaNotes = true; AppLog.warn("Skipped a favorites and albums note that can't be read"); continue }
-            store.addMetaNote(MetaLog.Note(note.messageId, note.date, body.op, body.ids, body.album))
+            store.addMetaNote(MetaLog.Note(note.messageId, note.date, body.op, body.ids, body.album, note.objectId, note.dateMs))
             touched += body.ids
         }
         return touched
@@ -384,7 +461,7 @@ class LibraryScanner(
      */
     private suspend fun applyMetaNotes(only: Set<String>?) {
         val notes = store.metaNotes()
-        val waiting = library.chatId?.let { store.queuedMetaChanges(it) } ?: emptyMap()
+        val waiting = library.location?.let { store.queuedMetaChanges(it.key) } ?: emptyMap()
         if (notes.isEmpty() && waiting.isEmpty()) return
         val latest = MetaLog.latest(notes)
         val ids = (only?.intersect(latest.keys) ?: latest.keys) + waiting.keys
@@ -539,6 +616,10 @@ class LibraryScanner(
         const val LAST_SCAN = "lastScannedMessageId"
         const val DUPLICATES = "duplicateMessageIds"
         const val LAST_FULL_SCAN_AT = "lastChannelFullScanAt"
+        const val DRIVE_SEEN_UP_TO = "driveSeenUpTo"
+        const val DRIVE_CHANGES = "driveChangesToken"
+        /** A quick Drive scan looks back 6 hours before the newest seen object so an in-flight upload isn't missed. */
+        private const val DRIVE_QUICK_OVERLAP_MS = 6L * 3600_000L
         const val REPAIRED = "fullScanDone"
         const val LIBRARY = "libraryChatId"
         const val DEFAULT_PAGE_SIZE = 100
@@ -643,24 +724,33 @@ class LibraryScanner(
             val objects: Int,
             val unreadable: Int,
             val reachedEnd: Boolean,
+            val newestEpochMs: Long? = null,
+            val trash: List<FoundNote> = emptyList(),
+            val meta: List<FoundNote> = emptyList(),
         )
 
         /**
-         * Pure Drive folder scan (bug #8): lists pages of 1,000, orders by [DriveFormat.OrderKey], assigns 1-based
-         * ranks as [CloudMessage.messageId] for the indexer only while carrying [CloudMessage.objectRef], skips
-         * non-Lelvo captions, snapshots, and trash/meta notes without deleting them.
+         * Pure Drive folder scan (bug #8): lists pages of 1,000 (or objects created after [createdAfter] for a quick
+         * delta scan), orders by [DriveFormat.OrderKey], assigns 1-based ranks as [CloudMessage.messageId] for the
+         * indexer only while carrying [CloudMessage.objectRef], collects Recently Deleted and favorites/albums notes
+         * (§10.2, §10.4), and skips non-Lelvo captions and snapshots without deleting them.
          */
         internal suspend fun scanDriveProvider(
             provider: StorageProvider,
             captionKey: ByteArray,
             progress: (Int) -> Unit = {},
             pageSize: Int = 1000,
+            createdAfter: java.time.Instant? = null,
         ): DriveScanResult {
             val all = ArrayList<StoredObject>()
             var cursor: ListCursor? = null
             var reachedEnd = false
             while (true) {
-                val page = provider.list(after = cursor, pageSize = pageSize)
+                val page = if (createdAfter != null) {
+                    provider.listCreatedAfter(createdAfter = createdAfter, after = cursor, pageSize = pageSize)
+                } else {
+                    provider.list(after = cursor, pageSize = pageSize)
+                }
                 all += page.objects
                 progress(all.size)
                 val next = page.next
@@ -671,27 +761,33 @@ class LibraryScanner(
                 if (next == cursor) break
                 cursor = next
             }
+            val newestEpochMs = all.maxOfOrNull { it.date.toEpochMilli() }
             val keyed = all.map { DriveFormat.OrderKey(it.date, it.ref.id) to it }
             val ranks = DriveFormat.orderedRanks(keyed.map { it.first })
             val cloud = ArrayList<CloudMessage>()
+            val trash = ArrayList<FoundNote>()
+            val meta = ArrayList<FoundNote>()
             var unreadable = 0
             for ((key, obj) in keyed) {
                 val caption = obj.meta.caption
-                if (!CaptionCodec.isLelvo(caption)) continue
-                try {
-                    val meta = CaptionCodec.decode(caption, captionKey)
-                    cloud += CloudMessage(
-                        messageId = ranks[key] ?: 0L,
-                        meta = meta,
-                        fileId = "",
-                        uniqueId = "",
-                        size = obj.size,
-                        provider = obj.ref.provider,
-                        objectId = obj.ref.id,
-                        objectRef = obj.ref,
-                    )
-                } catch (_: Exception) {
-                    unreadable++
+                when {
+                    TrashLog.isNote(caption) -> trash += FoundNote(0L, obj.date.epochSecond, caption, obj.ref, obj.ref.id, obj.date.toEpochMilli())
+                    MetaLog.isNote(caption) -> meta += FoundNote(0L, obj.date.epochSecond, caption, obj.ref, obj.ref.id, obj.date.toEpochMilli())
+                    CaptionCodec.isLelvo(caption) -> try {
+                        val metaDecoded = CaptionCodec.decode(caption, captionKey)
+                        cloud += CloudMessage(
+                            messageId = ranks[key] ?: 0L,
+                            meta = metaDecoded,
+                            fileId = "",
+                            uniqueId = "",
+                            size = obj.size,
+                            provider = obj.ref.provider,
+                            objectId = obj.ref.id,
+                            objectRef = obj.ref,
+                        )
+                    } catch (_: Exception) {
+                        unreadable++
+                    }
                 }
             }
             return DriveScanResult(
@@ -699,6 +795,9 @@ class LibraryScanner(
                 objects = all.size,
                 unreadable = unreadable,
                 reachedEnd = reachedEnd,
+                newestEpochMs = newestEpochMs,
+                trash = trash,
+                meta = meta,
             )
         }
 

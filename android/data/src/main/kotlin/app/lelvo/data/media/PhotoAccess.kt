@@ -16,9 +16,11 @@ import app.lelvo.core.index.captureDate
 import app.lelvo.core.index.date
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import app.lelvo.core.support.AppLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -38,6 +40,8 @@ class PhotoAccess(context: Context) {
     /** True once every photo has been ordered. The first screen must not wait for that on a large library. */
     fun ranked(): Boolean = rankCache != null
     @Volatile private var idCache: Set<String>? = null
+    private val manualChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    @Volatile private var lastObservedStatus: Status? = null
 
     private class Ranked(val id: String, val date: Long)
     // Not in the settings file on purpose: Android itself remembers a denial across a sign-out, so this must too.
@@ -427,8 +431,24 @@ class PhotoAccess(context: Context) {
         if (asset.isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI, asset.localId.toLong(),
     )
 
-    /** Emits once at start and again (at most every 1.5 s) when photos are added, removed or changed. */
+    /**
+     * Re-checks photo permission (call on ON_RESUME / pull-to-refresh). MediaStore's ContentObserver does not fire
+     * when the user grants or expands permission in system Settings, so this invalidates caches and triggers a reload.
+     */
+    fun refreshIfPermissionChanged(force: Boolean = false) {
+        val current = status()
+        val previous = lastObservedStatus
+        lastObservedStatus = current
+        if (force || (previous != null && previous != current)) {
+            rankCache = null
+            idCache = null
+            manualChanges.tryEmit(Unit)
+        }
+    }
+
+    /** Emits once at start and again (at most every 1.5 s) when photos or permissions change. */
     fun changes(): Flow<Unit> = callbackFlow {
+        if (lastObservedStatus == null) lastObservedStatus = status()
         val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) {
                 rankCache = null
@@ -437,8 +457,12 @@ class PhotoAccess(context: Context) {
             }
         }
         app.contentResolver.registerContentObserver(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL), true, observer)
+        val manualJob = launch { manualChanges.collect { trySend(Unit) } }
         trySend(Unit)
-        awaitClose { app.contentResolver.unregisterContentObserver(observer) }
+        awaitClose {
+            manualJob.cancel()
+            app.contentResolver.unregisterContentObserver(observer)
+        }
     }.conflate().throttle(1_500)
 
     private companion object { const val ASKED = "asked" }

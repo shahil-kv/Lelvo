@@ -31,6 +31,13 @@ interface DriveBridge {
     suspend fun createLibrary(title: String, staging: File): DriveLibraryChoice
     suspend fun writeHeader(folderId: String, lines: List<String>, staging: File)
     suspend fun readHeaderLines(folderId: String): List<String>?
+    /** Puts back a deleted `library.cg` or its copy (§10.1) from the header this unlocked device holds. True if it wrote. */
+    suspend fun repairHeader(folderId: String, lines: List<String>, staging: File): Boolean
     suspend fun renameFolder(folderId: String, newTitle: String)
+    /**
+     * Files of this library deleted, trashed or moved out since [token] (EDGE_CASES F9) and the next token; with no
+     * token, starts following from now. Null when Drive no longer knows the token (a full scan catches up).
+     */
+    suspend fun goneSince(folderId: String, token: String?): Pair<Set<String>, String>?
     fun provider(folderId: String, hadItems: () -> Boolean): StorageProvider
 }

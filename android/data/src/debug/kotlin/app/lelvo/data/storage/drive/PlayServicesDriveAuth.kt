@@ -107,8 +107,10 @@ class PlayServicesDriveAuth(
             AppLog.warn("Drive authorize failed (status=${e.statusCode})")
             throw mapApiException(e)
         } catch (e: Exception) {
+            // Not Google saying the sign-in is wrong (Play services busy, a timeout): wait and try again, like iOS treats
+            // an unreadable Keychain or a Wi-Fi login page (EDGE_CASES F4, F5). Never a sign-out.
             AppLog.warn("Drive authorize failed (${e.javaClass.simpleName})")
-            throw StorageError.AuthExpired
+            throw StorageError.TransientServerError
         }
     }
 
@@ -134,15 +136,7 @@ class PlayServicesDriveAuth(
         }
     }
 
-    private fun mapApiException(e: ApiException): StorageError = when (e.statusCode) {
-        CommonStatusCodes.NETWORK_ERROR -> StorageError.NetworkUnavailable
-        CommonStatusCodes.CANCELED -> StorageError.Cancelled
-        CommonStatusCodes.SIGN_IN_REQUIRED,
-        CommonStatusCodes.RESOLUTION_REQUIRED,
-        CommonStatusCodes.INVALID_ACCOUNT,
-        -> StorageError.AuthExpired
-        else -> StorageError.AuthExpired
-    }
+    private fun mapApiException(e: ApiException): StorageError = storageErrorFor(e.statusCode)
 
     private suspend fun <T> awaitTask(task: Task<T>): T = suspendCancellableCoroutine { cont ->
         task.addOnSuccessListener { value ->
@@ -151,6 +145,22 @@ class PlayServicesDriveAuth(
             if (cont.isActive) cont.resumeWithException(error)
         }.addOnCanceledListener {
             if (cont.isActive) cont.cancel()
+        }
+    }
+
+    internal companion object {
+        /**
+         * Only Google's own "sign in again" answers mean signed out. Anything else (no network, a timeout, Play services
+         * busy or updating) is a wait, so the backup pauses instead of asking the user to sign in for nothing.
+         */
+        fun storageErrorFor(statusCode: Int): StorageError = when (statusCode) {
+            CommonStatusCodes.CANCELED -> StorageError.Cancelled
+            CommonStatusCodes.NETWORK_ERROR -> StorageError.NetworkUnavailable
+            CommonStatusCodes.SIGN_IN_REQUIRED,
+            CommonStatusCodes.RESOLUTION_REQUIRED,
+            CommonStatusCodes.INVALID_ACCOUNT,
+            -> StorageError.AuthExpired
+            else -> StorageError.TransientServerError
         }
     }
 }

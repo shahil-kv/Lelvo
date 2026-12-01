@@ -534,7 +534,7 @@ class BackupEngine(
             val stopped = stopCause.get()
             val summary = Summary(
                 uploaded = snap.first, alreadyBackedUp = snap.second, failed = snap.third, remaining = left,
-                error = stopped?.message ?: blocked?.text, stopCause = stopped,
+                error = stopped?.message(library.location?.kind) ?: blocked?.text, stopCause = stopped,
                 uploadedVideos = counter.videos, partsSaved = partsThisRun.get(),
                 stoppedByTime = stoppedByTime.get(), blockedByRule = blocked != null || stopped != null,
             )
@@ -585,8 +585,6 @@ class BackupEngine(
             // The id list is a moment's view. Skip a row that moved on, isn't due yet, or wasn't chosen.
             if (item.status != ItemStatus.Queued || item.localId == null) continue
             if (onlyChosen && !item.chosen) continue
-            val notBefore = item.notBefore
-            if (notBefore != null && notBefore > System.currentTimeMillis()) continue
             // A blip (Wi-Fi roaming) shouldn't end the run; wait it out, stop only if it lasts.
             waitForConditions()?.let { reason ->
                 blockedThisRun.compareAndSet(null, reason)
@@ -600,14 +598,24 @@ class BackupEngine(
                 stoppedByTime.set(true)
                 break
             }
+            // Wait out any active FLOOD_WAIT before checking `notBefore`, so re-queued FLOOD_WAIT items aren't dropped.
             waitForFloodPause()
+            val notBefore = item.notBefore
+            if (notBefore != null && notBefore > System.currentTimeMillis()) continue
             val outcome = storage.pacer.withLaneSlot {
                 process(item, lane)
             }
             if (outcome == Outcome.RetryLater) {
                 // Slowed down or a network error: try again later in this run, at most 5 times.
-                val n = requeues.getOrDefault(item.id, 0)
-                if (n < 5) { requeues[item.id] = n + 1; queueLock.withLock { queue.addLast(item.id) }; continue }
+                val requeued = queueLock.withLock {
+                    val n = requeues.getOrDefault(item.id, 0)
+                    if (n < 5) {
+                        requeues[item.id] = n + 1
+                        queue.addLast(item.id)
+                        true
+                    } else false
+                }
+                if (requeued) continue
             }
             val (done, snap) = counter.record(outcome, item.kind == ItemKind.Video)
             _activity.update { a ->
@@ -623,7 +631,7 @@ class BackupEngine(
             it.copy(isRunning = false, lastSummary = if (announce || summary.error != null) summary else it.lastSummary?.takeIf { s -> s.error == null }, message = summary.text, lanes = emptyMap(), secondsLeft = emptyMap(),
                 notice = null, total = if (started) it.total else 0)
         }
-        rates.clear()
+        synchronized(rates) { rates.clear() }
         return summary
     }
 
@@ -1060,14 +1068,18 @@ class BackupEngine(
             val name = item.filename.substringBeforeLast('.') + "-fast.mp4"
             val meta = captionMeta(item, Role.SMOOTH_PREVIEW, hash, name, size)
                 .copy(wh = listOf(copy.width, copy.height), c = copy.codec, hdr = null, m = "video/mp4")
-            val parts = uploader.upload(
-                item.id, Resource("sp", size, meta) { copy.file.inputStream() }, emptyList(), null,
-                checkpoint = { p, expected, _ ->
-                    partsThisRun.incrementAndGet()
-                    store.update(item.id) { it.withParts("sp", p, expected) }
-                },
-                progress = { sent, total -> showLane(laneKey, BackupActivity.Lane(label, sent, total)) },
-            )
+            val parts = withContext(BackupRunLocation(loc)) {
+                uploader.upload(
+                    item.id, Resource("sp", size, meta) { copy.file.inputStream() }, emptyList(), null,
+                    checkpoint = { p, expected, _ ->
+                        if (library.location != loc) throw StorageError.NoLibrary
+                        partsThisRun.incrementAndGet()
+                        store.update(item.id) { it.withParts("sp", p, expected) }
+                    },
+                    progress = { sent, total -> showLane(laneKey, BackupActivity.Lane(label, sent, total)) },
+                )
+            }
+            if (library.location != loc) throw StorageError.NoLibrary
             store.update(item.id) { it.withParts("sp", parts, parts.size).copy(streamingCopySkipped = false, roleHashes = it.roleHashes + ("sp" to hash)) }
             reader.forget(item.id, "sp")
             AppLog.info("Uploaded a fast version: ${size shr 10} KB for a ${item.fileSize shr 10} KB original")
@@ -1120,11 +1132,20 @@ class BackupEngine(
     }
 
     private suspend fun fail(start: LibraryItem, e: Exception): Outcome {
+        val runLoc = coroutineContext[BackupRunLocation]?.location
+        val stillSameLibrary = runLoc == null || library.location == runLoc
         var item = store.item(start.id) ?: start
         if (e is CancellationException) {
-            withContext(kotlinx.coroutines.NonCancellable) { store.upsert(listOf(item.reduced(JobEvent.Interrupted))) }
+            if (stillSameLibrary) {
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    if (runLoc == null || library.location == runLoc) {
+                        store.upsert(listOf(item.reduced(JobEvent.Interrupted)))
+                    }
+                }
+            }
             throw e
         }
+        if (!stillSameLibrary) return Outcome.Skipped
         // An error every file would hit: stop the run and keep this file waiting, with no attempt used.
         // Disk full stops the run only when the device is nearly out of room. One huge file that doesn't fit would
         // otherwise block every photo behind it, run after run.

@@ -106,14 +106,15 @@ class SearchService(context: Context, private val store: LibraryStore, private v
         val places = counts.entries
             .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
             .take(10)
-            .map { SearchCorpus.Place(it.key, it.value, covers.getValue(it.key)) }
+            .map { SearchCorpus.Item(SearchCorpus.Category.PLACE, it.key, it.value, covers.getValue(it.key)) }
         val month = DateTimeFormatter.ofPattern("LLLL yyyy", Locale.getDefault())
         val months = LinkedHashSet<String>()
         for (date in photos.newestDates(2_000)) {
             if (months.size >= 10) break
             months += month.format(Instant.ofEpochMilli(date).atZone(ZoneId.systemDefault()))
         }
-        SearchCorpus.Suggestions(places, months.toList())
+        // No covers yet: the full pass that follows brings them.
+        SearchCorpus.Suggestions(places, months.map { SearchCorpus.Item(SearchCorpus.Category.MONTH, it, 0, "") })
     }
 
     /** The name of a `placeCell` (its first part, e.g. the city), if it was looked up. */

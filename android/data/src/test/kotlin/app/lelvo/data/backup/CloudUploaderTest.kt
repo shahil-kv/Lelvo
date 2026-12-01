@@ -60,7 +60,7 @@ class CloudUploaderTest {
         return Resource(role = "o", size = bytes.size.toLong(), meta = meta) { file.inputStream() }
     }
 
-    @Test fun sharedPacerCapsPeakConcurrencyAtTwoAcrossLanesNotesAndDirectPuts(@TempDir dir: File) = runBlocking {
+    @Test fun sharedPacerCapsPeakConcurrencyAtTwoAcrossLanesNotesAndDirectPuts(@TempDir dir: File) = runBlocking<Unit> {
         val pacer = TelegramUploadPacer(
             maxConcurrent = BackupEngine.MAX_CONCURRENT_UPLOADS,
             spacingMs = 5L,
@@ -159,7 +159,7 @@ class CloudUploaderTest {
         assertEquals(2, peak.get(), "Expected both upload slots to be used concurrently")
     }
 
-    @Test fun sizeMismatchLeavesItemNotBackedUpAndKeepsLocalFile(@TempDir dir: File) = runBlocking {
+    @Test fun sizeMismatchLeavesItemNotBackedUpAndKeepsLocalFile(@TempDir dir: File) = runBlocking<Unit> {
         val provider = FakeStorageProvider(kind = StorageKind.Telegram)
         provider.setTruncateNextPut(16L)
 
@@ -189,7 +189,7 @@ class CloudUploaderTest {
         assertTrue(localFile.readBytes().contentEquals(localBytesBefore))
     }
 
-    @Test fun checksumMismatchThrowsIntegrityMismatchAndDeletesBadObject(@TempDir dir: File) = runBlocking {
+    @Test fun checksumMismatchThrowsIntegrityMismatchAndDeletesBadObject(@TempDir dir: File) = runBlocking<Unit> {
         val base = FakeStorageProvider(kind = StorageKind.OwnCloud)
         val corruptChecksumProvider = object : StorageProvider by base {
             override suspend fun put(obj: OutgoingObject, progress: (Long) -> Unit): StoredObject =
@@ -218,7 +218,7 @@ class CloudUploaderTest {
         assertTrue(localFile.exists())
     }
 
-    @Test fun uploadedPartPreservesFormat1CgfeHandlesAndNoPlaintextThumbnail(@TempDir dir: File) = runBlocking {
+    @Test fun uploadedPartPreservesFormat1CgfeHandlesAndNoPlaintextThumbnail(@TempDir dir: File) = runBlocking<Unit> {
         val base = FakeStorageProvider(kind = StorageKind.Telegram)
         var sawThumbnail = false
         val provider = object : StorageProvider by base {
@@ -270,7 +270,7 @@ class CloudUploaderTest {
         assertTrue(RunStopClassifier.isDiskFull(null, "No space left on device"))
     }
 
-    @Test fun driveKillAndResumeReusesExactKeptPartBytesAndContinuesCiphertext(@TempDir dir: File) = runBlocking {
+    @Test fun driveKillAndResumeReusesExactKeptPartBytesAndContinuesCiphertext(@TempDir dir: File) = runBlocking<Unit> {
         // Use a small part limit so a 3 MiB photo splits into multiple parts.
         val partLimit = 2L shl 20
         val base = FakeStorageProvider(
@@ -337,7 +337,7 @@ class CloudUploaderTest {
         assertTrue(FileCrypto.decrypt(combined, masterKey).contentEquals(plaintext))
     }
 
-    @Test fun staleKeptPartWithDifferentSaltIsRefusedAfterStartOver(@TempDir dir: File) = runBlocking {
+    @Test fun staleKeptPartWithDifferentSaltIsRefusedAfterStartOver(@TempDir dir: File) = runBlocking<Unit> {
         // Bug (a): if an earlier upload started over with a fresh salt, a stale KeptPart for part 1
         // from the abandoned stream must NOT be reused even if an old `resume` point was passed in.
         val partLimit = 2L shl 20
@@ -390,7 +390,7 @@ class CloudUploaderTest {
         assertTrue(FileCrypto.decrypt(combined, masterKey).contentEquals(plaintext))
     }
 
-    @Test fun missingMasterKeyWhenRebuildingEncryptorFromKeptPartThrows(@TempDir dir: File) = runBlocking {
+    @Test fun missingMasterKeyWhenRebuildingEncryptorFromKeptPartThrows(@TempDir dir: File) = runBlocking<Unit> {
         // Bug (b): if the master key is missing when rebuilding the encryptor after reusing a kept part,
         // throw rather than silently carrying on with the old encryptor.
         val partLimit = 2L shl 20

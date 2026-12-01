@@ -139,18 +139,29 @@ interface ItemDao {
     }
 }
 
-/** A Recently Deleted note read from the channel (iOS `trash_notes`). `ids` is a JSON array. */
+/** A Recently Deleted note read from the library (iOS `trash_notes`). `ids` is a JSON array. */
 @Entity(tableName = "trash_notes")
-data class TrashNoteRow(@PrimaryKey @ColumnInfo(name = "message_id") val messageId: Long, val date: Long, val op: String, val ids: String)
+data class TrashNoteRow(
+    @PrimaryKey @ColumnInfo(name = "note_id") val noteId: String,
+    @ColumnInfo(name = "message_id") val messageId: Long,
+    val date: Long,
+    @ColumnInfo(name = "date_ms", defaultValue = "0") val dateMs: Long = date * 1000L,
+    val op: String,
+    val ids: String,
+    @ColumnInfo(name = "object_id") val objectId: String? = null,
+)
 
-/** A favorites and albums note read from the channel (iOS `meta_notes`). */
+/** A favorites and albums note read from the library (iOS `meta_notes`). */
 @Entity(tableName = "meta_notes")
 data class MetaNoteRow(
-    @PrimaryKey @ColumnInfo(name = "message_id") val messageId: Long,
+    @PrimaryKey @ColumnInfo(name = "note_id") val noteId: String,
+    @ColumnInfo(name = "message_id") val messageId: Long,
     val date: Long,
+    @ColumnInfo(name = "date_ms", defaultValue = "0") val dateMs: Long = date * 1000L,
     val op: String,
     val ids: String,
     val album: String?,
+    @ColumnInfo(name = "object_id") val objectId: String? = null,
 )
 
 /** Small values kept with the index, so they go when it does (iOS `meta`). */
@@ -181,7 +192,8 @@ data class IgnoredAssetRow(
 @Entity(tableName = "trash_outbox")
 data class TrashOutboxRow(
     @PrimaryKey @ColumnInfo(name = "item_id") val itemId: String,
-    @ColumnInfo(name = "chat_id") val chatId: Long,
+    @ColumnInfo(name = "chat_id", defaultValue = "0") val chatId: Long = 0L,
+    @ColumnInfo(name = "library_key", defaultValue = "") val libraryKey: String = chatId.toString(),
     val op: String,
 )
 
@@ -190,7 +202,8 @@ data class TrashOutboxRow(
 data class MetaOutboxRow(
     @ColumnInfo(name = "item_id") val itemId: String,
     val key: String,
-    @ColumnInfo(name = "chat_id") val chatId: Long,
+    @ColumnInfo(name = "chat_id", defaultValue = "0") val chatId: Long = 0L,
+    @ColumnInfo(name = "library_key", defaultValue = "") val libraryKey: String = chatId.toString(),
     val value: Boolean,
 )
 
@@ -201,11 +214,11 @@ data class PhoneFavoriteRow(@PrimaryKey @ColumnInfo(name = "item_id") val itemId
 @Dao
 interface NotesDao {
     @Upsert suspend fun queueTrash(rows: List<TrashOutboxRow>)
-    @Query("SELECT * FROM trash_outbox WHERE chat_id = :chatId ORDER BY item_id") suspend fun trashOutbox(chatId: Long): List<TrashOutboxRow>
+    @Query("SELECT * FROM trash_outbox WHERE library_key = :libraryKey ORDER BY item_id") suspend fun trashOutbox(libraryKey: String): List<TrashOutboxRow>
     @Query("DELETE FROM trash_outbox WHERE item_id IN (:ids) AND op = :op") suspend fun clearTrash(ids: List<String>, op: String)
     @Query("DELETE FROM trash_outbox WHERE op = 'gone'") suspend fun dropRetiredTrash()
     @Upsert suspend fun queueMeta(rows: List<MetaOutboxRow>)
-    @Query("SELECT * FROM meta_outbox WHERE chat_id = :chatId") suspend fun metaOutbox(chatId: Long): List<MetaOutboxRow>
+    @Query("SELECT * FROM meta_outbox WHERE library_key = :libraryKey") suspend fun metaOutbox(libraryKey: String): List<MetaOutboxRow>
     @Query("DELETE FROM meta_outbox WHERE item_id IN (:ids) AND `key` = :key AND value = :value")
     suspend fun clearMeta(ids: List<String>, key: String, value: Boolean)
     @Query("SELECT * FROM phone_favorite") suspend fun phoneFavorites(): List<PhoneFavoriteRow>
@@ -215,12 +228,12 @@ interface NotesDao {
     @Query("DELETE FROM meta_outbox") suspend fun clearMetaOutbox()
     @Query("DELETE FROM phone_favorite") suspend fun clearPhoneFavorites()
 
-    @Query("SELECT * FROM trash_notes ORDER BY message_id") suspend fun trashNotes(): List<TrashNoteRow>
+    @Query("SELECT * FROM trash_notes ORDER BY date_ms, note_id") suspend fun trashNotes(): List<TrashNoteRow>
     @Upsert suspend fun addTrashNote(row: TrashNoteRow)
-    @Query("DELETE FROM trash_notes WHERE message_id IN (:ids)") suspend fun removeTrashNotes(ids: List<Long>)
-    @Query("SELECT * FROM meta_notes ORDER BY message_id") suspend fun metaNotes(): List<MetaNoteRow>
+    @Query("DELETE FROM trash_notes WHERE note_id IN (:ids)") suspend fun removeTrashNotes(ids: List<String>)
+    @Query("SELECT * FROM meta_notes ORDER BY date_ms, note_id") suspend fun metaNotes(): List<MetaNoteRow>
     @Upsert suspend fun addMetaNote(row: MetaNoteRow)
-    @Query("DELETE FROM meta_notes WHERE message_id IN (:ids)") suspend fun removeMetaNotes(ids: List<Long>)
+    @Query("DELETE FROM meta_notes WHERE note_id IN (:ids)") suspend fun removeMetaNotes(ids: List<String>)
     @Query("SELECT value FROM meta WHERE key = :key") suspend fun meta(key: String): String?
     @Upsert suspend fun setMeta(row: MetaRow)
     @Query("DELETE FROM meta WHERE key = :key") suspend fun removeMeta(key: String)
@@ -247,12 +260,13 @@ interface NotesDao {
         ItemRow::class, TrashNoteRow::class, MetaNoteRow::class, MetaRow::class, NoBackupRow::class,
         TrashOutboxRow::class, MetaOutboxRow::class, PhoneFavoriteRow::class, IgnoredAssetRow::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
     // 2 → 3: the outboxes and the phone's last-seen favorites (Phase L), new tables only.
     // 3 → 4: Locked Folder flag on items (#129).
     // 4 → 5: photos set aside as unreadable, a new table only (`ignored_assets`).
     // 5 → 6: storage provider + primary object_id columns on items (Phase 2 task 2.6).
+    // 6 → 7: Drive notes & outboxes keyed by note_id/library_key + date_ms (Phase 3 stage 2).
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
         AutoMigration(from = 2, to = 3),
@@ -266,8 +280,94 @@ abstract class IndexDatabase : RoomDatabase() {
     abstract fun notes(): NotesDao
 
     companion object {
+        val MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `trash_notes_new` (
+                        `note_id` TEXT NOT NULL,
+                        `message_id` INTEGER NOT NULL,
+                        `date` INTEGER NOT NULL,
+                        `date_ms` INTEGER NOT NULL DEFAULT 0,
+                        `op` TEXT NOT NULL,
+                        `ids` TEXT NOT NULL,
+                        `object_id` TEXT,
+                        PRIMARY KEY(`note_id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "INSERT INTO `trash_notes_new` (`note_id`, `message_id`, `date`, `date_ms`, `op`, `ids`, `object_id`) " +
+                        "SELECT CAST(`message_id` AS TEXT), `message_id`, `date`, `date` * 1000, `op`, `ids`, NULL FROM `trash_notes`",
+                )
+                db.execSQL("DROP TABLE `trash_notes`")
+                db.execSQL("ALTER TABLE `trash_notes_new` RENAME TO `trash_notes`")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `meta_notes_new` (
+                        `note_id` TEXT NOT NULL,
+                        `message_id` INTEGER NOT NULL,
+                        `date` INTEGER NOT NULL,
+                        `date_ms` INTEGER NOT NULL DEFAULT 0,
+                        `op` TEXT NOT NULL,
+                        `ids` TEXT NOT NULL,
+                        `album` TEXT,
+                        `object_id` TEXT,
+                        PRIMARY KEY(`note_id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "INSERT INTO `meta_notes_new` (`note_id`, `message_id`, `date`, `date_ms`, `op`, `ids`, `album`, `object_id`) " +
+                        "SELECT CAST(`message_id` AS TEXT), `message_id`, `date`, `date` * 1000, `op`, `ids`, `album`, NULL FROM `meta_notes`",
+                )
+                db.execSQL("DROP TABLE `meta_notes`")
+                db.execSQL("ALTER TABLE `meta_notes_new` RENAME TO `meta_notes`")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `trash_outbox_new` (
+                        `item_id` TEXT NOT NULL,
+                        `chat_id` INTEGER NOT NULL DEFAULT 0,
+                        `library_key` TEXT NOT NULL DEFAULT '',
+                        `op` TEXT NOT NULL,
+                        PRIMARY KEY(`item_id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "INSERT INTO `trash_outbox_new` (`item_id`, `chat_id`, `library_key`, `op`) " +
+                        "SELECT `item_id`, `chat_id`, CAST(`chat_id` AS TEXT), `op` FROM `trash_outbox`",
+                )
+                db.execSQL("DROP TABLE `trash_outbox`")
+                db.execSQL("ALTER TABLE `trash_outbox_new` RENAME TO `trash_outbox`")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `meta_outbox_new` (
+                        `item_id` TEXT NOT NULL,
+                        `key` TEXT NOT NULL,
+                        `chat_id` INTEGER NOT NULL DEFAULT 0,
+                        `library_key` TEXT NOT NULL DEFAULT '',
+                        `value` INTEGER NOT NULL,
+                        PRIMARY KEY(`item_id`, `key`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "INSERT INTO `meta_outbox_new` (`item_id`, `key`, `chat_id`, `library_key`, `value`) " +
+                        "SELECT `item_id`, `key`, `chat_id`, CAST(`chat_id` AS TEXT), `value` FROM `meta_outbox`",
+                )
+                db.execSQL("DROP TABLE `meta_outbox`")
+                db.execSQL("ALTER TABLE `meta_outbox_new` RENAME TO `meta_outbox`")
+            }
+        }
+
         fun open(context: Context, name: String = "index.db"): IndexDatabase =
             // No destructive fallback: a schema change needs a migration, written on purpose.
-            Room.databaseBuilder(context, IndexDatabase::class.java, name).build()
+            Room.databaseBuilder(context, IndexDatabase::class.java, name)
+                .addMigrations(MIGRATION_6_7)
+                .build()
     }
 }

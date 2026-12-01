@@ -21,6 +21,8 @@ private object ReleaseDriveBridge : DriveBridge {
     override suspend fun librariesInTrash(): List<DriveLibraryChoice> = emptyList()
     override suspend fun createLibrary(title: String, staging: File): DriveLibraryChoice = throw StorageError.Refused
     override suspend fun writeHeader(folderId: String, lines: List<String>, staging: File) = throw StorageError.Refused
+    override suspend fun repairHeader(folderId: String, lines: List<String>, staging: File): Boolean = false
+    override suspend fun goneSince(folderId: String, token: String?): Pair<Set<String>, String>? = null
     override suspend fun readHeaderLines(folderId: String): List<String>? = null
     override suspend fun renameFolder(folderId: String, newTitle: String) = throw StorageError.Refused
     override fun provider(folderId: String, hadItems: () -> Boolean): StorageProvider = throw StorageError.Refused

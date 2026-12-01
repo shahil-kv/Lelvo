@@ -227,47 +227,60 @@ class LibraryStore(private val db: IndexDatabase) {
     suspend fun restoreNoBackupKeys(keys: Collection<String>) = keys.chunked(500).forEach { c -> notes.addNoBackup(c.map(::NoBackupRow)) }
 
     /** Puts waiting changes back after a library switch (iOS `queueMetaChanges`): sent like any other. */
-    suspend fun queueMetaChanges(changes: Map<String, Map<MetaLog.Key, Boolean>>, chatId: Long) = db.withTransaction {
-        changes.flatMap { (id, keys) -> keys.map { (k, v) -> MetaOutboxRow(id, k.stored, chatId, v) } }.chunked(500).forEach { notes.queueMeta(it) }
+    suspend fun queueMetaChanges(changes: Map<String, Map<MetaLog.Key, Boolean>>, libraryKey: String) = db.withTransaction {
+        val chatId = libraryKey.toLongOrNull() ?: 0L
+        changes.flatMap { (id, keys) -> keys.map { (k, v) -> MetaOutboxRow(id, k.stored, chatId, libraryKey, v) } }.chunked(500).forEach { notes.queueMeta(it) }
     }
+    suspend fun queueMetaChanges(changes: Map<String, Map<MetaLog.Key, Boolean>>, chatId: Long) = queueMetaChanges(changes, chatId.toString())
 
     suspend fun trashNotes(): List<TrashLog.Note> = notes.trashNotes().mapNotNull { r ->
-        TrashLog.Note(r.messageId, r.date, TrashLog.Op.of(r.op) ?: return@mapNotNull null, decodeIds(r.ids))
+        TrashLog.Note(r.messageId, r.date, TrashLog.Op.of(r.op) ?: return@mapNotNull null, decodeIds(r.ids), r.objectId, if (r.dateMs > 0L) r.dateMs else r.date * 1000L)
     }
-    suspend fun addTrashNote(n: TrashLog.Note) = notes.addTrashNote(TrashNoteRow(n.messageId, n.date, n.op.wire, encodeIds(n.ids)))
-    suspend fun removeTrashNotes(ids: Collection<Long>) = ids.chunked(500).forEach { notes.removeTrashNotes(it) }
+    suspend fun addTrashNote(n: TrashLog.Note) =
+        notes.addTrashNote(TrashNoteRow(n.storageKey, n.messageId, n.date, n.dateMs, n.op.wire, encodeIds(n.ids), n.objectId))
+    suspend fun removeTrashNoteKeys(keys: Collection<String>) = keys.chunked(500).forEach { notes.removeTrashNotes(it) }
+    suspend fun removeTrashNotes(ids: Collection<Long>) = removeTrashNoteKeys(ids.map { it.toString() })
 
     suspend fun metaNotes(): List<MetaLog.Note> = notes.metaNotes().mapNotNull { r ->
-        MetaLog.Note(r.messageId, r.date, MetaLog.Op.of(r.op) ?: return@mapNotNull null, decodeIds(r.ids), r.album)
+        MetaLog.Note(r.messageId, r.date, MetaLog.Op.of(r.op) ?: return@mapNotNull null, decodeIds(r.ids), r.album, r.objectId, if (r.dateMs > 0L) r.dateMs else r.date * 1000L)
     }
-    suspend fun addMetaNote(n: MetaLog.Note) = notes.addMetaNote(MetaNoteRow(n.messageId, n.date, n.op.wire, encodeIds(n.ids), n.album))
-    suspend fun removeMetaNotes(ids: Collection<Long>) = ids.chunked(500).forEach { notes.removeMetaNotes(it) }
+    suspend fun addMetaNote(n: MetaLog.Note) =
+        notes.addMetaNote(MetaNoteRow(n.storageKey, n.messageId, n.date, n.dateMs, n.op.wire, encodeIds(n.ids), n.album, n.objectId))
+    suspend fun removeMetaNoteKeys(keys: Collection<String>) = keys.chunked(500).forEach { notes.removeMetaNotes(it) }
+    suspend fun removeMetaNotes(ids: Collection<Long>) = removeMetaNoteKeys(ids.map { it.toString() })
 
     // Changes waiting to be sent (iOS `trash_outbox`, `meta_outbox`)
 
     /**
      * Changes an item's Recently Deleted state and queues its note in one transaction (iOS `changeTrashState`).
-     * Written apart, a scan between the two sees a change with no note waiting and follows the channel, which undid
-     * the user's delete or recover. [chatId] null: no note (the demo). A change that didn't take queues nothing.
+     * Written apart, a scan between the two sees a change with no note waiting and follows the library, which undid
+     * the user's delete or recover. [libraryKey] null: no note (the demo). A change that didn't take queues nothing.
      */
-    suspend fun changeTrashState(id: String, op: TrashLog.Op, chatId: Long?, change: (LibraryItem) -> LibraryItem): LibraryItem? =
+    suspend fun changeTrashState(id: String, op: TrashLog.Op, libraryKey: String?, change: (LibraryItem) -> LibraryItem): LibraryItem? =
         db.withTransaction {
             val item = dao.item(id)?.let(::toItem) ?: return@withTransaction null
             val updated = change(item)
             dao.upsert(listOf(toRow(updated)))
-            if (chatId != null && (item.status == ItemStatus.Trashed) != (updated.status == ItemStatus.Trashed)) {
-                notes.queueTrash(listOf(TrashOutboxRow(id, chatId, op.wire)))
+            if (libraryKey != null && (item.status == ItemStatus.Trashed) != (updated.status == ItemStatus.Trashed)) {
+                notes.queueTrash(listOf(TrashOutboxRow(id, libraryKey.toLongOrNull() ?: 0L, libraryKey, op.wire)))
             }
             updated
         }
+    suspend fun changeTrashState(id: String, op: TrashLog.Op, chatId: Long?, change: (LibraryItem) -> LibraryItem): LibraryItem? =
+        changeTrashState(id, op, chatId?.toString(), change)
 
     /** Queues a change to send. One row per item: only its latest change matters. */
-    suspend fun queueTrashChange(op: TrashLog.Op, ids: Collection<String>, chatId: Long) =
-        db.withTransaction { ids.chunked(500).forEach { c -> notes.queueTrash(c.map { TrashOutboxRow(it, chatId, op.wire) }) } }
+    suspend fun queueTrashChange(op: TrashLog.Op, ids: Collection<String>, libraryKey: String) =
+        db.withTransaction {
+            val chatId = libraryKey.toLongOrNull() ?: 0L
+            ids.chunked(500).forEach { c -> notes.queueTrash(c.map { TrashOutboxRow(it, chatId, libraryKey, op.wire) }) }
+        }
+    suspend fun queueTrashChange(op: TrashLog.Op, ids: Collection<String>, chatId: Long) = queueTrashChange(op, ids, chatId.toString())
 
     /** Changes waiting to be sent to this library, by action. */
-    suspend fun queuedTrashChanges(chatId: Long): Map<TrashLog.Op, List<String>> =
-        notes.trashOutbox(chatId).mapNotNull { r -> TrashLog.Op.of(r.op)?.let { it to r.itemId } }.groupBy({ it.first }, { it.second })
+    suspend fun queuedTrashChanges(libraryKey: String): Map<TrashLog.Op, List<String>> =
+        notes.trashOutbox(libraryKey).mapNotNull { r -> TrashLog.Op.of(r.op)?.let { it to r.itemId } }.groupBy({ it.first }, { it.second })
+    suspend fun queuedTrashChanges(chatId: Long): Map<TrashLog.Op, List<String>> = queuedTrashChanges(chatId.toString())
 
     /** Clears sent changes. Only rows still holding [op]: the user may have changed their mind during the send. */
     suspend fun clearTrashChanges(op: TrashLog.Op, ids: Collection<String>) = ids.chunked(500).forEach { notes.clearTrash(it, op.wire) }
@@ -277,9 +290,9 @@ class LibraryStore(private val db: IndexDatabase) {
 
     /**
      * Sets [key] to [value] on the items and queues the change in one transaction (iOS `changeMeta`). Queued even when
-     * the index already agrees: another device may still have the old value. [chatId] null: this phone only.
+     * the index already agrees: another device may still have the old value. [libraryKey] null: this phone only.
      */
-    suspend fun changeMeta(ids: Collection<String>, key: MetaLog.Key, value: Boolean, chatId: Long?): List<LibraryItem> =
+    suspend fun changeMeta(ids: Collection<String>, key: MetaLog.Key, value: Boolean, libraryKey: String?): List<LibraryItem> =
         db.withTransaction {
             val changed = ArrayList<LibraryItem>()
             for (item in items(ids)) {
@@ -294,19 +307,25 @@ class LibraryStore(private val db: IndexDatabase) {
                     changed += updated
                 }
             }
-            if (chatId != null) ids.chunked(500).forEach { c -> notes.queueMeta(c.map { MetaOutboxRow(it, key.stored, chatId, value) }) }
+            if (libraryKey != null) {
+                val chatId = libraryKey.toLongOrNull() ?: 0L
+                ids.chunked(500).forEach { c -> notes.queueMeta(c.map { MetaOutboxRow(it, key.stored, chatId, libraryKey, value) }) }
+            }
             changed
         }
+    suspend fun changeMeta(ids: Collection<String>, key: MetaLog.Key, value: Boolean, chatId: Long?): List<LibraryItem> =
+        changeMeta(ids, key, value, chatId?.toString())
 
     /** Changes waiting to be sent to this library: item → key → value. */
-    suspend fun queuedMetaChanges(chatId: Long): Map<String, Map<MetaLog.Key, Boolean>> {
+    suspend fun queuedMetaChanges(libraryKey: String): Map<String, Map<MetaLog.Key, Boolean>> {
         val result = HashMap<String, MutableMap<MetaLog.Key, Boolean>>()
-        for (r in notes.metaOutbox(chatId)) {
+        for (r in notes.metaOutbox(libraryKey)) {
             val key = MetaLog.Key.ofStored(r.key) ?: continue
             result.getOrPut(r.itemId) { HashMap() }[key] = r.value
         }
         return result
     }
+    suspend fun queuedMetaChanges(chatId: Long): Map<String, Map<MetaLog.Key, Boolean>> = queuedMetaChanges(chatId.toString())
 
     /** Clears a sent change. Only rows still holding [value]: the user may have changed their mind during the send. */
     suspend fun clearMetaChange(ids: Collection<String>, key: MetaLog.Key, value: Boolean) =

@@ -112,6 +112,27 @@ class TdClient(private val config: TelegramConfig?, private val keys: DatabaseKe
     suspend fun resendCode() { send(TdApi.ResendAuthenticationCode(TdApi.ResendCodeReasonUserRequest())) }
     suspend fun submitPassword(password: String) { send(TdApi.CheckAuthenticationPassword(password)) }
 
+    /**
+     * Deletes a channel and every message in it for all members (Settings › Delete library, iOS `deleteChannel`). Only
+     * for a channel this account can delete for everyone; otherwise it refuses rather than just leaving it, which would
+     * look deleted but isn't. A channel that is already gone counts as deleted. Returns false when it refused.
+     */
+    suspend fun deleteChannel(chatId: Long): Boolean {
+        val chat = try {
+            send(TdApi.GetChat(chatId))
+        } catch (e: TelegramException) {
+            if (e.code == 400 && e.message.contains("not found", ignoreCase = true)) {
+                AppLog.info("Delete library: the channel was already gone")
+                return true
+            }
+            throw e
+        }
+        if (!chat.canBeDeletedForAllUsers) return false
+        send(TdApi.DeleteChat(chatId))
+        AppLog.info("Delete library: the channel was deleted")
+        return true
+    }
+
     suspend fun logOut() {
         synchronized(lock) { sessionWatch.ownSignOut() }
         runCatching { send(TdApi.LogOut()) }

@@ -229,6 +229,13 @@ class TelegramProvider(
         td.logOut()
     }
 
+    /** Deletes this library's channel for everyone; only [chatId], the channel this provider is pinned to (AGENTS.md 3). */
+    override suspend fun removeLibrary() = withContext(Dispatchers.IO) {
+        val chat = chat()
+        val deleted = mapped { td.deleteChannel(chat) }
+        if (!deleted) throw app.lelvo.core.storage.LibraryNotOwnedException()
+    }
+
     // MARK: - Helpers
 
     /**

@@ -123,9 +123,20 @@ class MediaReader(
     suspend fun download(item: LibraryItem, role: String, destination: File, progress: (Float) -> Unit = {}) = withContext(Dispatchers.IO) {
         destination.parentFile?.mkdirs()
         // A Telegram file stored in one message comes down in one TDLib download; Drive uses ranged reads below.
-        val isTelegram = parts(item, role).all { it.provider == StorageKind.Telegram }
+        val ps = parts(item, role)
+        val isTelegram = ps.all { it.provider == StorageKind.Telegram }
+        // Fast path for single-part encrypted non-Telegram (Drive) files up to 8 MiB: fetch and decrypt in one HTTPS
+        // round trip instead of fetching the 25-byte CGFE header first and the body second.
+        if (!isTelegram && item.encrypted && ps.size == 1 && ps[0].size in 1L..STEP) {
+            val master = library.keys?.master ?: throw MediaException.locked
+            val cipher = storage.requireCurrent().read(ps[0].ref, 0L until ps[0].size, DEFAULT_READ_PRIORITY)
+            val plain = FileCrypto.decrypt(cipher, master)
+            destination.writeBytes(plain)
+            progress(1f)
+            return@withContext
+        }
         if (isTelegram) {
-            parts(item, role).singleOrNull()?.takeIf { it.size <= WHOLE_LIMIT }?.let { files.download(remoteId(it), priority = 32) }
+            ps.singleOrNull()?.takeIf { it.size <= WHOLE_LIMIT }?.let { files.download(remoteId(it), priority = 32) }
         }
         val total = plaintextSize(item, role)
         FileOutputStream(destination).use { out ->

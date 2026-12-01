@@ -46,7 +46,7 @@ class NoteSyncPinnedDeleteTest {
     )
 
     @Test
-    fun librarySwitchBetweenDeleteBatchesSendsNoDeleteToNewLibrary(@TempDir dir: File) = runBlocking {
+    fun librarySwitchBetweenDeleteBatchesSendsNoDeleteToNewLibrary(@TempDir dir: File) = runBlocking<Unit> {
         val oldChatId = -1001L
         val newChatId = -1002L
         var activeChatId = oldChatId

@@ -69,7 +69,7 @@ class DriveProviderTest {
             val bytes: ByteArray = ByteArray(0),
             val createdTime: String,
             var trashed: Boolean = false,
-            val appProperties: Map<String, String> = emptyMap(),
+            var appProperties: Map<String, String> = emptyMap(),
             val folderColorRgb: String? = null,
             var omitSha256OnUploadOnly: Boolean = false,
             var omitSha256Always: Boolean = false,
@@ -88,10 +88,23 @@ class DriveProviderTest {
         val files = LinkedHashMap<String, Stored>()
         private val sessions = LinkedHashMap<String, Session>()
         val seenListOrderBy = CopyOnWriteArrayList<String>()
+        /** Drive's change list, as snapshots of (trashed, folder) per file; a token is an index. */
+        private val snapshots = ArrayList<Pair<Map<String, Pair<Boolean, String?>>, Int>>()
+        /** Ids in the order files were made, so a file made and deleted between two looks still shows as removed. */
+        private val created = ArrayList<String>()
+        @Volatile var forgetChangeTokens: Boolean = false
+        private fun state() = synchronized(files) { files.mapValues { it.value.trashed to it.value.parentId } }
+
+        /** Every request, "METHOD /path". */
+        val requests = CopyOnWriteArrayList<String>()
         @Volatile var omitSha256OnNextUploadOnly: Boolean = false
         @Volatile var omitSha256AlwaysOnNextUpload: Boolean = false
         @Volatile var forceEmptyList: Boolean = false
         @Volatile var failAbout: Boolean = false
+        /** Folder creates that Drive carries out but whose answer never arrives (the client sees a server error). */
+        @Volatile var loseFolderCreateAnswers: Int = 0
+        /** File reads that answer without the checksum, as Drive does while it is still working it out. */
+        @Volatile var checksumLateForReads: Int = 0
 
         private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             createContext("/") { ex ->
@@ -130,7 +143,7 @@ class DriveProviderTest {
                 trashed = trashed,
                 appProperties = appProperties,
             )
-            synchronized(files) { files[id] = s }
+            synchronized(files) { files[id] = s; this.created += id }
             return s
         }
 
@@ -152,13 +165,14 @@ class DriveProviderTest {
                 createdTime = createdTime,
                 appProperties = appProperties,
             )
-            synchronized(files) { files[id] = s }
+            synchronized(files) { files[id] = s; this.created += id }
             return s
         }
 
         private fun handle(ex: HttpExchange) {
             val method = ex.requestMethod
             val path = ex.requestURI.path
+            requests += "$method $path"
             val query = parseQuery(ex.requestURI.rawQuery)
 
             when {
@@ -175,14 +189,25 @@ class DriveProviderTest {
                     }
                 }
 
+                method == "GET" && path == "/drive/v3/files/generateIds" -> {
+                    replyJson(ex, 200, """{"kind":"drive#generatedIds","space":"drive","ids":["gen-${UUID.randomUUID()}"]}""")
+                }
+
                 method == "POST" && path == "/drive/v3/files" -> {
                     val body = Json.parseToJsonElement(ex.requestBody.readBytes().toString(Charsets.UTF_8)).jsonObject
+                    val wanted = (body["id"] as? JsonPrimitive)?.contentOrNull
+                    // A second create with an id already in use is refused, never a second folder.
+                    if (wanted != null && synchronized(files) { files.containsKey(wanted) }) {
+                        replyJson(ex, 409, """{"error":{"errors":[{"reason":"fileIdInUse"}],"code":409}}""")
+                        return
+                    }
                     val name = (body["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                     val mime = (body["mimeType"] as? JsonPrimitive)?.contentOrNull ?: "application/octet-stream"
                     val parent = (body["parents"] as? JsonArray)?.firstOrNull()?.let { (it as? JsonPrimitive)?.contentOrNull }
                     val props = parseAppProperties(body["appProperties"] as? JsonObject)
                     val color = (body["folderColorRgb"] as? JsonPrimitive)?.contentOrNull
-                    val id = "fld-${nextId.getAndIncrement()}"
+                    val id = wanted ?: "fld-${nextId.getAndIncrement()}"
+                    if (wanted != null) nextId.getAndIncrement()
                     val created = "2026-11-30T10:00:%02dZ".format(nextId.get() % 60)
                     val stored = Stored(
                         id = id,
@@ -193,7 +218,12 @@ class DriveProviderTest {
                         appProperties = props,
                         folderColorRgb = color,
                     )
-                    synchronized(files) { files[id] = stored }
+                    synchronized(files) { files[id] = stored; this.created += id }
+                    if (loseFolderCreateAnswers > 0) {
+                        loseFolderCreateAnswers -= 1
+                        reply(ex, 503)
+                        return
+                    }
                     replyJson(ex, 200, fileJson(stored, forUploadResponse = false).toString())
                 }
 
@@ -249,7 +279,7 @@ class DriveProviderTest {
                             omitSha256OnUploadOnly = omitUploadOnly,
                             omitSha256Always = omitAlways,
                         )
-                        synchronized(files) { files[id] = stored }
+                        synchronized(files) { files[id] = stored; this.created += id }
                         synchronized(sessions) { sessions.remove(sid) }
                         replyJson(ex, 200, fileJson(stored, forUploadResponse = true).toString())
                     }
@@ -315,8 +345,52 @@ class DriveProviderTest {
                             reply(ex, 200, stored.bytes)
                         }
                     } else {
-                        replyJson(ex, 200, fileJson(stored, forUploadResponse = false).toString())
+                        var json = fileJson(stored, forUploadResponse = false)
+                        if (checksumLateForReads > 0 && stored.mimeType != "application/vnd.google-apps.folder") {
+                            checksumLateForReads -= 1
+                            json = JsonObject(json - "sha256Checksum")
+                        }
+                        replyJson(ex, 200, json.toString())
                     }
+                }
+
+                method == "POST" && path.startsWith("/drive/v3/files/") &&
+                    ex.requestHeaders.getFirst("X-HTTP-Method-Override") == "PATCH" -> {
+                    val id = path.removePrefix("/drive/v3/files/")
+                    val body = Json.parseToJsonElement(ex.requestBody.readBytes().toString(Charsets.UTF_8)).jsonObject
+                    synchronized(files) {
+                        val f = files[id] ?: return reply(ex, 404)
+                        (body["name"] as? JsonPrimitive)?.contentOrNull?.let { f.name = it }
+                        (body["appProperties"] as? JsonObject)?.let { props ->
+                            val next = f.appProperties.toMutableMap()
+                            for ((k, v) in props) {
+                                val value = (v as? JsonPrimitive)?.contentOrNull
+                                if (value == null) next.remove(k) else next[k] = value
+                            }
+                            f.appProperties = next
+                        }
+                    }
+                    replyJson(ex, 200, """{"id":"$id"}""")
+                }
+
+                method == "GET" && path == "/drive/v3/changes/startPageToken" -> {
+                    val token = synchronized(snapshots) { snapshots += state() to synchronized(files) { created.size }; snapshots.size - 1 }
+                    replyJson(ex, 200, """{"startPageToken":"$token"}""")
+                }
+
+                method == "GET" && path == "/drive/v3/changes" -> {
+                    val snap = synchronized(snapshots) { query["pageToken"]?.toIntOrNull()?.let { snapshots.getOrNull(it) } }
+                    if (snap == null || forgetChangeTokens) return reply(ex, 404)
+                    val (old, madeBefore) = snap
+                    val now = state()
+                    val madeSince = synchronized(files) { created.drop(madeBefore) }
+                    val changes = ArrayList<String>()
+                    for (id in (old.keys + madeSince) - now.keys) changes += """{"fileId":"$id","removed":true}"""
+                    for ((id, st) in now) if (old[id] != st) {
+                        changes += """{"fileId":"$id","removed":false,"file":{"trashed":${st.first},"parents":["${st.second}"]}}"""
+                    }
+                    val token = synchronized(snapshots) { snapshots += now to synchronized(files) { created.size }; snapshots.size - 1 }
+                    replyJson(ex, 200, """{"changes":[${changes.joinToString(",")}],"newStartPageToken":"$token"}""")
                 }
 
                 method == "DELETE" && path.startsWith("/drive/v3/files/") -> {
@@ -418,7 +492,7 @@ class DriveProviderTest {
     }
 
     @Test
-    fun passesSharedProviderConformanceVectors() = runBlocking {
+    fun passesSharedProviderConformanceVectors() = runBlocking<Unit> {
         val file = File(System.getProperty("lelvo.vectors"), "provider-conformance.json")
         val root = Json.parseToJsonElement(file.readText()).jsonObject
         val scenarios = root.getValue("scenarios").jsonArray
@@ -533,7 +607,7 @@ class DriveProviderTest {
     }
 
     @Test
-    fun libraryLayoutCreatesRootLibraryColorAndReadmeAndReusesRoot() = runBlocking {
+    fun libraryLayoutCreatesRootLibraryColorAndReadmeAndReusesRoot() = runBlocking<Unit> {
         FakeDriveServer().use { server ->
             val auth = FakeDriveAuth()
             val http = DriveHttp(auth, apiBaseUrl = server.baseUrl, uploadBaseUrl = server.baseUrl)
@@ -576,7 +650,7 @@ class DriveProviderTest {
     }
 
     @Test
-    fun renamedOrMovedLibraryIsStillFoundByAppPropertiesAndUntaggedFoldersIgnored() = runBlocking {
+    fun renamedOrMovedLibraryIsStillFoundByAppPropertiesAndUntaggedFoldersIgnored() = runBlocking<Unit> {
         FakeDriveServer().use { server ->
             val auth = FakeDriveAuth()
             val http = DriveHttp(auth, apiBaseUrl = server.baseUrl, uploadBaseUrl = server.baseUrl)
@@ -609,7 +683,7 @@ class DriveProviderTest {
     }
 
     @Test
-    fun trashedLibraryStopsUploadsAndListsInLibrariesInTrash() = runBlocking {
+    fun trashedLibraryStopsUploadsAndListsInLibrariesInTrash() = runBlocking<Unit> {
         FakeDriveServer().use { server ->
             val auth = FakeDriveAuth()
             val http = DriveHttp(auth, apiBaseUrl = server.baseUrl, uploadBaseUrl = server.baseUrl)
@@ -655,7 +729,7 @@ class DriveProviderTest {
     }
 
     @Test
-    fun headerRoundTripCrlfOldestWinsAndNeverReplaced() = runBlocking {
+    fun headerRoundTripCrlfOldestWinsAndNeverReplaced() = runBlocking<Unit> {
         FakeDriveServer().use { server ->
             server.seedFolder("folder-hdr")
             val auth = FakeDriveAuth()
@@ -695,12 +769,142 @@ class DriveProviderTest {
         }
     }
 
+    // F9: deleted in Drive outside Lelvo.
+
     @Test
-    fun missingSha256RefetchesOnceElseDeletesAndThrowsIntegrityMismatch() = runBlocking {
+    fun changesFindFilesDeletedTrashedOrMovedOutsideThisApp() = runBlocking<Unit> {
+        FakeDriveServer().use { server ->
+            server.seedFolder("folder-f9")
+            val auth = FakeDriveAuth()
+            val provider = DriveProvider(
+                http = DriveHttp(auth, apiBaseUrl = server.baseUrl, uploadBaseUrl = server.baseUrl), auth = auth,
+                folderId = "folder-f9", ownDeletes = java.util.Collections.synchronizedSet(HashSet()),
+            )
+            val (none, start) = provider.goneSince(null)!!
+            assertTrue(none.isEmpty())
+            val refs = (0 until 5).map { i ->
+                val f = File(tempDir.toFile(), "f9-$i").apply { writeBytes(byteArrayOf(i.toByte())) }
+                provider.put(OutgoingObject(DriveFormat.newObjectName(), f, 1, ObjectMeta.Caption("CG1E:x"), sha256 = sha256Hex(f.readBytes()))) {}.ref
+            }
+            synchronized(server.files) { server.files.remove(refs[0].id) }
+            server.files[refs[1].id]!!.trashed = true
+            server.files[refs[2].id]!!.parentId = "somewhere-else"
+            provider.delete(listOf(refs[3]))
+            val (gone, next) = provider.goneSince(start)!!
+            assertEquals(setOf(refs[0].id, refs[1].id, refs[2].id), gone)
+            assertTrue(provider.goneSince(next)!!.first.isEmpty())
+            server.forgetChangeTokens = true
+            assertNull(provider.goneSince(next))
+        }
+    }
+
+    // F8: many files checked in a few calls.
+
+    @Test
+    fun manyFilesAreDescribedWithOneListingNotACallEach() = runBlocking<Unit> {
+        FakeDriveServer().use { server ->
+            val provider = f1Provider(server, "folder-f8")
+            val refs = (0 until 60).map { i ->
+                val f = File(tempDir.toFile(), "f8-$i").apply { writeBytes(byteArrayOf(i.toByte(), 1, 2)) }
+                provider.put(OutgoingObject(DriveFormat.newObjectName(), f, 3, ObjectMeta.Caption("CG1E:x"), sha256 = sha256Hex(f.readBytes()))) {}.ref
+            }
+            synchronized(server.files) { server.files.remove(refs[7].id) }
+            server.files[refs[40].id]!!.trashed = true
+            val before = server.requests.size
+            val found = provider.describeAll(refs)
+            assertEquals(1, server.requests.size - before)
+            assertEquals(58, found.size)
+            assertNull(found[refs[7]])
+            assertNull(found[refs[40]])
+            assertEquals(3L, found[refs[0]]?.size)
+            assertEquals(refs.toSet() - refs[7] - refs[40], provider.exists(refs))
+            assertEquals(2, server.requests.size - before)
+        }
+    }
+
+    // F1: the header's second copy (CLOUD_FORMAT §10.1).
+
+    private val f1Lines = listOf("#cloudgallery-library cg:2;e2e:1;a2:2,19456,1;s:QUFB;wk:" + "Qk".repeat(40) + ";rk:" + "Q0".repeat(40))
+
+    private fun FakeDriveServer.headerFileId(): String? = synchronized(files) {
+        files.values.firstOrNull { it.appProperties[DriveFormat.Tag.KIND] == DriveFormat.Tag.HEADER && !it.trashed }?.id
+    }
+
+    private fun f1Provider(server: FakeDriveServer, folder: String): DriveProvider {
+        server.seedFolder(folder)
+        val auth = FakeDriveAuth()
+        return DriveProvider(http = DriveHttp(auth, apiBaseUrl = server.baseUrl, uploadBaseUrl = server.baseUrl), auth = auth, folderId = folder)
+    }
+
+    @Test
+    fun libraryStillOpensAfterTheUserDeletesTheHeaderFile() = runBlocking<Unit> {
+        FakeDriveServer().use { server ->
+            val provider = f1Provider(server, "folder-f1a")
+            provider.writeHeader(f1Lines, tempDir.toFile())
+            assertEquals(f1Lines, DriveFormat.HeaderCopy.lines(server.files["folder-f1a"]!!.appProperties))
+            synchronized(server.files) { server.files.remove(server.headerFileId()!!) }
+            assertEquals(f1Lines, provider.readHeader()?.lines)
+            assertFailsWith<StorageError.Refused> { provider.writeHeader(listOf("cg:2;e2e:1;other"), tempDir.toFile()) }
+        }
+    }
+
+    @Test
+    fun trashedHeaderFileIsPutBackAndAnEditedCopyIsNeverRead() = runBlocking<Unit> {
+        FakeDriveServer().use { server ->
+            val provider = f1Provider(server, "folder-f1b")
+            provider.writeHeader(f1Lines, tempDir.toFile())
+            server.files[server.headerFileId()!!]!!.trashed = true
+            assertEquals(DriveProvider.HeaderRepair(file = true, copy = false), provider.repairHeader(f1Lines, tempDir.toFile()))
+            assertEquals(f1Lines, provider.readHeader()?.lines)
+            assertEquals(DriveProvider.HeaderRepair(file = false, copy = false), provider.repairHeader(f1Lines, tempDir.toFile()))
+            // An edited chunk is never read as a shorter header.
+            synchronized(server.files) { server.files.remove(server.headerFileId()!!) }
+            val folder = server.files["folder-f1b"]!!
+            folder.appProperties = folder.appProperties + (DriveFormat.HeaderCopy.key(1) to "changed")
+            assertNull(provider.readHeader())
+        }
+    }
+
+    @Test
+    fun olderLibraryGetsTheCopyAndAnotherHeaderIsNeverWritten() = runBlocking<Unit> {
+        FakeDriveServer().use { server ->
+            val provider = f1Provider(server, "folder-f1c")
+            provider.writeHeader(f1Lines, tempDir.toFile())
+            val folder = server.files["folder-f1c"]!!
+            folder.appProperties = folder.appProperties.filterKeys { !it.startsWith(DriveFormat.HeaderCopy.KEY_PREFIX) }
+            assertEquals(DriveProvider.HeaderRepair(file = false, copy = true), provider.repairHeader(f1Lines, tempDir.toFile()))
+            assertEquals(f1Lines, DriveFormat.HeaderCopy.lines(folder.appProperties))
+            // File gone, copy holds another header: keep out.
+            synchronized(server.files) { server.files.remove(server.headerFileId()!!) }
+            assertEquals(DriveProvider.HeaderRepair(file = false, copy = false), provider.repairHeader(listOf("cg:2;e2e:1;other"), tempDir.toFile()))
+            assertNull(server.headerFileId())
+        }
+    }
+
+    @Test
+    fun repairWithARealHeaderPutsBackTheSameText() = runBlocking<Unit> {
+        FakeDriveServer().use { server ->
+            val provider = f1Provider(server, "folder-f1d")
+            // Any bytes do for the key derivation here: only the header's shape matters.
+            val argon = app.lelvo.core.crypto.Argon2id { _, salt, _, _, _, length -> ByteArray(length) { salt[it % salt.size] } }
+            val header = app.lelvo.core.format.LibraryHeader.newLibrary("made up", argon).header
+            val written = header.messageText.lines().filter { it.isNotBlank() }
+            provider.writeHeader(written, tempDir.toFile())
+            synchronized(server.files) { server.files.remove(server.headerFileId()!!) }
+            val held = header.messageText.lines().filter { it.isNotBlank() }
+            assertTrue(held != written)
+            assertEquals(DriveProvider.HeaderRepair(file = true, copy = false), provider.repairHeader(held, tempDir.toFile()))
+            assertEquals(written, DriveFormat.headerLines(server.files[server.headerFileId()!!]!!.bytes))
+        }
+    }
+
+    @Test
+    fun missingSha256AsksForAboutSevenSecondsElseDeletesAndThrowsIntegrityMismatch() = runBlocking<Unit> {
         FakeDriveServer().use { server ->
             server.seedFolder("folder-sha")
             val auth = FakeDriveAuth()
-            val http = DriveHttp(auth, apiBaseUrl = server.baseUrl, uploadBaseUrl = server.baseUrl)
+            val waits = CopyOnWriteArrayList<Long>()
+            val http = DriveHttp(auth, apiBaseUrl = server.baseUrl, uploadBaseUrl = server.baseUrl, sleeper = { waits.add(it) })
             val provider = DriveProvider(http, auth, folderId = "folder-sha")
 
             // Case 1: upload response omits sha256Checksum, but immediate GET /files/{id} returns it -> confirmed!
@@ -720,14 +924,55 @@ class DriveProviderTest {
             assertFailsWith<StorageError.IntegrityMismatch> {
                 provider.put(out2)
             }
+            assertEquals(listOf(1_000L, 2_000L, 4_000L), waits.toList(), "Asked again for about 7 s before giving up")
             // The unconfirmed file must have been deleted from Drive.
             val listed = provider.list(null, 100).objects
             assertEquals(listOf(stored1.ref), listed.map { it.ref })
         }
     }
 
+    /** EDGE_CASES F3: Drive can take a few seconds to work the checksum out. A good upload is never deleted for that. */
     @Test
-    fun priorArtDuplicateFileNamesAreIndependentByObjectId() = runBlocking {
+    fun lateChecksumIsWaitedForNotDeleted() = runBlocking<Unit> {
+        FakeDriveServer().use { server ->
+            server.seedFolder("folder-late")
+            val auth = FakeDriveAuth()
+            val waits = CopyOnWriteArrayList<Long>()
+            val http = DriveHttp(auth, apiBaseUrl = server.baseUrl, uploadBaseUrl = server.baseUrl, sleeper = { waits.add(it) })
+            val provider = DriveProvider(http, auth, folderId = "folder-late")
+            server.omitSha256OnNextUploadOnly = true
+            server.checksumLateForReads = 2
+            val data = byteArrayOf(1, 2, 3, 4, 5)
+            val f = tempDir.resolve("late.cg").toFile().apply { writeBytes(data) }
+            val out = OutgoingObject(DriveFormat.newObjectName(), f, 5, ObjectMeta.Caption("CG1E:late"), sha256 = sha256Hex(data))
+            val stored = provider.put(out)
+            assertEquals(sha256Hex(data), stored.sha256)
+            assertEquals(listOf(1_000L, 2_000L), waits.toList())
+            assertEquals(listOf(stored.ref), provider.list(null, 100).objects.map { it.ref })
+        }
+    }
+
+    /**
+     * EDGE_CASES F2: the network drops after Drive made the folder but before the answer arrived. The create is sent
+     * again and must not make a second folder (rclone: duplicate folders).
+     */
+    @Test
+    fun lostAnswerOnCreateMakesNoDuplicateFolder() = runBlocking<Unit> {
+        FakeDriveServer().use { server ->
+            val auth = FakeDriveAuth()
+            val http = DriveHttp(auth, apiBaseUrl = server.baseUrl, uploadBaseUrl = server.baseUrl, sleeper = {})
+            server.loseFolderCreateAnswers = 2
+            val lib = DriveProvider.createLibrary(http, "Family", tempDir.resolve("staging").toFile())
+            val roots = server.files.values.filter { it.appProperties[DriveFormat.Tag.KIND] == DriveFormat.Tag.ROOT }
+            val libraries = server.files.values.filter { it.appProperties[DriveFormat.Tag.KIND] == DriveFormat.Tag.LIBRARY }
+            assertEquals(1, roots.size)
+            assertEquals(listOf(lib.folderId), libraries.map { it.id })
+            assertEquals(listOf(lib), DriveProvider.libraries(http))
+        }
+    }
+
+    @Test
+    fun priorArtDuplicateFileNamesAreIndependentByObjectId() = runBlocking<Unit> {
         FakeDriveServer().use { server ->
             server.seedFolder("folder-dup")
             val auth = FakeDriveAuth()
@@ -752,7 +997,7 @@ class DriveProviderTest {
     }
 
     @Test
-    fun priorArtEmptyListingGuardThrowsTransientWhenFolderStillUsable() = runBlocking {
+    fun priorArtEmptyListingGuardThrowsTransientWhenFolderStillUsable() = runBlocking<Unit> {
         FakeDriveServer().use { server ->
             server.seedFolder("folder-1")
             val auth = FakeDriveAuth()
@@ -770,7 +1015,7 @@ class DriveProviderTest {
     }
 
     @Test
-    fun captionOver16KbIsRefusedAndBlankFolderThrowsNoLibrary() = runBlocking {
+    fun captionOver16KbIsRefusedAndBlankFolderThrowsNoLibrary() = runBlocking<Unit> {
         FakeDriveServer().use { server ->
             server.seedFolder("folder-cap")
             val auth = FakeDriveAuth()
@@ -791,7 +1036,7 @@ class DriveProviderTest {
     }
 
     @Test
-    fun downloadAccountServerTimeAndSignOut() = runBlocking {
+    fun downloadAccountServerTimeAndSignOut() = runBlocking<Unit> {
         FakeDriveServer().use { server ->
             server.seedFolder("folder-ops")
             val auth = FakeDriveAuth()

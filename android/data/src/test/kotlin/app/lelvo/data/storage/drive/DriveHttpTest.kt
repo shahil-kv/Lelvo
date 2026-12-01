@@ -110,11 +110,17 @@ class DriveHttpTest {
 
     @Test fun createFolderReturnsFolderMeta() = withServer(
         handler = { ex ->
-            assertEquals("POST", ex.requestMethod)
-            val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
-            assertTrue(body.contains("Lelvo Library"), body)
-            assertTrue(body.contains("application/vnd.google-apps.folder"), body)
-            replyJson(ex, 200, """{"id":"folder-42","name":"Lelvo Library","createdTime":"2026-11-30T10:00:00Z"}""")
+            if (ex.requestMethod == "GET" && ex.requestURI.path == "/drive/v3/files/generateIds") {
+                replyJson(ex, 200, """{"ids":["folder-42"]}""")
+            } else {
+                assertEquals("POST", ex.requestMethod)
+                val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+                assertTrue(body.contains("Lelvo Library"), body)
+                assertTrue(body.contains("application/vnd.google-apps.folder"), body)
+                // The create carries the id Drive gave out first, so a resend can't make a second folder.
+                assertTrue(body.contains("\"id\":\"folder-42\""), body)
+                replyJson(ex, 200, """{"id":"folder-42","name":"Lelvo Library","createdTime":"2026-11-30T10:00:00Z"}""")
+            }
         },
     ) { baseUrl ->
         val http = DriveHttp(FakeDriveAuth(), apiBaseUrl = baseUrl, uploadBaseUrl = baseUrl)
@@ -326,6 +332,36 @@ class DriveHttpTest {
             assertFailsWith<StorageError.NotFound> {
                 http.readRange("missing", 0L..10L)
             }
+        }
+    }
+
+    /** EDGE_CASES F7: a server that ignores Range and sends the whole file; only the range is read and kept. */
+    @Test fun wholeFileAnswerKeepsOnlyTheRangeAndStopsReading() {
+        val full = ByteArray(100_000) { i -> (i % 251).toByte() }
+        val http = DriveHttp(FakeDriveAuth(), apiBaseUrl = "http://unused", uploadBaseUrl = "http://unused")
+        var read = 0L
+        val counting = object : java.io.InputStream() {
+            override fun read(): Int = if (read < full.size) full[read++.toInt()].toInt() and 0xff else -1
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (read >= full.size) return -1
+                val n = minOf(len, 1000, full.size - read.toInt())
+                System.arraycopy(full, read.toInt(), b, off, n)
+                read += n
+                return n
+            }
+        }
+        assertContentEquals(full.copyOfRange(1500, 4200), http.readWindow(counting, 1500L..4199L))
+        assertTrue(read <= 5000, "read $read bytes")
+        // A range past the end comes back short; the caller turns that into IntegrityMismatch.
+        assertEquals(500, http.readWindow(java.io.ByteArrayInputStream(ByteArray(2500)), 2000L..2999L).size)
+    }
+
+    @Test fun wholeFileAnswerToARangedReadReturnsTheSlice() {
+        val full = ByteArray(10_000) { i -> (i % 251).toByte() }
+        withServer(handler = { ex -> reply(ex, 200, full) }) { baseUrl ->
+            val http = DriveHttp(FakeDriveAuth(), apiBaseUrl = baseUrl, uploadBaseUrl = baseUrl)
+            assertContentEquals(full.copyOfRange(100, 200), http.readRange("f1", 100L..199L))
+            assertFailsWith<StorageError.IntegrityMismatch> { http.readRange("f1", 9_900L..10_099L) }
         }
     }
 
