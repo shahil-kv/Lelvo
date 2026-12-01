@@ -277,12 +277,26 @@ A Drive library holds the same objects as a Telegram library: the same CGFE ciph
   it by its tag (by the name `library.cg` only if no file has the tag), split on `\n`, drop a trailing `\r`, trim
   spaces and skip empty lines, then use the newest format they support (§1). Of several headers, the first in object
   order (§10.4) wins. Writers never replace or edit it: library flags never change.
+- **The header's second copy** (as Telegram keeps one in the channel description) is in the library folder's
+  `appProperties`, which a user can't see or delete in Drive, so deleting `library.cg` never locks a library for good
+  (the recovery key is no help without a header). The text is `library.cg`'s content, ASCII only, cut into chunks of
+  at most 100 bytes in tags `lelvoHeader00` … `lelvoHeader24`, plus `lelvoHeaderSha` = the first 16 lowercase hex
+  characters of the text's SHA-256. Writers set all 25 chunk tags (unused ones to null, which removes them).
+  Readers join chunks from `00` until one is missing, keep the result only if its SHA matches, and split it like
+  `library.cg`. Readers use `library.cg` when it has header lines, else the copy.
+- **Repair.** A device that has unlocked the library and finds `library.cg` gone (deleted or in Drive's trash) writes
+  it again, with the copy's text when the copy holds the same header (the same line a reader uses; the format 1 decoy
+  line is random), else from the header it unlocked with; if the copy holds a different header, it changes nothing.
+  It sets the copy when the copy is missing or differs from `library.cg`. Old readers ignore both.
 - Drive libraries are end-to-end encrypted only (header format 2). A reader that finds a header without `e2e:1`, or a
   newer format, doesn't read, write or repair the folder and asks the user to update.
 - Writers may leave a plain-text read-me (`Read me - Lelvo.txt`, tagged `readme`) saying the files are encrypted and
   must not be edited, moved or deleted. Readers skip it.
-- **Nothing is ever deleted by the app at this level.** Lelvo never deletes, trashes, renames or moves a library folder
-  or the `Lelvo` folder; deleting a library is the user's own act in Drive.
+- **Nothing is deleted by the app at this level on its own.** Lelvo never deletes, trashes, renames or moves a library
+  folder or the `Lelvo` folder, with one exception: Settings › Delete library, after the user has read what will be
+  lost, typed the library's name and confirmed with the device passcode, moves **that library's folder** to Drive's
+  trash (owner, 2026-12-01, QUESTIONS Q14). It is never a real delete, so the user can restore it from Drive for 30
+  days, and the `Lelvo` folder itself is never touched.
 - **A library folder in Drive's trash** (trashed by the user) is not usable: anything written into it would be purged
   with it. Writers stop and say so; readers never take its empty listing as "everything was deleted". The user can
   restore it from Drive's trash, and it works again.

@@ -5,132 +5,73 @@ task before coding, and updates **Resume here** plus the session log before endi
 
 ## Resume here
 
-- **Phase:** 1 of 8 (Onboarding). Phase order changed 2026-11-30 (D-007): onboarding first, storage layer is now Phase 2.
-- **Branch:** `phase2` (branched from `main`). **Last commit:** none yet; everything below is uncommitted, waiting for the owner.
-- **Android (Gemini):** 1.6, 1.7, 1.8, 1.9 done (see log).
-- **Apple (Claude):** 1.2–1.5 done (571 core pass, iOS/Mac 0 warnings, `ScreenTourTests` 3/3, Mac tour 4/4). Still open: Release smoothness trace on iPhone/Mac; owner 2.7 real-Telegram run.
-- **Android (Gemini):** 1.6–1.9 + store-policy F2–F4 done.
-- **Phase 2 specs & storage abstraction:** `phase-2-storage-abstraction.md` & `phase-3-drive.md` approved (Q8–Q13 resolved).
-- **Phase 2 (Apple, Claude):** 2.2 and 2.3 done. 2.4 in progress: `TelegramProvider` is pinned to one channel
-  (`AppEnvironment.storage` makes a new one per library; `storage(for:)` for jobs that took `chatId`), pacing shared in
-  `TelegramUploadPacer`. Moved to it: every app-level delete, Recover/Recently Deleted existence checks, Free Up Space
-  verify (`describe`, size check kept), Telegram's clock, the viewer's plain ranged reads (streaming stays on TDLib).
-  Engine error handling reads both error types (`Error.backupKind`, `StorageError.runStopCause`). **Uploads and the
-  restore scan wait for Swift 2.6** (the uploader stores Telegram `fileId`/`fileUniqueId` that `StoredObject` doesn't
-  carry), and **before the first `put` caller** the engine's upload lanes and `TelegramUploadPacer` must share one
-  slot counter (else up to 4 uploads at once); mirror Android's 2.6 (`provider`/`objectId` on `RemoteFile`, Telegram default). Core 586 pass, iOS + Mac 0
-  warnings. Protocol additions for Gemini: `describe(ref) -> ObjectInfo?`, `serverTime(timeout:) -> Date?`,
-  `StorageError.refused/.noLibrary/.libraryUnavailable`, providers pinned to one library.
-- **Phase 2 (Apple, Claude) 2.6 done:** `RemoteFile` carries `provider` + `objectId` (+ `ref`); parts live in each item's
-  JSON, so no SQL schema change: pre-Phase 2 rows read in place as Telegram, Telegram parts encode byte for byte as
-  before, an unknown provider is skipped (never read as Telegram). 40k legacy rows open + decode in ~1.0 s on the Mac
-  (release, whole `MediaItem` decode, no migration step). **2.4 code done (Claude):** uploads (`CloudUploader` part `put`) and the restore scan
-  (`LibraryService.scanChannel` → `list`) go through `TelegramProvider`; one slot counter (engine `UploadSlots`; the pacer
-  takes slots through the engine, `UploadSlotLease` task-local stops a lane's `put` taking a second). **Next: 2.7
-  no-change proof on a device (owner), `rules-reviewer`, then 2.8.** **For Gemini:** Android maps an unknown provider to Telegram (`storageKindFromWire` → null →
-  default); make it skip the row like Swift.
-- **Phase 2 (Android, Gemini):** 2.2, 2.3, **2.5 (all callers)**, 2.6, and **2.8 Android self-review** done
-  (`StoredObject.readHandle`/`contentId`/`previewHandle`, `OutgoingObject.thumbnail`, unknown-provider parts skipped in
-  `ItemExtras.decode`, single `UploadSlots(2)` counter in `TelegramUploadPacer`, F2–F4 `OnboardingCopy`; `:core:test`
-  370 pass, `:data:testDebugUnitTest` 13 pass, `:app:assembleDebug` 0 warnings, `:app:connectedDebugAndroidTest` 6/6 on
-  `Pixel_9`). **Next:** owner runs **2.7 Android** real-Telegram check on `Pixel_9` (`docs/MANUAL_TEST_PLAN.md`), or
-  Phase 3 Drive (3.5/3.7) once spike 3.1 + OAuth client ids (3.3) land.
-- **2.8 cross-review of Android (Claude, 2026-11-30): 2 blockers + should-fix + nits fixed by Gemini** — B1 (`BackupEngine.floodWaitSeconds` + `FloodPauseGate` handle `StorageError.RateLimited` in `noteFastVersionFailure`/`noteScreenCopyFailure`), B2 (`ActiveStorage.provider(forChatId)` + `NoteSync.deletePermanently` pinned once, aborts on `NoLibrary`), #3 (`BackupRunChat` pins run/uploader/stale deletes/snapshots; `NoteSync.sendNote`/`deleteNotes`/`emptyExpiredTrash` and `LibraryScanner` use pinned `provider(forChatId)`/`currentPinned()`), #4 (dropped unused `readHeader()` in `scanProvider`), #5 (`TelegramProvider.download` frees TDLib copy via `files.deleteLocalCopy`), #6 (`ItemExtras.decode` throws `UnknownStorageProviderException`, `LibraryStore.toItem` skips whole row), #7 (`IndexDatabaseMigrationTest` v5→v6 on `Pixel_9`), #8 (`BackupEngine.failureReason` uses `e.userMessage`), nits (`part.ref`, cancel-safe `runCatching`). Checks: `:core:test` 370/370, `:data:testDebugUnitTest` 17/17, `:app:assembleDebug` 0 warnings, `:app:connectedDebugAndroidTest` 7/7 on `Pixel_9`. Android Drive sign-in spike waits on the Q10 issue.
-- **Phase 3 assignment (owner asked, 2026-11-30):** stability first. Gemini: B1, B2 and the should-fix list, then Android
-  2.7 with the owner, then the Android Drive sign-in spike (Authorization API, Debug only, after the Q10 issue). Claude:
-  full UI suite green, Mac tour, then spike 3.1 (Apple, Debug only, separate worktree `phase2/spike-drive`, not merged).
-  Owner: confirm the Google client ids' format, Android OAuth clients for the debug + release + Play signing SHA-1s,
-  open the Q2 and Q10 issues, 2.7 on the iPhone (Lelvo Trace) and Android.
-- **Handoff 2026-11-30 (Claude, owner clearing sessions):**
-  - Phase 2 Apple: core 594 pass, iOS + Mac 0 warnings. Swipe bug fixed (`IntroView` pager: bouncy spring after
-    Continue swallowed the next swipe; now `.smooth`), `ScreenTourTests` 3/3, Mac tour light + dark 4/4 (see
-    MANUAL_TEST_PLAN "2.7 Apple"). Full Mac UI suite has stale/flaky failures (own task, not a Phase 2 blocker).
-    Still open before the owner commits Phase 2: 2.7 real-Telegram device run (iPhone "Lelvo Trace" + Android).
-  - Apple spike 3.1: worktree `../Memvo-spike-drive`, branch `spike/drive` (uncommitted, never merge). Code in
-    `Shared/Debug/DriveSpike.swift`, launch `-driveSpike`. Mac copy built as `app.lelvo.mac.drivespike`
-    (`build/DerivedDataMacSpike`, own data folder). Report: `~/Documents/DriveSpike/results-Mac.md` (no ids/tokens).
-    Done: S1 PKCE sign-in in `ASWebAuthenticationSession` + refresh (run with the Mac borrowing the iOS client). Since
-    2026-11-30 the Mac has its own iOS-type client (`GOOGLE_MAC_CLIENT_ID`, bundle `app.lelvo.mac`, same Cloud project,
-    no secret); the next spike build uses it, so the old Mac token won't refresh: sign in again on the Mac first. Run all (S2–S12) passed on the Mac,
-    Q9 answered (`description`, 16 KB cap). Not run yet: second device (List only from the iPhone), Q12 revoke + re-grant. No Simulator.app in this Xcode, so the
-    second device is the owner's iPhone as a separate bundle id (ask first).
-  - Android spike: all checks pass (see `phase-3-drive.md`, Android findings); `play-services-auth` approved in #148.
-- **Phase 3 (Android, Gemini, 2026-11-30):** **3.5 format v2 + layout + KeptPart + Drive library end-to-end** done (Debug-only via `DriveBridge`; Release stub compiles clean). Added `LibraryLocation`, `StorageWords`, `OnboardingCopy.DriveSetup`, `KeptPart`, `LibraryItem.allRefs`, `TrashLog.allObjectsGone`, `CloudMessage.objectRef`, `Redactor` auth-code/`upload_id` rules. Updated `DriveHttp` (`appProperties`, `folderColorRgb`, `findTagged`, `orderBy=createdTime`, `renameFile`, `400 invalid_grant`→`AuthRevoked`, chunk re-probe), `DriveProvider` (§10.1 layout/root/readme/libraries/librariesInTrash, 60 s trash check→`LibraryUnavailable`, §10.3 SHA-256 required w/ re-fetch, CRLF/oldest header never replaced), `CloudUploader` (`KeptPart` + bugs (a)/(b)), `LibraryService`/`ActiveStorage`/`BackupEngine`/`FreeUpSpaceService`/`MediaReader`/`NoteSync`/`LibraryScanner`/`LelvoApp`/`AppModel` (all 10 Apple bugs fixed), `DriveSignInScreen` + `StorageChooserSheet` + `LibraryScreen` + `StorageWords` sweep across UI + Backup empty-phone state. Checks: `:core:test` 391/391 (`DriveFormatVectorTest` 10/10), `:data:testDebugUnitTest` 46/46, `:app:assembleDebug` 0 warnings, `:data:compileReleaseKotlin` 0 warnings, `:app:connectedDebugAndroidTest` pass on `Pixel_9`, light/dark chooser + Drive step-2 verified on `Pixel_9`. **Next (Android):** owner approves Google consent on `Pixel_9` to run live `DriveLiveConformanceTest` + real Drive E2E check, plus 2.7 real-Telegram run.
-- **Phase 3 (Apple, Claude, 2026-11-30):** spike 3.1 **closed** (iPhone listed the Mac's 12 objects + ranged read;
-  a revoke on one device signs every device out → Q13 answered: sign-out never revokes; spike folder cleaned up).
-  **3.4 done:** `DriveClient`/`DriveProvider`/`GoogleOAuth` in LelvoCore, `GoogleSignIn` (PKCE, Keychain), `KeptPart`
-  (kept part + encryption point so a resumed Drive session gets the same bytes), `ProviderConformance` shared player.
-  **Live check on real Drive (Mac, `-driveConformance`): ALL PASSED in 42.6 s.** Core 635 pass, iOS + Mac 0 warnings; `rules-reviewer` blockers fixed.
-  Details: `phase-3-drive.md` "Apple 3.4 status". **Next (Claude):** `LibraryLocation` (Drive folder as a library:
-  create/verify/scan/notes/snapshots/streaming via the provider), then 3.6 UI, then feature parity on Drive; 3.2 after
-  the Q2 issue (draft body given to the owner; part size = Telegram's 2,000 MiB rule).
-- **3.2 done (Claude, 2026-11-30):** format v2 = issue #149, `CLOUD_FORMAT.md` §10, `format2-drive.json`. Swift
-  `DriveFormat` 9/9, Kotlin `app.lelvo.core.format.DriveFormat` + `DriveFormatVectorTest` 9/9 (`:core:test` 381 pass),
-  core 644 pass, iOS + Mac 0 warnings. **For Gemini (unblocked):** make Android `DriveProvider` use `DriveFormat`
-  (header lines incl. CRLF, `captionFits`, `isObjectName`/`newObjectName` for opaque names, `PART_LIMIT`), require
-  SHA-256 for confirmation (§10.3: a missing `sha256Checksum` is not a confirmation; today it falls back to size), list
-  in object order (`orderBy=createdTime`, then file id; `orderedRanks` for the indexer), then live conformance + 3.7.
-- **Drive library layout (owner, 2026-11-30; CLOUD_FORMAT §10.1, comment on #149):** My Drive → `Lelvo` → one folder per
-  library; identity only by hidden `appProperties` (`lelvoKind`, `lelvoLibraryId`), so users may rename/move folders;
-  title = current folder name; Lelvo never deletes/trashes/moves library folders; trashed folder → `libraryUnavailable`
-  (no uploads into it). Swift `DriveProvider.libraries/createLibrary/librariesInTrash`, tagged header + read-me; Kotlin
-  `DriveFormat.Tag`/`libraryId(appProperties)`; vectors `layout`. Core 649, Kotlin vectors 10/10, iOS + Mac 0 warnings.
-- **Drive as a real library, stage 1 (Apple, Claude, 2026-11-30):** `LibraryLocation` (telegram chat | drive folder +
-  tag id; Telegram keeps its old keys), `AppEnvironment.storage` by location, `BackupRun.location`, Drive create /
-  restore by tag / unlock / rename in the same onboarding screens (chooser → `GoogleSetupScreen` → library → passphrase →
-  scan), `scanDrive` (one listing, object order, full merge only at the end), Free Up Space + viewer + delete/recover by
-  `part.ref`/`allRefs` (fixed: Drive parts were read as Telegram message 0, Recover could forget Drive items), TDLib
-  not started and never resets for a Drive library, index of another library cleared, `StorageWords` (no "Telegram"
-  for Drive in ~90 strings), Drive stop causes (`storageFull`, Google re-sign-in instead of a reset), free space row,
-  honest empty-Photos state. `rules-reviewer` round 2: 3 blockers fixed (Settings "New library" forgot a Drive library →
-  Drive-aware Settings libraries + create-before-clear for both; Drive reads waited on TDLib → `waitForStorage`; tests
-  for `storageFull`), quick Drive scans (`createdTime >` since the newest seen, 6 h overlap, never drop rows), Locked
-  Folder text, provider cache dropped on Google sign-in/out. Owner: single files moved out of the folder are the user's
-  care (no per-file tags). Core 654, iOS + Mac 0 warnings. Live: Drive sign-in + create on the Mac test app OK;
-  uploads untested (no photos on the Mac; owner tests the backup).
-  **Next (Apple/Gemini):** install updated Debug build on iPhone/Mac (ask owner first) to verify Telegram + Drive E2E,
-  then stage 2: Recently Deleted + favourites/albums notes on Drive (note order by object order, note deletes by ref,
-  30-day purge), Save all to Photos check, Settings library switching for Drive, orphan duplicates on Drive, 3.8 measurements.
-- **Apple Drive fixes (Gemini, 2026-11-30, after Claude session limit):** fixed `OnboardingCopy+App.swift` so `#if DEBUG` defaults to `[.telegram, .drive]` when `GoogleSignIn.oauth != nil` (fixes Drive missing in iPhone & Mac chooser; Release stays `OnboardingCopy.releaseKinds`); added Google attribution footer in `TurnOnBackup.swift`; fixed `DriveProvider.swift` (`librariesInTrash` validates `lelvoLibraryId`, `writeHeader` calls `ensureFolderUsable()` + re-fetches once on missing `sha256`, `readHeader` sorts by `DriveFormat.OrderKey`, `public init` on `Library`); fixed `LibraryService.rename(_:)` for Drive libraries; cleaned ~19.4 GB of duplicate `build/DerivedData*` and stale `LelvoTest.app`/`LelvoMacUITests-Runner.app` copies on Mac (kept `/Applications/Lelvo.app`, `build/DerivedData`, `build/release`). Checks: `Scripts/build.sh test` 654/654, `Scripts/build.sh ios` 0 warnings, `Scripts/build.sh mac` 0 warnings.
-- **Blocked on:** nothing. Q10 (`play-services-auth`) approved in #148. **3.3 OAuth clients:** `GOOGLE_IOS_CLIENT_ID` (iOS type, bundle `app.lelvo.ios`) and `GOOGLE_MAC_CLIENT_ID` (iOS type, bundle `app.lelvo.mac`, added 2026-11-30), both in the same Cloud project, PKCE, no client secret (never use a Desktop client or `GOOGLE_MAC_CLIENT_SECRET`), saved in gitignored `Config/Secrets.xcconfig` (the spike worktree symlinks it); Android uses package name `app.lelvo.android` + signing-key SHA-1 in Google Cloud Console (no client id in `android/local.properties`; Play App Signing SHA-1 to be added when the Play Store listing is created) — spike **3.1** (Claude) and Android Drive sign-in spike (Gemini) are unblocked. Phase 1: none.
+- **Phase:** 3 of 8 (Google Drive code complete — Debug-only; waiting on live/40k tests & Release flip). Phase 1
+  (Onboarding), Phase 2 (Storage abstraction), and Phase 3 Drive stage 1 + stage 2 parity (incl. multi-device Recently
+  Deleted, Favorites, Albums, and Locked Folder notes on Drive) are built on Core, iOS, macOS, and Android.
+- **Branch:** `phase2` (8 commits ahead of `main`, HEAD `80e18d1`), **plus uncommitted/untracked files** ready for
+  `rules-reviewer` and clean commits.
+- **Build & test status (verified 2026-12-01):**
+  - Swift core (`Scripts/build.sh test`): **686/686 pass** (95 suites)
+  - iOS (`Scripts/build.sh ios`) & macOS (`Scripts/build.sh mac`): **build succeeded**
+  - Android (`:core:test`, `:data:testDebugUnitTest`, `:app:assembleDebug`, `:data:compileReleaseKotlin`): **all pass**
+- **In the uncommitted working tree (2026-12-01):**
+  - **Phase 3 Drive stage 2 parity (Swift + Kotlin):** Recently Deleted (`CGT1E:`) and Favorites/Albums/Locked Folder
+    (`CGM1E:`) multi-device notes on Google Drive using §10.4 `DriveFormat.OrderKey` (`createdTime`, then UTF-8 file id),
+    stored by `objectId` (`LibraryStore` on Apple; Room v6→v7 `MIGRATION_6_7` on Android), sent via `provider.put` with
+    opaque `.cg` names + SHA-256 confirmation, read in `scanDrive`, pruned on `followDriveChanges`, confirmed/deleted by
+    `note.ref`, and unit-tested (`TrashLogTests`, `MetaLogTests`, `DriveNotesOrderTest`). Settings library switching for
+    Drive already wired on iOS, macOS, and Android.
+  - **Edge-case audit & fixes (F1–F9, P1–P7, N1–N5)** on Swift + Kotlin (`EDGE_CASES.md`, `PRIOR_ART.md`): F1 Drive
+    header second copy in folder `appProperties` + auto-repair (`format2-drive.json` `headerCopy`), F2 generated folder
+    IDs, F3 late checksum wait (~7 s), F4 captive portal / Play services transient wait, F5 unreadable Keychain wait, F6
+    `noLibrary` doesn't stop a run, F7 streaming ranged reads, F8 `describeAll` batch listing, F9 Drive change-list sync
+    for external deletes, P1 Background App Refresh card, P2/P4 explicit shared-album & burst rules, P3/P6 Live Photo &
+    video date round-trip on sim, P5 Save to Files fallback, P7 boot-clock Locked Folder grace, N1–N4 fixes.
+  - **Settings redesign + Delete library** (approved preview `claude.ai/artifact/Lu4iWBmnzzMfx6HW8gtDRx`):
+    `StorageProvider.removeLibrary()` (Telegram channel delete if permitted; Drive folder moved to trash, Q14), account
+    card, Privacy/Photos/Your data/Help/Account groups, Change storage, Danger zone (`DeleteLibraryView` /
+    `DeleteLibraryScreen` with review → type name → device lock).
+  - **UI & gallery polish:** Search suggestions/home (`SearchSuggestions`, `SearchHomeView`, `SearchTiles`), album
+    headers (`AlbumHeaderView` / `AlbumHeader.kt`), design tokens (`DesignSystem.swift` / `DesignTokens.kt`), `ImportSourcesView`,
+    and easy access to `Save All to Photos`.
+- **Next steps / what's open:**
+  1. **Commit hygiene:** run `rules-reviewer` on the 158-file uncommitted diff, then split and commit logically on `phase2`.
+  2. **Owner device & live checks:**
+     - Phase 2 **2.7** real-Telegram check on iPhone ("Lelvo Trace") and Android (`Pixel_9`), plus re-sign in "Lelvo QA" sim.
+     - Live Drive E2E + both **Delete library** paths (Telegram test account + Drive) + Android `DriveLiveConformanceTest`
+       (after Google consent on `Pixel_9`).
+     - Phase 1 Release animation-hitch trace on iPhone 12-class device & Mac.
+  3. **Phase 3 remaining (non-code / release gating):** **3.8** 40k-photo Drive benchmark & hitch traces, **3.9**
+     update `PRIVACY.md` (Google Limited Use statement) + store review notes + flip Drive on in Release (owner approval).
+  4. **Open questions (`QUESTIONS.md`):** **Q1** (when to update `docs/not-planned.md`) and **Q15** (Plus/Pro feature
+     list for the Settings plan row).
+- **Blocked on:** nothing for engineering/commits; live Telegram/Drive device checks and Q1/Q15 wait on the owner.
 
 ## Active Claims
 
 | Task | Agent | Date | Branch / Worktree |
 |---|---|---|---|
-| 3.6, Drive library (Apple) | in progress: Gemini (took over from Claude) | 2026-11-30 | `phase2` |
+| Review & commit uncommitted batch; Drive stage 2 parity | Unclaimed (ready for next session) | 2026-12-01 | `phase2` |
 
 ## Session Log
 
-- **2026-11-30 (both):** Phase 0 groundwork (Gemini); onboarding made Phase 1, D-007–D-009 (Claude); 1.3 Swift copy builder (Claude); 2.2 Kotlin contract (Gemini).
-- **2026-11-30 (Gemini):** Completed Android Task 1.7 (no-storage local timeline, `TurnOnBackupCard`, `StorageChooserSheet`, Backup tab & Settings no-storage states, Telegram sign-in behind chooser, `CommunityNote` guarded to `real` only) + initial Kotlin `OnboardingCopy` builder (`:core:test` + `:app:assembleDebug` 0 warnings, verified on `Pixel_9` light & dark). Paused 1.6's 5-page update on Q6 (Bold vs Calm voice).
-- **2026-11-30 (Claude):** Owner approved the onboarding design. Rewrote `phase-1-onboarding.md` as the final spec (every page, sheet, row, tile, FAQ answer, motion, platform mapping), saved the mock-up as `docs/phase2/onboarding-mockup.html`, recorded Q3–Q6 answers. Later: senior-designer pass (layout, smoothness), light/dark rules, macOS section.
-- **2026-11-30 (Gemini):** Completed Android Tasks **1.6** (5-page Material 3 intro + 5 sheets, `OnboardingCopy` + unit tests, `PhotoAccess.Stats` photos/videos/years/device space, `MotionTier` Full/Reduced/Off, `PredictiveBackHandler`, `graphicsLayer`-deferred animations, `baseline-prof.txt`, light/dark screenshots verified, release frame-timing pass), **1.8** (`OnboardingFlowTest` 6/6 passing on `Pixel_9`), and **1.9** (`docs/PLAYSTORE.md`, `docs/APP_STORE_RELEASE.md`, `docs/MANUAL_TEST_PLAN.md` updated for no-sign-in onboarding and demo access).
-- **2026-11-30 (Claude):** 1.4 built: `IntroView.swift` rewritten to the 5 pages + 5 sheets from `OnboardingCopy.current` (Debug `-storageKinds telegram,drive`, `-introSheet <name>`). Removed the TimelineView loops, per-tile shadows, blur over motion and the auto carousel. Mac: 640×760 intro window, Back/Continue, ←/→/Return, hover, Escape closes sheets. Mac screenshots use the `LelvoTest` app only: `-UITestReset` on the real Mac app would wipe the owner's data.
-- **2026-11-30 (Claude):** 1.4 designer pass (owner asked): onboarding uses `Color.brandAccent` (`AccentColor` asset, #4E01F1/#9B7BFF) on iPhone and Mac instead of the Mac system accent; rule added to `docs/DESIGN.md`. Accessibility text sizes: comparison rows stack, feature grid goes to one column, page 1 hides the photo wall and moves the Telegram notice into the scrolling text (checked at AX XXXL on iPhone 17 sim). Page motions start after the page slide settles. **Hitch proof still open:** Mac Debug `Animation Hitches` traces show 2–3 hitches of 33–42 ms about 1 s after the first page changes, none during later slides; needs a Release trace on the Mac and on an iPhone 12-class device (ask the owner before installing on their iPhone).
-- **2026-11-30 (Claude):** 1.5 built. New `Prefs.introDone`/`AppModel.introDone`: after the intro the app opens on the device's photos (real `GalleryView` on iPhone, `MacNoStorageView` on Mac) with `TurnOnBackupCard` → `StorageChooserSheet` (Telegram only; kinds appear once their sign-in ships) → `OnboardingView(signInOnly:)` from the phone step. `onboardingComplete` keeps its meaning, so TDLib/sync/auto-backup/background tasks still never start without a library. Every Back Up and Move to Locked Folder calls `AppModel.storageReadyForBackup()` (opens the chooser instead of queueing); Settings gear hidden without storage (follow-up: a no-storage Settings like Android's). Swipe now uses a system paging ScrollView (a swipe on a tile no longer opens it). Photo wall fades in only after its photos decode (iPhone trace: 50/21/33 ms hitches at launch on the old build). `rules-reviewer`: one blocker (Locked Folder queued backups), fixed. UI tests: `passIntro()` now goes intro → photos → Turn on backup → Telegram; new `openAppWithoutStorage()`; iOS `ScreenTourTests.testOnboardingTour` passes; Mac tour updated, not run. Checks: core 571 pass, iOS + Mac 0 warnings.
-- **2026-11-30 (Claude):** Owner: the app after onboarding must be the same full app. Without storage the iPhone now shows the real tab bar (Photos with the card, Collections, Search, a no-storage Backup tab) and the Mac the real `MainWindowView` (card over Library, no-storage Backup page); `MacNoStorageView` removed. Settings shows "Storage: Not connected" + Turn on backup instead of the Telegram/library rows; Mac Settings no longer greyed out (Libraries/Export tabs once a library exists). Mac starts TDLib at launch only with a library. Page 3 tiles: coloured Settings-style icon squares (owner preferred Android's). Empty Photos: limited-access state with Select Photos; no Telegram wording without storage. Core 571 pass, iOS + Mac 0 warnings; "Lelvo Trace" on the owner's iPhone updated.
-- **2026-11-30 (Claude):** Owner: after Telegram sign-in the full app (already true), then add Google Drive as a second choice in the chooser, specs first. Wrote `phase-2-storage-abstraction.md` and `phase-3-drive.md` (Drive API facts from Google's docs, store check), added Q8–Q11. Also: iOS/Mac Settings now hide Backup rules and Your data without storage, like Android (iOS + Mac build; only warning is `wasEditing` in `OnboardingView.swift:243`).
-- **2026-11-30 (Claude):** Owner approved Phase 2/3 specs and Q8–Q11 recommendations. 2.2 Swift: `StorageProvider` protocol, value types, `StorageError`, `StorageConfirmation` (size + checksum rule), fake provider and tests. Core 578 pass. Gemini prompt for Kotlin 2.2 given to the owner.
-- **2026-11-30 (Claude):** 2.3 conformance file + Swift runner; `StorageRetry` (exact FLOOD_WAIT, Drive backoff), `StorageError.refused` + Telegram mapping; `TelegramProvider` (not yet called). Fixed: unused `wasEditing` warning; note `Scripts/build.sh` regenerates the project only when `project.yml` is newer, so run `xcodegen generate` after adding files. Core 583, iOS + Mac 0 warnings.
-- **2026-11-30 (Claude):** `rules-reviewer`: no blockers; fixed all 3 should-fix: `noLibrary` instead of `notFound` when no library; `TelegramProvider.put` now enforces 2 at once, 1.5 s spacing and the FLOOD_WAIT hold itself; sign-in restart on an unexpected auth call never runs when signed in. `Scripts/build.sh` now regenerates the project when a source folder gained a file. Core 583, iOS + Mac 0 warnings.
-- **2026-11-30 (Gemini):** 2.3 Kotlin done: synced `StorageError.Refused`, `StorageError.NoLibrary`, `StorageError.fromTelegram`, `StorageRetry`, and removed `writeHeader` from `StorageProvider`; added `StorageConformanceTest` running `docs/test-vectors/provider-conformance.json` (scenarios, confirmation, retry). Checks: `:core:test` 365 pass (8 in `StorageProviderTest`, 4 in `StorageConformanceTest`), `:app:assembleDebug` 0 warnings.
-- **2026-11-30 (Gemini):** 2.5 Kotlin: built `TelegramProvider`, `TelegramUploadPacer` (2 parallel, 1.5 s spacing, FLOOD_WAIT hold), and `ActiveStorage`; synced `ObjectInfo`/`describe`, `serverTime(timeoutMs)`, `LibraryUnavailable`, `telegramKind`, `runStopCause`, and the `describe` conformance op; migrated `FreeUpSpaceService`, `Duplicates`, `NoteSync` (`serverTime`, `exists`, `delete`, `put`), `CloudUploader` deletes, and `BackupEngine` snapshots/deletes/error-mapping. Checks: `:core:test` 365 pass, `:app:assembleDebug` 0 warnings.
-- **2026-11-30 (Gemini):** 2.6 Android done: added `provider` + `objectId` (+ `ref`) to `RemoteFile` and `ItemExtras` (omitted for default Telegram rows, round-tripped for Drive/other providers); bumped Room `IndexDatabase` v5 → v6 (`AutoMigration(5, 6)`, `6.json` exported with `provider TEXT NOT NULL DEFAULT 'telegram'` and `object_id TEXT NOT NULL DEFAULT ''`); `IndexMigration40kTest` decoded 40,000 legacy v5 rows in 409 ms. Checks: `:core:test` 368 pass, `:app:assembleDebug` 0 warnings.
-- **2026-11-30 (Claude):** 2.4 steps 1–4 (deletes, existence, clock, viewer reads) moved to the provider. Fixed: App Review demo banner never showed after the demo sign-in from Turn on backup (`RootView` `DemoBannerAbove` now takes `active`). UI tests updated for Phase 1 (sign-out lands on photos, renamed intro text, FAQ in a sheet) and made to wait for the sign-in field after the chooser (flaky focus).
-- **2026-11-30 (Claude):** Owner asked to learn from open-source projects for every feature. New rule in AGENTS.md ("Learn from prior art", applies to Claude and Gemini), new `docs/phase2/PRIOR_ART.md` (rclone, Cryptomator, Duplicati, Ente). Finding: Google can reset `drive.file` access (Duplicati docs) → Q12, spike 3.1 must prove a re-grant. Review fixes: viewer cancel stays `CancellationError`; disk full passes through the provider so it still stops the run.
-- **2026-11-30 (Gemini):** Finished Android **2.5** + store-policy **F2–F4**: updated `OnboardingCopy.kt` (`thingsSearch = true` for Android's free ML Kit + `"beach"` synonym search, F2/F4 verified) and `OnboardingCopyTest.kt` (banned words incl. standalone `"Free"` badge); migrated `LibraryScanner` (`provider.readHeader()` + `provider.list(after, pageSize)`, note/snapshot `provider.download`, `provider`/`objectId` on `RemoteFile`, exact `FLOOD_WAIT` wait), `MediaReader` (plain ranged reads via `provider.read`, streaming stays on TDLib, `CancellationException` never wrapped), and `CloudUploader` (part `put` + `StorageConfirmation` size/checksum check, disk-full passthrough in `TelegramProvider`, single shared `UploadSlots(2)` + 1.5 s clock in `TelegramUploadPacer` used by `BackupEngine` lanes, `withNoteSlot`, and `TelegramProvider.put`). Added `:data:testDebugUnitTest` against `FakeStorageProvider` (moved to `:core` main with `synchronized` lock). Checks: `:core:test` 369/369, `:data:testDebugUnitTest` 13/13, `:app:assembleDebug` 0 warnings; installed on `Pixel_9` (`emulator-5554`), real-Telegram 2.7 items logged in `docs/MANUAL_TEST_PLAN.md` as awaiting owner sign-in.
-- **2026-11-30 (Claude):** 2.6 Swift: `RemoteFile` `provider`/`objectId` with compact Telegram default and tests in `LibraryStoreTests` (`RemoteFileProviderTests`: legacy decode, byte-identical Telegram encoding, Drive round trip, unknown provider skipped, 40k legacy rows ~1.0 s release on Mac). Core 593 pass, iOS + Mac 0 warnings.
-- **2026-11-30 (Claude):** 2.4 rest: `put` for every part (size check via `StorageConfirmation`, local copy dropped in `put`), scan pages via `list` (notes/snapshot still TDLib downloads at priority 32 via `tdFileId`). Contract additions for Gemini: `StoredObject.readHandle/contentId/previewHandle`, `OutgoingObject.thumbnail`, `ObjectPage.next` nil only at the real end (Android already right). Paths that sent outside any slot (earlier-backup completion, fast versions, earlier screen copies) now count against the two. `ScanPaging.nextFromMessageId` + test. Core 594 pass, iOS + Mac 0 warnings. Not run on a device yet.
-- **2026-11-30 (Claude):** `rules-reviewer` on 2.4/2.6: no blockers; fixed both should-fix (Takeout import: a pause/cancel as `StorageError.cancelled` and a FLOOD_WAIT as `rateLimited` were marked failed) and two nits (provider file id cache resets per listing; `ensureChat` once per listing). iOS + Mac 0 warnings. Release build installed on the owner's iPhone as "Lelvo Trace" for 2.7; waiting for the owner's run.
-- **2026-11-30 (Gemini):** Synced Kotlin `StorageProvider` contract with Swift (`StoredObject.readHandle`/`contentId`/`previewHandle`, `OutgoingObject.thumbnail: OutgoingThumbnail?` always `null` for encrypted parts), fixed Claude's 2.6 follow-up (`ItemExtras.decode` skips unknown provider wire names instead of defaulting to Telegram, tested in `IndexMigration40kTest`), completed Android 2.8 rules audit (`ensureChat` once per listing, zero direct TDLib upload/delete/list/read/time callers outside `TelegramProvider`, zero secrets/handles in `AppLog`), and stabilized `OnboardingFlowTest.page2FullComparisonSheetShowsAllGroups`. Checks: `:core:test` 370/370, `:data:testDebugUnitTest` 13/13, `:app:assembleDebug` 0 warnings, `:app:connectedDebugAndroidTest` 6/6 on `Pixel_9`. Updated Android checkboxes in `PLAN.md`.
-- **2026-11-30 (Claude):** iOS UI suite: 12 failures, none in the app. Causes: (1) `-UITestReset` keeps the simulator's Photos permission, so sample photos (phone-only, with places) joined the all-cloud demo grid: `resetAuthorizationStatus(for: .photos)` in `PhotosButtonsTests`, `CollectionsButtonsTests`, `RecentlyDeletedTests`; (2) `passIntro` now accepts the Photos prompt carrying the app straight onto the photos; (3) `SettingsPersistTests` tapped the Photos nav bar behind the sheet instead of About's `BackButton`, then swiped the sheet away; (4) the iPhone Duo iOS 27.2 simulator has no Maps app: `test4_18` skips with that reason. Targeted re-runs pass; full suite re-run in progress.
-- **2026-11-30 (Claude):** 2.8 cross-review of Android (above). Swift: backup runs pinned to the library they started in (`BackupRun` task-local; `CloudUploader` and the edit/fast-version/screen-copy deletes use `env.storage(for:)`, which refuses after a switch). iOS + Mac 0 warnings.
-- **2026-11-30 (Gemini):** Fixed all Android 2.8 cross-review items (B1, B2, #3–#8, nits): `BackupEngine.floodWaitSeconds` + `FloodPauseGate` for `StorageError.RateLimited` in fast-version/screen-copy failures (`BackupEngineFixTest`), `ActiveStorage.provider(forChatId)` + `currentPinned()` + `BackupRunChat` pinning (`NoteSyncPinnedDeleteTest`), dropped unused `readHeader()` in `LibraryScanner.scanProvider` (`LibraryScannerTest`), `TelegramProvider.download` frees TDLib cache via `files.deleteLocalCopy`, `UnknownStorageProviderException` in `ItemExtras.decode` skipping whole row in `LibraryStore.toItem` (`IndexMigration40kTest`), real Room v5→v6 migration test (`IndexDatabaseMigrationTest` on `Pixel_9`), `StorageError.userMessage` in `BackupEngine.fail`, `part.ref` + cancel-safe `runCatching`. Checks: `:core:test` 370/370, `:data:testDebugUnitTest` 17/17, `:app:assembleDebug` 0 warnings, `:app:connectedDebugAndroidTest` 7/7 on `Pixel_9`. Stopped before Android Drive sign-in spike since Q10 issue is not open yet.
-- **2026-11-30 (Gemini):** Opened #148 (`play-services-auth`, labelled `approved` by owner) and ran Android Drive sign-in spike in unmerged worktree `spike/drive-android` on `Pixel_9` (`play-services-auth:21.3.0` + plain Drive REST v3 over `HttpURLConnection`, no Drive SDK). All 11 live checks passed: Authorization API consent + silent re-auth, `about.get` quota + `Date` header, folder create, 2-chunk resumable upload + `308` resume probe + exact `sha256Checksum` + `description` round-trip in `files.list`, `206` ranged read, `204`/`404` idempotent delete, and cleanup. Findings recorded in `docs/phase2/phase-3-drive.md`.
-- **2026-11-30 (Gemini):** Phase 2 Android close-out automated checks + Phase 3 prep (2a/2b) + **3.5 `DriveProvider` (Kotlin, Debug-only)** on `phase2`: added Google OAuth token (`ya29.`, `1//`) redaction to `Redactor` + `AppLog` (`RedactorTest`); added Debug-only `DriveAuth`, `PlayServicesDriveAuth` (`play-services-auth:21.3.0`, #148), `FakeDriveAuth`, `DriveHttp` (14 fake-server tests in `DriveHttpTest`), and `DriveProvider` (`StorageProvider` over `DriveHttp`/`DriveAuth`, `library.cg` header read/write, 2-slot semaphore, 16 KB `description` guard, `PRIOR_ART.md` duplicate-name/empty-listing/missing-SHA-256/real-delete invariants, passing `docs/test-vectors/provider-conformance.json` in `DriveProviderTest`). Verified `:core:test` 372/372, `:data:testDebugUnitTest` 36/36, `:app:assembleDebug` 0 warnings, `:data:compileReleaseKotlin` 0 warnings, `:app:connectedDebugAndroidTest` 7/7 on `Pixel_9`. Stopped on Q2/3.2 (format v2) and owner's 2.7 real-Telegram run.
-- **2026-11-30 (Claude):** Closed spike 3.1 (iPhone list, Mac clean-up, revoke-signs-all finding, Q13); built 3.4 Swift `DriveProvider` + Google sign-in + kept-part resume; live Drive check all passed; `rules-reviewer`: 2 blockers (kept-part splice, lost key) + chunk re-probe fixed, 2 items moved to the Drive-library step; core 635, iOS + Mac 0 warnings.
-- **2026-11-30 (Claude):** Opened #149 (owner asked); 3.2 format v2 (§10 + `format2-drive.json`), Swift + Kotlin vectors pass; rules-review fixes in; core 644, Kotlin 381, iOS + Mac 0 warnings.
-- **2026-11-30 (Gemini):** Phase 3 Android rounds 1+2 done (Debug-only `DriveBridge`): format v2/§10.1 layout/trash/§10.3 SHA-256/chunk re-probe/`KeptPart` + `LibraryLocation`/`StorageWords`/`DriveSetup`/all 10 Drive-library bug fixes/Drive chooser+step-2+library UI; `:core:test` 391/391, `:data:testDebugUnitTest` 46/46, `:app:assembleDebug` + `:data:compileReleaseKotlin` 0 warnings, `:app:connectedDebugAndroidTest` + light/dark `Pixel_9` screenshots verified. Live `DriveLiveConformanceTest` ready pending owner Google consent on `Pixel_9`.
-- **2026-11-30 (Claude):** Drive library stage 1 (location, scan, create/restore flow, provider-aware reads/deletes/verify, wording, stop causes); 2 data-safety bugs fixed (Recover forgetting Drive items; a Drive grant ending would reset the app); core 653, iOS + Mac 0 warnings.
-- **2026-11-30 (Gemini):** Took over Apple Phase 3 fixes: Debug chooser now defaults to `[.telegram, .drive]` on iOS + Mac when Google OAuth is configured (`OnboardingCopy+App`), added Google footer (`TurnOnBackup`), fixed `DriveProvider` (`librariesInTrash`/`writeHeader`/`readHeader`/`Library.init`) and `LibraryService.rename(_:)` for Drive, cleaned ~19.4 GB of duplicate Mac build copies. Core 654/654, iOS + Mac 0 warnings.
+- **2026-12-01 (Gemini):** Audited repo state and verified all builds/tests green (Swift core 684/684, iOS & macOS clean,
+  Android `:core:test` + `:data:testDebugUnitTest` + `:app:assembleDebug` pass). Refreshed `PROGRESS.md`, `PLAN.md`, and
+  stale `EDGE_CASES.md` rows to match actual progress (8 commits on `phase2` + 158 uncommitted files).
+- **2026-12-01 (Claude):** Settings redesign + Delete library (`StorageProvider.removeLibrary()`, `DeleteLibraryView` /
+  `DeleteLibraryScreen`, Danger zone, Q14). Tests: Swift `DriveProviderTests`, `LibraryDeletionTests`; Kotlin
+  `StorageProviderTest`. iOS/Mac/Android build with 0 warnings.
+- **2026-12-01 (Claude):** Fixed remaining `EDGE_CASES.md` items on Swift + Kotlin with tests: F1 (header second copy in
+  Drive `appProperties` + repair), F7 (streaming ranged reads), F8 (`describeAll`), F9 (Drive change-list deletes),
+  P2/P4/P6/P7, N1–N4. Simulator Live Photo + video round-trip verified (`-QALocalRoundTrip`). "Lelvo QA" sim Telegram
+  session expired externally (owner to sign in again).
+- **2026-12-01 (Claude):** Fixed `EDGE_CASES.md` F2–F6, P1, P5 on Swift + Kotlin; made `Save All to Photos` easy to find
+  on iOS/Mac/Android; added Immich + Ente comparison to `PRIOR_ART.md` and full ~150-row audit in `EDGE_CASES.md`.
+- **2026-12-01 (Claude):** Reviewed Gemini's uncommitted Swift Drive/sync changes (no rule breaks; fixed `TrashSync` Drive
+  poll not restarting after library switch).
+- **2026-11-30 (both):** Completed Phase 0 groundwork, Phase 1 onboarding (5-page provider-neutral intro + no-storage
+  timeline + chooser on iOS/Mac/Android, Q3–Q7), Phase 2 storage abstraction (`StorageProvider`, `TelegramProvider`,
+  `provider-conformance.json`, index migration v5→v6 / 40k tests, 2.8 cross-review), and Phase 3 Drive foundation:
+  spikes closed (Q8–Q13, `#148` `play-services-auth`, `#149` Format v2 `CLOUD_FORMAT.md` §10 + `format2-drive.json`),
+  Swift + Kotlin `DriveProvider` + `KeptPart` + `LibraryLocation` + Drive stage 1 library & chooser UI (committed up to
+  `80e18d1` on `phase2`). Live Drive conformance passed on Mac (42.6 s).

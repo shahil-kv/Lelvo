@@ -301,5 +301,118 @@
         "isLibrary": false
       }
     ]
+  },
+  "headerCopy": {
+    "about": "§10.1 second copy of the header in the library folder's tags. Writers set every chunk key 00–24 (unused ones to null) and the SHA key; readers join chunks from 00 until one is missing and keep them only if the SHA matches. library.cg wins when it has lines.",
+    "keyPrefix": "lelvoHeader",
+    "shaKey": "lelvoHeaderSha",
+    "chunkBytes": 100,
+    "maxChunks": 25,
+    "lines": [
+      "#cloudgallery-library cg:2;e2e:1;a2:2,19456,1;s:QUFBQUFBQUFBQUFBQUFBQQ==;wk:QkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQk;rk:Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0",
+      "#cloudgallery-library cg:1;e2e:1;it:600000;s:RERERERERERERERERERERA==;kc:RUVFRUVFRUVFRUVFRUVFRQ=="
+    ],
+    "tags": {
+      "lelvoHeader00": "#cloudgallery-library cg:2;e2e:1;a2:2,19456,1;s:QUFBQUFBQUFBQUFBQUFBQQ==;wk:QkQkQkQkQkQkQkQkQkQkQkQk",
+      "lelvoHeader01": "QkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQk;rk:Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0",
+      "lelvoHeader02": "Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0\n#cloudgallery-library cg:1;e2e:1;it:600000;s:RERERERERERERE",
+      "lelvoHeader03": "RERERERA==;kc:RUVFRUVFRUVFRUVFRUVFRQ==",
+      "lelvoHeaderSha": "586637e4e5c3615e"
+    },
+    "read": [
+      {
+        "about": "copy only",
+        "tags": {
+          "lelvoHeader00": "#cloudgallery-library cg:2;e2e:1;a2:2,19456,1;s:QUFBQUFBQUFBQUFBQUFBQQ==;wk:QkQkQkQkQkQkQkQkQkQkQkQk",
+          "lelvoHeader01": "QkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQk;rk:Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0",
+          "lelvoHeader02": "Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0\n#cloudgallery-library cg:1;e2e:1;it:600000;s:RERERERERERERE",
+          "lelvoHeader03": "RERERERA==;kc:RUVFRUVFRUVFRUVFRUVFRQ==",
+          "lelvoHeaderSha": "586637e4e5c3615e"
+        },
+        "lines": [
+          "#cloudgallery-library cg:2;e2e:1;a2:2,19456,1;s:QUFBQUFBQUFBQUFBQUFBQQ==;wk:QkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQk;rk:Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0",
+          "#cloudgallery-library cg:1;e2e:1;it:600000;s:RERERERERERERERERERERA==;kc:RUVFRUVFRUVFRUVFRUVFRQ=="
+        ]
+      },
+      {
+        "about": "a chunk edited",
+        "tags": {
+          "lelvoHeader00": "#cloudgallery-library cg:2;e2e:1;a2:2,19456,1;s:QUFBQUFBQUFBQUFBQUFBQQ==;wk:QkQkQkQkQkQkQkQkQkQkQkQk",
+          "lelvoHeader01": "QkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQk;rk:Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0QA",
+          "lelvoHeader02": "Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0\n#cloudgallery-library cg:1;e2e:1;it:600000;s:RERERERERERERE",
+          "lelvoHeader03": "RERERERA==;kc:RUVFRUVFRUVFRUVFRUVFRQ==",
+          "lelvoHeaderSha": "586637e4e5c3615e"
+        },
+        "lines": []
+      },
+      {
+        "about": "a chunk missing",
+        "tags": {
+          "lelvoHeader00": "#cloudgallery-library cg:2;e2e:1;a2:2,19456,1;s:QUFBQUFBQUFBQUFBQUFBQQ==;wk:QkQkQkQkQkQkQkQkQkQkQkQk",
+          "lelvoHeader02": "Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0\n#cloudgallery-library cg:1;e2e:1;it:600000;s:RERERERERERERE",
+          "lelvoHeader03": "RERERERA==;kc:RUVFRUVFRUVFRUVFRUVFRQ==",
+          "lelvoHeaderSha": "586637e4e5c3615e"
+        },
+        "lines": []
+      },
+      {
+        "about": "no copy",
+        "tags": {
+          "lelvoKind": "library"
+        },
+        "lines": []
+      }
+    ],
+    "choose": [
+      {
+        "about": "file only",
+        "file": [
+          "#cloudgallery-library cg:2;e2e:1;a2:2,19456,1;s:QUFBQUFBQUFBQUFBQUFBQQ==;wk:QkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQk;rk:Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0"
+        ],
+        "copy": [],
+        "use": [
+          "#cloudgallery-library cg:2;e2e:1;a2:2,19456,1;s:QUFBQUFBQUFBQUFBQUFBQQ==;wk:QkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQk;rk:Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0"
+        ]
+      },
+      {
+        "about": "copy only",
+        "file": [],
+        "copy": [
+          "#cloudgallery-library cg:1;e2e:1;it:600000;s:RERERERERERERERERERERA==;kc:RUVFRUVFRUVFRUVFRUVFRQ=="
+        ],
+        "use": [
+          "#cloudgallery-library cg:1;e2e:1;it:600000;s:RERERERERERERERERERERA==;kc:RUVFRUVFRUVFRUVFRUVFRQ=="
+        ]
+      },
+      {
+        "about": "both, they differ: the file wins",
+        "file": [
+          "#cloudgallery-library cg:2;e2e:1;a2:2,19456,1;s:QUFBQUFBQUFBQUFBQUFBQQ==;wk:QkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQk;rk:Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0"
+        ],
+        "copy": [
+          "#cloudgallery-library cg:1;e2e:1;it:600000;s:RERERERERERERERERERERA==;kc:RUVFRUVFRUVFRUVFRUVFRQ=="
+        ],
+        "use": [
+          "#cloudgallery-library cg:2;e2e:1;a2:2,19456,1;s:QUFBQUFBQUFBQUFBQUFBQQ==;wk:QkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQkQk;rk:Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0Q0"
+        ]
+      },
+      {
+        "about": "neither",
+        "file": [],
+        "copy": [],
+        "use": []
+      }
+    ],
+    "tooLong": {
+      "repeat": "A",
+      "count": 2501,
+      "tags": null
+    },
+    "notAscii": {
+      "lines": [
+        "#cloudgallery-library cg:2;é"
+      ],
+      "tags": null
+    }
   }
 }

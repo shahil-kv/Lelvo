@@ -27,8 +27,8 @@ Decisions change only with owner approval and a dated reason.
 |---|---|---|---|
 | 0 | Groundwork: tracker, rules, skills, initial decisions | Groundwork committed; Phase 1 blockers resolved | (this file) |
 | 1 | Onboarding: one app, any storage; enter the app without sign-in | Fresh install reaches the timeline in 5 pages with no sign-in, on iOS, macOS, Android | [`phase-1-onboarding.md`](phase-1-onboarding.md) |
-| 2 | Storage-provider layer: Telegram moved behind `StorageProvider`; format v2 spec + test vectors + shared conformance scenarios | All tests pass; Telegram backup/restore behaves identically; lands on `main` with no flag | [`phase-2-storage-abstraction.md`](phase-2-storage-abstraction.md) (draft) |
-| 3 | Google Drive provider (debug-flagged until launch); chooser offers Telegram + Google Drive | Back up and restore 40k photos on Drive across iOS, macOS, Android | [`phase-3-drive.md`](phase-3-drive.md) (draft) |
+| 2 | Storage-provider layer: Telegram moved behind `StorageProvider`; format v2 spec + test vectors + shared conformance scenarios | All tests pass; Telegram backup/restore behaves identically; lands on `main` with no flag | [`phase-2-storage-abstraction.md`](phase-2-storage-abstraction.md) (approved) |
+| 3 | Google Drive provider (debug-flagged until launch); chooser offers Telegram + Google Drive | Back up and restore 40k photos on Drive across iOS, macOS, Android | [`phase-3-drive.md`](phase-3-drive.md) (approved) |
 | 4 | Multi-copy backup (e.g. Telegram + Drive) | Item counts as backed up only after every configured copy confirms | `phase-4-multi-copy.md` (TBD) |
 | 5 | Plans & Billing: Free / Plus / Pro, StoreKit 2 + Play Billing | Purchase, restore, and entitlements work on iOS, macOS, Android | `phase-5-plans-billing.md` (TBD) |
 | 6 | Encrypted share links + web viewer | A share link opens in the apps and in a browser | `phase-6-sharing.md` (TBD) |
@@ -45,8 +45,8 @@ session, `[ ]` pending, `[-]` N/A.
 | Task | Description | Core | iOS | macOS | Android | Done when |
 |---|---|---|---|---|---|---|
 | 0.1 | Create `phase2` branch, `docs/phase2/*`, skills, and rule updates | [x] | [-] | [-] | [-] | Files exist on `phase2` branch |
-| 0.2 | Walk through owner's Phase 2 requirements & resolve initial `QUESTIONS.md` | [ ] | [-] | [-] | [-] | Locked decisions recorded in `PLAN.md` |
-| 0.3 | Open approved GitHub issue for Format v2 bump (`AGENTS.md` rule 2) | [ ] | [-] | [-] | [-] | Issue linked in `PLAN.md` |
+| 0.2 | Walk through owner's Phase 2 requirements & resolve initial `QUESTIONS.md` | [x] | [-] | [-] | [-] | Locked decisions recorded in `PLAN.md` (Q2–Q14 resolved) |
+| 0.3 | Open approved GitHub issue for Format v2 bump (`AGENTS.md` rule 2) | [x] | [-] | [-] | [-] | Issue #149 (`approved`) linked; CLOUD_FORMAT §10 done |
 
 ### Phase 1 — Onboarding
 
@@ -62,12 +62,12 @@ Owners and file split are in [`phase-1-onboarding.md`](phase-1-onboarding.md#tas
 | 1.6 | Intro rewrite, Android (Material 3) | Gemini | [-] | [-] | [-] | [x] | 5-page M3 intro + sheets, light/dark screenshots, frame timing |
 | 1.7 | Enter the app with no storage, Android | Gemini | [-] | [-] | [-] | [x] | Same as 1.5 |
 | 1.8 | UI tests | Claude / Gemini | [-] | [ ] | [ ] | [x] | Android `OnboardingFlowTest` 6/6 on `Pixel_9` |
-| 1.9 | Store and test-plan docs | Gemini | [-] | [-] | [-] | [-] | Checklists match the flow |
+| 1.9 | Store and test-plan docs | Gemini | [-] | [x] | [x] | [x] | Checklists match the flow (`PLAYSTORE.md`, `APP_STORE_RELEASE.md`, `MANUAL_TEST_PLAN.md`) |
 | 1.10 | Cross-review | Both | [-] | [ ] | [ ] | [ ] | Comments resolved |
 
 ### Phase 2 — Storage-Provider Layer
 
-Tasks 2.1–2.8 are in [`phase-2-storage-abstraction.md`](phase-2-storage-abstraction.md#tasks), waiting for owner approval and Q2.
+Tasks 2.1–2.8 are in [`phase-2-storage-abstraction.md`](phase-2-storage-abstraction.md#tasks) (approved; 2.1–2.6 & 2.8 done, 2.7 real-Telegram device proof open).
 
 ### Phase 3 — Google Drive
 
