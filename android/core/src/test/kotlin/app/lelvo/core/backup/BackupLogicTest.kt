@@ -176,6 +176,16 @@ class UploadOrderTest {
         )
         assertEquals(listOf("halfDone", "live", "oldPhoto", "newVideo", "oldVideo"), UploadOrder.sorted(items).map { it.filename })
     }
+
+    @Test fun manuallyChosenItemsGoBeforeAutomaticOnes() {
+        val halfDone = item(name = "halfDone", kind = ItemKind.Video, day = 1, cloud = true)
+        val chosenPhoto = item(name = "chosenPhoto", day = 2, chosen = true)
+        val chosenVideo = item(name = "chosenVideo", kind = ItemKind.Video, day = 3, chosen = true)
+        val autoPhoto = item(name = "autoPhoto", day = 10)
+        val autoVideo = item(name = "autoVideo", kind = ItemKind.Video, day = 11)
+        val items = listOf(autoPhoto, autoVideo, chosenVideo, chosenPhoto, halfDone)
+        assertEquals(listOf("halfDone", "chosenPhoto", "chosenVideo", "autoPhoto", "autoVideo"), UploadOrder.sorted(items).map { it.filename })
+    }
 }
 
 /** iOS `UploadStallTests`. */
@@ -328,12 +338,14 @@ class BackupCountsTest {
         val plain = item()
         assertFalse(UploadOrder.extrasMarkInProgress(ItemExtras.encode(plain)))
         assertFalse(UploadOrder.extrasMarkChosen(ItemExtras.encode(plain)))
-        assertEquals(1, UploadOrder.rank(plain))
+        assertEquals(3, UploadOrder.rank(plain))
+        assertEquals(1, UploadOrder.rank(item(chosen = true)))
+        assertEquals(2, UploadOrder.rank(item(kind = ItemKind.Video, chosen = true)))
         assertTrue(UploadOrder.extrasMarkChosen(ItemExtras.encode(item(chosen = true))))
         val half = item(cloud = true)
         assertTrue(UploadOrder.extrasMarkInProgress(ItemExtras.encode(half)))
         assertEquals(0, UploadOrder.rank(half))
-        assertEquals(2, UploadOrder.rank(item(kind = ItemKind.Video)))
+        assertEquals(4, UploadOrder.rank(item(kind = ItemKind.Video)))
         val resumed = plain.copy(uploadResume = mapOf("o" to FileCrypto.ResumePoint(0, 1024, ByteArray(16), null, "ab")))
         assertTrue(UploadOrder.extrasMarkInProgress(ItemExtras.encode(resumed)))
     }
@@ -389,8 +401,9 @@ class HashReuseAndDeletedTest {
 
 class UploadPolicyTest {
     @Test fun screenCopyOnlyForBigOrRawPhotos() {
-        assertFalse(ScreenCopyPolicy.shouldMake(item().copy(fileSize = 2L shl 20)))
-        assertTrue(ScreenCopyPolicy.shouldMake(item().copy(fileSize = 3L shl 20)))
+        assertFalse(ScreenCopyPolicy.shouldMake(item().copy(fileSize = 1L shl 20)))
+        assertFalse(ScreenCopyPolicy.shouldMake(item().copy(fileSize = 4L shl 20)))
+        assertTrue(ScreenCopyPolicy.shouldMake(item().copy(fileSize = 5L shl 20)))
         assertTrue(ScreenCopyPolicy.shouldMake(item(name = "a.DNG").copy(fileSize = 100)))
         assertFalse(ScreenCopyPolicy.shouldMake(item(kind = ItemKind.Video).copy(fileSize = 30L shl 20)))
         assertFalse(ScreenCopyPolicy.shouldMake(item().copy(fileSize = 30L shl 20, screenCopySkipped = true)))

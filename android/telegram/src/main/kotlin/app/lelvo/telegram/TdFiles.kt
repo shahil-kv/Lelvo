@@ -187,6 +187,19 @@ class TdFiles(private val td: TdClient) {
         withTimeoutOrNull(250) { td.updates.first { it is TdApi.UpdateFile && it.file.id == id } }
     }
 
+    /** Warms the first [count] bytes of a file in TDLib's cache at low priority so opening a video starts at once. */
+    suspend fun prefetch(remoteId: String, count: Long, priority: Int = 8) {
+        val f = file(remoteId)
+        val wanted = minOf(count, f.size)
+        if (wanted <= 0 || windows.containsKey(f.id)) return
+        val have = runCatching { td.send(TdApi.GetFileDownloadedPrefixSize(f.id, 0)).size }.getOrDefault(0L)
+        if (have >= wanted) return
+        gate(f.id).withLock {
+            if (windows.containsKey(f.id)) return@withLock
+            runCatching { retryingFloodWait { td.send(TdApi.DownloadFile(f.id, priority, 0, wanted, true)) } }
+        }
+    }
+
     /** Bytes of downloaded Telegram files on this phone (Settings → Storage); 0 when TDLib can't say. */
     suspend fun storageBytes(): Long = runCatching { td.send(TdApi.GetStorageStatisticsFast()).filesSize }.getOrDefault(0)
 
@@ -233,7 +246,9 @@ class TdFiles(private val td: TdClient) {
 
     private fun gate(fileId: Int) = gates.getOrPut(fileId) { Mutex() }
 
-    private companion object { const val SMALL_READ = 512L shl 10 }
+    // Allow up to one sealed 1 MiB CGFE chunk (1 MiB + 28 B) so trailing `moov` reads on E2E originals
+    // don't cancel and reposition the continuous stream.
+    private companion object { const val SMALL_READ = (1L shl 20) + 64 }
 
     private suspend fun <T> retryingFloodWait(block: suspend () -> T): T {
         while (true) {

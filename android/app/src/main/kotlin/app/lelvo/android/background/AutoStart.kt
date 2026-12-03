@@ -29,6 +29,7 @@ object AutoStart {
                 val now = System.currentTimeMillis()
                 if (now - lastAt < GAP_MS || workActive(app, BackupScheduler.USER)) return@launch
                 if (app.backup.isRunning) {
+                    if (!app.prefs.autoBackup || app.prefs.backupPaused) return@launch
                     AppLog.info("Auto-start on open: backup already running")
                     lastAt = now
                     BackupScheduler.startNow(app, includeNew = false, fromApp = true)
@@ -42,6 +43,7 @@ object AutoStart {
                     AppLog.info("Auto-start on open: nothing new")
                     return@launch
                 }
+                if (!app.prefs.autoBackup || app.prefs.backupPaused) return@launch
                 AppLog.info("Auto-start on open: $waiting waiting")
                 lastAt = System.currentTimeMillis()
                 BackupScheduler.startNow(app, includeNew = false, fromApp = true)

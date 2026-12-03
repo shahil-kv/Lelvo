@@ -101,10 +101,10 @@ class MediaReader(
         return out.toByteArray()
     }
 
-    private suspend fun reader(item: LibraryItem, role: String): CgfeRandomReader {
+    private suspend fun reader(item: LibraryItem, role: String, streaming: Boolean = false): CgfeRandomReader {
         val master = library.keys?.master ?: throw MediaException.locked
         val key = "${item.id}/$role"
-        val header = headers[key] ?: readStream(item, role, ByteRange(0, FileCrypto.HEADER_LENGTH.toLong())).also { headers[key] = it }
+        val header = headers[key] ?: readStream(item, role, ByteRange(0, FileCrypto.HEADER_LENGTH.toLong()), streaming = streaming).also { headers[key] = it }
         return CgfeRandomReader(header, streamSize(item, role), master)
     }
 
@@ -115,7 +115,7 @@ class MediaReader(
     /** Plaintext bytes for [range], decrypting only the chunks needed. [streaming]: for the video player. */
     suspend fun read(item: LibraryItem, role: String, range: ByteRange, streaming: Boolean = false): ByteArray {
         if (!item.encrypted) return readStream(item, role, range, streaming)
-        val r = reader(item, role)
+        val r = reader(item, role, streaming = streaming)
         return r.read(range, chunks, "${item.id}/$role") { cipher -> readStream(item, role, cipher, streaming) }
     }
 
@@ -135,24 +135,29 @@ class MediaReader(
             progress(1f)
             return@withContext
         }
-        if (isTelegram) {
-            ps.singleOrNull()?.takeIf { it.size <= WHOLE_LIMIT }?.let { files.download(remoteId(it), priority = 32) }
-        }
-        val total = plaintextSize(item, role)
-        FileOutputStream(destination).use { out ->
-            var offset = 0L
-            while (offset < total) {
-                val data = read(item, role, ByteRange(offset, minOf(total, offset + STEP)))
-                if (data.isEmpty()) break
-                out.write(data)
-                offset += data.size
-                progress(offset.toFloat() / maxOf(total, 1))
+        try {
+            if (isTelegram) {
+                ps.singleOrNull()?.takeIf { it.size <= WHOLE_LIMIT }?.let { files.download(remoteId(it), priority = 32) }
             }
-            if (offset != total) throw MediaException.missing
-        }
-        // Telegram's copy of the ciphertext isn't needed once the plaintext is cached.
-        if (isTelegram) {
-            for (p in parts(item, role)) remoteIds[p.messageId]?.let { files.deleteLocalCopy(it) }
+            val total = plaintextSize(item, role)
+            FileOutputStream(destination).use { out ->
+                var offset = 0L
+                while (offset < total) {
+                    val data = read(item, role, ByteRange(offset, minOf(total, offset + STEP)))
+                    if (data.isEmpty()) break
+                    out.write(data)
+                    offset += data.size
+                    progress(offset.toFloat() / maxOf(total, 1))
+                }
+                if (offset != total) throw MediaException.missing
+            }
+        } finally {
+            // Telegram's copy of the ciphertext isn't needed once the plaintext is cached (or on error/cancellation).
+            if (isTelegram) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    for (p in parts(item, role)) remoteIds[p.messageId]?.let { files.deleteLocalCopy(it) }
+                }
+            }
         }
     }
 
@@ -173,6 +178,19 @@ class MediaReader(
             storage.requireCurrent().read(part.ref, 0L until part.size, priority = 8)
         }
         FileCrypto.decrypt(cipher, master)
+    }
+
+    /**
+     * Warms the first [bytes] of a Telegram video resource in TDLib's local cache so tapping or swiping to it starts
+     * immediately (iOS `MediaReader.prefetch`). Safe to cancel at any time.
+     */
+    suspend fun prefetch(item: LibraryItem, role: String, bytes: Long = 512L shl 10) = withContext(Dispatchers.IO) {
+        if (!library.usesTelegram) return@withContext
+        val part = parts(item, role).firstOrNull()?.takeIf { it.provider == StorageKind.Telegram } ?: return@withContext
+        runCatching {
+            waitUntilReady()
+            files.prefetch(remoteId(part), minOf(bytes, part.size), priority = 8)
+        }
     }
 
     suspend fun telegramStorageBytes(): Long = files.storageBytes()

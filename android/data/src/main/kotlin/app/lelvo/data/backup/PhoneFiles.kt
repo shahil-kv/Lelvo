@@ -89,6 +89,16 @@ class PhoneFiles(context: Context) {
      * Every photo and video, one at a time, without keeping the list. [createdAt] is the same date [PhoneFile] uses.
      * A row the cursor can't read is skipped.
      */
+    private fun baseMediaFilter(): String {
+        val parts = mutableListOf(
+            "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (${MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE}, ${MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO})",
+            "${MediaStore.MediaColumns.SIZE} > 0",
+        )
+        if (android.os.Build.VERSION.SDK_INT >= 29) parts += "${MediaStore.MediaColumns.IS_PENDING} = 0"
+        if (android.os.Build.VERSION.SDK_INT >= 30) parts += "${MediaStore.MediaColumns.IS_TRASHED} = 0"
+        return parts.joinToString(" AND ")
+    }
+
     fun forEachLight(block: (localId: String, isVideo: Boolean, createdAt: Long?, bucketId: String?, bucketName: String?, relativePath: String?) -> Unit) {
         val uri = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
         val columns = arrayOf(
@@ -96,7 +106,7 @@ class PhoneFiles(context: Context) {
             MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.MediaColumns.BUCKET_ID,
             MediaStore.MediaColumns.BUCKET_DISPLAY_NAME, MediaStore.MediaColumns.RELATIVE_PATH,
         )
-        val where = "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (${MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE}, ${MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO})"
+        val where = baseMediaFilter()
         runCatching {
             resolver.query(uri, columns, where, null, null)?.use { c ->
                 while (c.moveToNext()) {
@@ -126,7 +136,7 @@ class PhoneFiles(context: Context) {
 
     private fun query(extra: String?, args: Array<String>?): List<PhoneFile> {
         val out = ArrayList<PhoneFile>()
-        val media = "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (${MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE}, ${MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO})"
+        val media = baseMediaFilter()
         val where = if (extra == null) media else "$media AND $extra"
         runCatching {
             resolver.query(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL), columns, where, args, null)?.use { c ->
@@ -260,6 +270,23 @@ class PhoneFiles(context: Context) {
      */
     fun screenCopy(file: PhoneFile, into: File): Triple<File, Int, Int> {
         val bitmap = decodeForScreen(file) ?: throw ScreenCopyUnreadable()
+        val scaled = fit(bitmap, ScreenCopyPolicy.MAX_PIXEL)
+        into.outputStream().use { scaled.compress(Bitmap.CompressFormat.JPEG, ScreenCopyPolicy.JPEG_QUALITY, it) }
+        return Triple(into, scaled.width, scaled.height)
+    }
+
+    /** Screen copy from an already-downloaded plaintext file on disk (used to self-heal cloud-only photos missing `d`). */
+    fun screenCopy(source: File, into: File): Triple<File, Int, Int> {
+        val bitmap = runCatching {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(source)) { d, info, _ ->
+                val long = maxOf(info.size.width, info.size.height)
+                if (long > ScreenCopyPolicy.MAX_PIXEL) {
+                    val scale = ScreenCopyPolicy.MAX_PIXEL.toFloat() / long
+                    d.setTargetSize(maxOf(1, (info.size.width * scale).toInt()), maxOf(1, (info.size.height * scale).toInt()))
+                }
+                d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+        }.getOrNull() ?: throw ScreenCopyUnreadable()
         val scaled = fit(bitmap, ScreenCopyPolicy.MAX_PIXEL)
         into.outputStream().use { scaled.compress(Bitmap.CompressFormat.JPEG, ScreenCopyPolicy.JPEG_QUALITY, it) }
         return Triple(into, scaled.width, scaled.height)

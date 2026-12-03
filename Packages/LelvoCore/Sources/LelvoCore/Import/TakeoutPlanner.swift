@@ -114,7 +114,7 @@ public enum TakeoutPlanner {
             }
         }
         for key in order where !alreadyImportedKeys.contains(key) {
-            guard let copies = groups[key], copies.allSatisfy({ ext($0.entry.path) == "mov" }) else { continue }
+            guard let copies = groups[key], copies.allSatisfy({ let e = ext($0.entry.path); return e == "mov" || e == "mp" }) else { continue }
             let still = copies.lazy.compactMap { stills[stemKey($0.entry.path)] }.first { pairedVideo[$0] == nil }
             if let still {
                 pairedVideo[still] = key
@@ -122,11 +122,11 @@ public enum TakeoutPlanner {
             }
         }
 
-        // 3. Edited copies: `IMG_1-edited.jpg` goes with `IMG_1.jpg` when both are new.
+        // 3. Edited copies: `IMG_1-edited.jpg` goes with `IMG_1.jpg` (or `IMG_1.HEIC`) when both are new.
         for key in order where !alreadyImportedKeys.contains(key) && consumedBy[key] == nil && pairedVideo[key] == nil {
             for copy in groups[key]! where TakeoutMatcher.kind(ofPath: copy.entry.path) == .photo {
                 guard let originalPath = TakeoutMatcher.originalPath(ofEditedPath: copy.entry.path),
-                      let original = groupByPath[TakeoutMatcher.normalized(originalPath)], original != key,
+                      let original = groupByPath[TakeoutMatcher.normalized(originalPath)] ?? stills[stemKey(originalPath)], original != key,
                       !alreadyImportedKeys.contains(original), consumedBy[original] == nil, edited[original] == nil
                 else { continue }
                 edited[original] = key

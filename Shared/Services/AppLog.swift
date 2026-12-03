@@ -11,13 +11,20 @@ final class AppLog: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "lelvo.log")
     private let osLog = Logger(subsystem: "app.lelvo", category: "app")
+    #if DEBUG
+    private let maxBytes = 4_000_000
+    #else
     private let maxBytes = 1_000_000
+    #endif
     let fileURL: URL
+    // Accessed only on `queue` (ISO8601DateFormatter is not thread-safe).
     private let formatter: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f
     }()
+    private var cachedSecrets: [String] = []
+    private var secretsFetchedAt: Date = .distantPast
 
     private init() {
         let dir = AppPaths.support.appendingPathComponent("Logs", isDirectory: true)
@@ -27,20 +34,26 @@ final class AppLog: @unchecked Sendable {
         log("Log opened for a new app process")
     }
 
-    private var secrets: [String] {
-        [KeychainStore.string(for: .botToken), KeychainStore.string(for: .passphrase), KeychainStore.string(for: .chatId),
-         KeychainStore.string(for: .tdApiHash), TDCredentials.bundled?.apiHash]
+    /// Reads Keychain secrets on `queue` and caches them briefly so high-volume logging never stalls callers with IPC.
+    private func currentSecrets(force: Bool = false) -> [String] {
+        let now = Date()
+        if !force, now.timeIntervalSince(secretsFetchedAt) < 30 { return cachedSecrets }
+        secretsFetchedAt = now
+        cachedSecrets = [KeychainStore.string(for: .botToken), KeychainStore.string(for: .passphrase), KeychainStore.string(for: .chatId),
+                         KeychainStore.string(for: .tdApiHash), TDCredentials.bundled?.apiHash]
             .compactMap { $0 }
+        return cachedSecrets
     }
 
     func log(_ message: String, level: Level = .info) {
-        let clean = Redactor.redact(message, extraSecrets: secrets)
-        osLog.log("\(level.rawValue, privacy: .public) \(clean, privacy: .private)")
-        let line = "\(formatter.string(from: Date())) [\(level.rawValue)] \(clean)\n"
-        #if DEBUG
-        print(line, terminator: "") // visible in a live device console (devicectl --console)
-        #endif
+        let now = Date()
         queue.async { [self] in
+            let clean = Redactor.redact(message, extraSecrets: currentSecrets())
+            osLog.log("\(level.rawValue, privacy: .public) \(clean, privacy: .private)")
+            let line = "\(formatter.string(from: now)) [\(level.rawValue)] \(clean)\n"
+            #if DEBUG
+            print(line, terminator: "") // visible in a live device console (devicectl --console)
+            #endif
             let fm = FileManager.default
             if let size = (try? fm.attributesOfItem(atPath: fileURL.path)[.size] as? NSNumber)?.intValue, size > maxBytes {
                 let old = fileURL.deletingPathExtension().appendingPathExtension("old.log")
@@ -64,7 +77,7 @@ final class AppLog: @unchecked Sendable {
         queue.sync {
             let old = fileURL.deletingPathExtension().appendingPathExtension("old.log")
             let text = [old, fileURL].compactMap { try? String(contentsOf: $0, encoding: .utf8) }.joined()
-            return Redactor.redact(text, extraSecrets: secrets)
+            return Redactor.redact(text, extraSecrets: currentSecrets(force: true))
         }
     }
 
@@ -85,6 +98,13 @@ final class AppLog: @unchecked Sendable {
 }
 
 func appLog(_ message: String) { AppLog.shared.log(message) }
+
+/// Verbose diagnostic breadcrumb compiled out completely in Release builds (never ships to production).
+func debugLog(_ message: @autoclosure () -> String) {
+    #if DEBUG
+    AppLog.shared.log("[DBG] \(message())")
+    #endif
+}
 
 extension URL {
     /// A URL from a string literal known to be valid at compile time.

@@ -116,6 +116,19 @@ import java.util.Locale
 /** Pinch steps: columns and how sections are split, like Photos' day, month and year views. */
 private val zoomLevels = listOf(2 to Timeline.Grouping.Day, 3 to Timeline.Grouping.Day, 5 to Timeline.Grouping.Month, 8 to Timeline.Grouping.Year)
 
+private fun filterIcon(f: GalleryFilter): Int = when (f) {
+    GalleryFilter.Videos -> R.drawable.ic_videocam
+    GalleryFilter.LivePhotos -> R.drawable.ic_motion_photos
+    GalleryFilter.InCloud -> R.drawable.ic_cloud_done
+    GalleryFilter.CloudOnly -> R.drawable.ic_cloud
+    GalleryFilter.NotBackedUp -> R.drawable.ic_cloud_off
+    GalleryFilter.Favorites -> R.drawable.ic_favorite
+    is GalleryFilter.Folder -> R.drawable.ic_folder
+    is GalleryFilter.Matching -> R.drawable.ic_calendar
+    is GalleryFilter.Album -> R.drawable.ic_photo_library
+    GalleryFilter.Locked -> R.drawable.ic_lock
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TimelineScreen(
@@ -269,11 +282,13 @@ fun TimelineScreen(
                         )
                         DropdownMenuItem(
                             text = { Text("All photos") },
+                            leadingIcon = { Icon(painterResource(R.drawable.ic_photo_library), contentDescription = null) },
                             trailingIcon = { if (filter == null) Icon(painterResource(R.drawable.ic_check_circle), null) },
                             onClick = { menu = false; menuFilter = null },
                         )
                         for (f in GalleryFilter.entries) DropdownMenuItem(
                             text = { Text(f.title) },
+                            leadingIcon = { Icon(painterResource(filterIcon(f)), contentDescription = null) },
                             trailingIcon = { if (filter == f) Icon(painterResource(R.drawable.ic_check_circle), null) },
                             onClick = { menu = false; menuFilter = f },
                         )
@@ -294,14 +309,24 @@ fun TimelineScreen(
                     // The filter in use, one tap to clear, like Google Photos' search chips.
                     InputChip(
                         selected = true, onClick = { menuFilter = null }, label = { Text(f.title) },
+                        leadingIcon = { Icon(painterResource(filterIcon(f)), null, Modifier.size(18.dp)) },
                         trailingIcon = { Icon(painterResource(R.drawable.ic_close), "Show all photos", Modifier.size(18.dp)) },
                         modifier = Modifier.padding(horizontal = 16.dp),
                     )
                 }
                 // This branch is only when `collection == null` (see topBar when above).
                 if (filter == null && !isDemo && partialAccess) LimitedAccessBanner()
-                if (filter == null && !isDemo && onTurnOnBackup != null) {
-                    TurnOnBackupCard(onboardingCopy, onTurnOnBackup, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                var backupCardDismissed by remember { mutableStateOf(app.prefs.backupCardDismissed) }
+                if (filter == null && !isDemo && onTurnOnBackup != null && !backupCardDismissed) {
+                    TurnOnBackupCard(
+                        copy = onboardingCopy,
+                        onTurnOn = onTurnOnBackup,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        onDismiss = {
+                            app.prefs.backupCardDismissed = true
+                            backupCardDismissed = true
+                        },
+                    )
                 }
                 backup?.takeIf { it.running }?.let { BackupProgress(it) }
             }
@@ -601,9 +626,13 @@ private fun Grid(
     val side = LocalConfiguration.current.screenWidthDp.dp / columns
     val state = rememberLazyGridState()
     val scrollLoading = rememberScrollLoading(state)
-    val flat = remember(sections) { sections.flatMap { s -> listOf<GalleryEntry?>(null) + s.items } }
+    val hasHeader = header != null
+    val flat = remember(sections, hasHeader) {
+        (if (hasHeader) listOf<GalleryEntry?>(null) else emptyList()) + sections.flatMap { s -> listOf<GalleryEntry?>(null) + s.items }
+    }
     val sidePx = with(androidx.compose.ui.platform.LocalDensity.current) { side.roundToPx() }
     PrefetchAhead(state, scrollLoading, columns, sidePx) { flat.getOrNull(it) }
+    PreloadVisibleVideos(state) { flat.getOrNull(it) }
     val nearEnd by androidx.compose.runtime.rememberUpdatedState(onNearEnd)
     // Restart when a new page arrives, so staying at the bottom loads the page after that too.
     LaunchedEffect(state, sections) {
@@ -629,7 +658,6 @@ private fun Grid(
     // walk the whole library the way a jump to an old row did.
     LaunchedEffect(newest) { if (windowStart > 0) state.requestScrollToItem(0) }
     // Where each section's header sits in the grid: a header, then its tiles.
-    val hasHeader = header != null
     LaunchedEffect(state, hasHeader) {
         if (!hasHeader) return@LaunchedEffect
         snapshotFlow { state.firstVisibleItemIndex > 0 }.distinctUntilChanged().collect(onHeaderScrolledAway)

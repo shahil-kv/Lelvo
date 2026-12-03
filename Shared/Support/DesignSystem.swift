@@ -72,14 +72,18 @@ struct StatusPill: View {
     let tint: Color
 
     var body: some View {
-        Label(text, systemImage: symbol)
-            .font(.caption.weight(.semibold))
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .foregroundStyle(tint)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(tint.opacity(0.12), in: Capsule())
+        // Explicit HStack instead of Label: SwiftUI Form injects a LabelStyle that collapses the title text on iOS.
+        HStack(spacing: 5) {
+            Image(systemName: symbol)
+            Text(text)
+        }
+        .font(.caption.weight(.semibold))
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+        .foregroundStyle(tint)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(tint.opacity(0.12), in: Capsule())
     }
 }
 
@@ -142,7 +146,7 @@ struct MetricTile: View {
                 .foregroundStyle(.primary)
                 .contentTransition(.numericText())
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(0.65)
             Text(title)
                 .font(.caption)
                 .foregroundStyle(.secondary)

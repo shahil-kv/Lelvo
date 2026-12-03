@@ -337,8 +337,8 @@ only means signing in again: the library is in Telegram.
 Settings → General → VPN & Device Management → trust your Apple ID; and Settings → Privacy & Security → Developer
 Mode → on, if iOS asks.
 
-**Will it be on the App Store?**
-That's the plan. The checklist is in [APP_STORE_RELEASE.md](APP_STORE_RELEASE.md).
+**Is it on the App Store?**
+Yes. [Download Lelvo on the App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone (iOS 17 or later).
 
 ---
 

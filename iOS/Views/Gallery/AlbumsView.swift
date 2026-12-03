@@ -42,6 +42,13 @@ final class CollectionsModel: ObservableObject {
                 }
             })
         }
+        // Documents and Receipts comes from search's photo facts; refresh as newly restored photos are read.
+        observers.append(NotificationCenter.default.addObserver(forName: SearchService.didIndex, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.revision >= 0 else { return }
+                await self.refresh(entries: self.lastEntries, revision: self.wanted, force: true)
+            }
+        })
     }
 
     deinit { observers.forEach { NotificationCenter.default.removeObserver($0) } }
@@ -130,8 +137,8 @@ final class CollectionsModel: ObservableObject {
         var albumCovers = Array<GalleryEntry?>(repeating: nil, count: all.count)
         var smartCounts = Array(repeating: 0, count: smartTypes.count)
         var smartCovers = Array<GalleryEntry?>(repeating: nil, count: smartTypes.count)
-        var favCount = 0, videoCount = 0, liveCount = 0, cloudCount = 0, notBackedCount = 0, docCount = 0
-        var favCover: GalleryEntry?, videoCover: GalleryEntry?, liveCover: GalleryEntry?, cloudCover: GalleryEntry?, notBackedCover: GalleryEntry?, docCover: GalleryEntry?
+        var favCount = 0, videoCount = 0, liveCount = 0, inCloudCount = 0, cloudCount = 0, notBackedCount = 0, docCount = 0
+        var favCover: GalleryEntry?, videoCover: GalleryEntry?, liveCover: GalleryEntry?, inCloudCover: GalleryEntry?, cloudCover: GalleryEntry?, notBackedCover: GalleryEntry?, docCover: GalleryEntry?
 
         let calendar = Calendar.current
         var days: [(Date, [GalleryEntry])] = []
@@ -156,6 +163,9 @@ final class CollectionsModel: ObservableObject {
             }
             if e.isLive {
                 liveCount += 1; if liveCover == nil { liveCover = e }
+            }
+            if e.badge == .backedUp || e.badge == .cloudOnly {
+                inCloudCount += 1; if inCloudCover == nil { inCloudCover = e }
             }
             if e.isCloudOnly {
                 cloudCount += 1; if cloudCover == nil { cloudCover = e }
@@ -228,10 +238,11 @@ final class CollectionsModel: ObservableObject {
         for (i, s) in smartTypes.enumerated() where !pinned.contains(s.title) {
             media.append(makeRow(.album(title: s.title, localIds: s.ids), s.symbol, count: smartCounts[i], cover: smartCovers[i]))
         }
-        media += [
+        c.cloud = [
+            makeRow(.inCloud, "checkmark.icloud", count: inCloudCount, cover: inCloudCover),
             makeRow(.cloudOnly, "icloud", count: cloudCount, cover: cloudCover),
             makeRow(.notBackedUp, "icloud.slash", count: notBackedCount, cover: notBackedCover)
-        ]
+        ].compactMap { $0 }
         c.media = media.compactMap { $0 }
         c.documents = makeRow(.matching(title: "Documents and Receipts", ids: documents), "doc.text", count: docCount, cover: docCover)
         c.trashed = GalleryActions.trashedItems().count
@@ -244,6 +255,7 @@ final class CollectionsModel: ObservableObject {
 /// their first few with See All. Everything shown is counted once per library change, off the main thread, never while
 /// drawing; albums are read from Photos once, then again only when its library changes.
 struct AlbumsView: View {
+    @EnvironmentObject private var app: AppModel
     @EnvironmentObject private var memories: MemoriesModel
     @EnvironmentObject private var collections: CollectionsModel
     @State private var playing: MemoriesModel.Card?
@@ -265,6 +277,7 @@ struct AlbumsView: View {
             /// Kind and title: an album named "Favorites" or "Screenshots" is not the pinned row of that name.
             var id: String { "\(symbol)|\(filter.title)" }
         }
+        var cloud: [Row] = []
         var days: [Row] = []
         var albums: [Row] = []
         var media: [Row] = []
@@ -281,25 +294,32 @@ struct AlbumsView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 28) {
                     pinnedRow
+                    if app.onboardingComplete, !content.cloud.isEmpty { cloudSection }
                     if !memories.cards.isEmpty { memoriesRow }
                     if !content.days.isEmpty { coverRow("Recent Days", rows: content.days) }
                     if !content.albums.isEmpty { albumsSection }
                     placesSection
                     if !content.media.isEmpty { mediaSection }
-                    groupedSection("Utilities") {
-                        if ProStore.offered {
-                            linkRow("Locked Folder", symbol: "lock.fill", pro: true) {
-                                LockedFolderView()
+                    if app.onboardingComplete || ProStore.offered || content.documents != nil {
+                        groupedSection("Utilities") {
+                            if ProStore.offered {
+                                if app.onboardingComplete {
+                                    linkRow("Locked Folder", symbol: "lock.fill", pro: true) {
+                                        LockedFolderView()
+                                    }
+                                    Divider().padding(.leading, 52)
+                                }
+                                linkRow("Smart Cleanup", symbol: "wand.and.stars", pro: true) { DuplicatesView() }
                             }
-                            Divider().padding(.leading, 52)
-                            linkRow("Smart Cleanup", symbol: "wand.and.stars", pro: true) { DuplicatesView() }
+                            if let docs = content.documents {
+                                if ProStore.offered { Divider().padding(.leading, 52) }
+                                linkRow(docs.filter.title, symbol: docs.symbol, count: docs.count) { GalleryView(filter: docs.filter, embedInNavigation: false) }
+                            }
+                            if app.onboardingComplete {
+                                if ProStore.offered || content.documents != nil { Divider().padding(.leading, 52) }
+                                linkRow("Recently Deleted", symbol: "trash", count: content.trashed) { RecentlyDeletedView() }
+                            }
                         }
-                        if let docs = content.documents {
-                            if ProStore.offered { Divider().padding(.leading, 52) }
-                            linkRow(docs.filter.title, symbol: docs.symbol, count: docs.count) { GalleryView(filter: docs.filter, embedInNavigation: false) }
-                        }
-                        if ProStore.offered || content.documents != nil { Divider().padding(.leading, 52) }
-                        linkRow("Recently Deleted", symbol: "trash", count: content.trashed) { RecentlyDeletedView() }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -338,7 +358,8 @@ struct AlbumsView: View {
     /// Shortcuts to what people open most, like Photos' pinned collections: Favorites, Videos, the map and Recently
     /// Deleted, each one tap away.
     private var pinnedRow: some View {
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: typeSize.isAccessibilitySize ? 2 : 4)
+        let count = app.onboardingComplete ? 4 : 3
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: typeSize.isAccessibilitySize ? 2 : count)
         return LazyVGrid(columns: columns, spacing: 12) {
             pinnedTile("Favorites", symbol: "heart.fill", cover: content.favorites?.cover) {
                 GalleryView(filter: .favorites, embedInNavigation: false, showsAlbumHeader: true)
@@ -349,7 +370,9 @@ struct AlbumsView: View {
             pinnedTile("Map", symbol: "map.fill", cover: nil) {
                 PhotoMapView { filter in GalleryView(filter: filter, embedInNavigation: false) }
             }
-            pinnedTile("Recently Deleted", symbol: "trash.fill", cover: nil) { RecentlyDeletedView() }
+            if app.onboardingComplete {
+                pinnedTile("Recently Deleted", symbol: "trash.fill", cover: nil) { RecentlyDeletedView() }
+            }
         }
     }
 
@@ -425,7 +448,7 @@ struct AlbumsView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 AlbumCover(entry: row.cover, symbol: row.symbol).frame(width: 130)
                                 Text(row.filter.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
-                                Text(row.count.formatted()).font(.caption).foregroundStyle(.secondary)
+                                Text(row.count.formatted()).font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
                             }
                             .frame(width: 130)
                         }
@@ -458,7 +481,20 @@ struct AlbumsView: View {
         }
     }
 
-    /// Media types as tiles two across, with counts, like the kinds in Search.
+    /// Cloud backup status right at the top of Collections so users can immediately see what's only in the cloud
+    /// (safe on their library, not taking space on this iPhone) and what still needs backing up.
+    private var cloudSection: some View {
+        groupedSection("Cloud Library") {
+            ForEach(Array(content.cloud.enumerated()), id: \.element.id) { index, row in
+                if index > 0 { Divider().padding(.leading, 52) }
+                linkRow(row.filter.title, symbol: row.symbol, count: row.count) {
+                    GalleryView(filter: row.filter, embedInNavigation: false)
+                }
+            }
+        }
+    }
+
+    /// Media types as tiles two across, with title above count so long names and large numbers never wrap or break.
     private var mediaSection: some View {
         let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 1 : 2)
         return VStack(alignment: .leading, spacing: 12) {
@@ -467,13 +503,27 @@ struct AlbumsView: View {
                 ForEach(content.media) { row in
                     NavigationLink { GalleryView(filter: row.filter, embedInNavigation: false) } label: {
                         HStack(spacing: 10) {
-                            Image(systemName: row.symbol).font(.body.weight(.semibold)).foregroundStyle(.tint).frame(width: 26)
-                            Text(row.filter.title).foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.8)
-                            Spacer(minLength: 4)
-                            Text(row.count.formatted()).font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                            Image(systemName: row.symbol)
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.tint)
+                                .frame(width: 24)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(row.filter.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                Text(row.count.formatted())
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                            }
+                            Spacer(minLength: 0)
                         }
-                        .padding(.horizontal, 14)
-                        .frame(maxWidth: .infinity, minHeight: 52)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
                         .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                         .contentShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                     }
@@ -495,12 +545,18 @@ struct AlbumsView: View {
     private func linkRow<Destination: View>(_ title: String, symbol: String, count: Int? = nil, pro: Bool = false,
                                             @ViewBuilder destination: @escaping () -> Destination) -> some View {
         NavigationLink(destination: destination) {
-            HStack(spacing: 14) {
+            HStack(spacing: 12) {
                 Image(systemName: symbol).font(.body).foregroundStyle(.tint).frame(width: 24)
-                Text(title).foregroundStyle(.primary)
+                Text(title).foregroundStyle(.primary).lineLimit(1)
                 if pro { ProBadge() }
-                Spacer()
-                if let count { Text(count.formatted()).foregroundStyle(.secondary).monospacedDigit() }
+                Spacer(minLength: 8)
+                if let count {
+                    Text(count.formatted())
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
             }
             .padding(.horizontal, 14)
@@ -591,7 +647,7 @@ private struct AlbumGrid: View {
                     VStack(alignment: .leading, spacing: 4) {
                         AlbumCover(entry: row.cover, symbol: row.symbol)
                         Text(row.filter.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1).padding(.top, 4)
-                        Text(row.count.formatted()).font(.subheadline).foregroundStyle(.secondary)
+                        Text(row.count.formatted()).font(.subheadline).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
                     }
                 }
                 .buttonStyle(.plain)

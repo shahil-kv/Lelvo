@@ -80,14 +80,15 @@ val app.lelvo.core.index.LibraryItem.hasFastVersion: Boolean
 /** Words and numbers the player shows, the same as the iPhone's. */
 object VideoLabels {
     /**
-     * "4K", "1080p", "720p"… of a version, from the original's pixel size; the fast version is at most 1920 pixels on
-     * its long side (iOS `resolutionLabel`). Null without a size.
+     * "4K", "1080p", "720p"… of a version, from the original's pixel size; the fast version is at most
+     * [StreamingCopyPolicy.MAX_LONG_SIDE] (1280) pixels on its long side (iOS `resolutionLabel`). Null without a size.
      */
     fun resolution(width: Int, height: Int, version: VideoVersion): String? {
         val long = maxOf(width, height)
         val short = minOf(width, height)
         if (long <= 0 || short <= 0) return null
-        val shown = if (version == VideoVersion.Original) short else Math.round(short * minOf(1.0, 1920.0 / long)).toInt()
+        val maxLong = StreamingCopyPolicy.MAX_LONG_SIDE.toDouble()
+        val shown = if (version == VideoVersion.Original) short else Math.round(short * minOf(1.0, maxLong / long)).toInt()
         return when {
             shown >= 2160 -> "4K"
             shown >= 1440 -> "1440p"
@@ -116,14 +117,20 @@ object VideoLabels {
 
 /** When to store a video's fast version, role `sp` (iOS `StreamingCopyPolicy`, the same numbers). */
 object StreamingCopyPolicy {
-    /** 2 Mbit/s stays below even the low end of measured Telegram speeds (300–900 KB/s), so playback doesn't stop. */
-    const val TARGET_BITS_PER_SECOND = 2_000_000
+    /** Max long side in pixels (720p for 16:9 / 9:16). */
+    const val MAX_LONG_SIDE = 1280
 
-    /** 60 fps videos keep their fluid motion with half as much again. */
-    fun targetBitsPerSecond(fps: Float): Int = if (fps > 31) 3_000_000 else TARGET_BITS_PER_SECOND
+    /** Max frame rate for the fast version (30 fps keeps decode effortless on low-end phones and halves bitrate). */
+    const val MAX_FRAME_RATE = 30f
+
+    /** ~1.1 Mbit/s (~140 KB/s): smooth even on congested 4G and throttled Telegram free accounts. */
+    const val TARGET_BITS_PER_SECOND = 1_100_000
+
+    /** Bitrate for a fast version at [fps] (capped at [MAX_FRAME_RATE]). */
+    fun targetBitsPerSecond(fps: Float): Int = TARGET_BITS_PER_SECOND
 
     /** Below this the original streams about as easily as a fast version would. */
-    const val MINIMUM_BITS_PER_SECOND = 4_000_000.0
+    const val MINIMUM_BITS_PER_SECOND = 2_500_000.0
     const val MINIMUM_BYTES = 4L shl 20
     const val MAXIMUM_SIZE_RATIO = 0.7
 
@@ -142,6 +149,7 @@ object StreamingCopyPolicy {
         if (item.kind != app.lelvo.core.index.ItemKind.Video || item.fileSize < MINIMUM_BYTES || item.streamingCopySkipped || hasCopy(item)) return false
         val bits = bitsPerSecond(item) ?: return false
         val long = maxOf(item.width, item.height); val short = minOf(item.width, item.height)
+        // Only force by resolution above 1080p (4K/1440p for low-end decoders); already-small 1080p (<= 2.5 Mbit/s) streams fine as-is.
         return bits > MINIMUM_BITS_PER_SECOND || long > 1920 || short > 1080
     }
 

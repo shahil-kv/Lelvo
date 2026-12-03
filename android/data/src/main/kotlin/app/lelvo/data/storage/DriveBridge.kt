@@ -30,6 +30,7 @@ interface DriveBridge {
     suspend fun librariesInTrash(): List<DriveLibraryChoice>
     suspend fun createLibrary(title: String, staging: File): DriveLibraryChoice
     suspend fun writeHeader(folderId: String, lines: List<String>, staging: File)
+    suspend fun replaceHeader(folderId: String, lines: List<String>, staging: File)
     suspend fun readHeaderLines(folderId: String): List<String>?
     /** Puts back a deleted `library.cg` or its copy (§10.1) from the header this unlocked device holds. True if it wrote. */
     suspend fun repairHeader(folderId: String, lines: List<String>, staging: File): Boolean

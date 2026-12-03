@@ -15,15 +15,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,6 +56,7 @@ fun TurnOnBackupCard(
     copy: OnboardingCopy,
     onTurnOn: () -> Unit,
     modifier: Modifier = Modifier,
+    onDismiss: (() -> Unit)? = null,
 ) {
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -57,9 +65,9 @@ fun TurnOnBackupCard(
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
-            Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            Modifier.padding(start = 16.dp, end = if (onDismiss != null) 8.dp else 16.dp, top = 14.dp, bottom = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Box(
                 Modifier
@@ -86,13 +94,23 @@ fun TurnOnBackupCard(
             Button(onClick = onTurnOn) {
                 Text(copy.backupCardButton)
             }
+            if (onDismiss != null) {
+                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        painterResource(R.drawable.ic_close),
+                        contentDescription = "Dismiss",
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
     }
 }
 
 /**
- * Material 3 bottom sheet listing only the storage kinds enabled in this build.
- * Selecting one starts that provider's sign-in and library setup.
+ * Material 3 bottom sheet listing only the storage kinds enabled in this build, each with an `(i)` info dialog
+ * explaining how it works and its honest trade-offs.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -103,9 +121,12 @@ fun StorageChooserSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var infoKind by remember { mutableStateOf<StorageKind?>(null) }
     val visibleCards = copy.storageCards.filter {
         it.kind == StorageKind.Telegram || (it.kind == StorageKind.OwnCloud && driveAvailable)
     }
+    var selectedKind by remember(visibleCards) { mutableStateOf(visibleCards.firstOrNull()?.kind) }
+    val activeCard = visibleCards.firstOrNull { it.kind == selectedKind } ?: visibleCards.firstOrNull()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -116,30 +137,114 @@ fun StorageChooserSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp)
-                .padding(bottom = 24.dp),
+                .padding(bottom = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            Box(
+                Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Lelvo.colors.accentSoft),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_lock),
+                    contentDescription = null,
+                    modifier = Modifier.size(26.dp),
+                    tint = Lelvo.colors.accent,
+                )
+            }
             Text(
                 copy.chooserTitle,
                 style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 modifier = Modifier.semantics { heading() },
             )
             Text(
                 copy.chooserSubtitle,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(6.dp))
             for (card in visibleCards) {
-                StorageOptionRow(card = card, onClick = { onSelect(card.kind) })
+                StorageOptionRow(
+                    card = card,
+                    selected = card.kind == activeCard?.kind,
+                    onClick = { selectedKind = card.kind },
+                    onInfo = { infoKind = card.kind },
+                )
             }
             if (visibleCards.any { it.kind == StorageKind.OwnCloud }) {
                 Text(
                     copy.driveSetup.footnote,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
             }
+            if (activeCard != null) {
+                Spacer(Modifier.height(6.dp))
+                Button(
+                    onClick = { onSelect(activeCard.kind) },
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Text("Continue with ${activeCard.chooserTitle}", style = MaterialTheme.typography.titleSmall)
+                }
+            }
+        }
+    }
+    infoKind?.let { kind ->
+        StorageProviderInfoDialog(
+            kind = kind,
+            hasDrive = visibleCards.any { it.kind == StorageKind.OwnCloud },
+            onDismiss = { infoKind = null },
+        )
+    }
+}
+
+@Composable
+private fun StorageProviderInfoDialog(kind: StorageKind, hasDrive: Boolean, onDismiss: () -> Unit) {
+    val isDrive = kind == StorageKind.OwnCloud
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (isDrive) "About Google Drive" else "About Telegram") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (isDrive) {
+                    InfoPoint(R.drawable.ic_cloud, "Private Lelvo folder", "Files are encrypted on this phone and saved in a Lelvo folder in your Google Drive. Lelvo only sees files it created.")
+                    InfoPoint(R.drawable.ic_warning, "Uses your Drive quota", "Backups count toward your Google Drive storage plan.")
+                    InfoPoint(R.drawable.ic_key, "Keep your recovery key", "Without your passphrase or recovery key, an encrypted library cannot be opened.")
+                    InfoPoint(R.drawable.ic_cloud_done, "Single-account reliance", "Storing photos in one cloud account still depends on that account. You can keep a second copy across two providers in Backup settings.")
+                } else {
+                    InfoPoint(R.drawable.ic_lock, "Encrypted on this phone", "Photos and videos are encrypted before upload and stored in a private channel in your own Telegram account.")
+                    InfoPoint(R.drawable.ic_warning, "Account and channel access", "If you delete the channel or lose access to your Telegram account, Lelvo cannot recover those files.")
+                    InfoPoint(R.drawable.ic_key, "Keep your recovery key", "Without your passphrase or recovery key, an encrypted library cannot be opened.")
+                    InfoPoint(R.drawable.ic_info_outline, "Telegram speed limits", "Free Telegram accounts have slower upload and download speeds and occasional rate limits.")
+                    if (hasDrive) {
+                        InfoPoint(R.drawable.ic_cloud_done, "Second copy available", "You can also back up to Google Drive, or keep a second copy across both in Backup settings.")
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+    )
+}
+
+@Composable
+private fun InfoPoint(icon: Int, title: String, body: String) {
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
+        Icon(
+            painterResource(icon),
+            contentDescription = null,
+            tint = Lelvo.colors.accent,
+            modifier = Modifier.padding(top = 2.dp).size(18.dp),
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -147,70 +252,120 @@ fun StorageChooserSheet(
 @Composable
 internal fun StorageOptionRow(
     card: StorageCardCopy,
+    selected: Boolean? = null,
     onClick: (() -> Unit)? = null,
+    onInfo: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val rowModifier = if (onClick != null) {
-        modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick)
-            .semantics(mergeDescendants = true) { role = Role.Button }
-    } else {
-        modifier
-            .fillMaxWidth()
-            .semantics(mergeDescendants = true) {}
+    val border = when (selected) {
+        true -> androidx.compose.foundation.BorderStroke(1.5.dp, Lelvo.colors.accent)
+        false -> androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+        null -> null
     }
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = rowModifier,
+        border = border,
+        modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)),
     ) {
-        Row(
-            Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Box(
+        Column(Modifier.fillMaxWidth()) {
+            val topModifier = if (onClick != null) {
                 Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Lelvo.colors.accentSoft),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    painterResource(storageIcon(card.kind)),
-                    contentDescription = null,
-                    modifier = Modifier.size(22.dp),
-                    tint = Lelvo.colors.accent,
-                )
+                    .fillMaxWidth()
+                    .clickable(onClick = onClick)
+                    .semantics(mergeDescendants = true) { role = Role.Button }
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .semantics(mergeDescendants = true) {}
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                topModifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Lelvo.colors.accentSoft),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painterResource(storageIcon(card.kind)),
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp),
+                        tint = Lelvo.colors.accent,
+                    )
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            if (onClick != null) card.chooserTitle else card.title,
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = Lelvo.colors.fill,
+                        ) {
+                            Text(
+                                card.badge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        card.detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (selected != null) {
+                    Icon(
+                        painterResource(R.drawable.ic_check_circle),
+                        contentDescription = if (selected) "Selected" else null,
+                        tint = if (selected) Lelvo.colors.accent else MaterialTheme.colorScheme.outlineVariant,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+            if (onInfo != null) {
+                androidx.compose.material3.HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                )
                 Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onInfo)
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        if (onClick != null) card.chooserTitle else card.title,
-                        style = MaterialTheme.typography.titleMedium,
+                    Icon(
+                        painterResource(R.drawable.ic_info_outline),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
                     )
-                    Surface(
-                        shape = CircleShape,
-                        color = Lelvo.colors.fill,
-                    ) {
-                        Text(
-                            card.badge,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
-                    }
+                    Text(
+                        "How ${card.chooserTitle} works",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        painterResource(R.drawable.ic_chevron_right),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.outlineVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
-                Text(
-                    card.detail,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
     }

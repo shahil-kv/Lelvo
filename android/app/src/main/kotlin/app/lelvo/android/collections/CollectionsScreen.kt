@@ -191,14 +191,25 @@ fun CollectionsScreen(app: LelvoApp, onOpen: (CollectionPage) -> Unit, onSetting
             }
             return@Scaffold
         }
+        val hasBackup = app.library.isConfigured && app.library.setupFinished
         val c = st.content
+        val cloudRows = if (hasBackup) c.cloud else emptyList()
+        val mediaRows = c.media.filter { it.filter != GalleryFilter.InCloud && it.filter != GalleryFilter.CloudOnly && it.filter != GalleryFilter.NotBackedUp }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 24.dp + padding.calculateBottomPadding())) {
             item("pinned") {
                 PinnedRow(
                     favorites = c.albums.firstOrNull { it.filter == GalleryFilter.Favorites },
                     videos = c.media.firstOrNull { it.filter == GalleryFilter.Videos }, app = app,
+                    showRecentlyDeleted = hasBackup,
                     onOpen = onOpen, onMap = { onOpen(CollectionPage.Places(st.byId.values.toList())) },
                 )
+            }
+            if (cloudRows.isNotEmpty()) item("cloud") {
+                Section("Cloud library") {
+                    cloudRows.forEach { row ->
+                        LinkRow(row.filter.title, iconFor(row.filter), row.count) { onOpen(CollectionPage.Grid(row.filter)) }
+                    }
+                }
             }
             if (st.memories.isNotEmpty()) item("memories") {
                 Section("Memories", seeAll = { onOpen(CollectionPage.MemoryList(st.memories, st.byId)) }) {
@@ -225,11 +236,11 @@ fun CollectionsScreen(app: LelvoApp, onOpen: (CollectionPage) -> Unit, onSetting
                     LinkRow("Map", R.drawable.ic_map, null) { onOpen(CollectionPage.Places(st.byId.values.toList())) }
                 }
             }
-            if (c.media.isNotEmpty()) item("media") {
+            if (mediaRows.isNotEmpty()) item("media") {
                 Section("Media types") {
                     // Two across on tonal cards, like the media types in Search.
                     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        c.media.chunked(2).forEach { pair ->
+                        mediaRows.chunked(2).forEach { pair ->
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 pair.forEach { row -> MediaTile(row, Modifier.weight(1f)) { onOpen(CollectionPage.Grid(row.filter)) } }
                                 if (pair.size == 1) Box(Modifier.weight(1f))
@@ -238,13 +249,13 @@ fun CollectionsScreen(app: LelvoApp, onOpen: (CollectionPage) -> Unit, onSetting
                     }
                 }
             }
-            item("utilities") {
+            if (hasBackup || ProStore.OFFERED) item("utilities") {
                 Section("Utilities") {
                     if (ProStore.OFFERED) {
-                        LinkRow("Locked folder", R.drawable.ic_lock, null, pro = true) { onOpen(CollectionPage.Locked) }
+                        if (hasBackup) LinkRow("Locked folder", R.drawable.ic_lock, null, pro = true) { onOpen(CollectionPage.Locked) }
                         LinkRow("Smart Cleanup", R.drawable.ic_auto_awesome, null, pro = true) { onOpen(CollectionPage.Duplicates) }
                     }
-                    LinkRow("Recently Deleted", R.drawable.ic_delete, trashed) { onOpen(CollectionPage.RecentlyDeleted) }
+                    if (hasBackup) LinkRow("Recently Deleted", R.drawable.ic_delete, trashed) { onOpen(CollectionPage.RecentlyDeleted) }
                 }
             }
         }
@@ -254,6 +265,7 @@ fun CollectionsScreen(app: LelvoApp, onOpen: (CollectionPage) -> Unit, onSetting
 private fun iconFor(f: GalleryFilter): Int = when (f) {
     GalleryFilter.Videos -> R.drawable.ic_videocam
     GalleryFilter.LivePhotos -> R.drawable.ic_motion_photos
+    GalleryFilter.InCloud -> R.drawable.ic_cloud_done
     GalleryFilter.CloudOnly -> R.drawable.ic_cloud
     GalleryFilter.NotBackedUp -> R.drawable.ic_cloud_off
     GalleryFilter.Favorites -> R.drawable.ic_favorite
@@ -271,13 +283,15 @@ private val countFormat: NumberFormat = NumberFormat.getIntegerInstance()
  */
 @Composable
 private fun PinnedRow(
-    favorites: Collections.Row?, videos: Collections.Row?, app: LelvoApp, onOpen: (CollectionPage) -> Unit, onMap: () -> Unit,
+    favorites: Collections.Row?, videos: Collections.Row?, app: LelvoApp, showRecentlyDeleted: Boolean, onOpen: (CollectionPage) -> Unit, onMap: () -> Unit,
 ) {
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         PinnedTile("Favorites", R.drawable.ic_favorite, favorites?.cover, app, Modifier.weight(1f)) { onOpen(CollectionPage.Grid(GalleryFilter.Favorites)) }
         PinnedTile("Videos", R.drawable.ic_videocam, videos?.cover, app, Modifier.weight(1f)) { onOpen(CollectionPage.Grid(GalleryFilter.Videos)) }
         PinnedTile("Map", R.drawable.ic_map, null, app, Modifier.weight(1f), onMap)
-        PinnedTile("Recently deleted", R.drawable.ic_delete, null, app, Modifier.weight(1f)) { onOpen(CollectionPage.RecentlyDeleted) }
+        if (showRecentlyDeleted) {
+            PinnedTile("Recently deleted", R.drawable.ic_delete, null, app, Modifier.weight(1f)) { onOpen(CollectionPage.RecentlyDeleted) }
+        }
     }
 }
 
@@ -302,21 +316,35 @@ private fun PinnedTile(title: String, icon: Int, cover: GalleryEntry?, app: Lelv
     }
 }
 
-/** A media type: icon, name and count on a tonal card. */
+/** A media type: icon, with title above count so long names and large numbers never wrap or break. */
 @Composable
 private fun MediaTile(row: Collections.Row, modifier: Modifier, onClick: () -> Unit) {
     Row(
         modifier.clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).clickable(onClick = onClick)
-            .heightIn(min = 56.dp).padding(horizontal = 14.dp)
+            .heightIn(min = 60.dp).padding(horizontal = 12.dp, vertical = 10.dp)
             .semantics(mergeDescendants = true) { contentDescription = "${row.filter.title}, ${row.count} ${if (row.count == 1) "item" else "items"}" },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(painterResource(iconFor(row.filter)), null, tint = MaterialTheme.colorScheme.primary)
-        Text(
-            row.filter.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        Column(
             modifier = Modifier.weight(1f).padding(start = 12.dp),
-        )
-        Text(countFormat.format(row.count), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                row.filter.title,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                countFormat.format(row.count),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -367,7 +395,7 @@ internal fun CoverTile(row: Collections.Row, app: LelvoApp, width: Dp?, onClick:
     ) {
         Cover(row.cover, app, iconFor(row.filter), Modifier.fillMaxWidth().aspectRatio(1f))
         Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
-        Text(countFormat.format(row.count), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(countFormat.format(row.count), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -396,13 +424,20 @@ internal fun LinkRow(title: String, icon: Int, count: Int?, pro: Boolean = false
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(painterResource(icon), null, tint = MaterialTheme.colorScheme.primary)
-        Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = 24.dp))
+        Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).padding(start = 24.dp))
         if (pro) {
             androidx.compose.foundation.layout.Spacer(Modifier.width(8.dp))
             app.lelvo.android.ui.ProBadge()
         }
         androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
-        if (count != null) Text(countFormat.format(count), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (count != null) Text(
+            countFormat.format(count),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(start = 12.dp),
+        )
     }
 }
 

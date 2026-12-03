@@ -81,17 +81,23 @@ struct RemovedFromBackupView: View {
     }
 
     private func backUp(_ chosen: [RemovedPhoto]) {
+        guard AppModel.shared.storageReadyForBackup() else { return }
         busy = true
         Task {
             let ids = chosen.map(\.id)
-            let count = await Task.detached { AppEnvironment.shared.engine.enqueue(localIdentifiers: ids) }.value
-            ContinuedBackup.start()
-            Haptics.success()
-            let items = "\(count) item\(count == 1 ? "" : "s")"
-            if chosen.allSatisfy(\.inRecentlyDeleted) {
-                ToastCenter.shared.show(.success, "\(items) back in your backup")
+            let result = await AppEnvironment.shared.engine.enqueueAndRecover(localIdentifiers: ids)
+            if result.queued > 0 { ContinuedBackup.start() }
+            let total = result.queued + result.recovered
+            if total > 0 {
+                Haptics.success()
+                let items = "\(total) item\(total == 1 ? "" : "s")"
+                if result.queued == 0 {
+                    ToastCenter.shared.show(.success, "\(items) back in your backup")
+                } else {
+                    ToastCenter.shared.show(.info, "Backing up \(items)", detail: "Progress is on the Backup page.")
+                }
             } else {
-                ToastCenter.shared.show(.info, "Backing up \(items)", detail: "Progress is on the Backup page.")
+                ToastCenter.shared.show(.info, "Couldn't check \(StorageWords.current.yourLibrary). Try again when connected.")
             }
             await load()
             busy = false

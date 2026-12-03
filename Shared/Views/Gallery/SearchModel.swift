@@ -77,23 +77,48 @@ final class SearchModel: ObservableObject {
             freeIndex = built.free
             fullIndex = built.full
             if suggested != suggestions { suggestions = suggested }
-            if covers != self.covers { self.covers = covers }
+            if covers != self.covers {
+                self.covers = covers
+                warmCovers(suggested: suggested, covers: covers)
+            }
             run()
         }
     }
 
-    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+    private var warmTask: Task<Void, Never>?
+
+    /// Quietly caches the visible Place and Month cover thumbnails so opening Search shows photos right away.
+    private func warmCovers(suggested: SearchSuggestions, covers: [String: GalleryEntry]) {
+        warmTask?.cancel()
+        let ids = suggested.places.prefix(12).map(\.coverId) + suggested.months.prefix(8).map(\.coverId)
+        let items = ids.compactMap { covers[$0]?.item }
+        guard !items.isEmpty else { return }
+        warmTask = Task.detached(priority: .utility) {
+            guard let media = AppEnvironment.shared.media else { return }
+            for item in items {
+                if Task.isCancelled { break }
+                if media.cachedThumbnail(for: item) != nil || media.diskCachedThumbnail(for: item) != nil { continue }
+                _ = try? await media.thumbnail(for: item, urgent: false, priority: 16)
+            }
+        }
+    }
+
+    deinit {
+        warmTask?.cancel()
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
 
     var isSearching: Bool { !SearchMatcher.words(query).isEmpty }
 
     /// Goes up each time a suggestion or recent search is chosen, so the screen can lower the keyboard to show the photos.
     @Published private(set) var choices = 0
 
-    /// A suggestion was tapped: search for it.
+    /// A suggestion was tapped: search for it immediately without typing debounce.
     func choose(_ text: String) {
         query = text
         remember(text)
         choices += 1
+        run(immediate: true)
     }
 
     /// Keeps a search that found something, so it's offered next time.
@@ -127,11 +152,13 @@ final class SearchModel: ObservableObject {
         UserDefaults.standard.removeObject(forKey: Self.recentKey)
     }
 
-    func run() {
+    func run(immediate: Bool = false) {
         task?.cancel()
         let text = query
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // A few hundred titles whose words were made in advance: quick enough to do on every letter.
-        let matched = suggestions.matching(text)
+        // Hide a suggestion row when the query already matches it verbatim (e.g. after tapping a Place or Month).
+        let matched = suggestions.matching(text).filter { $0.title.caseInsensitiveCompare(trimmed) != .orderedSame }
         if matched != matches { matches = matched }
         guard !SearchMatcher.words(text).isEmpty else {
             results = []; isPending = false; needsProForQuery = false; return
@@ -141,8 +168,10 @@ final class SearchModel: ObservableObject {
         let full = fullIndex
         let isPro = ProStore.shared.isPro
         task = Task {
-            try? await Task.sleep(nanoseconds: 120_000_000)
-            guard !Task.isCancelled else { return }
+            if !immediate {
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                guard !Task.isCancelled else { return }
+            }
             let (freeHits, fullHits) = await Task.detached(priority: .userInitiated) {
                 (free.search(text), full.search(text))
             }.value

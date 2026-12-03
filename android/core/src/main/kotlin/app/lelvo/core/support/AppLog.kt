@@ -15,6 +15,7 @@ object AppLog {
     enum class Level(val label: String) { INFO("INFO"), WARN("WARN"), ERROR("ERROR") }
 
     private const val MAX_BYTES = 1_000_000L
+    private const val DEBUG_MAX_BYTES = 3_000_000L
 
     // One writer thread keeps lines in order and file IO off the caller's thread.
     private val writer = Executors.newSingleThreadExecutor { r -> Thread(r, "lelvo.log").apply { isDaemon = true } }
@@ -22,6 +23,8 @@ object AppLog {
     @Volatile private var dir: File? = null
     @Volatile private var secrets: () -> List<String> = { emptyList() }
     @Volatile private var echo: ((Level, String) -> Unit)? = null
+    /** Enabled only in Debug builds (`BuildConfig.DEBUG`); verbose `[DBG]` breadcrumbs are no-ops in Release. */
+    @Volatile var debugEnabled: Boolean = false
 
     /**
      * [secrets]: values known to this install that must never appear (api_hash and the like).
@@ -45,9 +48,10 @@ object AppLog {
         val line = "${Instant.now()} [${level.label}] $clean\n"
         val file = file ?: return
         val old = oldFile ?: return
+        val limit = if (debugEnabled) DEBUG_MAX_BYTES else MAX_BYTES
         writer.execute {
             runCatching {
-                if (file.length() > MAX_BYTES) {
+                if (file.length() > limit) {
                     old.delete()
                     file.renameTo(old)
                 }
@@ -59,6 +63,8 @@ object AppLog {
     fun info(message: String) = log(message, Level.INFO)
     fun warn(message: String) = log(message, Level.WARN)
     fun error(message: String) = log(message, Level.ERROR)
+    /** Verbose diagnostic breadcrumb active only when [debugEnabled] is true (Debug builds only). */
+    inline fun debug(message: () -> String) { if (debugEnabled) log("[DBG] ${message()}", Level.INFO) }
 
     /** A failure's kind and message, never its stack: messages from libraries can carry ids. Redacted like any line. */
     fun warn(message: String, error: Throwable) = log("$message: ${describe(error)}", Level.WARN)

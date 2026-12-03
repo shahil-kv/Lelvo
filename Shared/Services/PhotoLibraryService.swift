@@ -227,8 +227,11 @@ final class PhotoLibraryService: @unchecked Sendable {
 
     func existingIdentifiers(_ ids: [String]) -> Set<String> {
         guard !ids.isEmpty else { return [] }
+        // Hidden photos are still in Photos; without this PhotoKit omits them and Save All would duplicate them.
+        let options = PHFetchOptions()
+        options.includeHiddenAssets = true
         var found = Set<String>()
-        PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil).enumerateObjects { a, _, _ in found.insert(a.localIdentifier) }
+        PHAsset.fetchAssets(withLocalIdentifiers: ids, options: options).enumerateObjects { a, _, _ in found.insert(a.localIdentifier) }
         return found
     }
 
@@ -648,6 +651,18 @@ final class PhotoLibraryService: @unchecked Sendable {
         let handle = try FileHandle(forWritingTo: url)
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = allowNetwork
+        #if DEBUG
+        let progressLock = NSLock()
+        var lastPct = -1
+        options.progressHandler = { progress in
+            let pct = Int((progress * 100).rounded())
+            let shouldLog = progressLock.withLock {
+                if pct >= lastPct + 25 || (lastPct < 0 && pct > 0) { lastPct = pct; return true }
+                return false
+            }
+            if shouldLog { debugLog("iCloud Photos download: \(pct)%") }
+        }
+        #endif
         let requestBox = PhotoRequestBox<PHAssetResourceDataRequestID> { PHAssetResourceManager.default().cancelDataRequest($0) }
         let writeLock = NSLock()
         var writeError: Error?

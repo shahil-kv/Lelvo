@@ -37,6 +37,7 @@ import app.lelvo.data.media.PhotoAccess
 /** What Android will let background backup do, and the words for the Backup tab and Settings. */
 object BackgroundStatus {
     fun issue(app: LelvoApp, waiting: Int): BackgroundIssue {
+        if (!app.prefs.autoBackup) return BackgroundIssue.None
         val context = app.applicationContext
         val last = app.prefs.runRecords
             .filter { it.source != RunSource.User && it.source != RunSource.Refresh && it.uploaded > 0 }

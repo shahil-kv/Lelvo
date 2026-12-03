@@ -51,7 +51,7 @@ struct MacSearchView: View {
         .onChange(of: search.query) { _, _ in search.run() }
         .onChange(of: pro.isPro) { _, _ in search.run() }
         .onSubmit(of: .search) { search.submit() }
-        .task { search.load() }
+        .onAppear { search.load() }
         .sheet(isPresented: $showProPaywall) { ProPaywallView() }
     }
 }

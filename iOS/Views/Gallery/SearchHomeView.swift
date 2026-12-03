@@ -5,10 +5,10 @@ import LelvoCore
 /// then kinds of photo. Everything here was worked out by `SearchModel` off the main thread; this only lays it out.
 struct SearchHomeView: View {
     @ObservedObject var search: SearchModel
+    @Binding var seeAll: SearchSuggestions.Category?
     @ObservedObject private var pro = ProStore.shared
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showProPaywall = false
-    @State private var seeAll: SearchSuggestions.Category?
     @ScaledMetric(relativeTo: .subheadline) private var placeSide: CGFloat = 112
     @ScaledMetric(relativeTo: .subheadline) private var monthWidth: CGFloat = 176
     private static let shownPlaces = 12
@@ -30,15 +30,9 @@ struct SearchHomeView: View {
                     .padding(.horizontal, 16)
             }
             .padding(.top, 8)
-            .padding(.bottom, 24)
+            .padding(.bottom, 96)
         }
         .scrollDismissesKeyboard(.immediately)
-        .navigationDestination(item: $seeAll) { category in
-            AllSuggestionsView(search: search, category: category) { title in
-                seeAll = nil
-                search.choose(title)
-            }
-        }
         .sheet(isPresented: $showProPaywall) { ProPaywallView() }
     }
 
@@ -173,7 +167,7 @@ struct SearchHomeView: View {
 }
 
 /// Every place or month (Search → See All), as a grid of the same tiles.
-private struct AllSuggestionsView: View {
+struct AllSuggestionsView: View {
     @ObservedObject var search: SearchModel
     let category: SearchSuggestions.Category
     let choose: (String) -> Void

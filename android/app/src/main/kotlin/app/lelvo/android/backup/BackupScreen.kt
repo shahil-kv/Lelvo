@@ -98,6 +98,8 @@ private data class Stats(
  * The Backup tab (iOS `BackupDashboardView`), laid out like Google Photos' backup page: one status line with what's
  * left, one main button, a progress row per upload, then the library's counts. Failed items open their own list.
  */
+private var lastToastedSummary: app.lelvo.data.backup.BackupEngine.Summary? = null
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BackupScreen(
@@ -183,6 +185,8 @@ fun BackupScreen(
     }
     LaunchedEffect(activity.lastSummary) {
         val s = activity.lastSummary ?: return@LaunchedEffect
+        if (s === lastToastedSummary) return@LaunchedEffect
+        lastToastedSummary = s
         when {
             s.error != null -> Messages.show(Messages.Style.Info, s.text, seconds = 5.0)
             s.uploaded == 0 && s.alreadyBackedUp == 0 && s.failed == 0 && s.remaining == 0 -> Messages.show(Messages.Style.Success, "Everything is backed up")
@@ -208,8 +212,8 @@ fun BackupScreen(
     var keepAwake by remember { mutableStateOf(app.prefs.keepAwakeDuringBackup) }
     if (activity.isRunning && keepAwake) androidx.compose.runtime.DisposableEffect(Unit) {
         val window = (context as? android.app.Activity)?.window
-        window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        onDispose { window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+        KeepScreenOnHold.set(window, "backup", true)
+        onDispose { KeepScreenOnHold.set(window, "backup", false) }
     }
     val access = remember(stats) { app.photos.status() }
     var offerAuto by remember { mutableStateOf(!isDemo && !app.prefs.autoBackup && !app.prefs.autoBackupAsked) }
@@ -228,7 +232,7 @@ fun BackupScreen(
     var hideForceStop by remember { mutableStateOf(app.prefs.forceStopNoteDismissed) }
     Scaffold(modifier, topBar = { LelvoTopBar("Backup", app.demo, onSettings) }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding)) {
-            item("header") { StatusHeader(shown, stats, app.prefs.lastBackupAt, app.library.words, photoUri = { app.photos.uris(listOf(it)).firstOrNull() }) }
+            item("header") { StatusHeader(shown, stats, app.prefs.lastBackupAt, app.library.words, autoBackup = app.prefs.autoBackup, photoUri = { app.photos.uris(listOf(it)).firstOrNull() }) }
             if (backgroundIssue != BackgroundIssue.None &&
                 !(backgroundIssue == BackgroundIssue.ForceStopped && hideForceStop)
             ) item("blocked") {
@@ -279,7 +283,7 @@ fun BackupScreen(
                         // nothing for the button to do (new photos show up in the counts and bring it back).
                         val startBackup = {
                             if (isDemo) { scope.launch { app.demo.runBackup() }; Unit }
-                            else { askNotifications(); app.startBackup(includeNew = true) }
+                            else { askNotifications(); app.startBackup(includeNew = stats.counts.activeQueue == 0) }
                         }
                         if (stopAction != null) {
                             OutlinedButton(onClick = startBackup, modifier = Modifier.fillMaxWidth()) {
@@ -416,7 +420,14 @@ fun BackupScreen(
                     ToolRow("Extra copies and duplicates", "Find copies you don't need", R.drawable.ic_collections) { page = Page.Duplicates }
                     ToolRow("Second copy to a folder", "Keep another copy on a drive you choose", R.drawable.ic_folder) { page = Page.SecondCopy }
                 }
-                ToolRow("Re-scan ${app.library.words.theLibrary}", "Rebuild this list from ${app.library.words.yourLibrary}", R.drawable.ic_sync) {
+                var rescanning by remember { mutableStateOf(false) }
+                ToolRow(
+                    if (rescanning) "Re-scanning…" else "Re-scan ${app.library.words.theLibrary}",
+                    "Rebuild this list from ${app.library.words.yourLibrary}",
+                    R.drawable.ic_sync,
+                ) {
+                    if (rescanning) return@ToolRow
+                    rescanning = true
                     scope.launch {
                         Messages.progress("Re-scanning…")
                         try {
@@ -426,6 +437,8 @@ fun BackupScreen(
                             throw e
                         } catch (e: Exception) {
                             Messages.show(Messages.Style.Failure, "Couldn't re-scan", e.message)
+                        } finally {
+                            rescanning = false
                         }
                     }
                 }
@@ -440,14 +453,15 @@ private fun StatusHeader(
     stats: Stats,
     lastBackupAt: Long?,
     words: app.lelvo.core.support.StorageWords,
+    autoBackup: Boolean = false,
     photoUri: suspend (String) -> android.net.Uri?,
 ) {
     val c = stats.counts
-    val pending = c.pending(autoBackup = false).coerceAtLeast(c.activeQueue)
-    // A run that is still listing its photos has no total yet: the new photos it's about to queue count, not "0 left".
+    val pending = c.pending(autoBackup = autoBackup).coerceAtLeast(c.activeQueue)
+    // A run that is still listing its photos has no total yet: show the waiting queue, or all unbacked-up items when starting from scratch.
     val left = when {
         activity.isRunning && activity.total > 0 -> activity.remaining
-        activity.isRunning -> pending.coerceAtLeast(c.notQueued)
+        activity.isRunning -> if (pending > 0) pending else c.notQueued
         else -> pending
     }
     // A run that hit an error every file would hit (signed out, channel gone, disk full) says why, not "complete".
@@ -742,6 +756,19 @@ private fun AutomaticBackupOffer(onTurnOn: () -> Unit, onNotNow: () -> Unit) {
                     TextButton(onClick = onNotNow) { Text("Not now") }
                 }
             }
+        }
+    }
+}
+
+/** Named screen-awake holds so Backup, Save All and Second Copy never clear each other's FLAG_KEEP_SCREEN_ON. */
+internal object KeepScreenOnHold {
+    private val owners = mutableSetOf<String>()
+    fun set(window: android.view.Window?, owner: String, on: Boolean) {
+        if (on) owners.add(owner) else owners.remove(owner)
+        if (owners.isNotEmpty()) {
+            window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 }

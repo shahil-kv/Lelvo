@@ -99,7 +99,7 @@ final class FreeUpSpaceService: @unchecked Sendable {
 
     /// Deletes verified items from the photo library. Their records stay, so they remain in the gallery as cloud items.
     /// Returns the local identifiers that are really gone from the photo library.
-    func delete(_ items: [MediaItem]) async throws -> Set<String> {
+    func delete(_ items: [MediaItem], requireFreshVerification: Bool = true) async throws -> Set<String> {
         // A photo may have been deleted from the backup on another device since this list was made. If that can't be
         // checked, nothing goes, and the current state of each item decides, not the state when it was listed.
         do { try await env.library.catchUp() } catch { throw TrashError.needsConnection }
@@ -113,7 +113,7 @@ final class FreeUpSpaceService: @unchecked Sendable {
         }
         var safe: [MediaItem] = []
         for item in current {
-            guard isFreshlyVerified(item), item.sizeClass == .normal, item.status == .backedUp else { continue }
+            guard (!requireFreshVerification || isFreshlyVerified(item)), item.sizeClass == .normal, item.status == .backedUp else { continue }
             guard let id = item.localIdentifier, let asset = env.photos.asset(localIdentifier: id),
                   !hasUnbackedChanges(item, asset: asset) else { continue }
             // Checked in Telegram again right now: a check from earlier (up to a day old) isn't enough to delete on.

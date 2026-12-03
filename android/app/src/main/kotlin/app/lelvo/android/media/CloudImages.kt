@@ -37,7 +37,7 @@ class CloudImageFetcher(private val file: suspend () -> File, private val cached
         override fun create(data: CloudPhoto, options: Options, imageLoader: ImageLoader): Fetcher =
             CloudImageFetcher(
                 { if (data.screenCopy) media.screenCopy(data.item) else media.displayed(data.item) },
-                !data.screenCopy && media.cachedDisplayed(data.item) != null,
+                if (data.screenCopy) media.cachedScreenCopy(data.item) != null else media.cachedDisplayed(data.item) != null,
             )
     }
 }

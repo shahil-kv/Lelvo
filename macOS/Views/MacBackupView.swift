@@ -211,7 +211,7 @@ struct MacBackupView: View {
                 }
             }
         } else if stats.left > 0 {
-            Button(paused ? "Resume" : "Back Up Now") { ContinuedBackup.start(everything: true) }
+            Button(paused ? "Resume" : "Back Up Now") { ContinuedBackup.start(everything: stats.pending == 0) }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .keyboardShortcut("b", modifiers: .command)
@@ -442,6 +442,8 @@ struct MacBackupView: View {
                 Text(trailingCount.formatted())
                     .font(.callout.monospacedDigit())
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .contentTransition(.numericText())
             }
             Image(systemName: "chevron.right")

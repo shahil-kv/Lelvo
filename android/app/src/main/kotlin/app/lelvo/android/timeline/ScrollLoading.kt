@@ -18,11 +18,14 @@ import app.lelvo.android.LelvoApp
 import app.lelvo.android.media.CloudThumbnail
 import app.lelvo.core.ScrollLoadPolicy
 import app.lelvo.core.index.GalleryEntry
+import app.lelvo.core.index.ItemKind
+import app.lelvo.core.video.hasFastVersion
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.size.Scale
 import coil3.size.Size
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -112,6 +115,36 @@ fun PrefetchAhead(state: LazyGridState, loading: ScrollLoading, columns: Int, si
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * When the grid comes to rest on Wi-Fi, warms the first 512 KB of up to 6 visible cloud-only videos that have a
+ * fast version (`sp`) so tapping one starts playback at once (iOS `VisibleVideoPreloader`). Scrolling cancels it.
+ */
+@Composable
+fun PreloadVisibleVideos(state: LazyGridState, entryAt: (Int) -> GalleryEntry?) {
+    val context = LocalContext.current
+    val app = context.applicationContext as LelvoApp
+    val currentEntryAt by androidx.compose.runtime.rememberUpdatedState(entryAt)
+    LaunchedEffect(state) {
+        snapshotFlow {
+            if (state.isScrollInProgress) emptyList()
+            else state.layoutInfo.visibleItemsInfo.map { it.index }
+        }.collectLatest { indices ->
+            if (indices.isEmpty() || app.isMetered()) return@collectLatest
+            delay(400)
+            if (app.isMetered()) return@collectLatest
+            val targets = indices.mapNotNull { currentEntryAt(it) }
+                .filter { it.asset == null }
+                .mapNotNull { it.item }
+                .filter { it.kind == ItemKind.Video && it.hasFastVersion }
+                .distinctBy { it.id }
+                .take(6)
+            for (item in targets) {
+                app.reader.prefetch(item, "sp", 512L shl 10)
             }
         }
     }

@@ -82,9 +82,79 @@ enum KeychainStore {
         data(for: key).map { String(decoding: $0, as: UTF8.self) }
     }
 
-    /// Removes every item; returns the keys that couldn't be removed.
+    /// Removes every local item; returns the keys that couldn't be removed.
+    /// Deliberately leaves opt-in iCloud Keychain recovery backups intact so signing out or reinstalling can still recover.
     @discardableResult
     static func wipe() -> [Key] {
         Key.allCases.filter { !set(nil as Data?, for: $0) }
+    }
+
+    // MARK: - Opt-in iCloud Keychain recovery key backup
+
+    /// Separate service for opt-in iCloud Keychain recovery keys, keyed by `LibraryLocation.key`.
+    private static var cloudRecoveryService: String { "\(service).recovery" }
+
+    /// iCloud Keychain sync (`kSecAttrSynchronizable`) works on signed iOS builds without extra entitlements.
+    /// Local ad-hoc signed Mac builds lack a provisioning profile and return `errSecMissingEntitlement`, so we
+    /// keep it iOS-only unless the platform supports synchronizable items.
+    static var isCloudBackupAvailable: Bool {
+        #if os(iOS)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    private static func cloudRecoveryQuery(locationKey: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: cloudRecoveryService,
+         kSecAttrAccount as String: locationKey,
+         kSecAttrSynchronizable as String: kCFBooleanTrue as Any]
+    }
+
+    /// Saves a library's recovery key text to iCloud Keychain (opt-in, end-to-end encrypted by Apple).
+    @discardableResult
+    static func saveCloudRecoveryKey(_ text: String, for locationKey: String) -> Bool {
+        guard isCloudBackupAvailable, let data = text.data(using: .utf8) else { return false }
+        let query = cloudRecoveryQuery(locationKey: locationKey)
+        SecItemDelete(query as CFDictionary)
+        var attrs = query
+        attrs[kSecValueData as String] = data
+        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        let status = SecItemAdd(attrs as CFDictionary, nil)
+        if status == errSecDuplicateItem {
+            let updated = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+            if updated != errSecSuccess { AppLog.shared.warn("Keychain: couldn't update iCloud recovery key (status \(updated))") }
+            return updated == errSecSuccess
+        }
+        if status != errSecSuccess { AppLog.shared.warn("Keychain: couldn't save iCloud recovery key (status \(status))") }
+        return status == errSecSuccess
+    }
+
+    /// Reads an opt-in recovery key backed up to iCloud Keychain for `locationKey`, if present.
+    static func readCloudRecoveryKey(for locationKey: String) -> String? {
+        guard isCloudBackupAvailable else { return nil }
+        var q = cloudRecoveryQuery(locationKey: locationKey)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: CFTypeRef?
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        guard status == errSecSuccess, let data = out as? Data else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func hasCloudRecoveryKey(for locationKey: String) -> Bool {
+        guard isCloudBackupAvailable else { return false }
+        var q = cloudRecoveryQuery(locationKey: locationKey)
+        q[kSecReturnAttributes as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        return SecItemCopyMatching(q as CFDictionary, nil) == errSecSuccess
+    }
+
+    @discardableResult
+    static func deleteCloudRecoveryKey(for locationKey: String) -> Bool {
+        guard isCloudBackupAvailable else { return true }
+        let status = SecItemDelete(cloudRecoveryQuery(locationKey: locationKey) as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
     }
 }

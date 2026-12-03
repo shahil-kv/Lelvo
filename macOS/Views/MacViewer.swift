@@ -41,7 +41,9 @@ final class ViewerImageCache {
                 // Not downloaded yet: fetch it ahead of the arrow key (Wi-Fi, not huge files).
                 await env.media.prefetchPhoto(item)
                 let role = item.hasEdit == true && !item.parts("e").isEmpty ? "e" : "o"
-                if let url = env.originalsCache.url(for: CloudMediaService.originalKey(item, role: role)) {
+                let url = env.originalsCache.url(for: CloudMediaService.originalKey(item, role: role))
+                    ?? env.originalsCache.url(for: CloudMediaService.originalKey(item, role: "d"))
+                if let url {
                     img = await MacViewerPage.decode(url, maxPixel: max(target.width, target.height))
                 }
             }
@@ -351,7 +353,17 @@ struct MacViewerPage: View {
             switch content {
             case .loading(let placeholder):
                 if let placeholder { Image(platformImage: placeholder).resizable().scaledToFit() }
-                if showSpinner { spinner.transition(.opacity) }
+                if showSpinner {
+                    ProgressView()
+                        .controlSize(.small)
+                        .colorScheme(.dark)
+                        .frame(width: 28, height: 28)
+                        .background(.black.opacity(0.45), in: Circle())
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .padding(20)
+                        .transition(.opacity)
+                        .allowsHitTesting(false)
+                }
             case .image(let image):
                 ZoomableImage(image: image, entry: entry, zoomed: isCurrent ? $zoomed : .constant(false), menu: menu)
             case .live(let live, _):
@@ -377,11 +389,15 @@ struct MacViewerPage: View {
                         if let session { VideoQualityMenu(session: session).padding(16) }
                     }
                     .onAppear { if isCurrent { player.play() } }
+                    .onChange(of: session?.quality) { _, _ in
+                        if let playing = player.currentItem { failureWatch = VideoFailureWatch(item: playing) { videoFailed($0) } }
+                    }
                     .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { note in
                         // "Loop videos" in Settings: start again instead of stopping on the last frame.
                         guard Prefs.loopVideos, isCurrent, let ended = note.object as? AVPlayerItem, ended === player.currentItem else { return }
-                        player.seek(to: .zero)
-                        player.play()
+                        player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
+                            if finished { Task { @MainActor in player.play() } }
+                        }
                     }
                     .onChange(of: isCurrent) { _, now in if now { player.play() } else { player.pause() } }
                     .onDisappear {
@@ -396,9 +412,12 @@ struct MacViewerPage: View {
                         } else {
                             let d = player.currentItem?.duration.seconds ?? 0
                             if d.isFinite, d > 0, player.currentTime().seconds >= d - 0.15 {
-                                player.seek(to: .zero)
+                                player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
+                                    if finished { Task { @MainActor in player.play() } }
+                                }
+                            } else {
+                                player.play()
                             }
-                            player.play()
                         }
                     }
                     .onReceive(NotificationCenter.default.publisher(for: .macViewerSkip)) { note in
@@ -468,9 +487,13 @@ struct MacViewerPage: View {
             .background(.black.opacity(0.35), in: Circle())
     }
 
-    /// Opens a video that failed once more, then offers "Try again" (iPhone does the same in `ViewerView`).
+    /// Tries the other cloud version first when available, else opens once more, then offers "Try again" (iPhone does the same in `ViewerView`).
     private func videoFailed(_ error: NSError?) {
         guard case .video = content else { return }
+        if !reopenedAfterFailure, let session, session.fallbackAfterFailure() {
+            reopenedAfterFailure = true
+            return
+        }
         failureWatch = nil
         if session != nil { videos.close(entry.id); session = nil }
         if reopenedAfterFailure {
@@ -527,9 +550,33 @@ struct MacViewerPage: View {
         #if DEBUG
         appLog("Viewer: \(item.filename) kind \(item.kind) \(item.pixelWidth)x\(item.pixelHeight)")
         #endif
-        let thumb = (try? await env.media.thumbnail(for: item)) ?? poster
-        poster = thumb
-        content = .loading(thumb)
+        // Never show a black frame on swipe: check RAM, then disk thumbnail cache, then instant ThumbHash.
+        var thumb = poster ?? env.media.cachedThumbnail(for: item)
+        if thumb == nil {
+            thumb = await Task.detached(priority: .userInitiated) { env.media.diskCachedThumbnail(for: item) }.value
+        }
+        let placeholder: PlatformImage?
+        if let thumb {
+            placeholder = thumb
+        } else if let hash = entry.placeholderHash {
+            if let cached = ThumbHashImages.shared.cached(hash) {
+                placeholder = cached
+            } else {
+                placeholder = await ThumbHashImages.shared.image(for: hash)
+            }
+        } else {
+            placeholder = nil
+        }
+        poster = placeholder
+        content = .loading(placeholder)
+        if thumb == nil {
+            Task {
+                if let fetched = try? await env.media.thumbnail(for: item), !Task.isCancelled {
+                    poster = fetched
+                    if case .loading = content { content = .loading(fetched) }
+                }
+            }
+        }
         guard item.isViewableFromCloud else {
             content = .unavailable("This item isn't fully in \(StorageWords.current.yourLibrary) yet.", thumb)
             return
@@ -546,13 +593,13 @@ struct MacViewerPage: View {
                 content = .video(s.player)
             case .livePhoto:
                 // The screen copy shows at once; the Live Photo itself needs the original still and its video.
-                if item.hasScreenCopy, let first = try? await env.media.shownFirst(for: item), first.isScreenCopy,
+                if item.hasScreenCopy, let first = try? await env.media.shownFirst(for: item, priority: 32), first.isScreenCopy,
                    let image = await Self.decode(first.url, maxPixel: max(target.width, target.height)) {
                     content = .image(image)
                 }
-                let url = try await env.media.displayed(for: item)
+                let url = try await env.media.displayed(for: item, priority: 32)
                 if let image = await Self.decode(url, maxPixel: max(target.width, target.height)) { content = .image(image) }
-                if let video = try? await env.media.original(for: item, role: .pairedVideo),
+                if let video = try? await env.media.original(for: item, role: .pairedVideo, priority: 32),
                    let live = await Self.livePhoto(urls: [url, video]) {
                     content = .live(live, still: nil)
                 }
@@ -562,6 +609,7 @@ struct MacViewerPage: View {
                 if let image = await Self.decode(first.url, maxPixel: max(target.width, target.height)) {
                     content = .image(image)
                     CloudMediaService.logPhotoTiming(item, opened: opened, wasCached: cached, screenCopy: first.isScreenCopy)
+                    if !first.isScreenCopy { env.engine.healScreenCopyIfNeeded(for: item, source: first.url) }
                     // Showing the screen copy: the original follows in the background, so zooming in on a Mac stays sharp.
                     if first.isScreenCopy {
                         let url = try await env.media.displayed(for: item)

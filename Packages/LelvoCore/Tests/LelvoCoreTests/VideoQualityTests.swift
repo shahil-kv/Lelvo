@@ -16,7 +16,7 @@ import LelvoCore
 
     @Test func skipsSmallLowBitrateAndNonVideos() {
         #expect(!StreamingCopyPolicy.shouldMake(video(mb: 3, seconds: 2)))                       // under 4 MB
-        #expect(!StreamingCopyPolicy.shouldMake(video(mb: 20, seconds: 60, w: 1920, h: 1080)))  // ~2.8 Mbit/s already
+        #expect(!StreamingCopyPolicy.shouldMake(video(mb: 12, seconds: 60, w: 1280, h: 720)))   // ~1.7 Mbit/s 720p already
         var live = video(mb: 400, seconds: 60)
         live.kind = .livePhoto
         #expect(!StreamingCopyPolicy.shouldMake(live))
@@ -25,9 +25,9 @@ import LelvoCore
         #expect(!StreamingCopyPolicy.shouldMake(noDuration))
     }
 
-    @Test func sixtyFramesGetMoreBits() {
-        #expect(StreamingCopyPolicy.targetBitsPerSecond(fps: 30) == 2_000_000)
-        #expect(StreamingCopyPolicy.targetBitsPerSecond(fps: 60) == 3_000_000)
+    @Test func fastVersionUsesMobileFriendlyBitrate() {
+        #expect(StreamingCopyPolicy.targetBitsPerSecond(fps: 30) == 1_100_000)
+        #expect(StreamingCopyPolicy.targetBitsPerSecond(fps: 60) == 1_100_000)
     }
 
     @Test func keepsOnlyCopiesThatSaveSpace() {
@@ -91,10 +91,10 @@ import LelvoCore
     @Test func resolutionLabels() {
         let fourK = video(mb: 400, seconds: 60)
         #expect(fourK.resolutionLabel(.original) == "4K")
-        #expect(fourK.resolutionLabel(.streamingCopy) == "1080p")
+        #expect(fourK.resolutionLabel(.streamingCopy) == "720p")
         let portrait = video(mb: 100, seconds: 60, w: 1080, h: 1920)
         #expect(portrait.resolutionLabel(.original) == "1080p")
-        #expect(portrait.resolutionLabel(.streamingCopy) == "1080p")
+        #expect(portrait.resolutionLabel(.streamingCopy) == "720p")
         let small = video(mb: 10, seconds: 10, w: 1280, h: 720)
         #expect(small.resolutionLabel(.streamingCopy) == "720p")
         #expect(video(mb: 10, seconds: 10, w: 0, h: 0).resolutionLabel(.original) == nil)

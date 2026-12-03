@@ -128,4 +128,13 @@ final class WebsiteScreenshots: XCTestCase {
         settle(4)
         shot("feature-map")
     }
+
+    func testSearchShot() {
+        let app = launchLibrary(columns: 4)
+        app.buttons["Search"].firstMatch.tap()
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        settle(4)
+        shot("feature-search")
+    }
 }

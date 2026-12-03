@@ -135,8 +135,10 @@ final class SearchService: @unchecked Sendable {
         defer {
             let again: Bool = lock.withLock {
                 running = false
-                defer { rerun = false }
-                return rerun
+                // If `indexInForeground` owns this pass, let its wrapper clear `foreground` before restarting.
+                guard foreground == nil, rerun else { return false }
+                rerun = false
+                return true
             }
             if again { indexInForeground() }
         }
@@ -161,6 +163,7 @@ final class SearchService: @unchecked Sendable {
         try? store.deleteSearch(keys: stamps.keys.filter { !keys.contains($0) })
         let todo = work.filter { stamps[$0.key] != $0.stamp }
         status = (work.count - todo.count, work.count)
+        if !todo.isEmpty { NotificationCenter.default.post(name: Self.didIndex, object: nil) }
         // Place names come from the network, photos from the device: both at once.
         let places = Task.detached(priority: .utility) { [self] in await lookUpPlaces(isCancelled: isCancelled) }
 
@@ -217,21 +220,32 @@ final class SearchService: @unchecked Sendable {
     func indexInForeground() {
         guard !ProcessInfo.processInfo.isLowPowerModeEnabled, !Self.isTooHot else { return }
         lock.withLock {
-            guard foreground == nil else { return }
+            // A pass is already running (e.g. phone photos before sign-in): run one more pass after it ends so newly
+            // restored cloud items are picked up without restarting the app.
+            guard foreground == nil else { rerun = true; return }
             let token = UUID()
             foregroundToken = token
             foreground = Task.detached(priority: .utility) { [self] in
                 await index(isCancelled: { ProcessInfo.processInfo.isLowPowerModeEnabled || Self.isTooHot })
-                lock.withLock { if foregroundToken == token { foreground = nil } }
+                let again: Bool = lock.withLock {
+                    if foregroundToken == token { foreground = nil }
+                    guard foreground == nil, rerun else { return false }
+                    rerun = false
+                    return true
+                }
+                if again { indexInForeground() }
             }
         }
     }
 
     func stopForeground() {
-        lock.withLock {
-            foreground?.cancel()
+        let task: Task<Void, Never>? = lock.withLock {
+            let current = foreground
             foreground = nil
+            rerun = false
+            return current
         }
+        task?.cancel()
     }
 
     /// Text in the photo, the things and scenes Vision recognises, and (iOS 18 and macOS 15 on) how good it looks and
@@ -315,6 +329,15 @@ final class SearchService: @unchecked Sendable {
         guard !missing.isEmpty, NetworkStatus.shared.isOnline else { return }
         let geocoder = CLGeocoder()
         var found = 0
+        var flushed = 0
+        var lastFlush = Date()
+        func publishPlaces() {
+            lock.withLock { places = known }
+            if let data = try? JSONEncoder().encode(known) { try? data.write(to: placesURL, options: .atomic) }
+            flushed = found
+            lastFlush = Date()
+            NotificationCenter.default.post(name: Self.didIndex, object: nil)
+        }
         for cell in missing {
             if isCancelled() || Task.isCancelled { break }
             guard let location = coords[cell] else { continue }
@@ -323,11 +346,14 @@ final class SearchService: @unchecked Sendable {
                     + (mark.areasOfInterest ?? []) + [mark.subLocality]
                 known[cell] = parts.compactMap { $0 }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }.joined(separator: ", ")
                 found += 1
+                // Publish in batches so Search places and Memories trip titles appear right after sign-in instead of
+                // waiting minutes for every area to finish (or until the app is closed).
+                let batch = flushed == 0 ? 3 : 8
+                if found - flushed >= batch || Date().timeIntervalSince(lastFlush) >= 10 { publishPlaces() }
             }
             try? await Task.sleep(nanoseconds: 1_200_000_000)
         }
-        lock.withLock { places = known }
-        if let data = try? JSONEncoder().encode(known) { try? data.write(to: placesURL, options: .atomic) }
+        if found > flushed { publishPlaces() }
         if found > 0 { appLog("Search index: named \(found) of \(missing.count) new places") }
     }
 }

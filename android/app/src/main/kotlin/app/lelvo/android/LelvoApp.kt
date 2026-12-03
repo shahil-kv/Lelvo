@@ -81,6 +81,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         processStartMs = t0
         super.onCreate()
         // Logs stay out of Android backup, like the secrets; only the user shares them (Settings → Logs).
+        AppLog.debugEnabled = BuildConfig.DEBUG
         AppLog.install(
             dir = java.io.File(noBackupFilesDir, "logs"),
             secrets = { listOf(BuildConfig.TELEGRAM_API_HASH).filter { it.isNotBlank() } },
@@ -103,8 +104,10 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
                 useTestDc = BuildConfig.TELEGRAM_TEST_DC,
                 dataDir = noBackupFilesDir,
                 cacheDir = cacheDir,
-                // Shown in Telegram → Settings → Devices.
-                deviceModel = "Android",
+                // Shown in Telegram → Settings → Devices. Real model + OS version keep multi-device sessions distinct.
+                deviceModel = listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL)
+                    .filter { it.isNotBlank() }.joinToString(" ").ifBlank { "Android" },
+                systemVersion = "Android ${android.os.Build.VERSION.RELEASE}",
                 appVersion = BuildConfig.VERSION_NAME,
                 languageCode = Locale.getDefault().language.ifBlank { "en" },
             )
@@ -285,19 +288,41 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
 
     // Video cells show their first frame.
     override fun newImageLoader(context: PlatformContext): ImageLoader =
-        ImageLoader.Builder(context).components {
-            add(VideoFrameDecoder.Factory())
-            add(app.lelvo.android.media.CloudImageFetcher.ThumbnailFactory(media))
-            add(app.lelvo.android.media.CloudImageFetcher.PhotoFactory(media))
-            add(app.lelvo.android.media.CloudThumbnailKeyer())
-            add(app.lelvo.android.media.CloudPhotoKeyer())
-            add(app.lelvo.android.media.PhoneThumbnailFetcher.Factory(this@LelvoApp))
-            add(app.lelvo.android.media.PhoneThumbnailKeyer())
-        }
+        ImageLoader.Builder(context)
+            .memoryCache {
+                coil3.memory.MemoryCache.Builder()
+                    .maxSizePercent(context, 0.20)
+                    .build()
+            }
+            .components {
+                add(VideoFrameDecoder.Factory())
+                add(app.lelvo.android.media.CloudImageFetcher.ThumbnailFactory(media))
+                add(app.lelvo.android.media.CloudImageFetcher.PhotoFactory(media))
+                add(app.lelvo.android.media.CloudThumbnailKeyer())
+                add(app.lelvo.android.media.CloudPhotoKeyer())
+                add(app.lelvo.android.media.PhoneThumbnailFetcher.Factory(this@LelvoApp))
+                add(app.lelvo.android.media.PhoneThumbnailKeyer())
+            }
             // Android's ImageDecoder refuses many iPhone HEIC photos ("getPixels failed with error invalid input"), so
             // those never turned sharp in the viewer. BitmapFactory decodes the same files, as does the zoom's tiling.
             .imageDecoderEnabled(false)
             .build()
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            app.lelvo.android.timeline.ThumbHashPlaceholder.trim()
+        }
+        if (level >= TRIM_MEMORY_BACKGROUND) {
+            SingletonImageLoader.get(this).memoryCache?.clear()
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        app.lelvo.android.timeline.ThumbHashPlaceholder.trim()
+        SingletonImageLoader.get(this).memoryCache?.clear()
+    }
 
     /** Signed-in account name as Settings shows it (Google display name for Drive, Telegram name for Telegram). */
     suspend fun accountName(): String = runCatching {
@@ -311,6 +336,12 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
     /** On a metered network (mobile data): nothing is fetched ahead, like iOS on an expensive network. */
     fun isMetered(): Boolean =
         runCatching { getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered }.getOrDefault(true)
+
+    /** True when Android's Data Saver is restricting background data (iOS Low Data Mode). */
+    fun isDataSaver(): Boolean = runCatching {
+        getSystemService(android.net.ConnectivityManager::class.java).restrictBackgroundStatus ==
+            android.net.ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+    }.getOrDefault(false)
 
     /** The library's current name (Drive folder's current name, or Telegram channel title). */
     suspend fun libraryTitle(): String = runCatching {

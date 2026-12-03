@@ -42,7 +42,16 @@ struct SuggestionCover: View {
         self.entry = entry
         self.symbol = symbol
         self.points = points
-        _image = State(initialValue: entry.flatMap { ThumbnailPipeline.shared.cached($0)?.image })
+        let initial: PlatformImage? = entry.flatMap { e in
+            if let cached = ThumbnailPipeline.shared.cached(e)?.image { return cached }
+            if let item = e.item {
+                if let mem = AppEnvironment.shared.media.cachedThumbnail(for: item) { return mem }
+                if let disk = AppEnvironment.shared.media.diskCachedThumbnail(for: item) { return disk }
+            }
+            if let hash = e.placeholderHash, let blur = ThumbHashImages.shared.cached(hash) { return blur }
+            return nil
+        }
+        _image = State(initialValue: initial)
     }
 
     var body: some View {
@@ -57,8 +66,27 @@ struct SuggestionCover: View {
             .clipped()
             .task(id: entry?.id) {
                 guard let entry else { image = nil; return }
-                for await img in ThumbnailPipeline.shared.images(for: entry, pixels: ThumbnailPipeline.bucket(points * scale)) {
-                    image = img
+                if let asset = entry.asset {
+                    for await img in ThumbnailPipeline.shared.images(for: entry, pixels: ThumbnailPipeline.bucket(points * scale)) {
+                        image = img
+                    }
+                    _ = asset
+                    return
+                }
+                guard let item = entry.item else { return }
+                let env = AppEnvironment.shared
+                if image == nil, let hash = entry.placeholderHash, let blur = await ThumbHashImages.shared.image(for: hash) {
+                    image = blur
+                }
+                // Load cloud covers directly at high priority (never stalled by grid fling deferral), with one retry
+                // on transient failure so place/month tiles don't stay stuck on the pin icon.
+                for attempt in 0..<2 {
+                    if Task.isCancelled { return }
+                    if let img = try? await env.media.thumbnail(for: item, urgent: true, priority: 28) {
+                        image = img
+                        return
+                    }
+                    if attempt == 0 { try? await Task.sleep(nanoseconds: 1_500_000_000) }
                 }
             }
             .accessibilityHidden(true)

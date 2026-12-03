@@ -147,6 +147,24 @@ class DriveProvider(
         return stored
     }
 
+    /**
+     * Replaces an existing library header (Change Passphrase / New Recovery Key): uploads the new `library.cg` first
+     * so the folder is never left without a header, updates the `appProperties` copy, then deletes the old file(s).
+     */
+    suspend fun replaceHeader(lines: List<String>, tempDir: File): DriveFileMeta {
+        ensureFolderUsable()
+        val folder = requireFolder()
+        val tagged = http.findTagged(DriveFormat.Tag.KIND, DriveFormat.Tag.HEADER, parentId = folder)
+        val existing = tagged.ifEmpty { http.findFilesByName(folder, DriveFormat.HEADER_FILE_NAME) }
+        val oldIds = existing.map { it.id }
+        val stored = uploadHeaderFile(lines, tempDir)
+        DriveFormat.HeaderCopy.tags(lines)?.let { tags ->
+            runCatching { http.setAppProperties(folder, tags) }.onFailure { if (it is CancellationException) throw it }
+        }
+        for (id in oldIds) http.deleteFile(id)
+        return stored
+    }
+
     /** What [repairHeader] put back. */
     data class HeaderRepair(val file: Boolean, val copy: Boolean)
 

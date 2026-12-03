@@ -1,4 +1,5 @@
 import SwiftUI
+import Photos
 import LelvoCore
 
 /// Memories built on the device from the timeline (`Memories`): on this day in earlier years, and trips.
@@ -10,7 +11,9 @@ final class MemoriesModel: ObservableObject {
         let subtitle: String
         var id: String { memory.id }
 
-        static func == (a: Card, b: Card) -> Bool { a.id == b.id && a.memory.allIds == b.memory.allIds }
+        static func == (a: Card, b: Card) -> Bool {
+            a.id == b.id && a.title == b.title && a.subtitle == b.subtitle && a.memory.allIds == b.memory.allIds
+        }
         func hash(into h: inout Hasher) { h.combine(id) }
     }
 
@@ -89,12 +92,15 @@ final class MemoriesModel: ObservableObject {
              Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }))
         }.value
         guard mine == generation else { return }
+        let changed = !loaded || self.cards != cards
         self.entries = byId
-        self.cards = cards
+        if changed { self.cards = cards }
         self.lastInputs = inputs
         loaded = true
-        appLog(String(format: "Memories: %d (%@) from %d items in %.2f s", cards.count,
-                      cards.map(\.title).joined(separator: ", "), entries.count, Date().timeIntervalSince(started)))
+        if changed {
+            appLog(String(format: "Memories: %d (%@) from %d items in %.2f s", cards.count,
+                          cards.map(\.title).joined(separator: ", "), entries.count, Date().timeIntervalSince(started)))
+        }
     }
 
     /// Photos only, without the things and scores search fills in later. Those arrive with `SearchService.didIndex`,
@@ -225,8 +231,9 @@ struct MemoryCover: View {
     @State private var image: PlatformImage?
 
     var body: some View {
+        let shown = image ?? cover.flatMap { ThumbnailPipeline.shared.cached($0)?.image }
         Color.tileBackground
-            .overlay { if let image { Image(platformImage: image).resizable().scaledToFill() } }
+            .overlay { if let shown { Image(platformImage: shown).resizable().scaledToFill() } }
             .overlay(alignment: .bottomLeading) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(card.title).font(large ? .title3.bold() : .subheadline.bold()).lineLimit(2)
@@ -253,9 +260,10 @@ private struct MemoryCard: View {
     @State private var image: PlatformImage?
 
     var body: some View {
+        let shown = image ?? cover.flatMap { ThumbnailPipeline.shared.cached($0)?.image }
         Color.tileBackground
             .aspectRatio(4 / 3, contentMode: .fit)
-            .overlay { if let image { Image(platformImage: image).resizable().scaledToFill() } }
+            .overlay { if let shown { Image(platformImage: shown).resizable().scaledToFill() } }
             .overlay(alignment: .bottomLeading) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(card.title).font(.title2.bold())
@@ -276,6 +284,57 @@ private struct MemoryCard: View {
     }
 }
 
+/// Holds the 30 fps playback clock outside `MemoryStoryView`'s `@State` so only the progress bar and zoom layer
+/// redraw each frame, not the entire story hierarchy.
+@MainActor
+private final class StoryClock: ObservableObject {
+    @Published var elapsed: Double = 0
+}
+
+private struct StoryZoomImage: View {
+    let image: PlatformImage
+    let active: Bool
+    let reduceMotion: Bool
+    let seconds: Double
+    @ObservedObject var clock: StoryClock
+
+    var body: some View {
+        Image(platformImage: image)
+            .resizable()
+            .scaledToFit()
+            .scaleEffect(active && !reduceMotion ? 1 + 0.06 * clock.elapsed / seconds : 1)
+    }
+}
+
+private struct StoryProgressSegments: View {
+    let count: Int
+    let index: Int
+    let active: Bool
+    let seconds: Double
+    @ObservedObject var clock: StoryClock
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(0..<max(count, 1), id: \.self) { i in
+                Capsule().fill(.white.opacity(0.35))
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(.white)
+                            .scaleEffect(x: fill(i), y: 1, anchor: .leading)
+                    }
+                    .frame(height: 2.5)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func fill(_ i: Int) -> CGFloat {
+        guard active, count > 0 else { return 0 }
+        if i < index { return 1 }
+        if i > index { return 0 }
+        return CGFloat(min(1, clock.elapsed / seconds))
+    }
+}
+
 /// A memory played like a story: the bar sits at the top, each photo plays for a few seconds, tap the sides to move
 /// inside this memory, swipe sideways for the next or previous memory, swipe down or tap Close to leave.
 struct MemoryStoryView: View {
@@ -290,9 +349,11 @@ struct MemoryStoryView: View {
     @State private var index = 0
     /// Photos already decoded, keyed by memory and frame, so the neighbour is on screen before the swipe lands.
     @State private var images: [String: PlatformImage] = [:]
+    /// Which keys already hold full screen-resolution images (vs quick thumbnail placeholders).
+    @State private var fullLoaded: Set<String> = []
     /// Photos that wouldn't load (no connection, say). The story says so and moves on instead of spinning forever.
     @State private var failed: Set<String> = []
-    @State private var elapsed: Double = 0
+    @StateObject private var clock = StoryClock()
     @State private var holding = false
     @State private var paused = false
     private enum DragAxis { case horizontal, vertical }
@@ -389,7 +450,7 @@ struct MemoryStoryView: View {
         .task(id: "\(card.id)-\(index)-\(cardIndex)") { await preload() }
         .task { await play() }
         .onChange(of: index) { _, _ in
-            elapsed = 0
+            clock.elapsed = 0
             holding = false
         }
     }
@@ -406,10 +467,7 @@ struct MemoryStoryView: View {
                 if photos.isEmpty {
                     Text("No photos in this memory").font(.subheadline).foregroundStyle(.white)
                 } else if let image = images[cacheKey(item, photo)] {
-                    Image(platformImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .scaleEffect(active && !reduceMotion ? 1 + 0.06 * elapsed / Self.seconds : 1)
+                    StoryZoomImage(image: image, active: active, reduceMotion: reduceMotion, seconds: Self.seconds, clock: clock)
                 } else if failed.contains(cacheKey(item, photo)) {
                     Label("This photo couldn't load", systemImage: "exclamationmark.icloud")
                         .font(.subheadline).foregroundStyle(.white)
@@ -434,17 +492,7 @@ struct MemoryStoryView: View {
         let shown = active ? index : 0
         let cover = images[cacheKey(item, shown)]
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 3) {
-                ForEach(0..<max(photos.count, 1), id: \.self) { i in
-                    Capsule().fill(.white.opacity(0.35))
-                        .overlay(alignment: .leading) {
-                            Capsule().fill(.white)
-                                .scaleEffect(x: segmentFill(i, count: photos.count, active: active), y: 1, anchor: .leading)
-                        }
-                        .frame(height: 2.5)
-                }
-            }
-            .accessibilityHidden(true)
+            StoryProgressSegments(count: photos.count, index: index, active: active, seconds: Self.seconds, clock: clock)
             HStack(alignment: .center, spacing: 8) {
                 Group {
                     if let cover {
@@ -501,13 +549,6 @@ struct MemoryStoryView: View {
         }
     }
 
-    private func segmentFill(_ i: Int, count: Int, active: Bool) -> CGFloat {
-        guard active, count > 0 else { return 0 }
-        if i < index { return 1 }
-        if i > index { return 0 }
-        return CGFloat(min(1, elapsed / Self.seconds))
-    }
-
     /// The card follows the finger. Sideways reveals the next memory; down leaves. A short drag springs back.
     private func storyDrag(width: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 12)
@@ -562,7 +603,7 @@ struct MemoryStoryView: View {
         if reduceMotion {
             cardIndex = next
             index = 0
-            elapsed = 0
+            clock.elapsed = 0
             dragX = 0
             dragY = 0
             return
@@ -582,7 +623,7 @@ struct MemoryStoryView: View {
             withTransaction(transaction) {
                 cardIndex = next
                 index = 0
-                elapsed = 0
+                clock.elapsed = 0
                 dragX = 0
                 dragY = 0
                 settling = false
@@ -629,9 +670,9 @@ struct MemoryStoryView: View {
     private func play() async {
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: UInt64(Self.tick * 1_000_000_000))
-            guard !paused, !holding, !settling, images[cacheKey(card, index)] != nil || failed.contains(cacheKey(card, index)) else { continue }
-            elapsed += Self.tick
-            if elapsed >= Self.seconds { move(1) }
+            guard !paused, !holding, !settling, fullLoaded.contains(cacheKey(card, index)) || failed.contains(cacheKey(card, index)) else { continue }
+            clock.elapsed += Self.tick
+            if clock.elapsed >= Self.seconds { move(1) }
         }
     }
 
@@ -642,41 +683,162 @@ struct MemoryStoryView: View {
             return
         }
         if next < 0 {
-            if cardIndex > 0 { beginShift(-1) } else { elapsed = 0; index = 0 }
+            if cardIndex > 0 { beginShift(-1) } else { clock.elapsed = 0; index = 0 }
             return
         }
-        elapsed = 0
+        clock.elapsed = 0
         index = next
     }
 
     private func cacheKey(_ item: MemoriesModel.Card, _ photo: Int) -> String { "\(item.id)#\(photo)" }
 
+    /// Target pixel size for full-screen story frames, matching the display's native resolution.
+    private var targetPixels: CGFloat {
+        #if os(iOS)
+        let scale = UITraitCollection.current.displayScale
+        #else
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        #endif
+        return min(2400, max(1600, max(pageWidth, pageHeight) * max(scale, 2)))
+    }
+
     /// This photo, the next two, and the first frame of each neighbour, so a swipe never waits on a blank page.
     private func preload() async {
-        var jobs: [(MemoriesModel.Card, Int)] = []
-        for i in [index, index + 1, index + 2] where entries.indices.contains(i) { jobs.append((card, i)) }
-        if cards.indices.contains(cardIndex - 1) { jobs.append((cards[cardIndex - 1], 0)) }
-        if cards.indices.contains(cardIndex + 1) { jobs.append((cards[cardIndex + 1], 0)) }
-        for (item, i) in jobs {
+        var jobs: [(MemoriesModel.Card, Int, GalleryEntry, String)] = []
+        var keep: Set<String> = []
+        let add: (MemoriesModel.Card, Int) -> Void = { item, i in
             let photos = entriesFor(item)
-            guard photos.indices.contains(i) else { continue }
+            guard photos.indices.contains(i) else { return }
             let key = cacheKey(item, i)
-            if images[key] != nil || failed.contains(key) { continue }
-            if let image = await Self.image(for: photos[i]) { images[key] = image } else { failed.insert(key) }
+            keep.insert(key)
+            if !fullLoaded.contains(key) && !failed.contains(key) {
+                jobs.append((item, i, photos[i], key))
+            }
+        }
+        // Keep the previous slide in RAM briefly for instant back-tap; preload 2 slides ahead and the next memory's
+        // cover at lower priority so neighbour loads never starve the slide on screen.
+        if index > 0 { add(card, index - 1) }
+        for i in [index, index + 1, index + 2] { add(card, i) }
+        if cards.indices.contains(cardIndex + 1) { add(cards[cardIndex + 1], 0) }
+
+        // Trim frames outside the active window so long stories don't grow RAM without bound.
+        if images.count > keep.count + 4 {
+            images = images.filter { keep.contains($0.key) }
+            fullLoaded = fullLoaded.intersection(keep)
+        }
+
+        // Seed from RAM, disk thumbnail cache, or instant ThumbHash so a slide never flashes a black screen.
+        let env = AppEnvironment.shared
+        var seededThumb: Set<String> = []
+        for (_, _, entry, key) in jobs where images[key] == nil {
+            if let cached = ThumbnailPipeline.shared.cached(entry)?.image {
+                images[key] = cached
+                seededThumb.insert(key)
+            } else if let item = entry.item, let cached = env.media.cachedThumbnail(for: item) ?? env.media.diskCachedThumbnail(for: item) {
+                images[key] = cached
+                seededThumb.insert(key)
+            } else if let hash = entry.placeholderHash {
+                if let blur = ThumbHashImages.shared.cached(hash) {
+                    images[key] = blur
+                } else if let blur = await ThumbHashImages.shared.image(for: hash) {
+                    images[key] = blur
+                }
+            }
+        }
+
+        let maxPixel = targetPixels
+        // Load the current slide first at highest priority, then preload neighbours at lower priority.
+        let currentKey = cacheKey(card, index)
+        if let first = jobs.first(where: { $0.3 == currentKey }) {
+            let started = Date()
+            if let asset = first.2.asset {
+                // Local phone photo: show the on-device fast preview right away (never waiting on iCloud) so the
+                // story never flashes a spinner, then upgrade to full screen resolution.
+                if images[first.3] == nil,
+                   let quick = await Self.localPreview(for: asset), !Task.isCancelled {
+                    images[first.3] = quick
+                }
+            } else if !seededThumb.contains(first.3), let item = first.2.item,
+                      !env.media.hasDisplayed(item), !env.media.hasCachedScreenCopy(item) {
+                // For a cold cloud photo without a cached thumbnail, fetch the ~15 KB thumbnail at top priority first so
+                // it appears in ~0.2 s instead of sitting behind a 3–4 MB original in TDLib's queue.
+                if let thumb = try? await env.media.thumbnail(for: item, urgent: true, priority: 32), !Task.isCancelled {
+                    if !fullLoaded.contains(first.3) { images[first.3] = thumb }
+                    debugLog(String(format: "Memory slide thumb: card=%d slide=%d ms=%.0f", cardIndex, index, Date().timeIntervalSince(started) * 1000))
+                }
+            }
+            if Task.isCancelled { return }
+            if let image = await Self.image(for: first.2, maxPixel: maxPixel, priority: 32) {
+                images[first.3] = image
+                fullLoaded.insert(first.3)
+                debugLog(String(format: "Memory slide: card=%d slide=%d cloudOnly=%d hasD=%d ms=%.0f", cardIndex, index, first.2.isCloudOnly ? 1 : 0, first.2.item?.hasScreenCopy == true ? 1 : 0, Date().timeIntervalSince(started) * 1000))
+            } else if images[first.3] != nil {
+                // Offline iCloud-optimized local photo: keep the on-device preview and let the story play.
+                fullLoaded.insert(first.3)
+            } else {
+                failed.insert(first.3)
+                debugLog("Memory slide failed: card=\(cardIndex) slide=\(index)")
+            }
+        }
+        let rest = jobs.filter { $0.3 != currentKey }
+        guard !rest.isEmpty else { return }
+        await withTaskGroup(of: (String, PlatformImage?).self) { group in
+            for (_, _, entry, key) in rest {
+                group.addTask { (key, await Self.image(for: entry, maxPixel: maxPixel, priority: 12)) }
+            }
+            for await (key, image) in group {
+                if Task.isCancelled { break }
+                if let image {
+                    images[key] = image
+                    fullLoaded.insert(key)
+                } else if images[key] != nil {
+                    fullLoaded.insert(key)
+                } else {
+                    failed.insert(key)
+                }
+            }
         }
     }
 
-    /// Screen-sized from the photo on this device; a cloud photo uses its screen copy when it has one (no big download).
-    private static func image(for entry: GalleryEntry) async -> PlatformImage? {
+    /// Instant on-device preview for a local PHAsset (never touches the network).
+    private static func localPreview(for asset: PHAsset) async -> PlatformImage? {
+        guard let raw = await AppEnvironment.shared.photos.image(
+            for: asset, targetSize: CGSize(width: 900, height: 900), mode: .fastFormat, allowNetwork: false
+        ) else { return nil }
+        #if os(iOS)
+        return await raw.byPreparingForDisplay() ?? raw
+        #else
+        return raw
+        #endif
+    }
+
+    /// Screen-sized from the photo on this device; a cloud photo loads its screen copy (`d`) when present, else
+    /// its full displayed file (`e`/`o`), falling back to the thumbnail only if the download fails.
+    private static func image(for entry: GalleryEntry, maxPixel: CGFloat, priority: Int = 32) async -> PlatformImage? {
         let env = AppEnvironment.shared
         if let asset = entry.asset {
-            return await env.photos.image(for: asset, targetSize: CGSize(width: 1600, height: 1600))
+            let size = CGSize(width: maxPixel, height: maxPixel)
+            // Try strictly on-device first so local photos never wait on iCloud; only hit the network if needed and online.
+            let raw: PlatformImage?
+            if let local = await env.photos.image(for: asset, targetSize: size, allowNetwork: false) {
+                raw = local
+            } else if NetworkStatus.shared.isOnline {
+                raw = await env.photos.image(for: asset, targetSize: size, allowNetwork: true)
+            } else {
+                raw = await env.photos.image(for: asset, targetSize: CGSize(width: 900, height: 900), mode: .fastFormat, allowNetwork: false)
+            }
+            guard let raw else { return nil }
+            #if os(iOS)
+            return await raw.byPreparingForDisplay() ?? raw
+            #else
+            return raw
+            #endif
         }
         guard let item = entry.item else { return nil }
-        if item.hasScreenCopy, let first = try? await env.media.shownFirst(for: item),
-           let img = await Task.detached(priority: .userInitiated, operation: { CloudMediaService.downsampled(first.url, maxPixel: 1600) }).value {
+        if let first = try? await env.media.shownFirst(for: item, priority: priority),
+           let img = await Task.detached(priority: .userInitiated, operation: { CloudMediaService.downsampled(first.url, maxPixel: maxPixel) }).value {
             return img
         }
-        return try? await env.media.thumbnail(for: item)
+        return try? await env.media.thumbnail(for: item, urgent: priority >= 32, priority: priority)
     }
 }

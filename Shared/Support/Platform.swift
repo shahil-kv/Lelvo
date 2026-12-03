@@ -380,3 +380,21 @@ private struct HoverHighlight: ViewModifier {
         #endif
     }
 }
+
+#if os(iOS)
+/// Named screen-awake holds so Backup, Save All, Takeout Import, Library Export and Video Viewer never clear each
+/// other's `isIdleTimerDisabled` state.
+@MainActor
+enum IdleTimerHold {
+    private static var owners = Set<String>()
+
+    static func set(_ owner: String, _ on: Bool) {
+        if on { owners.insert(owner) } else { owners.remove(owner) }
+        UIApplication.shared.isIdleTimerDisabled = !owners.isEmpty
+    }
+
+    static func reapply() {
+        UIApplication.shared.isIdleTimerDisabled = !owners.isEmpty
+    }
+}
+#endif

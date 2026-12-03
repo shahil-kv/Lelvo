@@ -50,9 +50,9 @@ struct NativePhotoGrid: UIViewRepresentable {
         cv.accessibilityIdentifier = "galleryGrid"
         let pinch = UIPinchGestureRecognizer(target: c, action: #selector(Coordinator.pinched(_:)))
         cv.addGestureRecognizer(pinch)
-        // Opening a photo is a tap that waits for the pinch to fail, so a pinch never opens the tile under a finger.
+        // Guarded by `pinchActive`/`pinchEnded` inside `tapped` instead of `require(toFail: pinch)`, so single-finger
+        // taps fire immediately without waiting for the 2-finger pinch recognizer to fail.
         let tap = UITapGestureRecognizer(target: c, action: #selector(Coordinator.tapped(_:)))
-        tap.require(toFail: pinch)
         tap.cancelsTouchesInView = false
         cv.addGestureRecognizer(tap)
         let press = UILongPressGestureRecognizer(target: c, action: #selector(Coordinator.longPressed(_:)))
@@ -368,8 +368,14 @@ struct NativePhotoGrid: UIViewRepresentable {
         }
 
         @objc func tapped(_ g: UITapGestureRecognizer) {
-            guard !parent.selecting, let cv = collectionView, let ip = cv.indexPathForItem(at: g.location(in: cv)),
-                  let id = dataSource?.itemIdentifier(for: ip), let entry = entries[id] else { return }
+            guard !pinchActive, Date().timeIntervalSince(pinchEnded) > 0.35 else { return }
+            let loc = g.location(in: collectionView)
+            guard let cv = collectionView else { return }
+            let ip = cv.indexPathForItem(at: loc)
+            let id = ip.flatMap { dataSource?.itemIdentifier(for: $0) }
+            let entry = id.flatMap { entries[$0] }
+            debugLog("Grid tap: selecting=\(parent.selecting) hit=\(entry != nil) dragging=\(cv.isDragging) decel=\(cv.isDecelerating) kind=\(entry?.isVideo == true ? "video" : "photo")")
+            guard !parent.selecting, let entry else { return }
             openViewer(entry, from: cv)
         }
 
@@ -745,9 +751,34 @@ struct NativePhotoGrid: UIViewRepresentable {
             }
         }
 
-        /// Presents the viewer with the system zoom from the tile (and back into the tile of the item on screen).
+        /// Currently presented interruptible viewer overlay (if any).
+        private weak var activeOverlay: ViewerOverlayController?
+
+        /// Tile frame, cell and image in `root.view` coordinates for the item currently shown in the viewer.
+        private func tileAnchor(for id: String?, in rootView: UIView) -> TileAnchor? {
+            guard let id, let cv = collectionView, let ip = dataSource?.indexPath(for: id),
+                  let cell = cv.cellForItem(at: ip) as? PhotoCell else { return nil }
+            let frame = cell.convert(cell.bounds, to: rootView)
+            return TileAnchor(frame: frame, cell: cell, image: cell.currentImage)
+        }
+
+        /// Presents the viewer in an interruptible Apple-Photos-style overlay: crisp hero morph from/to the grid
+        /// tile, velocity-driven swipe-down dismiss, 0 ms wait on rapid taps, and never touches `NavigationStack`.
         private func openViewer(_ entry: GalleryEntry, from cv: UICollectionView) {
-            guard let presenter = cv.window?.rootViewController?.topmostPresented else { return }
+            let t0 = CFAbsoluteTimeGetCurrent()
+            guard let root = cv.window?.rootViewController else {
+                debugLog("Grid openViewer ABORT: no rootViewController")
+                return
+            }
+            if let existing = activeOverlay {
+                if existing.isClosing {
+                    existing.finishImmediately()
+                } else {
+                    debugLog("Grid openViewer IGNORED: viewer already open")
+                    return
+                }
+            }
+            debugLog("Grid openViewer PRESENTING (overlay): entries=\(parent.entries.count) kind=\(entry.isVideo ? "video" : "photo")")
             VisibleVideoPreloader.shared.cancel()
             // Start fetching a cloud video during the zoom animation instead of after it.
             if entry.isCloudOnly, let item = entry.item, item.kind == .video, item.isViewableFromCloud {
@@ -756,40 +787,302 @@ struct NativePhotoGrid: UIViewRepresentable {
             }
             viewerCurrentId = entry.id
             parent.onViewerPage(entry.id)
-            // Weak: the viewer holds this closure, so a strong reference kept every closed viewer and its players alive.
-            weak var host: UIViewController?
-            let viewer = ViewerView(entries: parent.entries, startId: entry.id, onPageChange: { [weak self] id in
+            let sourceAnchor = tileAnchor(for: entry.id, in: root.view)
+
+            weak var overlayRef: ViewerOverlayController?
+            let viewer = ViewerView(
+                entries: parent.entries,
+                startId: entry.id,
+                onPageChange: { [weak self] id in
+                    guard let self else { return }
+                    self.viewerCurrentId = id
+                    self.parent.onViewerPage(id)
+                    // Keep the grid under the viewer on the current item, so closing zooms into the right tile.
+                    if let cv = self.collectionView, let ip = self.dataSource?.indexPath(for: id) {
+                        let frame = cv.layoutAttributesForItem(at: ip)?.frame ?? .zero
+                        let visible = cv.bounds.inset(by: cv.adjustedContentInset)
+                        if !visible.contains(frame) { cv.scrollToItem(at: ip, at: .centeredVertically, animated: false) }
+                    }
+                },
+                onZoomChange: { zoomed in overlayRef?.isZoomed = zoomed },
+                transparentBackground: true,
+                onClose: { overlayRef?.dismissAnimated(reason: "close button") }
+            )
+            let overlay = ViewerOverlayController(
+                viewer: viewer,
+                sourceAnchor: sourceAnchor,
+                targetAnchor: { [weak self, weak root] in
+                    guard let self, let root else { return nil }
+                    return self.tileAnchor(for: self.viewerCurrentId, in: root.view)
+                },
+                onFinished: { [weak self] in
+                    if self?.activeOverlay === overlayRef { self?.activeOverlay = nil }
+                }
+            )
+            overlayRef = overlay
+            activeOverlay = overlay
+            overlay.present(in: root)
+            debugLog("Grid openViewer overlay mounted in \(Int((CFAbsoluteTimeGetCurrent() - t0) * 1000))ms")
+        }
+    }
+}
+
+private struct TileAnchor {
+    let frame: CGRect
+    weak var cell: PhotoCell?
+    let image: UIImage?
+}
+
+/// Interruptible Apple-Photos-style overlay host for `ViewerView`.
+/// Morphs a hero `UIImageView` cleanly from/to the exact grid tile (hiding the tile during the morph) over a child
+/// `UIViewController` instead of UIKit's blocking modal `.zoom` transition, so:
+/// - opening/closing looks like Apple Photos' tile-to-fullscreen morph (~0.28 s spring);
+/// - the instant a swipe-down is released, `view.isUserInteractionEnabled = false` makes the grid tappable in 0 ms;
+/// - tapping another tile mid-close interrupts immediately with zero wait;
+/// - SwiftUI's `NavigationStack` top bar is never touched or hidden.
+@MainActor
+private final class ViewerOverlayController: UIViewController, UIGestureRecognizerDelegate {
+    private let hosting: UIHostingController<ViewerView>
+    private let backdrop = UIView()
+    private let sourceAnchor: TileAnchor?
+    private let targetAnchor: () -> TileAnchor?
+    private let onFinished: () -> Void
+    private var heroView: UIImageView?
+    private weak var hiddenCell: PhotoCell?
+    private var openAnimator: UIViewPropertyAnimator?
+    private var closeAnimator: UIViewPropertyAnimator?
+    private var tornDown = false
+
+    var isZoomed = false
+    private(set) var isClosing = false
+
+    init(viewer: ViewerView, sourceAnchor: TileAnchor?, targetAnchor: @escaping () -> TileAnchor?, onFinished: @escaping () -> Void) {
+        self.hosting = UIHostingController(rootView: viewer)
+        self.sourceAnchor = sourceAnchor
+        self.targetAnchor = targetAnchor
+        self.onFinished = onFinished
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override var childForStatusBarHidden: UIViewController? { hosting }
+    override var childForStatusBarStyle: UIViewController? { hosting }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+
+        backdrop.backgroundColor = .black
+        backdrop.frame = view.bounds
+        backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(backdrop)
+
+        addChild(hosting)
+        hosting.view.backgroundColor = .clear
+        hosting.view.frame = view.bounds
+        hosting.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(hosting.view)
+        hosting.didMove(toParent: self)
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.delegate = self
+        pan.maximumNumberOfTouches = 1
+        view.addGestureRecognizer(pan)
+    }
+
+    func present(in root: UIViewController) {
+        root.addChild(self)
+        view.frame = root.view.bounds
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        root.view.addSubview(view)
+        didMove(toParent: root)
+
+        let bounds = view.bounds
+        backdrop.alpha = 0
+
+        if let src = sourceAnchor, let img = src.image, bounds.width > 0, bounds.height > 0 {
+            let hero = UIImageView(image: img)
+            hero.contentMode = .scaleAspectFill
+            hero.clipsToBounds = true
+            hero.frame = src.frame
+            view.addSubview(hero)
+            heroView = hero
+            hiddenCell = src.cell
+            src.cell?.alpha = 0
+            hosting.view.alpha = 0
+
+            let destFrame = fittedFrame(for: img.size, in: bounds)
+            let anim = UIViewPropertyAnimator(duration: 0.30, dampingRatio: 0.88) { [weak self] in
                 guard let self else { return }
-                self.viewerCurrentId = id
-                self.parent.onViewerPage(id)
-                // Keep the grid under the viewer on the current item, so closing zooms into the right tile.
-                if let cv = self.collectionView, let ip = self.dataSource?.indexPath(for: id) {
-                    let frame = cv.layoutAttributesForItem(at: ip)?.frame ?? .zero
-                    let visible = cv.bounds.inset(by: cv.adjustedContentInset)
-                    if !visible.contains(frame) { cv.scrollToItem(at: ip, at: .centeredVertically, animated: false) }
-                }
-            }, onClose: { host?.dismiss(animated: true) })
-            let controller = UIHostingController(rootView: viewer)
-            host = controller
-            controller.modalPresentationStyle = .fullScreen
-            controller.view.backgroundColor = .black
-            if #available(iOS 18.0, *) {
-                let options = UIViewController.Transition.ZoomOptions()
-                // The moment a swipe down starts, like Photos. UIKit tells the viewer it's going away only when the
-                // close animation ends, which left a second of sound on an iPhone.
-                options.interactiveDismissShouldBegin = { [weak controller] context in
-                    guard context.willBegin, let controller else { return context.willBegin }
-                    NotificationCenter.default.post(name: .viewerWillClose, object: "swipe down")
-                    Self.watchForCancelledSwipe(controller)
-                    return true
-                }
-                controller.preferredTransition = .zoom(options: options) { [weak self] _ in
-                    guard let self, let cv = self.collectionView, let id = self.viewerCurrentId,
-                          let ip = self.dataSource?.indexPath(for: id) else { return nil }
-                    return cv.cellForItem(at: ip)
-                }
+                self.backdrop.alpha = 1
+                hero.frame = destFrame
             }
-            presenter.present(controller, animated: true)
+            anim.addCompletion { [weak self] _ in
+                self?.finishOpenMorph()
+            }
+            openAnimator = anim
+            anim.startAnimation()
+        } else {
+            hosting.view.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+            hosting.view.alpha = 0
+            let anim = UIViewPropertyAnimator(duration: 0.26, dampingRatio: 0.92) { [weak self] in
+                guard let self else { return }
+                self.backdrop.alpha = 1
+                self.hosting.view.transform = .identity
+                self.hosting.view.alpha = 1
+            }
+            anim.addCompletion { [weak self] _ in
+                self?.openAnimator = nil
+                self?.setNeedsStatusBarAppearanceUpdate()
+            }
+            openAnimator = anim
+            anim.startAnimation()
+        }
+    }
+
+    private func finishOpenMorph() {
+        openAnimator = nil
+        hosting.view.alpha = 1
+        heroView?.removeFromSuperview()
+        heroView = nil
+        hiddenCell?.alpha = 1
+        hiddenCell = nil
+        setNeedsStatusBarAppearanceUpdate()
+    }
+
+    func dismissAnimated(reason: String, alreadyNotified: Bool = false) {
+        guard !isClosing else { return }
+        isClosing = true
+        // Grid underneath becomes 100% tappable in 0 ms while the photo morphs back into its tile.
+        view.isUserInteractionEnabled = false
+        if openAnimator != nil {
+            openAnimator?.stopAnimation(true)
+            finishOpenMorph()
+        }
+        if !alreadyNotified {
+            NotificationCenter.default.post(name: .viewerWillClose, object: reason)
+        }
+        let bounds = view.bounds
+        let dest = targetAnchor()
+        if let dest, let img = dest.image ?? sourceAnchor?.image, bounds.width > 0, bounds.height > 0 {
+            let base = fittedFrame(for: img.size, in: bounds)
+            // Start the closing hero at the exact transformed frame where the user's finger released it.
+            let t = hosting.view.transform
+            let currentCenter = CGPoint(x: bounds.midX + t.tx, y: bounds.midY + t.ty)
+            let scale = hypot(t.a, t.c)
+            let startFrame = CGRect(
+                x: currentCenter.x - (base.width * scale) / 2,
+                y: currentCenter.y - (base.height * scale) / 2,
+                width: base.width * scale,
+                height: base.height * scale
+            )
+            let hero = UIImageView(image: img)
+            hero.contentMode = .scaleAspectFill
+            hero.clipsToBounds = true
+            hero.frame = startFrame
+            view.addSubview(hero)
+            heroView = hero
+            hiddenCell = dest.cell
+            dest.cell?.alpha = 0
+            hosting.view.alpha = 0
+
+            let anim = UIViewPropertyAnimator(duration: 0.26, dampingRatio: 0.90) { [weak self] in
+                guard let self else { return }
+                self.backdrop.alpha = 0
+                hero.frame = dest.frame
+            }
+            anim.addCompletion { [weak self] _ in
+                self?.teardown()
+            }
+            closeAnimator = anim
+            anim.startAnimation()
+        } else {
+            let anim = UIViewPropertyAnimator(duration: 0.22, dampingRatio: 0.96) { [weak self] in
+                guard let self else { return }
+                self.backdrop.alpha = 0
+                self.hosting.view.transform = CGAffineTransform(translationX: 0, y: 80).scaledBy(x: 0.85, y: 0.85)
+                self.hosting.view.alpha = 0
+            }
+            anim.addCompletion { [weak self] _ in
+                self?.teardown()
+            }
+            closeAnimator = anim
+            anim.startAnimation()
+        }
+    }
+
+    func finishImmediately() {
+        openAnimator?.stopAnimation(true)
+        closeAnimator?.stopAnimation(true)
+        openAnimator = nil
+        closeAnimator = nil
+        teardown()
+    }
+
+    private func teardown() {
+        guard !tornDown else { return }
+        tornDown = true
+        heroView?.removeFromSuperview()
+        heroView = nil
+        hiddenCell?.alpha = 1
+        hiddenCell = nil
+        hosting.willMove(toParent: nil)
+        hosting.view.removeFromSuperview()
+        hosting.removeFromParent()
+        willMove(toParent: nil)
+        view.removeFromSuperview()
+        removeFromParent()
+        onFinished()
+    }
+
+    /// Aspect-fit rect of `imageSize` centered inside `bounds` (matches `UIImageView.contentMode = .scaleAspectFit`).
+    private func fittedFrame(for imageSize: CGSize, in bounds: CGRect) -> CGRect {
+        guard imageSize.width > 0, imageSize.height > 0, bounds.width > 0, bounds.height > 0 else { return bounds }
+        let ratio = min(bounds.width / imageSize.width, bounds.height / imageSize.height)
+        let w = imageSize.width * ratio
+        let h = imageSize.height * ratio
+        return CGRect(x: bounds.midX - w / 2, y: bounds.midY - h / 2, width: w, height: h)
+    }
+
+    // MARK: Interactive swipe-down
+
+    func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        guard let pan = g as? UIPanGestureRecognizer, !isClosing, !isZoomed, presentedViewController == nil else { return false }
+        let v = pan.velocity(in: view)
+        return v.y > 0 && v.y > abs(v.x) * 1.15
+    }
+
+    @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
+        switch pan.state {
+        case .began:
+            if openAnimator != nil {
+                openAnimator?.stopAnimation(true)
+                finishOpenMorph()
+            }
+            NotificationCenter.default.post(name: .viewerWillClose, object: "swipe down")
+        case .changed:
+            let t = pan.translation(in: view)
+            let ty = max(0, t.y)
+            let tx = t.x * 0.65
+            let scale = max(0.72, 1 - ty / 900)
+            hosting.view.transform = CGAffineTransform(translationX: tx, y: ty).scaledBy(x: scale, y: scale)
+            backdrop.alpha = max(0.12, 1 - ty / 450)
+        case .ended, .cancelled, .failed:
+            let ty = max(0, pan.translation(in: view).y)
+            let vy = pan.velocity(in: view).y
+            if pan.state == .ended && (ty > 80 || vy > 480) {
+                dismissAnimated(reason: "swipe down", alreadyNotified: true)
+            } else {
+                NotificationCenter.default.post(name: .viewerCloseCancelled, object: nil)
+                let snap = UIViewPropertyAnimator(duration: 0.24, dampingRatio: 0.88) { [weak self] in
+                    self?.hosting.view.transform = .identity
+                    self?.backdrop.alpha = 1
+                }
+                snap.startAnimation()
+            }
+        default:
+            break
         }
     }
 }
@@ -811,6 +1104,7 @@ extension Array {
 /// Tile: thumbnail, favorite heart, video duration or Live mark, the small backup badge, and the selection circle / ring.
 final class PhotoCell: UICollectionViewCell {
     private let imageView = UIImageView()
+    var currentImage: UIImage? { imageView.image }
     private let duration = UILabel()
     private let live = UIImageView(image: UIImage(systemName: "livephoto"))
     /// White heart in the bottom-left corner, as Photos marks favorites.
@@ -902,8 +1196,10 @@ final class PhotoCell: UICollectionViewCell {
         }
         if loadedPixels < pixels && task == nil {
             task = Task { [weak self] in
+                var gotImage = false
                 for await img in ThumbnailPipeline.shared.images(for: entry, pixels: pixels) {
                     guard let self, self.entryId == entry.id else { return }
+                    gotImage = true
                     let first = self.imageView.image == nil
                     if self.showingPlaceholder {
                         self.showingPlaceholder = false
@@ -923,7 +1219,7 @@ final class PhotoCell: UICollectionViewCell {
                     }
                 }
                 guard let self, self.entryId == entry.id else { return }
-                self.loadedPixels = max(self.loadedPixels, pixels)
+                if gotImage { self.loadedPixels = max(self.loadedPixels, pixels) }
                 self.task = nil
             }
         }

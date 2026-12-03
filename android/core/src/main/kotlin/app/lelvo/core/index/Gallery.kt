@@ -89,6 +89,7 @@ sealed class GalleryFilter(val title: String) : java.io.Serializable {
     data object Videos : GalleryFilter("Videos") { private fun readResolve(): Any = Videos }
     data object LivePhotos : GalleryFilter("Live Photos") { private fun readResolve(): Any = LivePhotos }
     data object Favorites : GalleryFilter("Favorites") { private fun readResolve(): Any = Favorites }
+    data object InCloud : GalleryFilter("In the cloud") { private fun readResolve(): Any = InCloud }
     data object CloudOnly : GalleryFilter("Only in the cloud") { private fun readResolve(): Any = CloudOnly }
     data object NotBackedUp : GalleryFilter("Not backed up") { private fun readResolve(): Any = NotBackedUp }
 
@@ -108,6 +109,7 @@ sealed class GalleryFilter(val title: String) : java.io.Serializable {
         Videos -> e.isVideo
         LivePhotos -> e.isLive
         Favorites -> e.asset?.isFavorite == true || e.item?.favorite == true
+        InCloud -> e.badge == BackupBadge.BackedUp || e.badge == BackupBadge.CloudOnly
         CloudOnly -> e.isCloudOnly
         NotBackedUp -> e.badge in setOf(BackupBadge.PhoneOnly, BackupBadge.Waiting, BackupBadge.Failed)
         is Album -> e.item?.albums?.contains(name) == true
@@ -118,7 +120,7 @@ sealed class GalleryFilter(val title: String) : java.io.Serializable {
 
     companion object {
         /** The Photos tab's menu. */
-        val entries: List<GalleryFilter> get() = listOf(Videos, LivePhotos, Favorites, CloudOnly, NotBackedUp)
+        val entries: List<GalleryFilter> get() = listOf(InCloud, CloudOnly, NotBackedUp, Videos, LivePhotos, Favorites)
     }
 }
 

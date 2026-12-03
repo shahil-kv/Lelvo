@@ -7,6 +7,7 @@ struct SearchView: View {
     @EnvironmentObject private var search: SearchModel
     @ObservedObject private var pro = ProStore.shared
     @State private var showProPaywall = false
+    @State private var seeAll: SearchSuggestions.Category?
     /// Lowers the keyboard after a suggestion is chosen so its photos show, without clearing the field.
     @FocusState private var fieldFocused: Bool
 
@@ -19,18 +20,26 @@ struct SearchView: View {
                         results.frame(maxHeight: .infinity)
                     }
                 } else {
-                    SearchHomeView(search: search)
+                    SearchHomeView(search: search, seeAll: $seeAll)
                 }
             }
             .navigationTitle("Search")
             .settingsButton()
+            // Lives on the root Group (not SearchHomeView) so choosing a Place/Month pops See All immediately
+            // even as `search.isSearching` switches the root from SearchHomeView to results.
+            .navigationDestination(item: $seeAll) { category in
+                AllSuggestionsView(search: search, category: category) { title in
+                    seeAll = nil
+                    search.choose(title)
+                }
+            }
             .modifier(SearchField(text: $search.query, focused: $fieldFocused,
-                                  prompt: pro.isPro ? "Places, dates, things, text" : "Places, dates, kinds",
+                                  prompt: pro.isPro ? "Places, dates, things, text" : "Places, dates, media types",
                                   submit: { search.submit() }))
             .onChange(of: search.query) { _, _ in search.run() }
             .onChange(of: pro.isPro) { _, _ in search.run() }
             .onChange(of: search.choices) { _, _ in fieldFocused = false }
-            .task { search.load() }
+            .onAppear { search.load() }
             .sheet(isPresented: $showProPaywall) { ProPaywallView() }
         }
     }

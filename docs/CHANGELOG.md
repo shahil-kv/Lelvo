@@ -1,7 +1,17 @@
 # Changelog
 
-What's new in Lelvo for iPhone, Mac and Android, newest first. Downloads for each version are on
-[GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
+What's new in Lelvo for iPhone, Mac and Android, newest first. Get Lelvo on the
+[App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone, or download Mac and Android builds
+from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
+
+## 1.1.0 (iOS), 2026-12-03
+
+- **Now on the App Store:** Lelvo for iPhone is available on the [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023).
+- **Clearer setup:** new onboarding walkthrough explaining how your library stays private and encrypted on your device.
+- **Redesigned Settings and Delete library:** cleaner Settings layout, and the option to delete your Telegram library
+  from **Settings → Delete library** with Face ID confirmation.
+- **Album headers and Search home:** albums now open with a header showing their cover and count, and Search shows
+  places, months and photo types before you type.
 
 ## 0.5.0, 2026-11-28
 

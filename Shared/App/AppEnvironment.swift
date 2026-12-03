@@ -150,13 +150,19 @@ final class AppEnvironment: @unchecked Sendable {
         }.value
     }
 
-    /// Temporary export, encode and download files a run left behind when the app was closed or killed mid-way (a
-    /// finished or failed run removes its own). A day old is never in use.
-    private static func removeStaleStagingFiles(olderThan age: TimeInterval = 24 * 60 * 60) {
+    /// Temporary export, encode and encrypted-part folders a run left behind when the app was closed or killed mid-way
+    /// (a finished or failed run removes its own). Two hours leaves any active upload alone while reclaiming GBs quickly.
+    private static func removeStaleStagingFiles(olderThan age: TimeInterval = 2 * 60 * 60) {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.contentModificationDateKey]
-        let raw = AppEnvironment.shared.stagingDirectory.appendingPathComponent("raw", isDirectory: true)
+        let staging = AppEnvironment.shared.stagingDirectory
+        let raw = staging.appendingPathComponent("raw", isDirectory: true)
         for url in (try? fm.contentsOfDirectory(at: raw, includingPropertiesForKeys: keys)) ?? [] {
+            let date = (try? url.resourceValues(forKeys: Set(keys)))?.contentModificationDate
+            if let date, Date().timeIntervalSince(date) > age { try? fm.removeItem(at: url) }
+        }
+        // Also reap orphaned `Staging/up-<UUID>/` part directories leaked when iOS kills the process mid-upload.
+        for url in (try? fm.contentsOfDirectory(at: staging, includingPropertiesForKeys: keys)) ?? [] where url.lastPathComponent.hasPrefix("up-") {
             let date = (try? url.resourceValues(forKeys: Set(keys)))?.contentModificationDate
             if let date, Date().timeIntervalSince(date) > age { try? fm.removeItem(at: url) }
         }
@@ -213,7 +219,11 @@ final class AppEnvironment: @unchecked Sendable {
         }
         if let saved = LibrarySnapshots.load(chatId: chatId), !saved.isEmpty {
             try store.upsert(saved)
-            await MainActor.run { BackupActivity.shared.lastSummary = nil; BackupActivity.shared.message = nil }
+            await MainActor.run {
+                LockedFolderStore.shared.reloadForLibrary()
+                BackupActivity.shared.lastSummary = nil
+                BackupActivity.shared.message = nil
+            }
             lap("saved index restored (\(saved.count) items)")
             Task.detached(priority: .utility) { [self] in
                 let summary = try? await library.scan(full: true)
@@ -223,7 +233,11 @@ final class AppEnvironment: @unchecked Sendable {
             return
         }
         let summary = try await library.scan(full: true)
-        await MainActor.run { BackupActivity.shared.lastSummary = nil; BackupActivity.shared.message = nil }
+        await MainActor.run {
+            LockedFolderStore.shared.reloadForLibrary()
+            BackupActivity.shared.lastSummary = nil
+            BackupActivity.shared.message = nil
+        }
         lap("scanned")
         appLog("Switched library: \(summary.items) items")
         Task.detached(priority: .utility) { [self] in
@@ -253,7 +267,11 @@ final class AppEnvironment: @unchecked Sendable {
         }
         try store.deleteAll()
         reader.forgetCaches()
-        await MainActor.run { BackupActivity.shared.lastSummary = nil; BackupActivity.shared.message = nil }
+        await MainActor.run {
+            LockedFolderStore.shared.reloadForLibrary()
+            BackupActivity.shared.lastSummary = nil
+            BackupActivity.shared.message = nil
+        }
         appLog("Created and switched to a new library")
         return recovery
     }
@@ -271,7 +289,11 @@ final class AppEnvironment: @unchecked Sendable {
         library.use(verified)
         try store.deleteAll()
         let summary = try await library.scan(full: true)
-        await MainActor.run { BackupActivity.shared.lastSummary = nil; BackupActivity.shared.message = nil }
+        await MainActor.run {
+            LockedFolderStore.shared.reloadForLibrary()
+            BackupActivity.shared.lastSummary = nil
+            BackupActivity.shared.message = nil
+        }
         appLog("Switched Drive library: \(summary.items) items")
         Task.detached(priority: .utility) { [self] in
             let linked = engine.relinkRestoredItems()
@@ -295,12 +317,13 @@ final class AppEnvironment: @unchecked Sendable {
         TrashSync.shared.resetState()
         dropStorageCache()
         if keepingChoices, let current = library.chatId { LibrarySnapshots.saveChoices(chatId: current, store: store) }
-        await td.logOut()
-        await td.destroyLocalData()
+        // Clear library location and local index before waiting on TDLib so any in-flight scan or rebuilt UI sees an empty store.
+        library.forget()
         try? store.deleteAll()
+        await MainActor.run { LockedFolderStore.shared.reloadForLibrary() }
+        await td.destroyLocalData()
         thumbnailCache.clear()
         originalsCache.clear()
-        library.forget()
         reader.forgetCaches()
         try? FileManager.default.removeItem(at: stagingDirectory)
         try? FileManager.default.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)

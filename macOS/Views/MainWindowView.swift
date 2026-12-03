@@ -176,6 +176,7 @@ struct MainWindowView: View {
     @State private var columnVisibility = NavigationSplitViewVisibility.all
     @StateObject private var memories = MemoriesModel()
     @StateObject private var search = SearchModel()
+    @AppStorage("backupCardDismissed") private var backupCardDismissed = false
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -236,10 +237,12 @@ struct MainWindowView: View {
         case let item:
             // Above the grid, not an inset: the grid is an AppKit collection view and would scroll under it.
             VStack(spacing: 0) {
-                if !model.onboardingComplete && item == .library {
-                    TurnOnBackupCard { model.showStorageChooser = true }
-                        .padding(.horizontal, DS.Spacing.md)
-                        .padding(.vertical, DS.Spacing.sm)
+                if !model.onboardingComplete && !backupCardDismissed && item == .library {
+                    TurnOnBackupCard(onDismiss: { withAnimation { backupCardDismissed = true } }) {
+                        model.showStorageChooser = true
+                    }
+                    .padding(.horizontal, DS.Spacing.md)
+                    .padding(.vertical, DS.Spacing.sm)
                     Divider()
                 }
                 MacGalleryView(item: item, filter: index.filter(for: item))

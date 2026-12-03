@@ -51,6 +51,8 @@ enum BackgroundTasks {
         // Counting reads SQLite, so it stays off the main thread (this is called when the app goes to the background).
         Task.detached(priority: .utility) {
             let waiting = AppEnvironment.shared.engine.readyCount() > 0
+            // Don't schedule background wakes when automatic backup is off and nothing is queued.
+            guard Prefs.autoBackup || waiting else { return }
             let request = BGProcessingTaskRequest(identifier: processingId)
             request.requiresExternalPower = Prefs.chargingOnly
             request.requiresNetworkConnectivity = true
@@ -86,14 +88,18 @@ enum BackgroundTasks {
     /// The long overnight run. Also used by the Background lab (Debug).
     @discardableResult
     static func processingWork(isCancelled: @escaping @Sendable () -> Bool) async -> BackupEngine.Summary {
+        let env = AppEnvironment.shared
+        guard env.isConfigured, !Prefs.backupPaused, (Prefs.autoBackup || env.engine.readyCount() > 0) else {
+            return BackupEngine.Summary()
+        }
         let started = Date()
         Prefs.markRunStarted(.processing, at: started)
-        let summary = await AppEnvironment.shared.engine.run(isCancelled: isCancelled)
+        let summary = await env.engine.run(isCancelled: isCancelled)
         recordRun(.processing, started: started, summary: summary)
         // Awaited, so the notification is posted before the task tells iOS it's done and the app is suspended.
         await BackupNotifications.afterRun(startedAt: started, summary: summary)
         // Reading photos for search is only worth the battery on the charger.
-        if Device.isCharging { await AppEnvironment.shared.search.index(isCancelled: isCancelled) }
+        if Device.isCharging { await env.search.index(isCancelled: isCancelled) }
         return summary
     }
 
@@ -152,9 +158,10 @@ enum BackgroundTasks {
     }
 
     static func scheduleAll() {
+        // Re-try registering the Photos observer whenever called (Photos permission may have been granted after launch).
+        newPhotos.start()
         guard !scheduled else { return }
         scheduled = true
-        newPhotos.start()
         scheduler.schedule { completion in
             Task {
                 await catchUp(isCancelled: { scheduler.shouldDefer })
@@ -172,6 +179,8 @@ enum BackgroundTasks {
         guard env.isConfigured, (try? await env.waitForStorage(timeout: 20)) != nil else { return }
         _ = try? await env.library.scan(full: false)
         guard Prefs.autoBackup, !Prefs.backupPaused, !env.engine.isRunning else { return }
+        let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Backing up photos")
+        defer { ProcessInfo.processInfo.endActivity(activity) }
         let started = Date()
         Prefs.markRunStarted(.processing, at: started)
         let summary = await env.engine.run(isCancelled: isCancelled)
@@ -291,6 +300,7 @@ enum AutoStart {
     @MainActor private static var looking = false
 
     @MainActor static func onOpen() {
+        guard Prefs.autoBackup, !Prefs.backupPaused else { return }
         let activity = BackupActivity.shared
         let env = AppEnvironment.shared
         // A run iOS suspended in the background still says "Backing up" and blocks every start. Stop it, then look again.
@@ -299,7 +309,7 @@ enum AutoStart {
             Task {
                 let free = await env.engine.stopFrozenRun()
                 looking = false
-                if free { onOpen() }
+                if free, Prefs.autoBackup, !Prefs.backupPaused { onOpen() }
             }
             return
         }
@@ -322,6 +332,7 @@ enum AutoStart {
             appLog("Auto-start on open: \(fresh) new photos, \(waiting) waiting")
             await MainActor.run {
                 looking = false
+                guard Prefs.autoBackup, !Prefs.backupPaused else { return }
                 lastStart = Date()
                 ContinuedBackup.start(everything: true)
             }
@@ -345,9 +356,9 @@ enum ContinuedBackup {
     @MainActor
     static func resumeIfPending() {
         #if os(iOS)
-        guard resumePending, UIApplication.shared.applicationState == .active else { return }
+        guard resumePending, !Prefs.backupPaused, UIApplication.shared.applicationState == .active else { return }
         #else
-        guard resumePending else { return }
+        guard resumePending, !Prefs.backupPaused else { return }
         #endif
         resumePending = false
         appLog("Resuming the backup that iOS paused")
@@ -414,6 +425,7 @@ enum ContinuedBackup {
             Prefs.markRunStarted(.app, at: started)
             let summary = await AppEnvironment.shared.engine.run(userStarted: true, includeNew: includeNew, isCancelled: { flag.isCancelled })
             recordRun(.app, started: started, summary: summary)
+            if summary.remaining > 0 { BackgroundTasks.scheduleAll() }
             UIApplication.shared.endBackgroundTask(bg)
             #else
             // Keeps App Nap and idle sleep from throttling a long upload while the window is in the background.
@@ -473,7 +485,10 @@ enum ContinuedBackup {
             task.setTaskCompleted(success: summary.error == nil || flag.isCancelled)
             // Ended by iOS half-way: resume as a new system task (with its indicator) as soon as Lelvo is open, which
             // iOS requires for starting one. Continuing inside the app had no indicator and stopped ~30 s after leaving.
-            if flag.isCancelled, summary.remaining > 0 {
+            if flag.isCancelled, !Prefs.backupPaused, summary.remaining > 0 {
+                // Schedule BGProcessingTask / BGAppRefreshTask immediately so iOS can continue in background
+                // even before the user reopens Lelvo.
+                BackgroundTasks.scheduleAll()
                 await MainActor.run {
                     resumePending = true
                     resumeIfPending()

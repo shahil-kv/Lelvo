@@ -6,10 +6,14 @@ import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -69,6 +73,7 @@ import app.lelvo.android.timeline.icon
 import app.lelvo.android.timeline.tint
 import app.lelvo.core.index.GalleryEntry
 import app.lelvo.core.index.ItemKind
+import app.lelvo.core.video.hasFastVersion
 import app.lelvo.core.index.ItemStatus
 import app.lelvo.core.index.PhoneAsset
 import app.lelvo.core.support.AppLog
@@ -125,16 +130,28 @@ fun ViewerScreen(items: List<GalleryEntry>, start: Int, onClose: () -> Unit) {
 
     // The page on screen says when it's sharp; only then do the neighbours load.
     var readyId by remember { mutableStateOf<String?>(null) }
-    // The photos either side load ahead on Wi-Fi once this one is sharp, so a swipe shows them sharp without slowing
-    // the photo being looked at (iOS `prefetchPhoto` and `NeighbourPrefetcher`).
+    // The photos/videos either side load ahead on Wi-Fi once this one is sharp. On mobile data (when Data Saver
+    // is off), only the single next photo (settledPage + 1, <= 3 MiB or screen copy) prefetches so swiping feels instant.
     LaunchedEffect(pager.settledPage, readyId) {
+        entries.getOrNull(pager.settledPage)?.let { cur ->
+            AppLog.debug { "Viewer page: ${pager.settledPage}/${entries.size} kind=${cur.item?.kind ?: if (cur.isVideo) "Video" else "Photo"} cloudOnly=${cur.asset == null} sizeKB=${(cur.item?.fileSize ?: 0L) shr 10} metered=${app.isMetered()}" }
+        }
         if (readyId == null || readyId != entries.getOrNull(pager.settledPage)?.id) return@LaunchedEffect
-        if (app.isMetered()) return@LaunchedEffect
-        for (i in listOf(pager.settledPage + 1, pager.settledPage - 1)) {
+        val metered = app.isMetered()
+        if (metered && app.isDataSaver()) return@LaunchedEffect
+        val indices = if (metered) listOf(pager.settledPage + 1) else listOf(pager.settledPage + 1, pager.settledPage - 1)
+        for (i in indices) {
             val e = entries.getOrNull(i) ?: continue
-            // A photo on this phone opens from the phone; only cloud-only ones are fetched ahead.
+            // A photo or video on this phone opens from the phone; only cloud-only ones are fetched ahead.
             val n = e.item?.takeIf { e.asset == null } ?: continue
-            if (n.kind != ItemKind.Video && DemoMode.assetUri(n) == null) app.media.prefetch(n)
+            if (DemoMode.assetUri(n) != null) continue
+            if (n.kind == ItemKind.Video) {
+                if (metered) continue
+                val role = if (n.hasFastVersion) "sp" else app.media.displayedRole(n)
+                app.reader.prefetch(n, role, if (role == "sp") 512L shl 10 else 2L shl 20)
+            } else {
+                app.media.prefetch(n, maxBytes = if (metered) 3L shl 20 else 15L shl 20)
+            }
         }
     }
 
@@ -177,39 +194,69 @@ fun ViewerScreen(items: List<GalleryEntry>, start: Int, onClose: () -> Unit) {
         }
     }
 
+    val dismissY = remember { Animatable(0f) }
+    var draggingDown by remember { mutableStateOf(false) }
+
     Box(
-        Modifier.fillMaxSize().background(Color.Black).verticalSwipes(
-            enabled = { !zoomed },
-            onUp = { info = true },
-            onDown = onClose,
-        ),
+        Modifier.fillMaxSize()
+            .background(Color.Black.copy(alpha = 1f - (dismissY.value / 700f).coerceIn(0f, 0.55f)))
+            .verticalSwipes(
+                enabled = { !zoomed },
+                onUp = { info = true },
+                onDown = onClose,
+                onDrag = { total ->
+                    if (total > 0f) {
+                        draggingDown = true
+                        scope.launch { dismissY.snapTo(total) }
+                    } else if (draggingDown) {
+                        draggingDown = false
+                        scope.launch { dismissY.snapTo(0f) }
+                    }
+                },
+                onCancel = {
+                    if (draggingDown || dismissY.value > 0f) {
+                        draggingDown = false
+                        scope.launch { dismissY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+                    }
+                },
+            ),
     ) {
-        HorizontalPager(pager, key = { entries[it].id }, beyondViewportPageCount = 1, modifier = Modifier.fillMaxSize()) { page ->
+        HorizontalPager(
+            pager, key = { entries[it].id }, beyondViewportPageCount = 1,
+            modifier = Modifier.fillMaxSize().graphicsLayer {
+                val y = dismissY.value.coerceAtLeast(0f)
+                translationY = y
+                val s = 1f - (y / 1400f).coerceIn(0f, 0.14f)
+                scaleX = s; scaleY = s
+            },
+        ) { page ->
             val entry = entries[page]
             ViewerPage(
-                entry, current = pager.settledPage == page, chrome = chrome, onTap = { chrome = !chrome },
+                entry, current = pager.settledPage == page, chrome = chrome && !draggingDown, onTap = { chrome = !chrome },
                 onZoomed = { if (pager.settledPage == page) zoomed = it },
                 onVideo = { session -> video = session?.let { entry.id to it } ?: video?.takeIf { it.first != entry.id } },
                 onReady = { readyId = entry.id },
             )
         }
-        AnimatedVisibility(chrome && current != null, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter)) {
+        AnimatedVisibility(chrome && !draggingDown && current != null, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter)) {
             val entry = current ?: return@AnimatedVisibility
+            val locked = app.lockedFolder.hidesFromTimeline(entry)
             TopBar(
-                entry, favorite = favorites[entry.id] ?: entry.isFavorite, onClose = onClose,
+                entry, favorite = favorites[entry.id] ?: entry.isFavorite, locked = locked, onClose = onClose,
                 onFavorite = { actions.favorite(listOf(entry), !(favorites[entry.id] ?: entry.isFavorite)) },
                 onInfo = { info = true },
                 onCopy = { copy(entry) },
-                onShareOriginal = if (canShareOriginal(entry)) ({ share(entry, original = true) }) else null,
+                onShareOriginal = if (!locked && canShareOriginal(entry)) ({ share(entry, original = true) }) else null,
                 quality = video?.takeIf { it.first == entry.id && (it.second.hasFast || it.second.canMakeFast) }?.second,
             )
         }
-        AnimatedVisibility(chrome && current != null, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomCenter)) {
+        AnimatedVisibility(chrome && !draggingDown && current != null, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomCenter)) {
             val entry = current ?: return@AnimatedVisibility
+            val locked = app.lockedFolder.hidesFromTimeline(entry)
             BottomBar(
                 isVideo = entry.asset?.isVideo ?: (entry.item?.kind == ItemKind.Video),
                 video = video?.takeIf { it.first == entry.id }?.second,
-                canSave = canSave(entry), busy = busy,
+                locked = locked, canSave = !locked && canSave(entry), busy = busy,
                 onShare = { share(entry) }, onSave = { save(entry) }, onInfo = { info = true }, onDelete = { confirmDelete = true },
             )
         }
@@ -239,29 +286,44 @@ internal fun Modifier.tapToToggle(onTap: () -> Unit): Modifier = clickable(inter
  * Google Photos' vertical swipes: up opens the details, down closes the viewer. Only once the finger has clearly moved
  * up or down, so sideways swipes still reach the pager, and never while a photo is zoomed in (then the swipe pans it).
  */
-private fun Modifier.verticalSwipes(enabled: () -> Boolean, onUp: () -> Unit, onDown: () -> Unit): Modifier = pointerInput(Unit) {
+private fun Modifier.verticalSwipes(
+    enabled: () -> Boolean,
+    onUp: () -> Unit,
+    onDown: () -> Unit,
+    onDrag: (Float) -> Unit = {},
+    onCancel: () -> Unit = {},
+): Modifier = pointerInput(Unit) {
     val threshold = 72.dp.toPx()
+    val flickDistance = 24.dp.toPx()
+    val flickVelocity = 500.dp.toPx()
     var total = 0f
     var active = false
+    val velocity = androidx.compose.ui.input.pointer.util.VelocityTracker()
     detectVerticalDragGestures(
-        onDragStart = { total = 0f; active = enabled() },
+        onDragStart = { total = 0f; velocity.resetTracking(); active = enabled() },
         onDragEnd = {
-            if (active) when {
-                total < -threshold -> onUp()
-                total > threshold -> onDown()
+            if (active) {
+                val vy = velocity.calculateVelocity().y
+                when {
+                    total < -threshold || (total < -flickDistance && vy < -flickVelocity) -> { onCancel(); onUp() }
+                    total > threshold || (total > flickDistance && vy > flickVelocity) -> onDown()
+                    else -> onCancel()
+                }
             }
         },
-        onDragCancel = { total = 0f },
+        onDragCancel = { total = 0f; velocity.resetTracking(); onCancel() },
     ) { change, dy ->
         if (!active) return@detectVerticalDragGestures
         change.consume()
         total += dy
+        velocity.addPosition(change.uptimeMillis, change.position)
+        onDrag(total)
     }
 }
 
 @Composable
 private fun TopBar(
-    entry: GalleryEntry, favorite: Boolean, onClose: () -> Unit, onFavorite: () -> Unit, onInfo: () -> Unit, onCopy: () -> Unit,
+    entry: GalleryEntry, favorite: Boolean, locked: Boolean, onClose: () -> Unit, onFavorite: () -> Unit, onInfo: () -> Unit, onCopy: () -> Unit,
     onShareOriginal: (() -> Unit)?, quality: VideoSession?,
 ) {
     val locale = LocalContext.current.resources.configuration.locales[0]
@@ -290,16 +352,18 @@ private fun TopBar(
             }
         }
         quality?.let { if (it.hasFast) QualityPill(it) else MakeFastPill(it) }
-        IconButton(onClick = onFavorite) {
-            Icon(
-                painterResource(if (favorite) R.drawable.ic_favorite else R.drawable.ic_favorite_border),
-                if (favorite) "Remove from favorites" else "Add to favorites", tint = Color.White,
-            )
+        if (!locked) {
+            IconButton(onClick = onFavorite) {
+                Icon(
+                    painterResource(if (favorite) R.drawable.ic_favorite else R.drawable.ic_favorite_border),
+                    if (favorite) "Remove from favorites" else "Add to favorites", tint = Color.White,
+                )
+            }
         }
         Box {
             IconButton(onClick = { menu = true }) { Icon(painterResource(R.drawable.ic_more_vert), "More options", tint = Color.White) }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(text = { Text("Copy") }, onClick = { menu = false; onCopy() })
+                if (!locked) DropdownMenuItem(text = { Text("Copy") }, onClick = { menu = false; onCopy() })
                 DropdownMenuItem(text = { Text("Details") }, onClick = { menu = false; onInfo() })
                 onShareOriginal?.let { DropdownMenuItem(text = { Text("Share original") }, onClick = { menu = false; it() }) }
             }
@@ -313,7 +377,7 @@ private fun TopBar(
  */
 @Composable
 private fun BottomBar(
-    isVideo: Boolean, video: VideoSession?, canSave: Boolean, busy: Boolean,
+    isVideo: Boolean, video: VideoSession?, locked: Boolean, canSave: Boolean, busy: Boolean,
     onShare: () -> Unit, onSave: () -> Unit, onInfo: () -> Unit, onDelete: () -> Unit,
 ) {
     // A video's player starts a frame or two after its page lands; its controls' room is kept meanwhile, so the bar
@@ -331,13 +395,13 @@ private fun BottomBar(
             isVideo && controlsHeight > 0 -> Spacer(Modifier.height(with(density) { controlsHeight.toDp() }))
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            BarAction(R.drawable.ic_send, "Share", enabled = !busy, onShare)
+            if (!locked) BarAction(R.drawable.ic_send, "Share", enabled = !busy, onShare)
             // Slides in and out between a cloud item and a phone one, rather than the other buttons jumping sideways.
             AnimatedVisibility(canSave, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
                 BarAction(R.drawable.ic_download, "Save", enabled = !busy, onSave)
             }
             BarAction(R.drawable.ic_info_outline, "Details", enabled = true, onInfo)
-            BarAction(R.drawable.ic_delete, "Delete", enabled = true, onDelete)
+            if (!locked) BarAction(R.drawable.ic_delete, "Delete", enabled = true, onDelete)
         }
     }
 }

@@ -209,4 +209,14 @@ import Testing
         #expect(try changed.unlock(passphrase: "second's")?.masterData == keys.masterData)
         #expect(changed.unlock(recoveryKey: recovery)?.masterData == keys.masterData)
     }
+
+    @Test func recoveryKeyAcceptsTypographicDashesCrLfAndNbsp() {
+        let key = RecoveryKey.random()
+        let mangled = key.text
+            .replacingOccurrences(of: "-", with: "\u{2013}") // en-dash
+            + "\r\n\u{00A0}"
+        #expect(RecoveryKey(text: mangled) == key)
+        let emDashed = key.text.replacingOccurrences(of: "-", with: "\u{2014}")
+        #expect(RecoveryKey(text: emDashed) == key)
+    }
 }

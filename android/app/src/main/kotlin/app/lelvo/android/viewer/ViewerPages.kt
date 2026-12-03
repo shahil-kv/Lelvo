@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -200,7 +201,12 @@ internal fun CloudPhotoPage(
         }
     }
     val gotFile by rememberUpdatedState(onFile)
-    LaunchedEffect(file) { file?.let(gotFile) }
+    val app = LocalContext.current.applicationContext as LelvoApp
+    LaunchedEffect(file) {
+        val f = file ?: return@LaunchedEffect
+        gotFile(f)
+        if (!useCopy) app.backup.healScreenCopyIfNeeded(item, f)
+    }
     val ready by rememberUpdatedState(onReady)
     LaunchedEffect(sharp, error) { if (sharp || error != null) ready() }
     // How long the photo on screen took to turn sharp, and a warning if a downloaded one doesn't: HEIC photos once
@@ -224,11 +230,26 @@ internal fun CloudPhotoPage(
             }
         }
         file?.let { ZoomablePhoto(Uri.fromFile(it), current, onTap, onZoomed, onLoaded = { sharp = true }, onLongPress = onLongPress) }
-        if (file == null && error == null && current) {
-            CircularProgressIndicator(
-                color = Color.White, strokeWidth = 2.dp,
-                modifier = Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(50)).padding(12.dp),
-            )
+        var showIndicator by remember(item.id, attempt) { mutableStateOf(false) }
+        LaunchedEffect(file, error, current) {
+            showIndicator = false
+            if (file == null && error == null && current) {
+                kotlinx.coroutines.delay(350)
+                showIndicator = true
+            }
+        }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showIndicator && file == null && error == null && current,
+            enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(200)),
+            exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(150)),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 108.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(28.dp).background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(50)),
+            ) {
+                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+            }
         }
         error?.let { ViewerNotice(it, Modifier.align(Alignment.BottomCenter).padding(bottom = 140.dp), onRetry = { error = null; attempt++ }) }
     }

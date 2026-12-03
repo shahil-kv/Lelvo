@@ -167,6 +167,8 @@ fun LelvoMetricTile(
                 style = MaterialTheme.typography.headlineSmall.tabular(),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
+                softWrap = false,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             )
             Text(
                 title,

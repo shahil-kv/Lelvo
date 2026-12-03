@@ -3,6 +3,7 @@ import SwiftUI
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var activity: BackupActivity
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage(Prefs.Key.keepAwakeDuringBackup) private var keepAwake = true
     @StateObject private var gallery = GalleryModel()
     @StateObject private var memories = MemoriesModel()
@@ -103,8 +104,16 @@ struct RootView: View {
 
         // While a backup runs with Lelvo open, the iPhone doesn't auto-lock: on iOS 26, a locked phone that goes to
         // sleep stops background tasks (an iOS bug Apple has acknowledged), which paused long backups.
-        .onChange(of: activity.isRunning, initial: true) { _, running in UIApplication.shared.isIdleTimerDisabled = running && keepAwake }
-        .onChange(of: keepAwake) { _, on in UIApplication.shared.isIdleTimerDisabled = on && activity.isRunning }
+        .onChange(of: activity.isRunning, initial: true) { _, running in IdleTimerHold.set("backup", running && keepAwake) }
+        .onChange(of: keepAwake) { _, on in IdleTimerHold.set("backup", on && activity.isRunning) }
+        .onChange(of: scenePhase) { _, phase in
+            debugLog("App lifecycle: scenePhase=\(phase)")
+            if phase == .active { IdleTimerHold.reapply() }
+        }
+        .onChange(of: model.selectedTab) { _, tab in
+            debugLog("UI tap: tab=\(tab)")
+            IdleTimerHold.reapply()
+        }
     }
 }
 

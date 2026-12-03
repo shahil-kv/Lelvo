@@ -147,7 +147,8 @@ internal fun DateScrubber(
         val density = LocalDensity.current
         val thumb = 44.dp
         val track = with(density) { (maxHeight - thumb).toPx().coerceAtLeast(1f) }
-        val fraction = if (dragging) dragFraction else {
+        // Read scrollFraction inside the layout-phase offset lambda so scrolling doesn't recompose DateScrubber every frame.
+        fun currentFraction(): Float = if (dragging) dragFraction else {
             val scrolled = scrollFraction(state)
             if (libraryCount <= 0) scrolled
             else ((libraryStart + scrolled * loadedCount) / libraryCount).coerceIn(0f, 1f)
@@ -167,7 +168,7 @@ internal fun DateScrubber(
             Modifier
                 .align(Alignment.TopEnd)
                 .wrapContentWidth(Alignment.End, unbounded = true)
-                .offset { IntOffset(0, (fraction * track).toInt()) }
+                .offset { IntOffset(0, (currentFraction() * track).toInt()) }
                 .alpha(alpha),
             verticalAlignment = Alignment.CenterVertically,
         ) {

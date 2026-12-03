@@ -48,7 +48,7 @@ struct GalleryEntry: Identifiable, Equatable, Hashable {
 
 /// What a grid shows: the whole timeline, or a smart/device album.
 enum GalleryFilter: Hashable {
-    case videos, livePhotos, favorites, cloudOnly, notBackedUp
+    case videos, livePhotos, favorites, inCloud, cloudOnly, notBackedUp
     case album(title: String, localIds: Set<String>)
     /// Search results and other fixed sets of timeline entries, by entry id.
     case matching(title: String, ids: Set<String>)
@@ -60,6 +60,7 @@ enum GalleryFilter: Hashable {
         case .videos: return "Videos"
         case .livePhotos: return "Live Photos"
         case .favorites: return "Favorites"
+        case .inCloud: return "In the cloud"
         case .cloudOnly: return "Only in the cloud"
         case .notBackedUp: return "Not backed up"
         case .album(let t, _): return t
@@ -79,6 +80,7 @@ enum GalleryFilter: Hashable {
         case .videos: return e.isVideo
         case .livePhotos: return e.isLive
         case .favorites: return e.asset?.isFavorite == true || e.item?.favorite == true
+        case .inCloud: return e.badge == .backedUp || e.badge == .cloudOnly
         case .cloudOnly: return e.isCloudOnly
         case .notBackedUp: return [.phoneOnly, .waiting, .failed].contains(e.badge)
         case .matching(_, let ids): return ids.contains(e.id)
@@ -290,12 +292,13 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             self.entries = visible
             self.sections = sections
             sectionsRevision += 1
+            revision += 1
+            loaded = true
         } else {
-            // Locked set changed while the background pass ran: re-filter off the main actor.
-            refilterLocked()
+            // Locked set changed while the background pass ran: re-filter off the main actor before publishing
+            // the first load so Collections/Memories/Search don't run once on an empty array.
+            refilterLocked(initialLoad: !loaded)
         }
-        revision += 1
-        loaded = true
         if self.grouping != grouping, !self.entries.isEmpty {
             let target = self.grouping
             self.grouping = grouping
@@ -306,8 +309,8 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     private var refilterTask: Task<Void, Never>?
 
     /// Hides Locked folder items from the main timeline off the main thread without another Photos/Telegram read.
-    private func refilterLocked() {
-        guard loaded else { return }
+    private func refilterLocked(initialLoad: Bool = false) {
+        guard loaded || initialLoad else { return }
         let merged = self.allEntries
         let grouping = self.grouping
         let folder = LockedFolderStore.shared
@@ -324,6 +327,7 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             self.sections = sections
             sectionsRevision += 1
             revision += 1
+            loaded = true
         }
     }
 

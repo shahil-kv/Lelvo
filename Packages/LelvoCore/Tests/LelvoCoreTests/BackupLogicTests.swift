@@ -885,6 +885,19 @@ import LelvoCore
                      item("live", .livePhoto, day: 7), halfDone, editCheck]
         #expect(UploadOrder.sorted(items).map(\.filename) == ["halfDone", "editCheck", "live", "oldPhoto", "newVideo", "oldVideo"])
     }
+
+    @Test func manuallyChosenItemsGoBeforeAutomaticOnes() {
+        var halfDone = item("halfDone", .video, day: 1)
+        halfDone.cloudParts = ["o": [RemoteFile(messageId: 1, fileId: "f", fileUniqueId: "u", size: 10)]]
+        var chosenPhoto = item("chosenPhoto", .photo, day: 2)
+        chosenPhoto.chosen = true
+        var chosenVideo = item("chosenVideo", .video, day: 3)
+        chosenVideo.chosen = true
+        let autoPhoto = item("autoPhoto", .photo, day: 10)
+        let autoVideo = item("autoVideo", .video, day: 11)
+        let items = [autoPhoto, autoVideo, chosenVideo, chosenPhoto, halfDone]
+        #expect(UploadOrder.sorted(items).map(\.filename) == ["halfDone", "chosenPhoto", "chosenVideo", "autoPhoto", "autoVideo"])
+    }
 }
 
 @Suite struct RescanReportTests {

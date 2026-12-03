@@ -34,6 +34,7 @@ struct LelvoApp: App {
     @Environment(\.scenePhase) private var scenePhase
     /// True for this process launch only, so the opening plays on a cold launch and never on a return from the background.
     @State private var launching = !UITestSupport.isRunning
+    @State private var loggedFirstAppear = false
 
     init() {
         UITestSupport.prepareIfNeeded()
@@ -59,6 +60,8 @@ struct LelvoApp: App {
                 .lockedFolderPrivacyCover()
                 .launchOverlay(isLaunching: $launching)
                 .onAppear {
+                    guard !loggedFirstAppear else { return }
+                    loggedFirstAppear = true
                     appLog(String(format: "Startup: first view appear %.0f ms since process start",
                                   (CFAbsoluteTimeGetCurrent() - AppDelegate.processStart) * 1000))
                 }
@@ -68,17 +71,18 @@ struct LelvoApp: App {
             switch phase {
             case .active:
                 LockedFolderStore.shared.noteBecameActive()
+                // On-device search, places, documents, and memory scoring work offline even without backup connected.
+                if PhotoLibraryService.hasAccess { env.search.indexInForeground() }
+                Task.detached(priority: .utility) { HandOffFiles.shared.clearLeftoversOnce() }
                 guard model.onboardingComplete else { return }
                 if env.usesTelegram { env.td.start() }
                 Task { await env.enforceCacheLimits() }
-                Task.detached(priority: .utility) { HandOffFiles.shared.clearLeftoversOnce() }
                 Task.detached(priority: .utility) {
                     await TrashSync.shared.onOpen()
                     // Also when that stopped early (offline, a FLOOD_WAIT): changes waiting from last time still go.
                     await MetaSync.shared.send()
                 }
                 TrashSync.shared.startForegroundPolling()
-                env.search.indexInForeground()
                 Task.detached(priority: .utility) {
                     guard env.library.needsRepairScan, (try? await env.waitForStorage(timeout: 30)) != nil else { return }
                     _ = try? await env.library.scan(full: true)

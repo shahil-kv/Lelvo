@@ -53,6 +53,7 @@ struct MinuteBackupRow: View {
 // MARK: - Screen D: automatic backup
 
 struct AutomaticBackupExplainerView: View {
+    @AppStorage("autoBackup") private var autoBackup = false
     @StateObject private var status = AutomationStatus()
     @State private var showSetup = false
 
@@ -61,12 +62,24 @@ struct AutomaticBackupExplainerView: View {
     var body: some View {
         List {
             Section {
-                if working {
-                    Label("New photos back up within a minute of closing Camera.", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                        .padding(.vertical, 4)
-                } else {
-                    BackupTimingComparison()
+                Toggle("Back up automatically", isOn: $autoBackup)
+                    .onChange(of: autoBackup) { _, on in
+                        if on { BackgroundTasks.scheduleAll() }
+                    }
+            } footer: {
+                if !autoBackup {
+                    Text("Automatic backup is off. New photos only back up when you tap Back Up Now.")
+                }
+            }
+            if autoBackup {
+                Section {
+                    if working {
+                        Label("New photos back up within a minute of closing Camera.", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                            .padding(.vertical, 4)
+                    } else {
+                        BackupTimingComparison()
+                    }
                 }
             }
             if case .seemsOff = status.health {

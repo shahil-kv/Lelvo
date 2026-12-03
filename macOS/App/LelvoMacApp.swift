@@ -122,19 +122,20 @@ struct LelvoMacApp: App {
         switch phase {
         case .active:
             LockedFolderStore.shared.noteBecameActive()
-            guard model.onboardingComplete else { return }
-            if env.usesTelegram { env.td.start() }
-            Task { await env.enforceCacheLimits() }
+            // On-device search, places, documents, and memory scoring work offline even without backup connected.
+            if PhotoLibraryService.hasAccess { env.search.indexInForeground() }
             // Files from a Copy before Lelvo last quit stay while they're on the clipboard: a paste still needs them.
             let onClipboard = Set((NSPasteboard.general.readObjects(forClasses: [NSURL.self]) as? [URL]) ?? [])
             Task.detached(priority: .utility) { HandOffFiles.shared.clearLeftoversOnce(keeping: onClipboard) }
+            guard model.onboardingComplete else { return }
+            if env.usesTelegram { env.td.start() }
+            Task { await env.enforceCacheLimits() }
             Task.detached(priority: .utility) {
                 await TrashSync.shared.onOpen()
                 // Also when that stopped early (offline, a FLOOD_WAIT): changes waiting from last time still go.
                 await MetaSync.shared.send()
             }
             TrashSync.shared.startForegroundPolling()
-            env.search.indexInForeground()
             Task.detached(priority: .utility) {
                 guard env.library.needsRepairScan, (try? await env.waitForStorage(timeout: 30)) != nil else { return }
                 _ = try? await env.library.scan(full: true)

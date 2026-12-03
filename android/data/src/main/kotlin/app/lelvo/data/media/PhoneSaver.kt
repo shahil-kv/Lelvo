@@ -16,7 +16,10 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /** What the user reads when saving to the phone fails (the iOS "Couldn't save" alert texts). */
-class SaveException(message: String) : Exception(message)
+open class SaveException(message: String) : Exception(message)
+
+/** Distinct from per-file errors so bulk Save All stops immediately instead of failing every remaining item. */
+class OutOfSpaceException(message: String) : SaveException(message)
 
 /**
  * Saves a cloud item's original to this phone's photos (iOS `GalleryActions.saveToPhotos`): downloaded and decrypted
@@ -36,7 +39,7 @@ class PhoneSaver(context: Context, private val reader: MediaReader, private val 
         val size = reader.plaintextSize(item, "o")
         // Room for the download and the copy in Photos at once, plus a margin so the phone isn't left full.
         if (app.cacheDir.usableSpace < size * 2 + MARGIN) {
-            throw SaveException("There isn't enough space on this phone. Free up some space and try again.")
+            throw OutOfSpaceException("There isn't enough space on this phone. Free up some space and try again.")
         }
         work.mkdirs()
         val tmp = File(work, "${System.nanoTime()}.part")
@@ -97,5 +100,5 @@ class PhoneSaver(context: Context, private val reader: MediaReader, private val 
         return id
     }
 
-    private companion object { const val MARGIN = 200L shl 20 }
+    companion object { const val MARGIN = 200L shl 20 }
 }

@@ -69,6 +69,7 @@ class LibraryScanner(
     // One scan at a time, and live deletes in between, never during: two at once wrote into the index together on iOS.
     private val gate = Mutex()
     @Volatile private var lastFull: Triple<String, Long, Summary>? = null
+    @Volatile private var lastRecent: Triple<String, Long, Summary>? = null
 
     /** Reads every message/object of the library and rebuilds the index from it. */
     suspend fun fullScan(progress: (Int) -> Unit = {}): Summary = scan(full = true, progress)
@@ -82,7 +83,17 @@ class LibraryScanner(
         gate.withLock {
             val currentKey = library.location?.key
             lastFull?.let { (locKey, finished, summary) -> if (currentKey != null && locKey == currentKey && finished > asked) return@withLock summary }
-            scanChannel(full, progress)
+            // Avoid an immediate re-scan right after login or foreground open when the user taps Back up now.
+            if (!full && currentKey != null) {
+                lastRecent?.let { (locKey, finished, summary) ->
+                    if (locKey == currentKey && System.currentTimeMillis() - finished < 15_000L) return@withLock summary
+                }
+            }
+            val result = scanChannel(full, progress)
+            if (currentKey != null && library.location?.key == currentKey) {
+                lastRecent = Triple(currentKey, System.currentTimeMillis(), result)
+            }
+            result
         }
     }
 
@@ -160,6 +171,7 @@ class LibraryScanner(
             captionKey = keys.captionKey,
             stopAtMessageId = stopAt,
             allowSnapshot = allowSnapshot,
+            pagePaceMs = if (td.isFreshLoginSession) 600L else 250L,
             readSnapshot = { caption, ref -> readSnapshot(provider, caption, ref, keys.master, keys.captionKey) },
             progress = progress,
         )
@@ -202,7 +214,12 @@ class LibraryScanner(
             if (newest > 0) store.setMeta(LAST_SCAN, newest.toString())
             AppLog.info("Library restored from the index snapshot up to message ${snapshot.upto}: ${s.items} items, ${s.messages} newer messages read; checking the whole channel next")
             // The channel is the truth: a full scan in the background catches anything deleted since the snapshot.
-            scope.launch { runCatching { scan(full = true) } }
+            // On a freshly logged-in session, wait a minute first so Telegram only sees 1–2 requests right after login.
+            val delayFresh = td.isFreshLoginSession
+            scope.launch {
+                if (delayFresh) delay(60_000L)
+                runCatching { scan(full = true) }
+            }
             return s.copy(fromSnapshot = true)
         }
 
@@ -636,6 +653,7 @@ class LibraryScanner(
             startAfter: ListCursor? = null,
             pageSize: Int = DEFAULT_PAGE_SIZE,
             allowSnapshot: Boolean = false,
+            pagePaceMs: Long = 250L,
             readSnapshot: (suspend (caption: String, ref: ObjectRef) -> IndexSnapshot.Body?)? = null,
             progress: (Int) -> Unit = {},
             sleep: suspend (Long) -> Unit = { delay(it) },
@@ -655,6 +673,8 @@ class LibraryScanner(
             var syntheticId = 1L
 
             scan@ while (true) {
+                // Gentle pacing between history pages so a freshly logged-in session doesn't burst getChatHistory calls.
+                if (cursor != startAfter) sleep(pagePaceMs)
                 val page = retryingRateLimit(sleep) { provider.list(after = cursor, pageSize = pageSize) }
                 for (obj in page.objects) {
                     val telegramId = obj.ref.telegramMessageId

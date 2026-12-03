@@ -172,6 +172,13 @@ final class TDService: @unchecked Sendable {
     /// Posted when TDLib transitions from offline/connecting to connected, so the library channel can re-open and catch up.
     static let didReconnect = Notification.Name("TDService.didReconnect")
     private var sessionWatch = SessionWatch()
+    /// True after an interactive login step in this process, so we know when `ready` is a brand-new session.
+    private var interactiveLogin = false
+    private var freshLoginAt: Foundation.Date?
+    /// True for the first two minutes after an interactive sign-in (false when resuming an existing session).
+    var isFreshLoginSession: Bool {
+        lock.withLock { freshLoginAt.map { Foundation.Date().timeIntervalSince($0) < 120 } ?? false }
+    }
 
     /// The time according to Telegram, for decisions a wrong device clock must not be able to make. Nil unless connected
     /// within `timeout`: before that, TDLib's own value can still be based on an old clock difference.
@@ -269,6 +276,10 @@ final class TDService: @unchecked Sendable {
         let newClient = manager.createClient { [weak self] data, client in
             self?.handle(data, client: client)
         }
+        #if DEBUG
+        let tdLog = AppPaths.support.appendingPathComponent("Logs/tdlib.log").path
+        _ = try? newClient.execute(query: DTO(SetLogStream(logStream: .logStreamFile(.init(maxFileSize: 512_000, path: tdLog, redirectStderr: false)))))
+        #endif
         _ = try? newClient.execute(query: DTO(SetLogVerbosityLevel(newVerbosityLevel: 1)))
         // Connected belongs to the client before: until this one connects, its time can rest on an old clock difference.
         lock.lock(); client = newClient; connected = false; loadedChats.removeAll(); lock.unlock()
@@ -392,12 +403,14 @@ final class TDService: @unchecked Sendable {
                     return
                 }
                 do {
+                    try? FileManager.default.createDirectory(at: self.databaseDirectory, withIntermediateDirectories: true)
+                    try? FileManager.default.createDirectory(at: self.filesDirectory, withIntermediateDirectories: true)
                     _ = try await client.setTdlibParameters(
                         apiHash: creds.apiHash, apiId: creds.apiId,
                         applicationVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0",
                         databaseDirectory: self.databaseDirectory.path, databaseEncryptionKey: databaseKey,
                         deviceModel: Self.deviceModel, filesDirectory: self.filesDirectory.path,
-                        systemLanguageCode: Locale.preferredLanguages.first ?? "en", systemVersion: "",
+                        systemLanguageCode: Locale.preferredLanguages.first ?? "en", systemVersion: Self.systemVersion,
                         useChatInfoDatabase: true, useFileDatabase: true,
                         // No message database: interrupted sends are reconciled from history instead of auto-resent.
                         useMessageDatabase: false, useSecretChats: false, useTestDc: Self.usesTestServers)
@@ -409,13 +422,22 @@ final class TDService: @unchecked Sendable {
                     }
                 }
             }
-        case .authorizationStateWaitPhoneNumber: setAuth(.waitPhone)
+        case .authorizationStateWaitPhoneNumber:
+            lock.withLock { interactiveLogin = true }
+            setAuth(.waitPhone)
         case .authorizationStateWaitCode(let s):
+            lock.withLock { interactiveLogin = true }
             setAuth(.waitCode(info: Self.describe(s.codeInfo), length: Self.codeLength(s.codeInfo.type),
                               delivery: Self.delivery(s.codeInfo.type), resend: Self.resend(s.codeInfo)))
-        case .authorizationStateWaitPassword(let s): setAuth(.waitPassword(hint: s.passwordHint))
-        case .authorizationStateWaitEmailAddress, .authorizationStateWaitEmailCode: setAuth(.waitEmail)
-        case .authorizationStateWaitOtherDeviceConfirmation(let s): setAuth(.waitOtherDevice(link: s.link))
+        case .authorizationStateWaitPassword(let s):
+            lock.withLock { interactiveLogin = true }
+            setAuth(.waitPassword(hint: s.passwordHint))
+        case .authorizationStateWaitEmailAddress, .authorizationStateWaitEmailCode:
+            lock.withLock { interactiveLogin = true }
+            setAuth(.waitEmail)
+        case .authorizationStateWaitOtherDeviceConfirmation(let s):
+            lock.withLock { interactiveLogin = true }
+            setAuth(.waitOtherDevice(link: s.link))
         case .authorizationStateWaitRegistration, .authorizationStateWaitPremiumPurchase:
             #if DEBUG
             // A new test-server number has no account yet. Only there does the app make one; never on the real servers.
@@ -426,7 +448,13 @@ final class TDService: @unchecked Sendable {
             #endif
             setAuth(.waitRegistration)
         case .authorizationStateReady:
-            lock.withLock { sessionWatch.ready() }
+            lock.withLock {
+                sessionWatch.ready()
+                if interactiveLogin {
+                    freshLoginAt = Foundation.Date()
+                    interactiveLogin = false
+                }
+            }
             setAuth(.ready)
             appLog("Telegram session ready")
             networkChanged(to: NetworkStatus.shared.kind)
@@ -450,12 +478,30 @@ final class TDService: @unchecked Sendable {
         }
     }
 
-    /// Shown in Telegram → Settings → Devices.
+    /// Shown in Telegram → Settings → Devices. Uses the real hardware identifier so two devices on the same account
+    /// report distinct device metadata to Telegram.
     private static var deviceModel: String {
         #if os(macOS)
-        "Mac"
+        let key = "hw.model"
+        let fallback = "Mac"
         #else
-        "iPhone"
+        let key = "hw.machine"
+        let fallback = "iPhone"
+        #endif
+        var size = 0
+        guard sysctlbyname(key, nil, &size, nil, 0) == 0, size > 1 else { return fallback }
+        var buf = [CChar](repeating: 0, count: size)
+        guard sysctlbyname(key, &buf, &size, nil, 0) == 0 else { return fallback }
+        let model = String(cString: buf)
+        return model.isEmpty ? fallback : model
+    }
+
+    private static var systemVersion: String {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        #if os(macOS)
+        return "macOS \(v.majorVersion).\(v.minorVersion)"
+        #else
+        return "iOS \(v.majorVersion).\(v.minorVersion)"
         #endif
     }
 
@@ -852,7 +898,9 @@ final class TDService: @unchecked Sendable {
             // that calls downloadFile on this file moves it, and a stale note left reads waiting for data that never came.
             let begin = file.local.downloadOffset, end = begin + file.local.downloadedPrefixSize
             let covered = file.local.isDownloadingActive && begin <= offset && offset <= end + ahead
-            if !covered && smallReads && count <= 512 << 10 {
+            // Allow up to one sealed 1 MiB CGFE chunk (1 MiB + 28 B) so trailing `moov` reads on E2E originals
+            // don't cancel and reposition the continuous stream.
+            if !covered && smallReads && count <= (1 << 20) + 64 {
                 // Small read outside the window: fetch just this range; the gate holds the window back meanwhile.
                 let gate = await acquireFileGate(fileId)
                 defer { Task { await releaseFileGate(fileId, gate) } }
@@ -1060,9 +1108,13 @@ final class TDService: @unchecked Sendable {
         do {
             let client = try requireClient()
             guard let progress else {
-                let file = try await client.downloadFile(fileId: fileId, limit: 0, offset: 0, priority: priority, synchronous: true)
-                guard file.local.isDownloadingCompleted else { throw TDServiceError.sendFailed("download incomplete") }
-                return URL(fileURLWithPath: file.local.path)
+                return try await withTaskCancellationHandler {
+                    let file = try await client.downloadFile(fileId: fileId, limit: 0, offset: 0, priority: priority, synchronous: true)
+                    guard file.local.isDownloadingCompleted else { throw TDServiceError.sendFailed("download incomplete") }
+                    return URL(fileURLWithPath: file.local.path)
+                } onCancel: {
+                    Task { _ = try? await client.cancelDownloadFile(fileId: fileId, onlyIfPending: false) }
+                }
             }
             return try await withTaskCancellationHandler {
                 var file = try await client.downloadFile(fileId: fileId, limit: 0, offset: 0, priority: priority, synchronous: false)
@@ -1268,26 +1320,45 @@ final class TDService: @unchecked Sendable {
         AppLog.shared.warn("Telegram's data on this device doesn't open with its saved key; starting it again, sign-in needed")
         _ = try? await failed.close()
         await waitUntilClosed(failed)
+        startLock.lock()
         lock.withLock { if client === failed { client = nil } }
         try? FileManager.default.removeItem(at: databaseDirectory)
         try? FileManager.default.removeItem(at: filesDirectory)
         try? FileManager.default.createDirectory(at: databaseDirectory, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: filesDirectory, withIntermediateDirectories: true)
+        var noBackup = URLResourceValues()
+        noBackup.isExcludedFromBackup = true
+        var db = databaseDirectory
+        try? db.setResourceValues(noBackup)
+        startLock.unlock()
         lock.withLock { startingOver = false }
         start()
     }
 
     /// Wipes the TDLib session and files (used by "Sign out & reset").
+    /// Captures the active client *before* logging out so `waitUntilClosed` always waits for the real teardown
+    /// (even if `authorizationStateClosed` clears `self.client` mid-logout), and holds `startLock` while replacing
+    /// the directories so a concurrent `start()` can never open a folder that is about to be removed.
     func destroyLocalData() async {
-        lock.withLock { sessionWatch.ownSignOut() }
-        let old = lock.withLock { client }
-        _ = try? await old?.destroy()
-        await waitUntilClosed(old)
+        let old: TDLibClient? = lock.withLock {
+            sessionWatch.ownSignOut()
+            return client
+        }
+        if let old {
+            _ = try? await old.logOut()
+            await waitUntilClosed(old)
+        }
+        startLock.lock()
         lock.withLock { if client === old { client = nil } }
         try? FileManager.default.removeItem(at: databaseDirectory)
         try? FileManager.default.removeItem(at: filesDirectory)
         try? FileManager.default.createDirectory(at: databaseDirectory, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: filesDirectory, withIntermediateDirectories: true)
+        var noBackup = URLResourceValues()
+        noBackup.isExcludedFromBackup = true
+        var db = databaseDirectory
+        try? db.setResourceValues(noBackup)
+        startLock.unlock()
         setAuth(TDCredentials.load() == nil ? .needsCredentials : .closed)
     }
 }

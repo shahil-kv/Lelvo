@@ -28,12 +28,23 @@ enum GalleryActions {
         return try env.media.shareableCopy(of: cached, filename: CloudMediaService.displayedFilename(item))
     }
 
+    /// Distinguishes Photos refusing a file from network/storage/permission failures during bulk restore.
+    enum SaveToPhotosError: LocalizedError {
+        case photosRejected(Error)
+        var errorDescription: String? {
+            switch self {
+            case .photosRejected(let err): return err.localizedDescription
+            }
+        }
+    }
+
     /// Puts a cloud item back into Photos as it was (`RestorePlan`): the untouched original with its edit shown and
     /// revertible, the RAW of a RAW + JPEG pair, the Live Photo's video, favourite, hidden, date, place and albums. Then
     /// links it so it isn't uploaded again. `progress` (0…1) follows the download of the original, the slow part.
+    /// `bulk`: evict TDLib's cached copy and skip the viewing cache so large restores don't fill the device.
     /// Returns the new asset's local identifier.
     @discardableResult
-    static func saveToPhotos(_ item: MediaItem, progress: (@Sendable (Double) -> Void)? = nil) async throws -> String? {
+    static func saveToPhotos(_ item: MediaItem, bulk: Bool = false, progress: (@Sendable (Double) -> Void)? = nil) async throws -> String? {
         let env = AppEnvironment.shared
         let started = Date()
         let status = PhotoLibraryService.authorizationStatus
@@ -44,9 +55,17 @@ enum GalleryActions {
         for role in plan.downloads {
             try Task.checkCancellation()
             do {
-                files[role] = try await env.media.restoreFile(for: item, role: role, progress: role == "o" ? progress : nil)
+                files[role] = try await env.media.restoreFile(for: item, role: role, evict: bulk, progress: role == "o" ? progress : nil)
             } catch where role != "o" && role != "pv" {
-                // An extra that can't be read only makes the restore less complete; the photo itself still comes back.
+                // Never swallow cancellation, rate limits, network loss, or disk-full errors on extra roles.
+                if error is CancellationError { throw error }
+                if case .floodWait = error.backupKind { throw error }
+                if case .transient = error.backupKind { throw error }
+                if case .auth = error.backupKind { throw error }
+                let ns = error as NSError
+                if RunStopClassifier.isDiskFull(domain: ns.domain, code: ns.code) { throw error }
+                if ns.domain == NSURLErrorDomain { throw error }
+                // A missing or unreadable extra only makes the restore less complete; the photo itself still comes back.
                 AppLog.shared.warn("Restoring \(item.filename) without its \(role): \(error.localizedDescription)")
             }
         }
@@ -64,7 +83,16 @@ enum GalleryActions {
         let took = Date().timeIntervalSince(started)
         appLog(String(format: "Downloaded %@ to save: %@ in %.0f s (%@/s)", item.filename, Format.bytes(item.fileSize), took,
                       Format.bytes(Int64(Double(item.fileSize) / max(took, 0.1)))))
-        let newId = try await env.photos.restore(item, plan: plan, files: files, albums: albums)
+        let newId: String?
+        do {
+            newId = try await env.photos.restore(item, plan: plan, files: files, albums: albums)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let err as PhotoLibraryError {
+            throw err
+        } catch {
+            throw SaveToPhotosError.photosRejected(error)
+        }
         if let newId { try env.store.update(id: item.id) { $0.localIdentifier = newId } }
         return newId
     }

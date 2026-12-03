@@ -36,7 +36,7 @@ public actor DriveProvider: StorageProvider {
     /// When the folder was last seen usable, so `put` checks it once a minute rather than every part.
     private var folderCheckedAt: Date?
     private var running = 0
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var waiting: [(id: UUID, cont: CheckedContinuation<Void, Error>)] = []
 
     public init(client: DriveClient, folderId: String, sessions: DriveUploadSessionStore,
                 hadItems: @escaping @Sendable () -> Bool, forgetSignIn: @escaping @Sendable () async -> Void,
@@ -115,6 +115,18 @@ public actor DriveProvider: StorageProvider {
         try await uploadHeaderFile(lines, staging: staging)
         // The copy is the spare: if this fails, `repairHeader` adds it the next time the library is opened.
         if let tags = DriveFormat.HeaderCopy.tags(lines) { try? await client.setAppProperties(folderId, tags) }
+    }
+
+    /// Replaces an existing library header (Change Passphrase / New Recovery Key): uploads the new `library.cg` first
+    /// so the folder is never left without a header, updates the `appProperties` copy, then deletes the old file(s).
+    public func replaceHeader(_ lines: [String], staging: URL) async throws {
+        try await ensureFolderUsable()
+        let tagged = try await client.tagged(DriveFormat.Tag.kind, DriveFormat.Tag.header, in: folderId)
+        let existing = tagged.isEmpty ? try await client.files(named: Self.headerName, in: folderId) : tagged
+        let oldIds = existing.map(\.id)
+        try await uploadHeaderFile(lines, staging: staging)
+        if let tags = DriveFormat.HeaderCopy.tags(lines) { try? await client.setAppProperties(folderId, tags) }
+        for id in oldIds { try await client.delete(id) }
     }
 
     /// Puts back whichever header copy is missing (§10.1): `library.cg` deleted or trashed in Drive, or a folder made
@@ -211,7 +223,7 @@ public actor DriveProvider: StorageProvider {
         // A writer bug, never a reason to upload a file without its caption (format v2 cap).
         guard DriveFormat.captionFits(caption) else { throw StorageError.refused }
         let sha = try object.sha256?.lowercased() ?? Deduplicator.sha256(of: object.file)
-        await takeSlot()
+        try await takeSlot()
         defer { releaseSlot() }
         try await ensureFolderUsable()
         // The key names the bytes: a session is only ever resumed with exactly the bytes it started with.
@@ -406,12 +418,31 @@ public actor DriveProvider: StorageProvider {
                      date: f.createdTime ?? .distantPast, meta: .caption(f.description ?? fallbackCaption))
     }
 
-    private func takeSlot() async {
+    private func takeSlot() async throws {
+        try Task.checkCancellation()
         if running < Self.parallelUploads { running += 1; return }
-        await withCheckedContinuation { waiting.append($0) }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    cont.resume(throwing: CancellationError())
+                } else {
+                    waiting.append((id, cont))
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id) }
+        }
+    }
+
+    private func cancelWaiter(_ id: UUID) {
+        if let idx = waiting.firstIndex(where: { $0.id == id }) {
+            let entry = waiting.remove(at: idx)
+            entry.cont.resume(throwing: CancellationError())
+        }
     }
 
     private func releaseSlot() {
-        if waiting.isEmpty { running -= 1 } else { waiting.removeFirst().resume() }
+        if waiting.isEmpty { running -= 1 } else { waiting.removeFirst().cont.resume() }
     }
 }

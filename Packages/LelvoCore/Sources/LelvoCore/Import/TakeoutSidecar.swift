@@ -23,9 +23,14 @@ public struct TakeoutSidecar: Equatable, Sendable, Codable {
     public static func parse(_ data: Data) -> TakeoutSidecar? {
         guard let raw = try? JSONDecoder().decode(Raw.self, from: data) else { return nil }
         // Google writes 0.0 for every coordinate when it has no place, so 0,0 means "unknown", not the Gulf of Guinea.
-        let place = [raw.geoData, raw.geoDataExif].compactMap { $0 }.first { $0.latitude != 0 || $0.longitude != 0 }
-        let seconds = raw.photoTakenTime?.timestamp.value ?? 0
-        return TakeoutSidecar(title: raw.title, takenAt: seconds > 0 ? Date(timeIntervalSince1970: seconds) : nil,
+        let place = [raw.geoData, raw.geoDataExif].compactMap { $0 }.first {
+            guard let lat = $0.latitude, let lon = $0.longitude else { return false }
+            return lat != 0 || lon != 0
+        }
+        // Prefer photoTakenTime; fall back to creationTime when absent. Pre-1970 scanned photos have negative timestamps.
+        let takenSeconds = raw.photoTakenTime?.timestamp.value ?? raw.creationTime?.timestamp.value
+        let takenAt = takenSeconds.flatMap { $0 != 0 && $0.isFinite ? Date(timeIntervalSince1970: $0) : nil }
+        return TakeoutSidecar(title: raw.title, takenAt: takenAt,
                               latitude: place?.latitude, longitude: place?.longitude,
                               altitude: place.flatMap { $0.altitude },
                               favorite: raw.favorited ?? false)
@@ -34,6 +39,7 @@ public struct TakeoutSidecar: Equatable, Sendable, Codable {
     private struct Raw: Decodable {
         var title: String?
         var photoTakenTime: Time?
+        var creationTime: Time?
         var geoData: Geo?
         var geoDataExif: Geo?
         var favorited: Bool?
@@ -44,8 +50,8 @@ public struct TakeoutSidecar: Equatable, Sendable, Codable {
     }
 
     private struct Geo: Decodable {
-        var latitude: Double
-        var longitude: Double
+        var latitude: Double?
+        var longitude: Double?
         var altitude: Double?
     }
 

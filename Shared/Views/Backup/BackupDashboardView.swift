@@ -189,6 +189,7 @@ struct BackupDashboardView: View {
                     }
                     if activity.isRunning {
                         Button(role: .destructive) {
+                            debugLog("UI tap: Pause backup")
                             AppEnvironment.shared.engine.pause()
                             ToastCenter.shared.show(.info, "Pausing the backup")
                         } label: {
@@ -210,8 +211,10 @@ struct BackupDashboardView: View {
                     } else if stats.pending > 0 || stats.notQueued > 0 {
                         let hasStopAction = activity.lastSummary?.stopCause?.actionLabel(for: StorageWords.current.kind) != nil
                         Button {
+                            let everything = stats.pending == 0
+                            debugLog("UI tap: \(paused ? "Resume backup" : "Back up now") (everything=\(everything))")
                             Haptics.start()
-                            ContinuedBackup.start(everything: true)
+                            ContinuedBackup.start(everything: everything)
                         } label: {
                             Label(paused ? "Resume backup" : "Back up now", systemImage: "icloud.and.arrow.up.fill")
                                 .frame(maxWidth: .infinity)
@@ -244,6 +247,10 @@ struct BackupDashboardView: View {
                                 .contentTransition(.numericText())
                                 .motion(Motion.standard, value: activity.done)
                         }
+                        if activity.videosWaitingForWiFi > 0 {
+                            Label("\(activity.videosWaitingForWiFi) video\(activity.videosWaitingForWiFi == 1 ? "" : "s") waiting for Wi-Fi", systemImage: "wifi")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         if let notice = activity.notice {
                             Label(notice, systemImage: "hourglass").font(.caption).foregroundStyle(.orange)
                         }
@@ -275,7 +282,7 @@ struct BackupDashboardView: View {
                         }
                     }
                     if headerState == .running || headerState == .pending {
-                        if let message = activity.message, !(activity.isRunning && activity.total > 0) {
+                        if let message = activity.message, !(activity.isRunning && activity.total > 0), !(paused && !activity.isRunning) {
                             Text(message).font(.footnote).foregroundStyle(.secondary)
                         }
                         if wifiOnly || chargingOnly {
@@ -397,6 +404,8 @@ struct BackupDashboardView: View {
 
     private var headerState: HeaderState {
         if activity.isRunning { return .running }
+        // A paused backup is pending, not an error/stopped state.
+        if Prefs.backupPaused && stats.pending > 0 { return .pending }
         // A run that hit an error every file would hit (signed out, channel gone, disk full) says why, not "complete".
         if activity.lastSummary?.error != nil { return .stopped }
         if stats.pending > 0 { return .pending }
@@ -411,9 +420,9 @@ struct BackupDashboardView: View {
 
     /// Mirrors Google Photos: "Backup complete" when nothing is left, failures called out separately.
     private var statusHeader: some View {
-        // A run that is still listing its photos has no total yet: the photos it's about to queue count, not "0 left".
+        // A run that is still listing its photos has no total yet: show the waiting queue, or all unbacked-up items when starting from scratch.
         let left = activity.isRunning
-            ? (activity.total > 0 ? activity.remaining : max(stats.pending, stats.notQueued))
+            ? (activity.total > 0 ? activity.remaining : (stats.pending > 0 ? stats.pending : stats.notQueued))
             : stats.pending
         let state = headerState
         let icon: String, tint: Color, title: String
@@ -429,7 +438,10 @@ struct BackupDashboardView: View {
         case .stopped:
             (icon, tint, title) = ("exclamationmark.icloud.fill", .orange, "Backup stopped")
         case .running, .pending:
-            (icon, tint, title) = ("icloud.and.arrow.up", .accentColor, "\(left) item\(left == 1 ? "" : "s") left to back up")
+            let unit = state == .running && activity.videosWaitingForWiFi > 0
+                ? (left == 1 ? "photo" : "photos")
+                : (left == 1 ? "item" : "items")
+            (icon, tint, title) = ("icloud.and.arrow.up", .accentColor, "\(left) \(unit) left to back up")
         case .notBackedUp:
             (icon, tint, title) = ("icloud.slash", .secondary,
                                    "\(stats.notQueued) item\(stats.notQueued == 1 ? "" : "s") not in the cloud")
@@ -452,6 +464,7 @@ struct BackupDashboardView: View {
                     Image(systemName: icon).foregroundStyle(tint)
                 }
             }
+            .motion(Motion.standard, value: title)
             // Photos deleted from the library on another device stay here and aren't sent again. Say so: "Everything else"
             // alone read like a bug next to their crossed-out cloud badges in the grid.
             Text(state == .complete && stats.loaded && stats.onDevice == 0
@@ -469,7 +482,6 @@ struct BackupDashboardView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 6)
-        .motion(Motion.standard, value: title)
         .accessibilityElement(children: .combine)
     }
 

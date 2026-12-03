@@ -67,11 +67,18 @@ import app.lelvo.core.crypto.RecoveryKey
  * user has to save it now; Back does nothing, so it can't be skipped by accident.
  */
 @Composable
-fun RecoveryKeyScreen(key: RecoveryKey, onDone: () -> Unit) {
-    BackHandler {}
+fun RecoveryKeyScreen(
+    key: RecoveryKey,
+    initiallySaved: Boolean = false,
+    onSaveOnDevice: (() -> Boolean)? = null,
+    onDone: () -> Unit,
+) {
+    BackHandler(enabled = !initiallySaved) {}
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     var copied by rememberSaveable { mutableStateOf(false) }
+    var savedOnDevice by rememberSaveable { mutableStateOf(initiallySaved) }
+    var saveFailed by rememberSaveable { mutableStateOf(false) }
     // Groups of four, in rows of four: easy to copy onto paper without losing your place.
     val groups = key.text.split("-")
     val secondary = MaterialTheme.colorScheme.onSurfaceVariant
@@ -138,6 +145,41 @@ fun RecoveryKeyScreen(key: RecoveryKey, onDone: () -> Unit) {
                             Spacer(Modifier.width(8.dp))
                             Text(if (copied) "Copied" else "Copy recovery key", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = tint)
                         }
+                        if (onSaveOnDevice != null || initiallySaved) {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(LelvoRadius.md))
+                                    .background(if (savedOnDevice) Lelvo.colors.green.copy(alpha = 0.12f) else Lelvo.colors.accentSoft)
+                                    .clickable(enabled = !savedOnDevice && onSaveOnDevice != null, role = Role.Button) {
+                                        saveFailed = false
+                                        if (onSaveOnDevice?.invoke() == true) {
+                                            savedOnDevice = true
+                                            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                                        } else {
+                                            saveFailed = true
+                                        }
+                                    }
+                                    .padding(vertical = 11.dp),
+                                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val tint = if (savedOnDevice) Lelvo.colors.green else Lelvo.colors.accent
+                                Icon(painterResource(if (savedOnDevice) R.drawable.ic_check_circle else R.drawable.ic_lock), null, Modifier.size(18.dp), tint = tint)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    if (savedOnDevice) "Saved on this phone" else "Save on this phone",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = tint,
+                                )
+                            }
+                            Text(
+                                if (saveFailed) "Couldn't save on this phone. Copy the recovery key above instead."
+                                else "Optional: keeps an encrypted copy locked behind your screen lock so you can view it in Settings to unlock another device.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (saveFailed) MaterialTheme.colorScheme.error else secondary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
                 Row(
@@ -156,7 +198,7 @@ fun RecoveryKeyScreen(key: RecoveryKey, onDone: () -> Unit) {
                 }
             }
             Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).padding(20.dp), contentAlignment = Alignment.Center) {
-                PrimaryCapsuleButton("I've saved it", run = onDone)
+                PrimaryCapsuleButton(if (initiallySaved) "Done" else "I've saved it", run = onDone)
             }
         }
     }

@@ -136,11 +136,14 @@ private fun storyPage(card: MemoryCard, playlist: List<MemoryCard>, byId: Map<St
     card, card.memory.ids.mapNotNull(byId::get), card.memory.allIds.toSet(), playlist, byId,
 )
 
-/** The image a memory shows for an entry: the phone's file, or a cloud photo's screen copy (no big download). */
-@Composable
+/** The image a memory shows for an entry: the phone's file, or a cloud photo's screen copy when present, else the original. */
 private fun storyModel(entry: GalleryEntry, app: LelvoApp): Any? =
     entry.asset?.let { app.photos.uri(it) }
-        ?: entry.item?.let { DemoMode.assetUri(it) ?: if (app.media.hasScreenCopy(it)) CloudPhoto(it, screenCopy = true) else CloudThumbnail(it) }
+        ?: entry.item?.let { DemoMode.assetUri(it) ?: CloudPhoto(it, screenCopy = app.media.hasScreenCopy(it)) }
+
+private fun storyPlaceholder(entry: GalleryEntry, app: LelvoApp): Any? =
+    if (entry.asset != null) null
+    else entry.item?.let { DemoMode.assetUri(it) ?: CloudThumbnail(it) }
 
 /** Memories as a row of large covers at the top of Collections, like Google Photos. */
 @Composable
@@ -493,7 +496,8 @@ fun MemoryStoryScreen(app: LelvoApp, page: CollectionPage.Story, onShowAll: (Mem
                             else -> item.memory.ids.mapNotNull(page.byId::get)
                         }
                         StoryCard(
-                            app, item, photos, photo = if (slot == 0) index else 0, elapsed = if (slot == 0) elapsed else 0f,
+                            app, item, photos, photo = if (slot == 0) index else 0,
+                            elapsed = if (slot == 0) ({ elapsed }) else ({ 0f }),
                             active = slot == 0, paused = paused, reduceMotion = reduceMotion, loaded = loaded,
                             onPause = { paused = !paused }, onShowAll = { item?.let(onShowAll) }, onClose = onClose,
                             modifier = Modifier.width(pageWidth).fillMaxHeight(),
@@ -511,7 +515,7 @@ fun MemoryStoryScreen(app: LelvoApp, page: CollectionPage.Story, onShowAll: (Mem
 
 @Composable
 private fun StoryCard(
-    app: LelvoApp, card: MemoryCard?, entries: List<GalleryEntry>, photo: Int, elapsed: Float, active: Boolean,
+    app: LelvoApp, card: MemoryCard?, entries: List<GalleryEntry>, photo: Int, elapsed: () -> Float, active: Boolean,
     paused: Boolean, reduceMotion: Boolean, loaded: androidx.compose.runtime.snapshots.SnapshotStateMap<String, Boolean>,
     onPause: () -> Unit, onShowAll: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier,
 ) {
@@ -521,20 +525,51 @@ private fun StoryCard(
     }
     val entry = entries.getOrNull(photo)
     val key = if (entry == null) "" else "${card.id}#$photo"
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val dm = context.resources.displayMetrics
+    // Preload the next two story frames into Coil's memory & disk cache at actual screen dimensions.
+    if (active) LaunchedEffect(card.id, photo) {
+        val loader = coil3.SingletonImageLoader.get(context)
+        for (ahead in 1..2) {
+            val next = entries.getOrNull(photo + ahead) ?: continue
+            val model = storyModel(next, app) ?: continue
+            loader.enqueue(
+                coil3.request.ImageRequest.Builder(context)
+                    .data(model)
+                    .size(dm.widthPixels, dm.heightPixels)
+                    .build(),
+            )
+        }
+    }
     Box(modifier.clip(RoundedCornerShape(16.dp)).background(Color.Black)) {
         if (entry == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("No photos in this memory", color = Color.White, style = MaterialTheme.typography.bodyMedium)
             }
         } else {
-            val zoom = if (!active || reduceMotion) 1f else 1f + 0.06f * (elapsed / STORY_SECONDS)
+            val placeholder = storyPlaceholder(entry, app)
+            if (placeholder != null && loaded[key] != true) {
+                AsyncImage(
+                    placeholder, null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        val zoom = if (!active || reduceMotion) 1f else 1f + 0.06f * (elapsed() / STORY_SECONDS)
+                        scaleX = zoom
+                        scaleY = zoom
+                    },
+                )
+            }
             AsyncImage(
                 storyModel(entry, app), if (active) "Photo ${photo + 1} of ${entries.size}" else null,
                 contentScale = ContentScale.Fit,
                 onSuccess = { loaded[key] = true }, onError = { loaded[key] = false },
-                modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = zoom; scaleY = zoom },
+                modifier = Modifier.fillMaxSize().graphicsLayer {
+                    val zoom = if (!active || reduceMotion) 1f else 1f + 0.06f * (elapsed() / STORY_SECONDS)
+                    scaleX = zoom
+                    scaleY = zoom
+                },
             )
-            if (active && loaded[key] == null) {
+            if (active && loaded[key] == null && placeholder == null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
                 }
@@ -543,21 +578,33 @@ private fun StoryCard(
                     Text("This photo couldn't load", color = Color.White, style = MaterialTheme.typography.bodyMedium)
                 }
             }
-            if (active) for (ahead in 1..2) entries.getOrNull(photo + ahead)?.let { next ->
-                AsyncImage(
-                    storyModel(next, app), null, Modifier.size(1.dp).graphicsLayer { alpha = 0f }.clearAndSetSemantics { },
-                    onSuccess = { loaded["${card.id}#${photo + ahead}"] = true },
-                    onError = { loaded["${card.id}#${photo + ahead}"] = false },
-                )
-            }
         }
         StoryChrome(card, entry, entries.size, photo, elapsed, paused, active, app, onPause, onShowAll, onClose)
     }
 }
 
 @Composable
+private fun StoryProgressBar(count: Int, index: Int, elapsed: () -> Float, interactive: Boolean) {
+    Row(Modifier.fillMaxWidth().height(3.dp).clearAndSetSemantics { }, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        val n = maxOf(count, 1)
+        val currentElapsed = if (interactive) elapsed() else 0f
+        for (i in 0 until n) {
+            val fill = when {
+                !interactive || count == 0 -> 0f
+                i < index -> 1f
+                i > index -> 0f
+                else -> min(1f, currentElapsed / STORY_SECONDS)
+            }
+            Box(Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.35f))) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth(fill.coerceIn(0f, 1f)).background(Color.White))
+            }
+        }
+    }
+}
+
+@Composable
 private fun StoryChrome(
-    card: MemoryCard, entry: GalleryEntry?, count: Int, index: Int, elapsed: Float, paused: Boolean, interactive: Boolean,
+    card: MemoryCard, entry: GalleryEntry?, count: Int, index: Int, elapsed: () -> Float, paused: Boolean, interactive: Boolean,
     app: LelvoApp, onPause: () -> Unit, onShowAll: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier,
 ) {
     val shadow = Shadow(Color.Black.copy(alpha = 0.5f), blurRadius = 6f)
@@ -572,20 +619,7 @@ private fun StoryChrome(
                 .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
-            Row(Modifier.fillMaxWidth().height(3.dp).clearAndSetSemantics { }, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                val n = maxOf(count, 1)
-                for (i in 0 until n) {
-                    val fill = when {
-                        !interactive || count == 0 -> 0f
-                        i < index -> 1f
-                        i > index -> 0f
-                        else -> min(1f, elapsed / STORY_SECONDS)
-                    }
-                    Box(Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.35f))) {
-                        Box(Modifier.fillMaxHeight().fillMaxWidth(fill.coerceIn(0f, 1f)).background(Color.White))
-                    }
-                }
-            }
+            StoryProgressBar(count, index, elapsed, interactive)
             Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (entry != null) {
                     AsyncImage(

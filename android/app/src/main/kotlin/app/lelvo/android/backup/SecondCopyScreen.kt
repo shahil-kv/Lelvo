@@ -54,6 +54,11 @@ fun SecondCopyScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
         if (!isPro) { openPro = true; return@rememberLauncherForActivityResult }
         service.choose(uri); service.syncNow()
     }
+    if (s.running) androidx.compose.runtime.DisposableEffect(Unit) {
+        val window = (context as? android.app.Activity)?.window
+        KeepScreenOnHold.set(window, "secondCopy", true)
+        onDispose { KeepScreenOnHold.set(window, "secondCopy", false) }
+    }
     Scaffold(modifier, topBar = {
         TopAppBar(title = {
             Row(verticalAlignment = Alignment.CenterVertically) {

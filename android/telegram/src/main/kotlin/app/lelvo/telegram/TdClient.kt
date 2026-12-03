@@ -43,6 +43,7 @@ data class TelegramConfig(
     val dataDir: File,
     val cacheDir: File,
     val deviceModel: String,
+    val systemVersion: String = "",
     val appVersion: String,
     val languageCode: String,
 )
@@ -57,6 +58,11 @@ class TdClient(private val config: TelegramConfig?, private val keys: DatabaseKe
     private var client: Client? = null
     private val closedClients = HashSet<Client>()
     private val sessionWatch = SessionWatch()
+    private var interactiveLogin = false
+    private var freshLoginAtMs = 0L
+    /** True for the first two minutes after an interactive sign-in (false when resuming an existing session). */
+    val isFreshLoginSession: Boolean
+        get() = synchronized(lock) { freshLoginAtMs > 0L && System.currentTimeMillis() - freshLoginAtMs < 120_000L }
     private var startingOver = false
     private val sendWaiters = HashMap<Long, CompletableDeferred<TdApi.Message>>()
     /** Send results that arrived before anyone awaited them (TDLib can confirm before `sendMessage` returns). */
@@ -215,18 +221,39 @@ class TdClient(private val config: TelegramConfig?, private val keys: DatabaseKe
         if (state !is TdApi.AuthorizationStateReady) AppLog.info("Telegram: ${state.javaClass.simpleName.removePrefix("AuthorizationState")}")
         when (state) {
             is TdApi.AuthorizationStateWaitTdlibParameters -> scope.launch { setParameters(from) }
-            is TdApi.AuthorizationStateWaitPhoneNumber -> _auth.value = AuthStep.WaitPhone
-            is TdApi.AuthorizationStateWaitCode -> _auth.value = AuthStep.WaitCode(
-                CodeInfo.describe(state.codeInfo), CodeInfo.length(state.codeInfo.type),
-                CodeInfo.delivery(state.codeInfo.type), CodeInfo.resend(state.codeInfo),
-            )
-            is TdApi.AuthorizationStateWaitPassword -> _auth.value = AuthStep.WaitPassword(state.passwordHint.orEmpty())
-            is TdApi.AuthorizationStateWaitEmailAddress, is TdApi.AuthorizationStateWaitEmailCode -> _auth.value = AuthStep.WaitEmail
-            is TdApi.AuthorizationStateWaitOtherDeviceConfirmation -> _auth.value = AuthStep.WaitOtherDevice(state.link)
+            is TdApi.AuthorizationStateWaitPhoneNumber -> {
+                synchronized(lock) { interactiveLogin = true }
+                _auth.value = AuthStep.WaitPhone
+            }
+            is TdApi.AuthorizationStateWaitCode -> {
+                synchronized(lock) { interactiveLogin = true }
+                _auth.value = AuthStep.WaitCode(
+                    CodeInfo.describe(state.codeInfo), CodeInfo.length(state.codeInfo.type),
+                    CodeInfo.delivery(state.codeInfo.type), CodeInfo.resend(state.codeInfo),
+                )
+            }
+            is TdApi.AuthorizationStateWaitPassword -> {
+                synchronized(lock) { interactiveLogin = true }
+                _auth.value = AuthStep.WaitPassword(state.passwordHint.orEmpty())
+            }
+            is TdApi.AuthorizationStateWaitEmailAddress, is TdApi.AuthorizationStateWaitEmailCode -> {
+                synchronized(lock) { interactiveLogin = true }
+                _auth.value = AuthStep.WaitEmail
+            }
+            is TdApi.AuthorizationStateWaitOtherDeviceConfirmation -> {
+                synchronized(lock) { interactiveLogin = true }
+                _auth.value = AuthStep.WaitOtherDevice(state.link)
+            }
             is TdApi.AuthorizationStateWaitRegistration, is TdApi.AuthorizationStateWaitPremiumPurchase ->
                 _auth.value = AuthStep.WaitRegistration
             is TdApi.AuthorizationStateReady -> {
-                synchronized(lock) { sessionWatch.ready() }
+                synchronized(lock) {
+                    sessionWatch.ready()
+                    if (interactiveLogin) {
+                        freshLoginAtMs = System.currentTimeMillis()
+                        interactiveLogin = false
+                    }
+                }
                 _auth.value = AuthStep.Ready
                 AppLog.info("Telegram session ready")
             }
@@ -282,7 +309,7 @@ class TdClient(private val config: TelegramConfig?, private val keys: DatabaseKe
             apiHash = cfg.apiHash
             systemLanguageCode = cfg.languageCode
             deviceModel = cfg.deviceModel
-            systemVersion = ""
+            systemVersion = cfg.systemVersion
             applicationVersion = cfg.appVersion
         }
         try {

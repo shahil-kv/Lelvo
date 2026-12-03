@@ -10,6 +10,18 @@ struct BackUpNewPhotosIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
         let env = AppEnvironment.shared
+        guard env.isConfigured else {
+            let text = "Open Lelvo to finish setting up your library first."
+            return .result(value: text, dialog: IntentDialog(stringLiteral: text))
+        }
+        guard !Prefs.backupPaused else {
+            let text = "Backup is paused in Lelvo."
+            return .result(value: text, dialog: IntentDialog(stringLiteral: text))
+        }
+        guard Prefs.autoBackup else {
+            let text = "Automatic backup is turned off in Lelvo."
+            return .result(value: text, dialog: IntentDialog(stringLiteral: text))
+        }
         let started = Date()
         // Runs every time Camera closes, so it has to cost almost nothing when there is nothing to send: Photos' change
         // history instead of the whole library, and videos don't count (a short run skips them; overnight sends them).
@@ -32,8 +44,9 @@ struct BackUpNewPhotosIntent: AppIntent {
             try? await Task.sleep(for: .milliseconds(500))
         }
         Prefs.markRunStarted(.shortcut, at: started)
-        let summary = await env.engine.run(deadline: deadline, includeNew: true, shortRun: true)
+        let summary = await env.engine.run(deadline: deadline, includeNew: true, shortRun: true, isCancelled: { Task.isCancelled })
         recordRun(.shortcut, started: started, summary: summary)
+        await BackupNotifications.afterRun(startedAt: started, summary: summary)
         BackgroundTasks.scheduleAll()
         return .result(value: summary.text, dialog: IntentDialog(stringLiteral: summary.text))
     }

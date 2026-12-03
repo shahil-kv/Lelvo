@@ -16,8 +16,8 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     # Local builds only. Releases set both from the Release workflow (version you enter, build = run number).
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "1.1.0"
+    CURRENT_PROJECT_VERSION: "9"
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
     ENABLE_USER_SCRIPT_SANDBOXING: YES
@@ -85,7 +85,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         NSPhotoLibraryUsageDescription: Lelvo backs up your photos and videos to your own private Telegram channel and shows them in one timeline.
         NSPhotoLibraryAddUsageDescription: Lelvo saves photos you download from your Telegram backup back into your library.
-        NSFaceIDUsageDescription: Lelvo uses Face ID to confirm it's you before it deletes a library.
+        NSFaceIDUsageDescription: Lelvo uses Face ID to unlock your Locked Folder, access your saved recovery key, and confirm before deleting a library.
         PHPhotoLibraryPreventAutomaticLimitedAccessAlert: true
         UIBackgroundModes:
           - fetch

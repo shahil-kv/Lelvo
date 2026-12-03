@@ -110,10 +110,11 @@ interface ItemDao {
     @Query("SELECT COUNT(*) FROM items WHERE status = 'queued' AND local_id IS NOT NULL AND instr(extras, CAST(x'226368223A31' AS TEXT)) > 0")
     suspend fun chosenQueuedCount(): Int
     /**
-     * Ids still waiting, in upload order: a half-done item, then photos, then videos, newest first. The rank matches
+     * Ids still waiting, in upload order: a half-done item, then manually chosen items (photos, then videos),
+     * then automatic items (photos, then videos), newest first within each group. The rank matches
      * [app.lelvo.core.backup.UploadOrder]. Null dates sort last, as they do in memory.
      */
-    @Query("SELECT id FROM items WHERE status = 'queued' AND local_id IS NOT NULL ORDER BY CASE WHEN instr(extras, CAST(x'2272657322' AS TEXT)) > 0 OR instr(extras, CAST(x'2270223A7B22' AS TEXT)) > 0 THEN 0 WHEN kind = 'video' THEN 2 ELSE 1 END, created_at IS NULL, created_at DESC")
+    @Query("SELECT id FROM items WHERE status = 'queued' AND local_id IS NOT NULL ORDER BY CASE WHEN instr(extras, CAST(x'2272657322' AS TEXT)) > 0 OR instr(extras, CAST(x'2270223A7B22' AS TEXT)) > 0 THEN 0 WHEN instr(extras, CAST(x'226368223A31' AS TEXT)) > 0 AND kind = 'video' THEN 2 WHEN instr(extras, CAST(x'226368223A31' AS TEXT)) > 0 THEN 1 WHEN kind = 'video' THEN 4 ELSE 3 END, created_at IS NULL, created_at DESC")
     suspend fun queuedIdsInOrder(): List<String>
     @Query("SELECT id FROM items WHERE status = 'queued' AND local_id IS NOT NULL AND instr(extras, CAST(x'226368223A31' AS TEXT)) > 0 ORDER BY CASE WHEN instr(extras, CAST(x'2272657322' AS TEXT)) > 0 OR instr(extras, CAST(x'2270223A7B22' AS TEXT)) > 0 THEN 0 WHEN kind = 'video' THEN 2 ELSE 1 END, created_at IS NULL, created_at DESC")
     suspend fun chosenQueuedIdsInOrder(): List<String>

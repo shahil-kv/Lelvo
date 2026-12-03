@@ -31,7 +31,7 @@
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Lelvo uses Face ID to confirm it's you before it deletes a library.</string>
+	<string>Lelvo uses Face ID to unlock your Locked Folder, access your saved recovery key, and confirm before deleting a library.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Lelvo saves photos you download from your Telegram backup back into your library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

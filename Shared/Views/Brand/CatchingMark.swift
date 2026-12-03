@@ -83,11 +83,17 @@ struct CatchingMark: View {
         let side = CGFloat.random(in: -0.35...0.35)
         let from = CGPoint(x: width * (0.5 + side), y: height + 70)
         Task {
-            // PhotoKit off the main actor: a fetch and a small image request.
+            // PhotoKit off the main actor: fetch and pre-decode so frame 0 of the flight never stalls on a video keyframe.
             let image = await Task.detached(priority: .utility) { () -> PlatformImage? in
                 let photos = AppEnvironment.shared.photos
-                guard let asset = photos.asset(localIdentifier: localIdentifier) else { return nil }
-                return await photos.image(for: asset, targetSize: CGSize(width: 120, height: 120), mode: .fastFormat)
+                guard let asset = photos.asset(localIdentifier: localIdentifier),
+                      let raw = await photos.image(for: asset, targetSize: CGSize(width: 120, height: 120), mode: .fastFormat)
+                else { return nil }
+                #if canImport(UIKit)
+                return raw.preparingForDisplay() ?? raw
+                #else
+                return raw
+                #endif
             }.value
             // Checked again after the image load: other landings may have filled the slots while it was loading.
             guard let image, visible, flights.count < 3 else { return }
@@ -143,7 +149,7 @@ private struct FlightView: View {
             .scaledToFill()
             .frame(width: 40, height: 40)
             .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .shadow(color: .black.opacity(0.2), radius: 6, y: 3)
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(.black.opacity(0.15), lineWidth: 0.5))
             .keyframeAnimator(initialValue: Values(position: from), trigger: go) { view, v in
                 // Offset from a fixed position: a render-only effect, so a flight never re-runs layout per frame.
                 view.scaleEffect(v.scale).opacity(v.opacity).offset(x: v.position.x - from.x, y: v.position.y - from.y)
@@ -159,7 +165,8 @@ private struct FlightView: View {
                     CubicKeyframe(0.12, duration: 0.18)
                 }
                 KeyframeTrack(\.opacity) {
-                    LinearKeyframe(1, duration: 0.4)
+                    LinearKeyframe(1, duration: 0.06)
+                    LinearKeyframe(1, duration: 0.34)
                     LinearKeyframe(0, duration: 0.12)
                 }
             }
@@ -171,6 +178,6 @@ private struct FlightView: View {
     struct Values {
         var position: CGPoint
         var scale: CGFloat = 1
-        var opacity: Double = 0.95
+        var opacity: Double = 0
     }
 }

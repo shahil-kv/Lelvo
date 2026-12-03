@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
         #expect(ScreenCopyPolicy.shouldMake(photo("IMG_1.HEIC", bytes: 8 << 20)))
         #expect(ScreenCopyPolicy.shouldMake(photo("IMG_2.DNG", bytes: 1 << 20)))
         #expect(ScreenCopyPolicy.shouldMake(photo("IMG_3.HEIC", bytes: 5 << 20, kind: .livePhoto)))
-        #expect(!ScreenCopyPolicy.shouldMake(photo("IMG_4.HEIC", bytes: 2 << 20)))
+        #expect(!ScreenCopyPolicy.shouldMake(photo("IMG_4.HEIC", bytes: 4 << 20)))
         #expect(!ScreenCopyPolicy.shouldMake(photo("IMG_5.MOV", bytes: 90 << 20, kind: .video)))
     }
 
@@ -38,6 +38,27 @@ import UniformTypeIdentifiers
     @Test func keptOnlyWhenMuchSmaller() {
         #expect(ScreenCopyPolicy.isWorthKeeping(copyBytes: 500_000, originalBytes: 30_000_000))
         #expect(!ScreenCopyPolicy.isWorthKeeping(copyBytes: 2_000_000, originalBytes: 3_000_000))
+    }
+
+    @Test func detectsRedundantCopiesOnlyWhenOriginalIsSafe() {
+        func withParts(_ name: String, bytes: Int64, kind: MediaKind = .photo, hasOriginal: Bool = true, hasCopy: Bool = true) -> MediaItem {
+            var item = photo(name, bytes: bytes, kind: kind)
+            if hasOriginal { item.setParts([RemoteFile(messageId: 1, fileId: "o", fileUniqueId: "uo", size: bytes)], role: "o", expected: 1) }
+            if hasCopy { item.setParts([RemoteFile(messageId: 2, fileId: "d", fileUniqueId: "ud", size: 400_000)], role: "d", expected: 1) }
+            return item
+        }
+        // Under 5 MiB non-RAW with intact original -> redundant.
+        #expect(ScreenCopyPolicy.hasRedundantCopy(withParts("IMG_1.HEIC", bytes: 3 << 20)))
+        // 5 MiB or larger -> needed.
+        #expect(!ScreenCopyPolicy.hasRedundantCopy(withParts("IMG_2.HEIC", bytes: 5 << 20)))
+        // RAW under 5 MiB -> still needed.
+        #expect(!ScreenCopyPolicy.hasRedundantCopy(withParts("IMG_3.DNG", bytes: 2 << 20)))
+        // Missing original -> never touch!
+        #expect(!ScreenCopyPolicy.hasRedundantCopy(withParts("IMG_4.HEIC", bytes: 3 << 20, hasOriginal: false)))
+        // No screen copy -> nothing to remove.
+        #expect(!ScreenCopyPolicy.hasRedundantCopy(withParts("IMG_5.HEIC", bytes: 3 << 20, hasCopy: false)))
+        // Video -> not a photo screen copy.
+        #expect(!ScreenCopyPolicy.hasRedundantCopy(withParts("IMG_6.MOV", bytes: 3 << 20, kind: .video)))
     }
 
     @Test func captionRoundTripsWithTheNewRole() throws {

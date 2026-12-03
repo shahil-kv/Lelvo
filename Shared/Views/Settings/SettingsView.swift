@@ -680,13 +680,17 @@ struct ExportLibraryView: View {
     @State private var failed: [String] = []
     @State private var total = 0
     @State private var current = ""
+    @State private var currentProgress = 0.0
+    @State private var waitMessage: String?
+    @State private var stopReason: String?
+    @State private var stopped = false
     @State private var finished = false
     private var env: AppEnvironment { AppEnvironment.shared }
 
     var body: some View {
         Form {
             Section {
-                Label("Originals with their real names, plus edited versions and Live Photo videos.", systemImage: "doc.on.doc")
+                Label("Originals with their real names, plus edited versions, RAW files and Live Photo videos.", systemImage: "doc.on.doc")
                 Label("Encrypted items are decrypted, so the copy opens anywhere.", systemImage: "lock.open")
                 Label("Pick a folder on this \(Device.name), iCloud Drive, or a USB drive or SSD.", systemImage: "externaldrive")
                 Label("Interrupted? Run it again: finished files are skipped.", systemImage: "arrow.clockwise")
@@ -698,23 +702,44 @@ struct ExportLibraryView: View {
             Section {
                 if running != nil {
                     VStack(alignment: .leading, spacing: 8) {
-                        ProgressView(value: Double(done + skipped + failed.count), total: Double(max(total, 1)))
+                        ProgressView(value: min(Double(done + skipped + failed.count) + currentProgress, Double(max(total, 1))),
+                                     total: Double(max(total, 1)))
                         Text("\(done + skipped + failed.count) of \(total)").font(.subheadline.monospacedDigit())
-                        Text(current).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        if let waitMessage {
+                            Text(waitMessage).font(.caption).foregroundStyle(.orange)
+                        } else if !current.isEmpty {
+                            let pct = Int((currentProgress * 100).rounded())
+                            Text(pct > 0 && pct < 100 ? "\(current) · \(pct)%" : current)
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        }
                     }
                     Button("Stop", role: .destructive) { running?.cancel() }
                 } else {
                     Button { picking = true } label: { Label("Choose a folder and download", systemImage: "square.and.arrow.down.on.square") }
                 }
                 if finished {
-                    Label("\(done) downloaded, \(skipped) already there\(failed.isEmpty ? "" : ", \(failed.count) failed")",
-                          systemImage: failed.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(failed.isEmpty ? .green : .orange)
+                    if let stopReason {
+                        Label("Paused: \(stopReason) (\(done) downloaded, \(skipped) already there)",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    } else if stopped {
+                        Label("Stopped: \(done) downloaded, \(skipped) already there\(failed.isEmpty ? "" : ", \(failed.count) failed")",
+                              systemImage: "pause.circle.fill")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Label("\(done) downloaded, \(skipped) already there\(failed.isEmpty ? "" : ", \(failed.count) failed")",
+                              systemImage: failed.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(failed.isEmpty ? .green : .orange)
+                    }
                     ForEach(failed.prefix(20), id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
+                    if failed.count > 20 {
+                        Text("…and \((failed.count - 20).formatted()) more").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
         }
         .navigationTitle(onlyIds == nil ? "Download a copy" : "Save to Files")
+        .interactiveDismissDisabled(running != nil)
         #if os(iOS)
         .sheet(isPresented: $picking) {
             FolderPicker { url in start(url) }.ignoresSafeArea()
@@ -729,8 +754,18 @@ struct ExportLibraryView: View {
 
     private func start(_ folder: URL) {
         finished = false
+        stopped = false
+        stopReason = nil
+        waitMessage = nil
+        currentProgress = 0
         done = 0; skipped = 0; failed = []
         running = Task {
+            if !env.library.isUnlocked {
+                stopReason = LibraryError.locked.localizedDescription
+                finished = true
+                running = nil
+                return
+            }
             // Reading every backed-up item is slow on a big library: off the main actor, so the screen stays responsive.
             // Locked Folder items stay out of plaintext exports so Face ID isn't bypassed.
             let only = onlyIds
@@ -740,8 +775,8 @@ struct ExportLibraryView: View {
             }.value
             total = items.count
             #if os(iOS)
-            UIApplication.shared.isIdleTimerDisabled = true
-            defer { UIApplication.shared.isIdleTimerDisabled = false }
+            IdleTimerHold.set("libraryExport", true)
+            defer { IdleTimerHold.set("libraryExport", false) }
             #else
             let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Downloading a copy of the library")
             defer { ProcessInfo.processInfo.endActivity(activity) }
@@ -751,42 +786,99 @@ struct ExportLibraryView: View {
             let fm = FileManager.default
             let calendar = Calendar(identifier: .gregorian)
             for item in items {
-                if Task.isCancelled { break }
+                if Task.isCancelled { stopped = true; break }
                 let date = item.creationDate ?? Date(timeIntervalSince1970: 0)
                 let c = calendar.dateComponents([.year, .month], from: date)
                 let dir = folder.appendingPathComponent(String(format: "%04d/%02d", c.year ?? 1970, c.month ?? 1), isDirectory: true)
                 current = item.filename
-                do {
-                    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                    var roles: [(String, String, Int64)] = [("o", item.filename, item.fileSize)]
-                    if item.kind == .livePhoto, !item.parts("pv").isEmpty {
-                        roles.append(("pv", item.pairedVideoFilename ?? "\((item.filename as NSString).deletingPathExtension).MOV", item.pairedVideoSize ?? 0))
+                currentProgress = 0
+                waitMessage = nil
+                var floodWaits = 0
+                itemLoop: while true {
+                    if Task.isCancelled { stopped = true; break itemLoop }
+                    do {
+                        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                        var roles: [(String, String, Int64)] = [("o", item.filename, item.fileSize)]
+                        if item.kind == .livePhoto, !item.parts("pv").isEmpty {
+                            let pvSize = item.pairedVideoSize ?? item.parts("pv").reduce(0) { $0 + $1.size }
+                            roles.append(("pv", item.pairedVideoFilename ?? "\((item.filename as NSString).deletingPathExtension).MOV", pvSize))
+                        }
+                        if item.kind != .video, !item.parts("ra").isEmpty {
+                            let raSize = item.parts("ra").reduce(0) { $0 + $1.size }
+                            roles.append(("ra", item.roleNames?["ra"] ?? "\((item.filename as NSString).deletingPathExtension).DNG", raSize))
+                        }
+                        if item.hasEdit == true, !item.parts("e").isEmpty {
+                            let base = (item.filename as NSString).deletingPathExtension
+                            let ext = ((item.editedFilename ?? item.filename) as NSString).pathExtension
+                            let editedName = ext.isEmpty ? "\(base) (edited)" : "\(base) (edited).\(ext)"
+                            let eSize = item.editedSize ?? item.parts("e").reduce(0) { $0 + $1.size }
+                            roles.append(("e", editedName, eSize))
+                            if item.kind == .livePhoto, !item.parts("epv").isEmpty {
+                                let epvSize = item.parts("epv").reduce(0) { $0 + $1.size }
+                                roles.append(("epv", "\(base) (edited).MOV", epvSize))
+                            }
+                        }
+                        var wroteAny = false
+                        for (role, name, size) in roles {
+                            let dest = Self.uniqueURL(dir.appendingPathComponent(name.sanitizedFilename), itemId: item.id, expectedSize: size)
+                            if let existing = try? fm.attributesOfItem(atPath: dest.path)[.size] as? NSNumber, size > 0, existing.int64Value == size { continue }
+                            let tmp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                            defer { try? fm.removeItem(at: tmp) }
+                            try await env.reader.download(item, role: role, to: tmp, evict: true, priority: 32) { frac in
+                                if role == "o" { Task { @MainActor in currentProgress = frac } }
+                            }
+                            try? fm.removeItem(at: dest)
+                            try fm.moveItem(at: tmp, to: dest)
+                            if let realDate = item.creationDate {
+                                try? fm.setAttributes([.creationDate: realDate, .modificationDate: realDate], ofItemAtPath: dest.path)
+                            }
+                            wroteAny = true
+                        }
+                        if wroteAny { done += 1 } else { skipped += 1 }
+                        break itemLoop
+                    } catch is CancellationError {
+                        stopped = true
+                        break itemLoop
+                    } catch {
+                        if Task.isCancelled { stopped = true; break itemLoop }
+                        if case .floodWait(let seconds)? = error.backupKind, floodWaits < 3 {
+                            floodWaits += 1
+                            let wait = max(1, seconds)
+                            env.engine.holdForFlood(wait)
+                            waitMessage = "Waiting \(wait) s for \(StorageWords.current.name)…"
+                            do {
+                                try await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000_000)
+                            } catch {
+                                stopped = true
+                                break itemLoop
+                            }
+                            waitMessage = nil
+                            continue itemLoop
+                        }
+                        let ns = error as NSError
+                        if ns.domain == NSCocoaErrorDomain && ns.code == NSFileWriteOutOfSpaceError
+                            || ns.domain == NSPOSIXErrorDomain && ns.code == Int(ENOSPC) {
+                            stopReason = "Not enough free space in the destination folder."
+                            break itemLoop
+                        }
+                        if let urlErr = error as? URLError,
+                           [.notConnectedToInternet, .networkConnectionLost, .dataNotAllowed].contains(urlErr.code) {
+                            stopReason = "Lost connection to \(StorageWords.current.name)."
+                            break itemLoop
+                        }
+                        if let se = error as? StorageError, case .networkUnavailable = se {
+                            stopReason = "Lost connection to \(StorageWords.current.name)."
+                            break itemLoop
+                        }
+                        failed.append("\(item.filename): \(error.localizedDescription)")
+                        break itemLoop
                     }
-                    if item.hasEdit == true, !item.parts("e").isEmpty {
-                        let base = (item.filename as NSString).deletingPathExtension
-                        let ext = ((item.editedFilename ?? item.filename) as NSString).pathExtension
-                        roles.append(("e", "\(base) (edited).\(ext)", item.editedSize ?? 0))
-                    }
-                    var wroteAny = false
-                    for (role, name, size) in roles {
-                        let dest = Self.uniqueURL(dir.appendingPathComponent(name.sanitizedFilename), itemId: item.id, expectedSize: size)
-                        if let existing = try? fm.attributesOfItem(atPath: dest.path)[.size] as? NSNumber, size > 0, existing.int64Value == size { continue }
-                        let tmp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-                        defer { try? fm.removeItem(at: tmp) }
-                        try await env.reader.download(item, role: role, to: tmp, evict: true)
-                        try? fm.removeItem(at: dest)
-                        try fm.moveItem(at: tmp, to: dest)
-                        try? fm.setAttributes([.creationDate: date, .modificationDate: date], ofItemAtPath: dest.path)
-                        wroteAny = true
-                    }
-                    if wroteAny { done += 1 } else { skipped += 1 }
-                } catch is CancellationError {
-                    break
-                } catch {
-                    failed.append("\(item.filename): \(error.localizedDescription)")
                 }
+                if stopped || stopReason != nil { break }
             }
-            appLog("Export finished: \(done) downloaded, \(skipped) skipped, \(failed.count) failed")
+            appLog("Export finished: \(done) downloaded, \(skipped) skipped, \(failed.count) failed\(stopped ? ", stopped" : "")")
+            waitMessage = nil
+            currentProgress = 0
             finished = true
             running = nil
         }
@@ -914,6 +1006,12 @@ struct MoreBackupOptionsView: View {
             Section {
                 Toggle("Hidden photos", isOn: $includeHidden)
                 Toggle("Only photos taken after a date", isOn: $dateFromEnabled)
+                    .onChange(of: dateFromEnabled) { _, enabled in
+                        // @AppStorage doesn't write its default until changed; persist the shown date so Prefs.dateFrom sees it.
+                        if enabled, UserDefaults.standard.double(forKey: Prefs.Key.dateFrom) <= 0 {
+                            UserDefaults.standard.set(dateFrom, forKey: Prefs.Key.dateFrom)
+                        }
+                    }
                 if dateFromEnabled {
                     DatePicker("From", selection: Binding(get: { Date(timeIntervalSince1970: dateFrom) },
                                                           set: { dateFrom = $0.timeIntervalSince1970 }),
@@ -980,5 +1078,135 @@ struct StorageSettingsView: View {
 
     private func refresh() {
         Task.detached { let u = AppEnvironment.shared.media.cacheUsage; await MainActor.run { usage = u } }
+    }
+}
+
+/// One-tap maintenance screen: creates missing `d` screen copies for large/RAW photos (>= 5 MiB or RAW)
+/// and removes redundant `d` copies on smaller photos (< 5 MiB non-RAW), without touching originals.
+struct OptimizePhotosView: View {
+    @State private var scanning = true
+    @State private var needCopyCount = 0
+    @State private var needVideoCount = 0
+    @State private var redundantCount = 0
+    @State private var running: Task<Void, Never>?
+    @State private var progress: BackupEngine.LargePhotoOptimizationProgress?
+    @State private var result: BackupEngine.LargePhotoOptimizationResult?
+    private var env: AppEnvironment { AppEnvironment.shared }
+
+    private var totalWork: Int { needCopyCount + needVideoCount + redundantCount }
+
+    var body: some View {
+        Form {
+            Section {
+                Label("Large and RAW photos (5 MB or larger) and large videos get a small copy so they open and play right away from \(StorageWords.current.yourLibrary).", systemImage: "bolt.fill")
+                Label("Your original files are never changed or deleted.", systemImage: "checkmark.shield")
+                Label("Needs Wi-Fi and keeps this \(Device.name) awake while running.", systemImage: "wifi")
+            }
+            .font(.subheadline)
+
+            Section {
+                if scanning {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Checking your library…").foregroundStyle(.secondary)
+                    }
+                } else if running != nil {
+                    VStack(alignment: .leading, spacing: 8) {
+                        let done = progress?.done ?? 0
+                        let total = max(progress?.total ?? totalWork, 1)
+                        ProgressView(value: Double(done), total: Double(total))
+                        Text("\(done) of \(total)").font(.subheadline.monospacedDigit())
+                        if let p = progress, !p.phase.isEmpty {
+                            Text(p.currentName.isEmpty ? p.phase : "\(p.phase) \(p.currentName)")
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        }
+                    }
+                    Button("Stop", role: .destructive) { running?.cancel() }
+                } else {
+                    if totalWork == 0 {
+                        Label("Your library is already optimized.", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                    } else {
+                        if needCopyCount > 0 {
+                            LabeledContent("Large photos to optimize", value: "\(needCopyCount)")
+                        }
+                        if needVideoCount > 0 {
+                            LabeledContent("Large videos to optimize", value: "\(needVideoCount)")
+                        }
+                        if redundantCount > 0 {
+                            LabeledContent("Extra copies on small photos", value: "\(redundantCount)")
+                        }
+                        Button { start() } label: {
+                            Label("Optimize now", systemImage: "wand.and.stars")
+                        }
+                    }
+                }
+
+                if let result {
+                    if let stopReason = result.stopReason {
+                        Label(stopReason, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    } else if result.stopped {
+                        Label(summaryText(result, prefix: "Stopped: "), systemImage: "pause.circle.fill")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Label(summaryText(result, prefix: ""), systemImage: result.failed == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(result.failed == 0 ? .green : .orange)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Optimize library")
+        .interactiveDismissDisabled(running != nil)
+        .task { await rescan() }
+        .onDisappear { running?.cancel() }
+    }
+
+    private func rescan() async {
+        scanning = true
+        let scan = await Task.detached(priority: .userInitiated) {
+            AppEnvironment.shared.engine.scanLargePhotosForOptimization()
+        }.value
+        needCopyCount = scan.needCopy.count
+        needVideoCount = scan.needVideoCopy.count
+        redundantCount = scan.redundantCopies.count
+        scanning = false
+    }
+
+    private func start() {
+        result = nil
+        progress = BackupEngine.LargePhotoOptimizationProgress(done: 0, total: totalWork, currentName: "", phase: "Starting…")
+        running = Task {
+            #if os(iOS)
+            IdleTimerHold.set("optimizePhotos", true)
+            defer { IdleTimerHold.set("optimizePhotos", false) }
+            #else
+            let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Optimizing library")
+            defer { ProcessInfo.processInfo.endActivity(activity) }
+            #endif
+            let outcome = await Task.detached(priority: .utility) {
+                await AppEnvironment.shared.engine.optimizeLargePhotos { p in
+                    Task { @MainActor in progress = p }
+                }
+            }.value
+            result = outcome
+            running = nil
+            progress = nil
+            await rescan()
+            if outcome.stopReason == nil && !outcome.stopped && outcome.failed == 0 {
+                Haptics.success()
+            }
+        }
+    }
+
+    private func summaryText(_ r: BackupEngine.LargePhotoOptimizationResult, prefix: String) -> String {
+        var parts: [String] = []
+        if r.created > 0 { parts.append("\(r.created) \(r.created == 1 ? "photo" : "photos") optimized") }
+        if r.videosCreated > 0 { parts.append("\(r.videosCreated) \(r.videosCreated == 1 ? "video" : "videos") optimized") }
+        if r.removed > 0 { parts.append("\(r.removed) extra \(r.removed == 1 ? "copy" : "copies") removed") }
+        if r.skipped > 0 { parts.append("\(r.skipped) skipped") }
+        if r.failed > 0 { parts.append("\(r.failed) failed") }
+        if parts.isEmpty { return "\(prefix)Nothing needed changes." }
+        return "\(prefix)\(parts.joined(separator: ", "))."
     }
 }

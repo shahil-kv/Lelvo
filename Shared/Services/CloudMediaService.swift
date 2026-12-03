@@ -27,8 +27,17 @@ final class CloudMediaService: @unchecked Sendable {
         memory.object(forKey: item.id as NSString)
     }
 
+    /// Reads the 320 px thumbnail from the local disk cache if present (no network), for instant viewer placeholders.
+    func diskCachedThumbnail(for item: MediaItem) -> PlatformImage? {
+        if let img = memory.object(forKey: item.id as NSString) { return img }
+        guard let url = env.thumbnailCache.url(for: Self.thumbnailKey(item)),
+              let img = Self.downsampled(url, maxPixel: 400) else { return nil }
+        memory.setObject(img, forKey: item.id as NSString, cost: Int(img.size.width * img.size.height * img.scale * img.scale * 4))
+        return img
+    }
+
     /// `urgent`: a tile or screen is waiting for it; false for loading ahead of the scroll.
-    func thumbnail(for item: MediaItem, urgent: Bool = true) async throws -> PlatformImage {
+    func thumbnail(for item: MediaItem, urgent: Bool = true, priority: Int? = nil) async throws -> PlatformImage {
         if let img = memory.object(forKey: item.id as NSString) { return img }
         if let demo = DemoMode.fileURL(for: item) {
             guard let image = await Self.demoImage(demo) else { throw MediaReader.ReadError.missing }
@@ -36,13 +45,14 @@ final class CloudMediaService: @unchecked Sendable {
             return image
         }
         let key = Self.thumbnailKey(item)
+        let tdPriority = priority ?? (urgent ? 20 : 8)
         // Already waiting as a prefetch: this request joins it below, so move it to the front.
         if urgent { await gate.promote(key) }
         let url = try await inflight.run(key) { [self] in
             if let cached = env.thumbnailCache.url(for: key) { return cached }
             // Cold start: wait for the Telegram session instead of failing the tile.
             try await env.waitForStorage(timeout: 30)
-            let data = try await gate.run(key: key, urgent: urgent) { try await self.env.reader.thumbnailData(item) }
+            let data = try await gate.run(key: key, urgent: urgent) { try await self.env.reader.thumbnailData(item, priority: tdPriority) }
             return try env.thumbnailCache.store(data: data, for: key, ext: "jpg")
         }
         guard let image = Self.downsampled(url, maxPixel: 400) else { throw MediaReader.ReadError.missing }
@@ -51,8 +61,8 @@ final class CloudMediaService: @unchecked Sendable {
     }
 
     /// What the user sees: the edited version when the item was edited in Photos, else the original.
-    func displayed(for item: MediaItem, progress: (@Sendable (Double) -> Void)? = nil) async throws -> URL {
-        try await original(for: item, role: item.hasEdit == true && !item.parts("e").isEmpty ? .edited : .original, progress: progress)
+    func displayed(for item: MediaItem, priority: Int? = nil, progress: (@Sendable (Double) -> Void)? = nil) async throws -> URL {
+        try await original(for: item, role: item.hasEdit == true && !item.parts("e").isEmpty ? .edited : .original, priority: priority, progress: progress)
     }
 
     static func displayedFilename(_ item: MediaItem) -> String {
@@ -60,7 +70,7 @@ final class CloudMediaService: @unchecked Sendable {
     }
 
     /// Downloads (or returns the cached) full original for photos, sharing and saving.
-    func original(for item: MediaItem, role: UploadRole = .original, progress: (@Sendable (Double) -> Void)? = nil) async throws -> URL {
+    func original(for item: MediaItem, role: UploadRole = .original, priority explicitPriority: Int? = nil, progress: (@Sendable (Double) -> Void)? = nil) async throws -> URL {
         if let demo = DemoMode.fileURL(for: item) { return demo }
         let r = MediaItem.captionRole(role)
         let name = role == .pairedVideo ? (item.pairedVideoFilename ?? "video.mov")
@@ -68,8 +78,8 @@ final class CloudMediaService: @unchecked Sendable {
         let ext = (name as NSString).pathExtension.lowercased()
         let key = Self.originalKey(item, role: r)
         env.originalsCache.setCapacity(Prefs.mediaCacheBytes)
-        // Someone is following it (saving, sharing): top priority, and they can stop it.
-        let priority = progress != nil ? 32 : 16
+        // Someone is following it (viewer, saving, sharing): top priority, and they can stop it.
+        let priority = explicitPriority ?? (progress != nil ? 32 : 16)
         return try await originals.run(key, progress: progress) { [self] report in
             if let cached = env.originalsCache.url(for: key) { return cached }
             try await env.waitForStorage(timeout: 30)
@@ -85,19 +95,45 @@ final class CloudMediaService: @unchecked Sendable {
     }
 
     /// One stored file of an item, by caption role, as a temporary file named like the original file (Photos reads the
-    /// type from the extension). The caller deletes its folder. Originals and edits come from the viewing cache.
-    func restoreFile(for item: MediaItem, role: String, progress: (@Sendable (Double) -> Void)? = nil) async throws -> URL {
-        let name: String
+    /// type from the extension). The caller deletes its folder.
+    /// `evict`: bulk restore writes straight to the temp file and drops TDLib's cached copy afterwards instead of
+    /// filling the viewing cache and disk.
+    func restoreFile(for item: MediaItem, role: String, evict: Bool = false, progress: (@Sendable (Double) -> Void)? = nil) async throws -> URL {
+        let name: String = switch role {
+        case "o": item.filename
+        case "pv": item.pairedVideoFilename ?? "video.mov"
+        case "e": item.editedFilename ?? item.filename
+        default: item.roleNames?[role] ?? "\(role).bin"
+        }
+        if evict {
+            if ["o", "pv", "e"].contains(role) {
+                if let demo = DemoMode.fileURL(for: item) { return try shareableCopy(of: demo, filename: name) }
+                if let cached = env.originalsCache.url(for: Self.originalKey(item, role: role)) {
+                    progress?(1)
+                    return try shareableCopy(of: cached, filename: name)
+                }
+            }
+            try await env.waitForStorage(timeout: 30)
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Share-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let dest = dir.appendingPathComponent(name.sanitizedFilename)
+            do {
+                try await env.reader.download(item, role: role, to: dest, evict: true, priority: 32, progress: progress)
+                return dest
+            } catch {
+                try? FileManager.default.removeItem(at: dir)
+                throw error
+            }
+        }
         let cached: URL
         switch role {
-        case "o": cached = try await original(for: item, role: .original, progress: progress); name = item.filename
-        case "pv": cached = try await original(for: item, role: .pairedVideo); name = item.pairedVideoFilename ?? "video.mov"
-        case "e": cached = try await original(for: item, role: .edited); name = item.editedFilename ?? item.filename
+        case "o": cached = try await original(for: item, role: .original, progress: progress)
+        case "pv": cached = try await original(for: item, role: .pairedVideo)
+        case "e": cached = try await original(for: item, role: .edited)
         default:
             try await env.waitForStorage(timeout: 30)
             let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try await env.reader.download(item, role: role, to: tmp, evict: true)
-            name = item.roleNames?[role] ?? "\(role).bin"
             defer { try? FileManager.default.removeItem(at: tmp) }
             return try shareableCopy(of: tmp, filename: name)
         }
@@ -105,22 +141,22 @@ final class CloudMediaService: @unchecked Sendable {
     }
 
     /// The screen copy of a big photo (role `d`), downloaded once and cached like originals.
-    func screenCopy(for item: MediaItem) async throws -> URL {
+    func screenCopy(for item: MediaItem, priority: Int = 32) async throws -> URL {
         let key = Self.originalKey(item, role: "d")
         return try await inflight.run(key) { [self] in
             if let cached = env.originalsCache.url(for: key) { return cached }
             try await env.waitForStorage(timeout: 30)
             let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try await env.reader.download(item, role: "d", to: tmp)
+            try await env.reader.download(item, role: "d", to: tmp, priority: priority)
             return try env.originalsCache.store(file: tmp, for: key, ext: "jpg")
         }
     }
 
     /// What a viewer shows first: the original when it's already here, else the screen copy when there is one (a
     /// few hundred KB instead of up to 40 MB), else the original. Zooming in, sharing and saving use the original.
-    func shownFirst(for item: MediaItem) async throws -> (url: URL, isScreenCopy: Bool) {
-        if item.hasScreenCopy, !hasDisplayed(item), let copy = try? await screenCopy(for: item) { return (copy, true) }
-        return (try await displayed(for: item), false)
+    func shownFirst(for item: MediaItem, priority: Int = 32) async throws -> (url: URL, isScreenCopy: Bool) {
+        if item.hasScreenCopy, !hasDisplayed(item), let copy = try? await screenCopy(for: item, priority: priority) { return (copy, true) }
+        return (try await displayed(for: item, priority: priority), false)
     }
 
     func hasCachedScreenCopy(_ item: MediaItem) -> Bool {
@@ -134,8 +170,10 @@ final class CloudMediaService: @unchecked Sendable {
         return env.originalsCache.url(for: Self.originalKey(item, role: role))
     }
 
-    /// Neighbouring cloud photos are fetched ahead only up to this size (ProRAW and the like would cost too much data).
+    /// Neighbouring cloud photos are fetched ahead only up to this size on Wi-Fi (ProRAW and the like cost too much data).
     static let photoPrefetchLimit: Int64 = 15 << 20
+    /// Smaller cap when prefetching the single next photo over cellular (only when Low Data Mode is off).
+    static let cellularPhotoPrefetchLimit: Int64 = 3 << 20
 
     /// The full original of a cloud photo is already on this device (opening it needs no download).
     func hasDisplayed(_ item: MediaItem) -> Bool {
@@ -143,14 +181,20 @@ final class CloudMediaService: @unchecked Sendable {
         return env.originalsCache.url(for: Self.originalKey(item, role: role)) != nil
     }
 
-    /// Fetches a neighbouring cloud photo's original ahead of the swipe: Wi-Fi only, not huge files.
-    func prefetchPhoto(_ item: MediaItem) async {
-        guard item.kind != .video, item.isViewableFromCloud, !NetworkStatus.shared.isExpensive, !DemoMode.isActive,
-              !hasDisplayed(item) else { return }
+    /// Fetches a neighbouring cloud photo ahead of the swipe. Wi-Fi fetches up to 15 MiB; when `allowCellular` is true
+    /// (used only for the single next photo in the viewer, with Low Data Mode off), fetches its `d` screen copy or an
+    /// original up to 3 MiB so swiping on 4G/5G feels instant without wasting data.
+    func prefetchPhoto(_ item: MediaItem, allowCellular: Bool = false) async {
+        let net = NetworkStatus.shared
+        guard item.kind != .video, item.isViewableFromCloud, !DemoMode.isActive, !hasDisplayed(item) else { return }
+        if net.isExpensive {
+            guard allowCellular, !net.isLowDataMode else { return }
+        }
         // The screen copy is what the swipe shows first, and small whatever the original's size.
-        if item.hasScreenCopy { _ = try? await screenCopy(for: item); return }
-        guard item.fileSize <= Self.photoPrefetchLimit else { return }
-        _ = try? await displayed(for: item)
+        if item.hasScreenCopy { _ = try? await screenCopy(for: item, priority: 16); return }
+        let limit = net.isExpensive ? Self.cellularPhotoPrefetchLimit : Self.photoPrefetchLimit
+        guard item.fileSize <= limit else { return }
+        _ = try? await displayed(for: item, priority: 16)
     }
 
     /// Log line for each cloud photo opened, so slow ones can be told apart: Telegram's speed (size ÷ time ≈ the

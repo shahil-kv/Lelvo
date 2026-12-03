@@ -89,6 +89,7 @@ final class AppModel: ObservableObject {
         turningOnBackup = false
         onboardingComplete = true
         needsSignIn = false
+        LockedFolderStore.shared.reloadForLibrary()
         BackgroundTasks.scheduleAll()
         // Coming from no-storage mode, scenePhase is already .active so the foreground open hooks won't re-fire.
         // Start sync, search indexing, and (if enabled) automatic backup right away.
@@ -123,6 +124,9 @@ final class AppModel: ObservableObject {
     /// screen for seconds, because signing out waits for Telegram to answer.
     func reset(keepingChoices: Bool = false) {
         TrashSync.shared.stopForegroundPolling()
+        // Persist signed-out state synchronously so force-quitting during the async wipe never leaves the user signed in.
+        UserDefaults.standard.set(false, forKey: Prefs.Key.onboardingComplete)
+        LockedFolderStore.shared.lockSession()
         onboardingComplete = false
         needsSignIn = false
         turningOnBackup = false

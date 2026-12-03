@@ -17,6 +17,7 @@ object Collections {
         val albums: List<Row> = emptyList(),
         val folders: List<Row> = emptyList(),
         val media: List<Row> = emptyList(),
+        val cloud: List<Row> = emptyList(),
     )
 
     /** The phone's camera and screenshots come first, like Google Photos; then the folder with the newest photo. */
@@ -65,8 +66,10 @@ object Collections {
                 compareBy<Row> { firstFolders.indexOf(it.filter.title).let { i -> if (i < 0) firstFolders.size else i } }
                     .thenByDescending { it.cover?.date ?: Long.MIN_VALUE },
             )
+        val cloudRows = listOf(GalleryFilter.InCloud, GalleryFilter.CloudOnly, GalleryFilter.NotBackedUp)
+            .mapNotNull { f -> media.getValue(f).takeIf { it.isNotEmpty() }?.let { row(f, it) } }
         val mediaRows = listOf(GalleryFilter.Videos, GalleryFilter.LivePhotos, GalleryFilter.CloudOnly, GalleryFilter.NotBackedUp)
             .mapNotNull { f -> media.getValue(f).takeIf { it.isNotEmpty() }?.let { row(f, it) } }
-        return Content(dayRows, albumRows, folderRows, mediaRows)
+        return Content(dayRows, albumRows, folderRows, mediaRows, cloudRows)
     }
 }

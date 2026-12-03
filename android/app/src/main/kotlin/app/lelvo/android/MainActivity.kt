@@ -389,7 +389,7 @@ private fun LibraryFlow(app: LelvoApp) {
     changes.let {
         val key = recovery
         when {
-            key != null -> RecoveryKeyScreen(key) { app.model.pendingRecoveryKey.value = null; changes++ }
+            key != null -> RecoveryKeyScreen(key, onSaveOnDevice = { app.library.saveRecoveryKey(key) }) { app.model.pendingRecoveryKey.value = null; changes++ }
             !app.library.isConfigured -> LibraryScreen(
                 setup, onChosen = { changes++ }, onSignOut = signOut,
                 onCreated = { app.model.pendingRecoveryKey.value = it; changes++ },

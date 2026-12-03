@@ -63,6 +63,44 @@ import LelvoCore
         m.hasEdit = true
         #expect(RestorePlan.make(for: m).edit == nil)
     }
+
+    @Test func estimatedBytesIncludesRawAlternateEditAndPairedVideos() {
+        var m = item(.livePhoto, roles: ["o", "pv", "e", "epv", "ad", "md"])
+        m.fileSize = 100
+        m.pairedVideoSize = 200
+        m.hasEdit = true
+        m.editedSize = 150
+        // epv (10), ad (10), md (10) from helper
+        #expect(RestorePlan.estimatedBytes(for: m) == 100 + 200 + 150 + 10 + 10 + 10)
+
+        var rawPair = item(.photo, roles: ["o", "ra"])
+        rawPair.fileSize = 500
+        rawPair.setParts([RemoteFile(messageId: 2, fileId: "f", fileUniqueId: "u", size: 25_000)], role: "ra", expected: 1)
+        #expect(RestorePlan.estimatedBytes(for: rawPair) == 25_500)
+    }
+
+    @Test func saveAllSummaryCoversStoppedPausedAllFailedAndSuccess() {
+        let stoppedZero = RestorePlan.saveAllSummary(saved: 0, failed: 0, total: 10, stopped: true)
+        #expect(stoppedZero.title == "Stopped")
+        #expect(stoppedZero.message.contains("Nothing was saved"))
+
+        let stoppedPartway = RestorePlan.saveAllSummary(saved: 4, failed: 0, total: 10, stopped: true)
+        #expect(stoppedPartway.title == "Stopped")
+        #expect(stoppedPartway.message.contains("4 of 10"))
+
+        let pausedOffline = RestorePlan.saveAllSummary(saved: 3, failed: 0, total: 10, stopped: true, stopReason: "Lost connection to Telegram.")
+        #expect(pausedOffline.title == "Paused")
+        #expect(pausedOffline.message.contains("Lost connection to Telegram."))
+        #expect(pausedOffline.message.contains("3 of 10"))
+
+        let allFailed = RestorePlan.saveAllSummary(saved: 0, failed: 5, total: 5, stopped: false, libraryName: "your Telegram library")
+        #expect(allFailed.title == "Couldn't save 5 items")
+        #expect(allFailed.message.contains("your Telegram library"))
+
+        let allSucceeded = RestorePlan.saveAllSummary(saved: 5, failed: 0, total: 5, stopped: false)
+        #expect(allSucceeded.title == "Saved 5 to Photos")
+        #expect(allSucceeded.message.contains("linked to your backup"))
+    }
 }
 
 @Suite struct ExtraMetadataTests {

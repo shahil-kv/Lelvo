@@ -36,7 +36,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalAutofillManager
+import androidx.compose.ui.semantics.contentType
+import app.lelvo.android.shell.Messages
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -129,6 +134,8 @@ class LibrarySetup(
     private var scanJob: Job? = null
 
     val libraries: List<ChannelChoice> get() = channels.filter { it.isLibrary }
+
+    val needsHeaderUpgrade: Boolean get() = library?.needsHeaderUpgrade == true
 
     val newPassphraseProblem: String? get() = passphraseProblem(passphrase, confirm, acknowledged)
 
@@ -228,6 +235,13 @@ class LibrarySetup(
         then()
     }
 
+    fun resetPassphrase(recoveryKey: String, newPassphrase: String, then: () -> Unit) = run {
+        if (library == null) { delay(1_000); throw LibraryException.wrongRecoveryKey }
+        library.resetPassphrase(recoveryKey, newPassphrase)
+        passphrase = ""
+        then()
+    }
+
     /** Reads the whole channel into the index (iOS `scan(full:)`). Read-only on Telegram. */
     fun scan() {
         if (scanDone || scanJob?.isActive == true) return
@@ -252,11 +266,13 @@ class LibrarySetup(
     }
 
     companion object {
-        /** Why the passphrase isn't ready yet (null = ready). Compared as it'll be used, like iOS. */
+        /** Why the passphrase isn't ready yet (null = ready). Compared as it'll be used (NFC), like iOS. */
         fun passphraseProblem(passphrase: String, confirm: String, acknowledged: Boolean): String? {
-            val p = Passphrase.normalized(passphrase)
-            if (p.codePointCount(0, p.length) < 10) return "Use at least 10 characters. A few random words work well."
-            if (p != Passphrase.normalized(confirm)) return "The passphrases don't match."
+            val p = java.text.Normalizer.normalize(Passphrase.normalized(passphrase), java.text.Normalizer.Form.NFC)
+            val c = java.text.Normalizer.normalize(Passphrase.normalized(confirm), java.text.Normalizer.Form.NFC)
+            if (p.trim() != p) return "Remove spaces at the start or end so typing it later always matches."
+            if (p.isBlank() || p.codePointCount(0, p.length) < 10) return "Use at least 10 characters. A few random words work well."
+            if (p != c) return "The passphrases don't match."
             if (!acknowledged) return "Confirm you understand that losing both the passphrase and the recovery key means losing your photos."
             return null
         }
@@ -319,19 +335,22 @@ fun LibraryScreen(setup: LibrarySetup, onChosen: () -> Unit, onCreated: (Recover
             }
         }
         // First time: one library is made for you. Every new library is end-to-end encrypted.
-        else -> OnboardingPage(
-            icon = R.drawable.ic_verified_user, title = "Your library",
-            subtitle = setup.words.createLibraryDescription,
-            error = setup.error, busy = setup.busy,
-            button = PrimaryButton(
-                "Create my library", enabled = setup.newPassphraseProblem == null && setup.newName.isNotBlank(),
-                busyTitle = "Locking your library…",
-            ) { setup.create(onCreated) },
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                NameRow(setup)
-                PassphraseSetup(setup)
-                SecondaryLinks(setup, showCreate = false, onCreate = {}, onSignOut = onSignOut)
+        else -> {
+            val autofillManager = LocalAutofillManager.current
+            OnboardingPage(
+                icon = R.drawable.ic_verified_user, title = "Your library",
+                subtitle = setup.words.createLibraryDescription,
+                error = setup.error, busy = setup.busy,
+                button = PrimaryButton(
+                    "Create my library", enabled = setup.newPassphraseProblem == null && setup.newName.isNotBlank(),
+                    busyTitle = "Locking your library…",
+                ) { setup.create { autofillManager?.commit(); onCreated(it) } },
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                    NameRow(setup)
+                    PassphraseSetup(setup)
+                    SecondaryLinks(setup, showCreate = false, onCreate = {}, onSignOut = onSignOut)
+                }
             }
         }
     }
@@ -343,6 +362,7 @@ fun LibraryScreen(setup: LibrarySetup, onChosen: () -> Unit, onCreated: (Recover
 @Composable
 internal fun NewLibraryPage(setup: LibrarySetup, onBack: () -> Unit, onCreated: (RecoveryKey) -> Unit) {
     BackHandler(enabled = !setup.busy, onBack = onBack)
+    val autofillManager = LocalAutofillManager.current
     OnboardingPage(
         icon = R.drawable.ic_add_circle, title = "New library",
         subtitle = "A new, empty library is created next to your current one.",
@@ -350,7 +370,7 @@ internal fun NewLibraryPage(setup: LibrarySetup, onBack: () -> Unit, onCreated: 
         button = PrimaryButton(
             "Create library", enabled = setup.newPassphraseProblem == null && setup.newName.isNotBlank(),
             busyTitle = "Locking your library…",
-        ) { setup.create(onCreated) },
+        ) { setup.create { autofillManager?.commit(); onCreated(it) } },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             OnboardingField("Library name", setup.newName, { setup.newName = it })
@@ -507,11 +527,30 @@ private fun RenameDialog(current: String, onDismiss: () -> Unit, onSave: (String
     )
 }
 
+/**
+ * Hidden username field paired with `ContentType.NewPassword` so Android Autofill / Google Password Manager
+ * reliably offers to save the library's passphrase under the library name (matching iOS `PassphraseSetup`).
+ */
+@Composable
+private fun HiddenLibraryUsername(account: String) {
+    BasicTextField(
+        value = account.trim().ifEmpty { LibraryNames.DEFAULT },
+        onValueChange = {},
+        readOnly = true,
+        singleLine = true,
+        modifier = Modifier
+            .size(1.dp)
+            .alpha(0.01f)
+            .semantics { contentType = ContentType.Username },
+    )
+}
+
 /** The passphrase for a new library, with the warning that has to be ticked (iOS `PassphraseSetup`). */
 @Composable
 fun PassphraseSetup(setup: LibrarySetup) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            HiddenLibraryUsername(setup.newName)
             OnboardingField("Passphrase (10+ characters)", setup.passphrase, { setup.passphrase = it }, secure = true, autofill = ContentType.NewPassword)
             OnboardingField("Repeat passphrase", setup.confirm, { setup.confirm = it }, secure = true, autofill = ContentType.NewPassword)
             val problem = LibrarySetup.passphraseProblem(setup.passphrase, setup.confirm, acknowledged = true)
@@ -529,29 +568,29 @@ fun PassphraseSetup(setup: LibrarySetup) {
  */
 @Composable
 private fun RiskWarning(acknowledged: Boolean, onChange: (Boolean) -> Unit) {
-    val orange = Lelvo.colors.orange
+    val tint = if (acknowledged) Lelvo.colors.green else Lelvo.colors.orange
     val haptics = LocalHapticFeedback.current
     val shape = RoundedCornerShape(18.dp)
     Column(
-        Modifier.fillMaxWidth().clip(shape).background(orange.copy(alpha = 0.1f)).border(1.dp, orange.copy(alpha = 0.35f), shape).padding(16.dp),
+        Modifier.fillMaxWidth().clip(shape).background(tint.copy(alpha = 0.1f)).border(1.dp, tint.copy(alpha = 0.35f), shape).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(painterResource(R.drawable.ic_verified_user), null, Modifier.size(20.dp), tint = orange)
+            Icon(painterResource(R.drawable.ic_verified_user), null, Modifier.size(20.dp), tint = tint)
             Spacer(Modifier.width(8.dp))
             Text("Only you can unlock your photos", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
         }
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Point(R.drawable.ic_key, buildAnnotatedString { append("Your passphrase opens your library on every device.") })
-            Point(R.drawable.ic_password, buildAnnotatedString { append("Next you'll get a recovery key, for when you forget it.") })
-            Point(R.drawable.ic_warning, buildAnnotatedString {
+            Point(R.drawable.ic_key, tint, buildAnnotatedString { append("Your passphrase opens your library on every device.") })
+            Point(R.drawable.ic_password, tint, buildAnnotatedString { append("Next you'll get a recovery key, for when you forget it.") })
+            Point(R.drawable.ic_warning, tint, buildAnnotatedString {
                 withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("Lose both, and your photos are gone for good.") }
                 append(" Nobody can reset them. Not Lelvo, not your storage provider.")
             })
         }
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = if (acknowledged) 0.1f else 0.06f))
+                .background(if (acknowledged) Lelvo.colors.green.copy(alpha = 0.14f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
                 .clickable(role = Role.Checkbox) {
                     haptics.performHapticFeedback(if (acknowledged) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
                     onChange(!acknowledged)
@@ -562,18 +601,22 @@ private fun RiskWarning(acknowledged: Boolean, onChange: (Boolean) -> Unit) {
         ) {
             Icon(
                 painterResource(if (acknowledged) R.drawable.ic_check_circle else R.drawable.ic_circle_outline), null, Modifier.size(26.dp),
-                tint = if (acknowledged) Lelvo.colors.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (acknowledged) Lelvo.colors.green else MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.width(10.dp))
-            Text("I understand. I'll keep both safe.", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+            Text(
+                "I understand. I'll keep both safe.",
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = if (acknowledged) Lelvo.colors.green else MaterialTheme.colorScheme.onSurface,
+            )
         }
     }
 }
 
 @Composable
-private fun Point(icon: Int, text: androidx.compose.ui.text.AnnotatedString) {
+private fun Point(icon: Int, tint: Color, text: androidx.compose.ui.text.AnnotatedString) {
     Row(Modifier.semantics(mergeDescendants = true) {}) {
-        Icon(painterResource(icon), null, Modifier.padding(top = 2.dp).size(18.dp), tint = Lelvo.colors.orange)
+        Icon(painterResource(icon), null, Modifier.padding(top = 2.dp).size(18.dp), tint = tint)
         Spacer(Modifier.width(10.dp))
         Text(text, style = MaterialTheme.typography.bodyMedium)
     }
@@ -582,14 +625,85 @@ private fun Point(icon: Int, text: androidx.compose.ui.text.AnnotatedString) {
 /** Unlocks an encrypted library with its passphrase or recovery key (iOS `unlock`). Back chooses another library. */
 @Composable
 fun UnlockScreen(setup: LibrarySetup, onUnlocked: () -> Unit, onBack: () -> Unit) {
+    var resetting by rememberSaveable { mutableStateOf(false) }
+    if (resetting) {
+        ResetPassphrasePage(
+            setup = setup,
+            onBack = { setup.error = null; resetting = false },
+            onReset = { resetting = false; onUnlocked() },
+        )
+        return
+    }
     BackHandler(enabled = !setup.busy, onBack = onBack)
     val submit = { if (setup.passphrase.isNotEmpty()) setup.unlock(onUnlocked) }
     OnboardingPage(
         icon = R.drawable.ic_verified_user, title = "Unlock your library",
-        subtitle = "This library is end-to-end encrypted. Enter its passphrase, or its recovery key if you forgot the passphrase.",
+        subtitle = "This library is end-to-end encrypted. Enter its passphrase, or reset it with your recovery key.",
         onBack = if (setup.busy) null else onBack, error = setup.error, busy = setup.busy,
         button = PrimaryButton("Unlock", enabled = setup.passphrase.isNotEmpty(), busyTitle = "Unlocking…") { submit() },
     ) {
-        OnboardingField("Passphrase or recovery key", setup.passphrase, { setup.passphrase = it }, secure = true, autofill = ContentType.Password, autofocus = true, onSubmit = { submit() })
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            OnboardingField("Passphrase or recovery key", setup.passphrase, { setup.passphrase = it }, secure = true, autofill = ContentType.Password, autofocus = true, onSubmit = { submit() })
+            LinkRow(R.drawable.ic_key, "Forgot passphrase?", !setup.busy) {
+                setup.error = null
+                resetting = true
+            }
+        }
+    }
+}
+
+/**
+ * Resets a forgotten passphrase using the library's 52-character recovery key (iOS `ResetPassphraseSheet`),
+ * updating the library header and leaving the library unlocked on this phone.
+ */
+@Composable
+private fun ResetPassphrasePage(setup: LibrarySetup, onBack: () -> Unit, onReset: () -> Unit) {
+    BackHandler(enabled = !setup.busy, onBack = onBack)
+    var recoveryKey by rememberSaveable { mutableStateOf("") }
+    var newPassphrase by rememberSaveable { mutableStateOf("") }
+    var confirm by rememberSaveable { mutableStateOf("") }
+    val autofillManager = LocalAutofillManager.current
+    val needsUpgrade = setup.needsHeaderUpgrade
+    val problem = LibrarySetup.passphraseProblem(newPassphrase, confirm, acknowledged = true)
+    val ready = !needsUpgrade && recoveryKey.trim().isNotEmpty() && problem == null
+
+    val submit = {
+        if (ready && !setup.busy) {
+            setup.resetPassphrase(recoveryKey, newPassphrase) {
+                autofillManager?.commit()
+                Messages.show(Messages.Style.Success, "Passphrase reset", "Use the new one on your other devices.")
+                onReset()
+            }
+        }
+    }
+
+    OnboardingPage(
+        icon = R.drawable.ic_key,
+        title = "Reset passphrase",
+        subtitle = if (needsUpgrade) {
+            "This older library doesn't have a recovery key yet. Open Lelvo on a device where it's already unlocked, then go to Settings → Passphrase & recovery to add one."
+        } else {
+            "Enter your recovery key and choose a new passphrase. Your photos stay where they are, and your recovery key keeps working."
+        },
+        onBack = if (setup.busy) null else onBack,
+        error = setup.error,
+        busy = setup.busy,
+        button = if (needsUpgrade) null else PrimaryButton(
+            "Reset passphrase & unlock",
+            enabled = ready,
+            busyTitle = "Updating passphrase…",
+        ) { submit() },
+    ) {
+        if (!needsUpgrade) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                HiddenLibraryUsername(LibraryNames.DEFAULT)
+                OnboardingField("Recovery key (52 characters)", recoveryKey, { recoveryKey = it; setup.error = null }, secure = true, autofocus = true)
+                OnboardingField("New passphrase (10+ characters)", newPassphrase, { newPassphrase = it; setup.error = null }, secure = true, autofill = ContentType.NewPassword)
+                OnboardingField("Repeat new passphrase", confirm, { confirm = it; setup.error = null }, secure = true, autofill = ContentType.NewPassword, onSubmit = { submit() })
+                if (problem != null && newPassphrase.isNotEmpty()) {
+                    Text(problem, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
     }
 }

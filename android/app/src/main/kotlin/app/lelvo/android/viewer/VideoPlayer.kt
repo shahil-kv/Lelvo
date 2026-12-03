@@ -80,6 +80,7 @@ import app.lelvo.core.index.LibraryItem
 import app.lelvo.core.support.AppLog
 import app.lelvo.android.shell.Messages
 import app.lelvo.core.index.ItemStatus
+import app.lelvo.core.video.StreamingCopyPolicy
 import app.lelvo.core.video.VideoLabels
 import app.lelvo.core.video.VideoNavigation
 import app.lelvo.core.video.VideoPreference
@@ -185,7 +186,13 @@ internal class VideoSession(
     }
 
     /** This phone can decode the original smoothly (`VideoDecoders.canPlay`); asked once per video. */
-    val originalPlayable: Boolean = item0 == null || VideoDecoders.canPlay(item0.codec, item0.width, item0.height)
+    val originalPlayable: Boolean = item0 == null || VideoDecoders.canPlay(
+        item0.codec,
+        item0.width,
+        item0.height,
+        // Captions don't store fps; 4K originals above 35 Mbit/s are typically 60 fps and stutter on 4K30 chips.
+        fps = if (maxOf(item0.width, item0.height) >= 3840 && (StreamingCopyPolicy.bitsPerSecond(item0) ?: 0.0) > 35_000_000.0) 60.0 else 30.0,
+    )
 
     /** Frames for the scrubber, made the first time it's dragged. */
     val strip = FrameStrip(scope)
@@ -251,6 +258,10 @@ internal class VideoSession(
             }
 
             override fun onPlayerError(e: PlaybackException) {
+                if (!fellBackAfterError && fallbackAfterFailure()) {
+                    fellBackAfterError = true
+                    return
+                }
                 error = (generateSequence<Throwable>(e) { it.cause }.firstOrNull { it is MediaException } as? MediaException)?.message
                     ?: "This video can't play right now. Check your connection and try again."
                 AppLog.warn("Video: ${source()} failed: ${e.errorCodeName}")
@@ -262,8 +273,22 @@ internal class VideoSession(
         player.playWhenReady = true
     }
 
+    private var fellBackAfterError = false
+
+    /** Tries the other stored version when the current one fails to play (iOS `fallbackAfterFailure`). */
+    private fun fallbackAfterFailure(): Boolean {
+        val currentItem = item ?: return false
+        if (DemoMode.assetUri(currentItem) != null) return false
+        val alt = if (version == VideoVersion.Original) VideoVersion.Fast else VideoVersion.Original
+        if (alt == VideoVersion.Fast && (!hasFast || fastBroken || making)) return false
+        AppLog.warn("Video quality: ${source()} failed, falling back to ${if (alt == VideoVersion.Fast) "fast version" else "original"}")
+        switchTo(alt)
+        return true
+    }
+
     /** "Try again" after an error: ExoPlayer stays failed until it is prepared again, with the same source. */
     fun retry() {
+        fellBackAfterError = false
         error = null
         wantsPlay = true
         player.prepare()
@@ -351,10 +376,35 @@ internal class VideoSession(
         position = to.toFloat()
     }
 
-    /** While the scrubber moves: the nearest keyframe, which shows at once. */
+    var isScrubbing by mutableStateOf(false)
+        private set
+    private var resumeAfterScrub by mutableStateOf(false)
+    private var lastScrubMs = 0L
+    private var lastScrubSec = Float.NaN
+
+    /** Keeps the play/pause button showing Pause while scrubbing a playing video (no Play/Pause flicker). */
+    val showsPauseIcon: Boolean get() = (wantsPlay && !ended) || (isScrubbing && resumeAfterScrub)
+
+    /** Pauses playback while dragging so audio and frames don't fight the thumb (iOS `beginScrub`). */
+    fun beginScrub() {
+        if (isScrubbing) return
+        isScrubbing = true
+        resumeAfterScrub = player.playWhenReady && player.playbackState != Player.STATE_ENDED
+        player.pause()
+        lastScrubMs = 0L
+        lastScrubSec = Float.NaN
+    }
+
+    /** While the scrubber moves: throttled keyframe preview, skipping tiny jitters (especially at 0 s). */
     fun scrub(seconds: Float) {
-        player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
-        player.seekTo((seconds * 1000).toLong())
+        val clamped = seconds.coerceIn(0f, maxOf(duration, seconds))
+        val now = android.os.SystemClock.uptimeMillis()
+        if (!lastScrubSec.isNaN() && kotlin.math.abs(clamped - lastScrubSec) < 0.04f) return
+        if (now - lastScrubMs < 60L && clamped > 0.05f) return
+        lastScrubMs = now
+        lastScrubSec = clamped
+        player.setSeekParameters(if (clamped <= 0.05f) SeekParameters.EXACT else SeekParameters.CLOSEST_SYNC)
+        player.seekTo((clamped * 1000).toLong())
     }
 
     /**
@@ -362,9 +412,15 @@ internal class VideoSession(
      * exact frame would first need everything from the keyframe before it, which may still be downloading (iOS seek).
      */
     fun seekEnded(seconds: Float) {
-        player.setSeekParameters(SeekParameters(500_000, 0))
-        player.seekTo((seconds * 1000).toLong())
-        position = seconds
+        val clamped = seconds.coerceIn(0f, maxOf(duration, seconds))
+        val shouldResume = resumeAfterScrub
+        resumeAfterScrub = false
+        isScrubbing = false
+        lastScrubSec = Float.NaN
+        player.setSeekParameters(if (clamped <= 0.05f) SeekParameters.EXACT else SeekParameters(500_000, 0))
+        player.seekTo((clamped * 1000).toLong())
+        position = clamped
+        if (shouldResume) player.play()
     }
 
     fun release() {
@@ -403,6 +459,7 @@ internal fun VideoPage(
             .setLoadControl(
                 DefaultLoadControl.Builder()
                     .setBufferDurationsMs(15_000, 50_000, 500, 1_500)
+                    .setTargetBufferBytes(16 * 1024 * 1024)
                     .build(),
             )
             .build()
@@ -435,9 +492,10 @@ internal fun VideoPage(
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(session) {
+    LaunchedEffect(session, session.playing, chrome) {
+        if (!session.playing && !chrome) return@LaunchedEffect
         while (true) {
-            session.position = session.player.currentPosition / 1000f
+            if (!session.isScrubbing) session.position = session.player.currentPosition / 1000f
             session.buffered = session.player.bufferedPosition / 1000f
             delay(250)
         }
@@ -560,7 +618,14 @@ internal fun VideoControls(session: VideoSession, modifier: Modifier = Modifier)
         }
         Slider(
             value = shown.coerceIn(0f, total), valueRange = 0f..total,
-            onValueChange = { if (scrubbing == null) session.loadStrip(); scrubbing = it; session.scrub(it) },
+            onValueChange = {
+                if (scrubbing == null) {
+                    session.loadStrip()
+                    session.beginScrub()
+                }
+                scrubbing = it
+                session.scrub(it)
+            },
             onValueChangeFinished = { scrubbing?.let(session::seekEnded); scrubbing = null },
             thumb = { Box(Modifier.size(if (scrubbing != null) 18.dp else 14.dp).background(Color.White, CircleShape)) },
             track = { state ->
@@ -580,7 +645,7 @@ internal fun VideoControls(session: VideoSession, modifier: Modifier = Modifier)
             },
         )
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            val pause = session.wantsPlay && !session.ended
+            val pause = session.showsPauseIcon
             IconButton(onClick = session::togglePlay) {
                 Icon(painterResource(if (pause) R.drawable.ic_pause else R.drawable.ic_play), if (pause) "Pause" else "Play", tint = Color.White)
             }

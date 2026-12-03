@@ -93,6 +93,11 @@ internal class DebugDriveBridge(
             .writeHeader(lines, staging)
     }
 
+    override suspend fun replaceHeader(folderId: String, lines: List<String>, staging: File) {
+        DriveProvider(http = http, auth = auth, folderId = folderId, sessionStore = sessionStore)
+            .replaceHeader(lines, staging)
+    }
+
     override suspend fun readHeaderLines(folderId: String): List<String>? =
         DriveProvider(http = http, auth = auth, folderId = folderId, sessionStore = sessionStore)
             .readHeader()?.lines

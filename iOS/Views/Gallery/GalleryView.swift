@@ -24,6 +24,7 @@ struct GalleryView: View {
     /// The album this screen shows, when it's one photos can be taken out of (not a smart album such as Videos).
     @State private var removableAlbum: String?
     @State private var showLegend = false
+    @AppStorage("backupCardDismissed") private var backupCardDismissed = false
     @State private var showSaveAll = false
     /// The item showing in the viewer (changes as the user swipes).
     @State private var viewerCurrentId: String?
@@ -41,11 +42,14 @@ struct GalleryView: View {
     /// Bumped on every Show Selected tap, so a slow grouping can't switch it back on after the user turned it off.
     @State private var shownRequest = 0
 
+    @State private var menuFilter: GalleryFilter?
+    private var activeFilter: GalleryFilter? { filter ?? menuFilter }
+
     private var grouping: GalleryModel.Grouping { GalleryModel.Grouping(columns: columns) }
     /// The timeline is already grouped by the model; filtered views (albums, Videos…) are computed once per
     /// library change off the main thread instead of on every render.
-    private var entries: [GalleryEntry] { shown?.entries ?? (filter == nil ? model.entries : filtered.entries) }
-    private var sections: [GallerySection] { shown?.sections ?? (filter == nil ? model.sections : filtered.sections) }
+    private var entries: [GalleryEntry] { shown?.entries ?? (activeFilter == nil ? model.entries : filtered.entries) }
+    private var sections: [GallerySection] { shown?.sections ?? (activeFilter == nil ? model.sections : filtered.sections) }
     @State private var filtered: (entries: [GalleryEntry], sections: [GallerySection]) = ([], [])
     /// O(1) lookup by entry id so `selectedEntries` never scans a 50k-item library on every render.
     @State private var entryById: [String: GalleryEntry] = [:]
@@ -56,7 +60,7 @@ struct GalleryView: View {
     @State private var playingAlbum: MemoriesModel.Card?
     @State private var showingAlbumMap = false
 
-    private struct FilterKey: Equatable { let revision: Int; let grouping: GalleryModel.Grouping; let size: Int; let takenOut: Int }
+    private struct FilterKey: Equatable { let revision: Int; let grouping: GalleryModel.Grouping; let size: Int; let takenOut: Int; let menu: GalleryFilter? }
     /// Entries taken out of this album here. The album filter holds the Photos ids it opened with, so without this
     /// they would stay on screen until the album is opened again.
     @State private var takenOut: Set<String> = []
@@ -70,8 +74,16 @@ struct GalleryView: View {
             if !model.loaded {
                 LibrarySkeleton(columns: columns)
             } else if entries.isEmpty {
-                if filter != nil {
-                    EmptyStateView(systemImage: "photo.on.rectangle", title: "Nothing here yet", message: "Items appear here as you take and back up photos.")
+                if let activeFilter {
+                    EmptyStateView(
+                        systemImage: activeFilter == .inCloud ? "checkmark.icloud" : (activeFilter == .cloudOnly ? "icloud" : (activeFilter == .notBackedUp ? "icloud.slash" : "photo.on.rectangle")),
+                        title: "Nothing here yet",
+                        message: activeFilter == .inCloud
+                            ? "Photos and videos backed up to your cloud library appear here."
+                            : (activeFilter == .cloudOnly
+                               ? "Photos and videos that are only in your cloud library appear here."
+                               : "Items appear here as you take and back up photos.")
+                    )
                 } else {
                     refreshableEmptyState
                 }
@@ -80,14 +92,46 @@ struct GalleryView: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            // No storage yet: the photos are this iPhone's, and this is how backup starts (D-008).
-            if !app.onboardingComplete && filter == nil && !selecting {
-                TurnOnBackupCard { app.showStorageChooser = true }
+            VStack(spacing: 0) {
+                if let menuFilter, filter == nil, !selecting {
+                    HStack {
+                        Button {
+                            withAnimation(Motion.tap) { self.menuFilter = nil }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: menuFilter == .inCloud ? "checkmark.icloud.fill" : (menuFilter == .cloudOnly ? "icloud.fill" : (menuFilter == .notBackedUp ? "icloud.slash" : "line.3.horizontal.decrease.circle.fill")))
+                                    .font(.footnote.weight(.semibold))
+                                Text(menuFilter.title)
+                                    .font(.footnote.weight(.semibold))
+                                    .lineLimit(1)
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .foregroundStyle(.tint)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(DS.ColorToken.brandSoft, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear \(menuFilter.title) filter")
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+                    .background(.bar)
+                }
+                // No storage yet: the photos are this iPhone's, and this is how backup starts (D-008).
+                if !app.onboardingComplete && !backupCardDismissed && activeFilter == nil && !selecting {
+                    TurnOnBackupCard(onDismiss: { withAnimation { backupCardDismissed = true } }) {
+                        app.showStorageChooser = true
+                    }
                     .padding(.horizontal)
                     .padding(.vertical, 8)
+                }
             }
         }
-        .navigationTitle(selecting ? selectionTitle : (albumFacts != nil && !headerAway ? "" : (filter?.title ?? "Photos")))
+        .navigationTitle(selecting ? selectionTitle : (albumFacts != nil && !headerAway ? "" : (activeFilter?.title ?? "Photos")))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
         // Like Photos: once something is picked, the tabs make way for the selection buttons.
@@ -128,8 +172,8 @@ struct GalleryView: View {
             }
         }
         .task { if !model.loaded { await model.reload() } }
-        .task(id: FilterKey(revision: model.revision, grouping: grouping, size: filterSize, takenOut: takenOut.count)) {
-            let filter = self.filter
+        .task(id: FilterKey(revision: model.revision, grouping: grouping, size: filterSize, takenOut: takenOut.count, menu: menuFilter)) {
+            let filter = self.activeFilter
             let folder = LockedFolderStore.shared
             let source: [GalleryEntry] = {
                 if filter?.needsAllEntries == true {
@@ -219,7 +263,7 @@ struct GalleryView: View {
     private var selectedEntries: [GalleryEntry] {
         guard !selection.isEmpty else { return [] }
         if !entryById.isEmpty { return selection.compactMap { entryById[$0] } }
-        return (filter == nil ? model.entries : filtered.entries).filter { selection.contains($0.id) }
+        return (activeFilter == nil ? model.entries : filtered.entries).filter { selection.contains($0.id) }
     }
 
     private var hasSelection: Bool { selecting && !selection.isEmpty }
@@ -256,9 +300,9 @@ struct GalleryView: View {
 
     /// Changes whenever the sections the grid shows change (library reload, regrouping on pinch, filter results).
     private var gridVersion: Int {
-        // Negative so it never matches a library or filter version.
+        // Negative so it never matches a library or filter version; even/odd separates unfiltered from filtered.
         if shown != nil { return -1 - shownVersion }
-        return filter == nil ? model.sectionsRevision : filteredVersion
+        return activeFilter == nil ? model.sectionsRevision * 2 : filteredVersion * 2 + 1
     }
 
     private var grid: some View {
@@ -415,6 +459,23 @@ struct GalleryView: View {
         if !selecting {
             ToolbarItem(placement: .topBarLeading) {
                 Menu {
+                    if filter == nil {
+                        Section("Show") {
+                            Button { menuFilter = nil } label: {
+                                Label("All Photos", systemImage: menuFilter == nil ? "checkmark" : "photo.on.rectangle")
+                            }
+                            Button { menuFilter = .inCloud } label: {
+                                Label("In the cloud", systemImage: menuFilter == .inCloud ? "checkmark" : "checkmark.icloud")
+                            }
+                            Button { menuFilter = .cloudOnly } label: {
+                                Label("Only in the cloud", systemImage: menuFilter == .cloudOnly ? "checkmark" : "icloud")
+                            }
+                            Button { menuFilter = .notBackedUp } label: {
+                                Label("Not backed up", systemImage: menuFilter == .notBackedUp ? "checkmark" : "icloud.slash")
+                            }
+                        }
+                        Divider()
+                    }
                     // Actions first: below eight column sizes they fell off the bottom of the menu on an iPhone.
                     if app.onboardingComplete {
                         Button { showSaveAll = true } label: {
@@ -429,8 +490,10 @@ struct GalleryView: View {
                     Picker("Columns", selection: $columns) {
                         ForEach([1, 2, 3, 4, 5, 6, 8, 10], id: \.self) { Text("\($0) column\($0 == 1 ? "" : "s")").tag($0) }
                     }
-                } label: { Image(systemName: "square.grid.3x3") }
-                .accessibilityLabel("Grid size")
+                } label: {
+                    Image(systemName: menuFilter == .inCloud ? "checkmark.icloud.fill" : (menuFilter == .cloudOnly ? "icloud.fill" : (menuFilter == .notBackedUp ? "icloud.slash" : "square.grid.3x3")))
+                }
+                .accessibilityLabel("Filter and grid size")
             }
 
         }
@@ -484,6 +547,8 @@ struct GalleryView: View {
                         Label("Back Up \(notBackedUp.count.formatted())", systemImage: "icloud.and.arrow.up")
                             .font(.body.weight(.semibold))
                             .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                             .foregroundStyle(.white)
                             .padding(.horizontal, 22)
                             .frame(height: 50)
@@ -625,16 +690,19 @@ struct GalleryView: View {
         busyMessage = "Deleting from Photos…"
         defer { busyMessage = nil }
         do {
-            let gone = try await AppEnvironment.shared.freeUpSpace.delete(items)
+            // Live verification runs inside `delete`; don't reject items just because Free Up Space wasn't run in the last 24h.
+            let gone = try await AppEnvironment.shared.freeUpSpace.delete(items, requireFreshVerification: false)
             if gone.isEmpty {
                 ToastCenter.shared.show(.info, "Nothing deleted from Photos",
-                                        detail: "Couldn’t confirm every file in \(StorageWords.current.name). Try Free Up Space later.")
+                                        detail: "Couldn’t confirm every file in \(StorageWords.current.name). Try again when connected.")
             } else {
                 ToastCenter.shared.show(.success, "Deleted from Photos on this \(Device.name)",
                                         detail: "Still in Locked Folder and \(StorageWords.current.name).")
                 await model.reload()
             }
             Haptics.success()
+        } catch let error as NSError where error.domain == PHPhotosErrorDomain && error.code == PHPhotosError.userCancelled.rawValue {
+            // Cancelled in iOS's own confirmation: nothing happened.
         } catch {
             alert = GalleryAlert(
                 title: "Couldn't delete from Photos",

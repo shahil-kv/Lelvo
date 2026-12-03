@@ -445,9 +445,17 @@ final class OnboardingModel: ObservableObject {
     func unlock() {
         run {
             try await self.env.library.unlock(secret: self.passphrase)
+            self.passphrase = ""
             self.step = .scanning
             self.scan()
         }
+    }
+
+    func finishPassphraseReset() {
+        passphrase = ""
+        error = nil
+        step = .scanning
+        scan()
     }
 
     func scan() {
@@ -513,6 +521,7 @@ final class OnboardingModel: ObservableObject {
 struct OnboardingView: View {
     @StateObject private var m = OnboardingModel()
     @EnvironmentObject private var app: AppModel
+    @State private var showingForgotPassphrase = false
     /// Opens on storage sign-in instead of the welcome pages ("Turn on backup", or a session that ended).
     var signInOnly = false
     /// Back from the first sign-in step; nil hides that Back.
@@ -633,10 +642,24 @@ struct OnboardingView: View {
 
     private var unlock: some View {
         OnboardingPage(icon: "lock.shield.fill", title: "Unlock your library",
-                       subtitle: "This library is end-to-end encrypted. Enter its passphrase, or its recovery key if you forgot the passphrase.",
+                       subtitle: "This library is end-to-end encrypted. Enter its passphrase, or reset it with your recovery key.",
                        m: m, button: .init(title: "Unlock", enabled: !m.passphrase.isEmpty) { m.unlock() }) {
-            OnboardingField(placeholder: "Passphrase or recovery key", text: $m.passphrase, secure: true, content: .password, autofocus: true) {
-                if !m.passphrase.isEmpty { m.unlock() }
+            VStack(alignment: .leading, spacing: 14) {
+                OnboardingField(placeholder: "Passphrase or recovery key", text: $m.passphrase, secure: true, content: .password, autofocus: true) {
+                    if !m.passphrase.isEmpty { m.unlock() }
+                }
+                Button {
+                    showingForgotPassphrase = true
+                } label: {
+                    Label("Forgot passphrase?", systemImage: "key.horizontal")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .disabled(m.busy)
+            }
+        }
+        .sheet(isPresented: $showingForgotPassphrase) {
+            ResetPassphraseSheet {
+                m.finishPassphraseReset()
             }
         }
     }
@@ -938,7 +961,12 @@ struct PassphraseSetup: View {
     static func problem(passphrase: String, confirm: String, acknowledged: Bool) -> String? {
         // Compared as they'll be used: Smart Punctuation (Show on in one field, off in the other) isn't a mismatch.
         let passphrase = Passphrase.normalized(passphrase), confirm = Passphrase.normalized(confirm)
-        if passphrase.count < 10 { return "Use at least 10 characters. A few random words work well." }
+        if passphrase.trimmingCharacters(in: .whitespacesAndNewlines) != passphrase {
+            return "Remove spaces at the start or end so typing it later always matches."
+        }
+        if passphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || passphrase.count < 10 {
+            return "Use at least 10 characters. A few random words work well."
+        }
         if passphrase != confirm { return "The passphrases don't match." }
         if !acknowledged { return "Confirm you understand that losing both the passphrase and the recovery key means losing your photos." }
         return nil
@@ -947,15 +975,17 @@ struct PassphraseSetup: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 10) {
-                // iOS offers to save a password in the Passwords app only with a user name next to it. The library's
-                // name is that user name; it's shown above, so this field stays out of sight.
-                TextField("Library", text: .constant(account))
-                    .textContentType(.username)
-                    .frame(width: 1, height: 1)
-                    .opacity(0.01)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
                 OnboardingField(placeholder: "Passphrase (10+ characters)", text: $passphrase, secure: true, content: .newPassword)
+                    .background {
+                        // iOS offers to save a password in the Passwords app only with a user name next to it. The
+                        // library's name is that user name; kept in background so it adds no extra VStack spacing.
+                        TextField("Library", text: .constant(account))
+                            .textContentType(.username)
+                            .frame(width: 1, height: 1)
+                            .opacity(0.01)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                 OnboardingField(placeholder: "Repeat passphrase", text: $confirm, secure: true, content: .newPassword)
                 if let p = Self.problem(passphrase: passphrase, confirm: confirm, acknowledged: true), !passphrase.isEmpty {
                     Text(p).font(.footnote).foregroundStyle(.secondary)
@@ -968,51 +998,59 @@ struct PassphraseSetup: View {
     /// Three short lines and a tick that has to be tapped. A paragraph next to a switch read like terms and conditions:
     /// people flipped the switch without reading it, and this is the one thing they must know.
     private var warning: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label("Only you can unlock your photos", systemImage: "lock.shield.fill")
+        let tint: Color = acknowledged ? DS.ColorToken.verified : .orange
+        return VStack(alignment: .leading, spacing: 14) {
+            Label("Only you can unlock your photos", systemImage: acknowledged ? "checkmark.shield.fill" : "lock.shield.fill")
                 .font(.headline)
-                .labelStyle(WarningTitleStyle())
+                .labelStyle(WarningTitleStyle(tint: tint))
             VStack(alignment: .leading, spacing: 10) {
-                point("key.fill", "Your passphrase opens your library on every device.")
-                point("key.horizontal.fill", "Next you'll get a recovery key, for when you forget it.")
-                point("exclamationmark.triangle.fill", "**Lose both, and your photos are gone for good.** Nobody can reset them. Not Lelvo, not \(StorageWords.current.name).")
+                point("key.fill", "Your passphrase opens your library on every device.", tint: tint)
+                point("key.horizontal.fill", "Next you'll get a recovery key, for when you forget it.", tint: tint)
+                point("exclamationmark.triangle.fill", "**Lose both, and your photos are gone for good.** Nobody can reset them. Not Lelvo, not \(StorageWords.current.name).", tint: tint)
             }
             Button {
                 Haptics.selection()
-                acknowledged.toggle()
+                withAnimation(Motion.tap) { acknowledged.toggle() }
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: acknowledged ? "checkmark.circle.fill" : "circle")
-                        .font(.title2).foregroundStyle(acknowledged ? Color.accentColor : .secondary)
-                    Text("I understand. I'll keep both safe.").font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                        .font(.title2).foregroundStyle(acknowledged ? DS.ColorToken.verified : .secondary)
+                    Text("I understand. I'll keep both safe.")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(acknowledged ? DS.ColorToken.verified : .primary)
                     Spacer(minLength: 0)
                 }
                 .padding(12)
-                .background(Color.primary.opacity(acknowledged ? 0.1 : 0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(
+                    acknowledged ? DS.ColorToken.verified.opacity(0.14) : Color.primary.opacity(0.06),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(acknowledged ? .isSelected : [])
         }
         .padding(16)
-        .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.orange.opacity(0.35), lineWidth: 1))
+        .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(tint.opacity(0.35), lineWidth: 1))
+        .motion(Motion.tap, value: acknowledged)
     }
 
-    private func point(_ symbol: String, _ text: String) -> some View {
+    private func point(_ symbol: String, _ text: String, tint: Color) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: symbol).font(.subheadline).foregroundStyle(.orange).frame(width: 20)
+            Image(systemName: symbol).font(.subheadline).foregroundStyle(tint).frame(width: 20)
             Text(LocalizedStringKey(text)).font(.subheadline).fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
     }
 }
 
-/// An orange icon with a primary-colour title, for the warnings people must read.
+/// An icon with a primary-colour title, for the warnings people must read.
 struct WarningTitleStyle: LabelStyle {
+    var tint: Color = .orange
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 8) {
-            configuration.icon.foregroundStyle(.orange)
+            configuration.icon.foregroundStyle(tint)
             configuration.title.foregroundStyle(.primary)
         }
     }

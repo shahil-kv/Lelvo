@@ -29,6 +29,8 @@ class LibraryException(message: String) : Exception(message) {
     companion object {
         val notALibrary = LibraryException("That channel isn't a Lelvo library. Pick another channel or create a new library.")
         val wrongPassphrase = LibraryException("That passphrase or recovery key doesn't open this library.")
+        val wrongRecoveryKey = LibraryException("That recovery key doesn't open this library. Check each group of four characters and try again.")
+        val noRecoveryKey = LibraryException("This older library doesn't have a recovery key yet. Open it on a device where it's already unlocked and add one in Settings.")
         val newerVersion = LibraryException("This library was set up by a newer version of Lelvo. Update Lelvo to open it.")
         val damaged = LibraryException("This library's settings can't be read. Open it in Lelvo on iPhone or Mac.")
         val noLibrary = LibraryException("Choose or create your Lelvo library first.")
@@ -38,6 +40,7 @@ class LibraryException(message: String) : Exception(message) {
         val notEncrypted = LibraryException(
             "This library isn't end-to-end encrypted. Lelvo for Android opens only encrypted libraries. Open it in Lelvo on iPhone or Mac.",
         )
+        val samePassphrase = LibraryException("Choose a different passphrase from your current one.")
     }
 }
 
@@ -361,10 +364,22 @@ class LibraryService(
     /**
      * Opens the library with its passphrase or recovery key. Something shaped like a recovery key is tried as one
      * first: that's instant, while Argon2id takes seconds and 256 MiB (iOS learned to order it this way).
+     * If the cached header rejects [secret], refreshes once in case another device changed the passphrase or
+     * recovery key while this device was sitting on the unlock screen.
      */
     suspend fun unlock(secret: String) {
         val header = header ?: throw LibraryException.notALibrary
-        storeKeys(keysFor(header, secret))
+        try {
+            storeKeys(keysFor(header, secret))
+        } catch (e: LibraryException) {
+            if (e !== LibraryException.wrongPassphrase) throw e
+            val fresh = runCatching { refreshHeader() }.getOrNull()
+            if (fresh != null && fresh != header) {
+                storeKeys(keysFor(fresh, secret))
+                return
+            }
+            throw e
+        }
     }
 
     private suspend fun keysFor(header: LibraryHeader, secret: String): E2EKeys = withContext(Dispatchers.Default) {
@@ -433,12 +448,24 @@ class LibraryService(
      * would replace a header that already has a recovery key with a new one.
      */
     suspend fun refreshHeader(): LibraryHeader {
-        val chat = chatId ?: throw LibraryException.noLibrary
-        val current = when (val r = withContext(Dispatchers.IO) { readHeader(chat) }) {
-            is HeaderResult.Found -> r.header
-            is HeaderResult.Newer -> throw LibraryException.newerVersion
-            HeaderResult.Damaged -> throw LibraryException.damaged
-            HeaderResult.Missing -> throw LibraryException.notALibrary
+        val loc = location ?: throw LibraryException.noLibrary
+        val current = when (loc) {
+            is LibraryLocation.Telegram -> when (val r = withContext(Dispatchers.IO) { readHeader(loc.chatId) }) {
+                is HeaderResult.Found -> r.header
+                is HeaderResult.Newer -> throw LibraryException.newerVersion
+                HeaderResult.Damaged -> throw LibraryException.damaged
+                HeaderResult.Missing -> throw LibraryException.notALibrary
+            }
+            is LibraryLocation.Drive -> {
+                val d = drive?.takeIf { it.isAvailable } ?: throw StorageError.Refused
+                val lines = withContext(Dispatchers.IO) { d.readHeaderLines(loc.folderId) } ?: throw LibraryException.notALibrary
+                when (val r = LibraryHeader.parse(lines.joinToString("\n"))) {
+                    is HeaderResult.Found -> r.header
+                    is HeaderResult.Newer -> throw LibraryException.newerVersion
+                    HeaderResult.Damaged -> throw LibraryException.damaged
+                    HeaderResult.Missing -> throw LibraryException.notALibrary
+                }
+            }
         }
         if (current != header) prefs.edit().putString(HEADER, current.line).apply()
         return current
@@ -450,7 +477,10 @@ class LibraryService(
      * is returned to show; otherwise null.
      */
     suspend fun changePassphrase(current: String, new: String): RecoveryKey? {
-        val chat = chatId ?: throw LibraryException.noLibrary
+        val loc = location ?: throw LibraryException.noLibrary
+        val normNew = java.text.Normalizer.normalize(app.lelvo.core.crypto.Passphrase.normalized(new), java.text.Normalizer.Form.NFC)
+        val normCur = java.text.Normalizer.normalize(app.lelvo.core.crypto.Passphrase.normalized(current), java.text.Normalizer.Form.NFC)
+        if (normNew == normCur) throw LibraryException.samePassphrase
         val header = refreshHeader()
         val (changed, recovery) = withContext(Dispatchers.Default) {
             val keys = keysFor(header, current)
@@ -460,9 +490,31 @@ class LibraryService(
                 else -> throw LibraryException.notEncrypted
             }
         }
-        replaceHeader(chat, changed)
+        replaceHeader(loc, changed)
         AppLog.info("Changed the library passphrase")
         return recovery
+    }
+
+    /**
+     * Unlocks a library with its recovery key and sets a new passphrase in one step ("Forgot passphrase?").
+     * The recovery key keeps working, and the library is left unlocked on this device.
+     */
+    suspend fun resetPassphrase(recoveryKey: String, newPassphrase: String) {
+        val loc = location ?: throw LibraryException.noLibrary
+        val header = refreshHeader()
+        val v2 = when (header) {
+            is LibraryHeader.V2 -> header
+            is LibraryHeader.V1 -> throw LibraryException.noRecoveryKey
+            else -> throw LibraryException.notEncrypted
+        }
+        val (changed, keys) = withContext(Dispatchers.Default) {
+            val parsed = RecoveryKey.parse(recoveryKey) ?: throw LibraryException.wrongRecoveryKey
+            val keys = v2.unlock(parsed) ?: throw LibraryException.wrongRecoveryKey
+            v2.changingPassphrase(keys, newPassphrase, argon2) to keys
+        }
+        replaceHeader(loc, changed)
+        storeKeys(keys)
+        AppLog.info("Reset the library passphrase using recovery key")
     }
 
     /**
@@ -470,7 +522,7 @@ class LibraryService(
      * library is upgraded to format 2 on the way (iOS `upgradeHeader`).
      */
     suspend fun newRecoveryKey(passphrase: String): RecoveryKey {
-        val chat = chatId ?: throw LibraryException.noLibrary
+        val loc = location ?: throw LibraryException.noLibrary
         val header = refreshHeader()
         val (replaced, recovery) = withContext(Dispatchers.Default) {
             when (header) {
@@ -480,37 +532,89 @@ class LibraryService(
                 else -> throw LibraryException.notEncrypted
             }
         }
-        replaceHeader(chat, replaced)
+        replaceHeader(loc, replaced)
+        if (hasSavedRecoveryKey) saveRecoveryKey(recovery)
         AppLog.info(if (header is LibraryHeader.V1) "Upgraded the library header to format 2 (recovery key added)" else "Replaced the library recovery key")
         return recovery
     }
 
-    /**
-     * Writes [new] to both places (iOS `replaceHeader`): the description first, then the pinned message edited in
-     * place, so the old header doesn't stay readable in the channel. Either partial state still opens with the same
-     * master key. Saved here only once Telegram returns exactly this header.
-     */
-    private suspend fun replaceHeader(chat: Long, new: LibraryHeader.V2) = withContext(Dispatchers.IO) {
-        try {
-            td.send(TdApi.SetChatDescription(chat, "Lelvo Library · do not edit\n" + new.line))
-            val content = TdApi.InputMessageText(TdApi.FormattedText(new.messageText, emptyArray()), null, false)
-            // A failed read must not look like "no pinned header": that sent a second header and left the old one readable.
-            val pinned = pinnedMessage(chat)
-            val pinnedText = (pinned?.content as? TdApi.MessageText)?.text?.text
-            if (pinned != null && pinnedText != null && LibraryHeader.parse(pinnedText) !is HeaderResult.Missing) {
-                td.send(TdApi.EditMessageText(chat, pinned.id, null, content))
-            } else {
-                val message = td.sendText(chat, new.messageText)
-                td.send(TdApi.PinChatMessage(chat, message.id, true, false))
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AppLog.error("Writing the library header failed", e)
-            throw LibraryException.headerNotSaved
+    // Opt-in on-device recovery key backup sealed with Android Keystore (for viewing in Settings behind screen lock
+    // to unlock another device). Deliberately separate from forgetKeys() so signing out doesn't wipe it silently.
+
+    private fun recoverySecretName(locationKey: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(locationKey.toByteArray(Charsets.UTF_8))
+        val hex = digest.take(16).joinToString("") { "%02x".format(it) }
+        return "recovery-$hex"
+    }
+
+    val hasSavedRecoveryKey: Boolean
+        get() {
+            val key = location?.key ?: return false
+            return secrets.read(recoverySecretName(key)) is SecretStore.Read.Found
         }
-        if ((readHeader(chat) as? HeaderResult.Found)?.header != new) throw LibraryException.headerNotSaved
-        prefs.edit().putString(HEADER, new.line).apply()
+
+    fun savedRecoveryKey(): RecoveryKey? {
+        val key = location?.key ?: return null
+        val bytes = (secrets.read(recoverySecretName(key)) as? SecretStore.Read.Found)?.value ?: return null
+        return RecoveryKey.parse(bytes.toString(Charsets.UTF_8))
+    }
+
+    fun saveRecoveryKey(recovery: RecoveryKey): Boolean {
+        val key = location?.key ?: return false
+        return runCatching {
+            secrets.write(recoverySecretName(key), recovery.text.toByteArray(Charsets.UTF_8))
+            true
+        }.getOrDefault(false)
+    }
+
+    fun deleteSavedRecoveryKey() {
+        val key = location?.key ?: return
+        secrets.delete(recoverySecretName(key))
+    }
+
+    /**
+     * Writes [new] to the active library (Telegram: description + pinned message; Drive: `library.cg` + `appProperties`).
+     * Persists locally once the write itself succeeds so a trailing read hiccup never discards a new recovery key.
+     */
+    private suspend fun replaceHeader(loc: LibraryLocation, new: LibraryHeader.V2) = withContext(Dispatchers.IO) {
+        when (loc) {
+            is LibraryLocation.Drive -> {
+                val d = drive?.takeIf { it.isAvailable } ?: throw StorageError.Refused
+                val lines = new.messageText.lines().filter { it.isNotBlank() }
+                val staging = File(context.cacheDir, "header-staging").apply { mkdirs() }
+                try {
+                    d.replaceHeader(loc.folderId, lines, staging)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.error("Writing the Drive library header failed", e)
+                    throw LibraryException.headerNotSaved
+                }
+                prefs.edit().putString(HEADER, new.line).apply()
+            }
+            is LibraryLocation.Telegram -> {
+                val chat = loc.chatId
+                try {
+                    td.send(TdApi.SetChatDescription(chat, "Lelvo Library · do not edit\n" + new.line))
+                    val content = TdApi.InputMessageText(TdApi.FormattedText(new.messageText, emptyArray()), null, false)
+                    // A failed read must not look like "no pinned header": that sent a second header and left the old one readable.
+                    val pinned = pinnedMessage(chat)
+                    val pinnedText = (pinned?.content as? TdApi.MessageText)?.text?.text
+                    if (pinned != null && pinnedText != null && LibraryHeader.parse(pinnedText) !is HeaderResult.Missing) {
+                        td.send(TdApi.EditMessageText(chat, pinned.id, null, content))
+                    } else {
+                        val message = td.sendText(chat, new.messageText)
+                        td.send(TdApi.PinChatMessage(chat, message.id, true, false))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.error("Writing the library header failed", e)
+                    throw LibraryException.headerNotSaved
+                }
+                prefs.edit().putString(HEADER, new.line).apply()
+            }
+        }
     }
 
     private fun saveLocation(loc: LibraryLocation, header: LibraryHeader, setupFinished: Boolean) {

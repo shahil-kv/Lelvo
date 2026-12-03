@@ -54,16 +54,20 @@ struct FreeUpSpaceView: View {
 
             Section {
                 LabeledContent("Backed up and on this \(Device.name)") {
-                    Text(candidates.count.formatted()).monospacedDigit().foregroundStyle(.secondary)
+                    Text(candidates.count.formatted()).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 }
                 LabeledContent("Checked, safe to remove") {
                     Text(verified.count.formatted())
                         .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(verified.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(DS.ColorToken.verified))
                 }
                 LabeledContent("Space you can free") {
                     Text(Format.bytes(FreeUpSpaceService.bytes(of: verified)))
                         .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .fontWeight(verified.isEmpty ? .regular : .semibold)
                         .foregroundStyle(verified.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
                 }
