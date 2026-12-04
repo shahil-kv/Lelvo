@@ -100,6 +100,7 @@ If any line fails, fix it first. Manual testing on a red build wastes the sessio
 | 0.3  | Mac build, no new warnings                                                    | same with `mac`                                                                      | exists       | ☑ 11-17 |
 | 0.4  | Android JVM tests + debug build + emulator install                            | `/android-verify`                                                                    | exists       | ☑ 11-17 |
 | 0.5  | iOS UI tests (demo library: grid, viewer, backup buttons, trash, video close) | `Scripts/build.sh uitest`                                                            | exists       | ☑ 11-17 |
+| 0.5b | Android UI tests (5-page intro, sheets, no-sign-in finish, storage chooser)   | `cd android && ./gradlew :app:connectedDebugAndroidTest`                             | exists       | ☑ 11-30 |
 | 0.6  | Mac UI tests (buttons, sections, scale)                                       | `xcodebuild -project Lelvo.xcodeproj -scheme LelvoMacTests test > build/macui.log 2>&1` | exists       | ☑ 11-17: 24/24 run alone (incl. 100k scale) |
 | 0.7  | Format test vectors open on all three platforms                               | `Scripts/build.sh test` + Android `VectorsTest`, `VectorFilesTest`                   | exists       | ☑ 11-17 |
 | 0.8  | Log scan: no secrets, FLOOD_WAIT honoured, ≤2 uploads at once, errors by kind | `Scripts/check-log.py <lelvo.log>` (iOS, Mac and Android logs share one format)      | exists       | ☑ 11-18: device log clean |
@@ -269,13 +270,14 @@ Use the biggest real library you have, or a seeded one (see Automation). Polishe
 
 | #    | Scenario                            | How to test                                                  | iOS | And | Mac | By     | Notes |
 | ---- | ----------------------------------- | ------------------------------------------------------------ | --- | --- | --- | ------ | ----- |
-| 2.1  | Intro pages readable, skippable     | Walk all intro pages; back/forward                           | ☑ sim | ☐   | ☐   | Auto | Auto 11-17: ScreenTourTests: every intro page, light + dark, Continue through to sign-in (sim; device check still Shahil) |
+| 2.1  | 5-page intro + sheets, ends in app  | Walk all 5 pages (photo wall, 8-row compare + 23-row sheet, 8 tiles + detail/everything sheets, lock & seal + Questions sheet, Memories cover + counts + space bar); light + dark; ends on local timeline with no sign-in | ☐   | ☑ emu | ☐   | Gemini | Android 11-30: all 5 pages and 5 sheets verified light + dark on `Pixel_9`; `OnboardingFlowTest` passes; reaches local timeline with no sign-in. iOS/Mac to re-check after 1.4/1.5. |
+| 2.1b | No-storage timeline → Turn on backup | After intro (no sign-in): local Photos timeline shows "Back up your photos" card → Turn on backup → storage chooser (only shipped kinds) → Telegram sign-in (Back returns to timeline) | ☐   | ☑ emu | ☐   | Gemini | Android 11-30: verified light + dark on `Pixel_9` and covered by `OnboardingFlowTest`. iOS/Mac to check after 1.5. |
 | 2.2  | Wrong login code                    | Enter bad code → clear message, retry                        | ☑ sim demo | ☐   | ☐   | Claude | Wrong code: 'That code isn't right…', stays on code step, right code then works (SignInErrorsTests) |
 | 2.3  | Resend code                         | Wait / tap resend; labels match delivery                     | ☐   | ☐   | ☐   |        |       |
 | 2.4  | Wrong 2FA password                  | Clear error; no lockout spam                                 | ☐   | ☐   | ☐   |        |       |
 | 2.5  | No Telegram account                 | Number with no account → points to Telegram                  | ☐   | ☐   | ☐   |        |       |
 | 2.6  | Session ended elsewhere             | Sign in on second client that ends sessions if available     | ☐   | ☐   | ☐   |        |       |
-| 2.7  | Demo / App Review login (iOS)       | Review number + code → sample library; Back up now simulates | ☑ sim demo | ☑ emu demo | —   | Claude | Review number + code opens the sample library (RecentlyDeleted, PhotosButtons suites 11-18) |
+| 2.7  | Demo / App Review login             | After intro (no sign-in), tap Turn on backup → Telegram → `+1 555 010 0199` / `24680` → sample library; Back up now simulates | ☑ sim demo | ☑ emu demo | —   | Claude | Review number + code opens the sample library via Turn on backup → Telegram (RecentlyDeleted, PhotosButtons suites 11-18) |
 | 2.8  | Choose among multiple libraries     | If several channels exist, pick correct one                  | ☐   | ☐   | ☐   |        |       |
 | 2.9  | Wrong passphrase                    | Refuse; no wipe                                              | ☑ sim | ☐   | ☐   | Auto | Auto 11-17: Real account: wrong key on "Android Test" → "That passphrase or recovery key doesn't open this library", no crash (sim; device check still Shahil) |
 | 2.10 | Damaged / newer / plain header      | Open incompatible library → “incompatible”, never “repair”   | ◐ | ☐   | ☐   | Claude | Core tests: newer format never taken for missing header; damaged headers refused. Screen wording not seen |
@@ -955,6 +957,29 @@ Newest first. **By:** `Auto` = Claude ran it (simulator, emulator, scripts), `Sh
 | iOS screen tour light + dark (`Scripts/screen-tour.sh`) | ☑ 10 screens each | Found 1.1: onboarding was always dark. Fixed; dark unchanged. Also checks pasted "15550100199" splits to +1 5550100199. |
 | Mac screen tour light + dark (`MacScreenTourTests`) | ☑ 7 screens each | Found 1.1 Mac: intro photo wall empty (photos not bundled). Fixed. |
 | iPhone app log review (`lelvo.log` from device) | ✗ found 1.9 | Run at 08:49 froze in background; every refresh "0 s, uploaded 0" for 1.5 h. Fixed with `RunHeartbeat`. |
+
+### 2.7 Android — Phase 2 storage-abstraction check (`Pixel_9` emulator, 2026-11-30)
+
+| Check | Result | Notes |
+| --- | --- | --- |
+| Automated tests (`:core:test`, `:data:testDebugUnitTest`, `:app:connectedDebugAndroidTest`) | ☑ | `:core:test` 372/372 (incl. `format1.json`, `OnboardingCopyTest` F2–F4, `StorageConformanceTest`, `IndexMigration40kTest`, `RedactorTest` Google tokens); `:data:testDebugUnitTest` 36/36 (`LibraryScannerTest`, `MediaReaderTest`, `CloudUploaderTest`, `BackupEngineFixTest`, `NoteSyncPinnedDeleteTest`, `DriveHttpTest` 14, `DriveProviderTest` 5 incl. `provider-conformance.json` + `PRIOR_ART.md`); `:app:connectedDebugAndroidTest` 7/7 on `Pixel_9` (6 onboarding + `IndexDatabaseMigrationTest` v5→v6). |
+| Debug build (`:app:assembleDebug`) + install on `Pixel_9` (`emulator-5554`) | ☑ | 0 warnings (`:data:compileReleaseKotlin` also 0 warnings); installed on `Pixel_9`. |
+| Back up a few photos and one video (real Telegram) | ☐ ready for owner | Waiting for owner sign-in on `Pixel_9` or physical phone (AGENTS.md 4). |
+| Restore scan on fresh install (clear data, sign in) | ☐ ready for owner | Provider scan, 3-page pagination, cursor resume, empty library, `LibraryUnavailable`, and `FLOOD_WAIT` verified in `LibraryScannerTest`. |
+| Free Up Space verify | ☐ ready for owner | Uses `StorageProvider.describe` with size check; `CloudUploaderTest` verifies size/checksum mismatch leaves item not backed up and keeps local file. |
+| Recently Deleted (delete, recover, permanent delete) | ☐ ready for owner | Pinned `NoteSync.deletePermanently` and `StorageProvider.serverTime` verified in `NoteSyncPinnedDeleteTest`. |
+| Video playback and seeking | ☐ ready for owner | Plain ranged reads migrated to `StorageProvider.read` (`MediaReaderTest` 3/3); video streaming stays on TDLib directly. |
+
+### 2.7 Apple — Phase 2 close-out checks (iPhone Duo sim, Mac, 2026-11-30)
+
+| Check | Result | Notes |
+| --- | --- | --- |
+| Core tests (`swift test`) | ☑ 594 pass | |
+| iOS + Mac Debug builds | ☑ 0 warnings | |
+| iOS screen tour (`ScreenTourTests`, 3 tests) | ☑ 3/3 | **Bug found and fixed:** after Continue slid the intro pager with a bouncy spring, the next real swipe was swallowed (0 of 6 turned the page, at 1.2–3.6 s). The spring overshot the page and the swipe only settled it back. Now `.smooth` (no bounce): 2/2 in the probe, `testSwipeOnRowsTurnsPage` 3/3 in a row. The test now swipes a finger length (300 pt) from the row; `row.swipeLeft()` only travelled the label's 117 pt. Android uses `animateScrollToPage` (no overshoot), not affected. |
+| Mac screen tour (`MacScreenTourTests`, `LelvoTest` app only) | ☑ light + dark, 4/4 over two runs | Inside the full Mac suite, dark failed once: Photos access was undecided, page 5's Continue opened the macOS Photos prompt the test doesn't answer. Test gap, not an app bug. |
+| Mac UI tests, all suites (`LelvoMacTests`) | ✗ stopped part way, failures seen | Stale or flaky, not Phase 2 blockers: `MacButtonsTests`/`MacSectionsTests` look for "Smart Cleanup" on Backup and a "Second Copy" Settings tab; Delete/Info "not hittable"; search × didn't clear; `MacScaleTests` "Add" not found. Needs its own task. |
+| Real Telegram on iPhone ("shahil", Debug, clean reinstall 2026-11-30): intro → Turn on backup → Telegram → phone-number sign-in → library | ☑ owner: "Telegram is working" | Backup, restore scan, Free Up verify, Recently Deleted, video seek not reported one by one. |
 
 ## Opinion (keep product honest)
 

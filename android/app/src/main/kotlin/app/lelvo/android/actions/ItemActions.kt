@@ -89,7 +89,12 @@ class PhoneActions internal constructor(
                 onFavorited(favorite)
                 return@launch
             }
-            val pi = MediaStore.createFavoriteRequest(context.contentResolver, onPhone.map(app.photos::uri), favorite)
+            val pi = runCatching {
+                MediaStore.createFavoriteRequest(context.contentResolver, onPhone.map(app.photos::uri), favorite)
+            }.getOrElse {
+                Messages.show(Messages.Style.Failure, "Couldn't update favorite on this phone", "Some photos may have been removed. Try again.")
+                return@launch
+            }
             launchFavorite(IntentSenderRequest.Builder(pi.intentSender).build()) {
                 // What the phone has now came from Lelvo: the next check mustn't take it for a change made elsewhere.
                 scope.launch { app.sync.rememberPhoneFavorites(chosen.filter { it.asset != null }.mapNotNull { it.item?.id }, favorite) }
@@ -100,7 +105,7 @@ class PhoneActions internal constructor(
 
     /** Removes the phone copies only, through the system prompt. Android 11+ keeps them in its trash. */
     fun removeFromPhone(chosen: List<GalleryEntry>) = trashOnPhone(chosen) {
-        Messages.show(Messages.Style.Success, "Moved to the phone's trash", "Backed-up items are still in your Telegram library.")
+        Messages.show(Messages.Style.Success, "Moved to the phone's trash", "Backed-up items are still in ${app.library.words.yourLibrary}.")
         onDeleted(false)
     }
 
@@ -165,7 +170,12 @@ class PhoneActions internal constructor(
             Messages.show(Messages.Style.Info, "Deleting needs Android 11 or later")
             return
         }
-        val pi = MediaStore.createTrashRequest(context.contentResolver, onPhone.map(app.photos::uri), true)
+        val pi = runCatching {
+            MediaStore.createTrashRequest(context.contentResolver, onPhone.map(app.photos::uri), true)
+        }.getOrElse {
+            Messages.show(Messages.Style.Failure, "Couldn't remove from this phone", "Some photos may have already been removed. Try again.")
+            return
+        }
         launchTrash(IntentSenderRequest.Builder(pi.intentSender).build(), then)
     }
 }
@@ -218,6 +228,7 @@ fun DeleteDialog(chosen: List<GalleryEntry>, actions: PhoneActions, onDismiss: (
     val what = if (one) "this ${if (chosen[0].isVideo) "video" else "photo"}" else "${"%,d".format(chosen.size)} items"
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
+    val words = (LocalContext.current.applicationContext as LelvoApp).library.words
     // Closes the sheet first, so the system prompt for phone copies doesn't open behind it.
     fun choose(action: () -> Unit) {
         scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss(); action() }
@@ -241,26 +252,26 @@ fun DeleteDialog(chosen: List<GalleryEntry>, actions: PhoneActions, onDismiss: (
             when {
                 onPhone == 0 && backedUp == 0 -> {
                     Text(
-                        if (one) "It's still backing up. You can delete it once it's in your Telegram library."
-                        else "These are still backing up. You can delete them once they're in your Telegram library.",
+                        if (one) "It's still backing up. You can delete it once it's in ${words.yourLibrary}."
+                        else "These are still backing up. You can delete them once they're in ${words.yourLibrary}.",
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
                     )
                 }
                 backedUp == 0 -> DeleteChoice(R.drawable.ic_delete, if (one) "Delete from this phone" else "Delete ${"%,d".format(onPhone)} from this phone",
-                    "Moves to this phone's trash. Nothing is in your Telegram library yet.", destructive = true) { choose { actions.removeFromPhone(chosen) } }
+                    "Moves to this phone's trash. Nothing is in ${words.yourLibrary} yet.", destructive = true) { choose { actions.removeFromPhone(chosen) } }
                 onPhone == 0 -> DeleteChoice(R.drawable.ic_delete, if (one) "Delete from backup" else "Delete ${"%,d".format(backedUp)} from backup",
-                    "Removed from your Telegram library. You can get ${if (one) "it" else "them"} back from Recently Deleted for 30 days.",
+                    "Removed from ${words.yourLibrary}. You can get ${if (one) "it" else "them"} back from Recently Deleted for 30 days.",
                     destructive = true) { choose { actions.deleteEverywhere(chosen) } }
                 else -> {
                     DeleteChoice(R.drawable.ic_phone, if (one) "Remove from this phone" else "Remove ${"%,d".format(onPhone)} from this phone",
-                        if (notBacked > 0) "Backed-up items stay in your Telegram library." else "Frees space here. Your backup stays in your Telegram library.",
+                        if (notBacked > 0) "Backed-up items stay in ${words.yourLibrary}." else "Frees space here. Your backup stays in ${words.yourLibrary}.",
                     ) { choose { actions.removeFromPhone(chosen) } }
                     DeleteChoice(R.drawable.ic_cloud_off, if (one) "Delete from backup only" else "Delete ${"%,d".format(backedUp)} from backup only",
                         "Keeps the copy on this phone. The backup goes to Recently Deleted for 30 days.",
                     ) { choose { actions.deleteFromBackup(chosen) } }
                     DeleteChoice(R.drawable.ic_delete, "Delete everywhere",
-                        "From this phone and your Telegram library. Backups stay in Recently Deleted for 30 days.", destructive = true,
+                        "From this phone and ${words.yourLibrary}. Backups stay in Recently Deleted for 30 days.", destructive = true,
                     ) { choose { actions.deleteEverywhere(chosen) } }
                 }
             }
@@ -336,7 +347,8 @@ private const val MIN_FREE_FOR_COPIES = 1L shl 30
 private suspend fun shareableUris(context: Context, chosen: List<GalleryEntry>, original: Boolean, folder: String): List<Uri> {
     val app = context.applicationContext as LelvoApp
     val cloud = chosen.filter { it.asset == null && it.item != null }
-    if (cloud.isNotEmpty()) Messages.progress(if (cloud.size == 1) "Getting it from Telegram…" else "Getting ${cloud.size} from Telegram…")
+    val words = app.library.words
+    if (cloud.isNotEmpty()) Messages.progress(if (cloud.size == 1) "Getting it from ${words.name}…" else "Getting ${cloud.size} from ${words.name}…")
     val uris = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, folder).apply { deleteRecursively(); mkdirs() }
         chosen.mapNotNull { e ->

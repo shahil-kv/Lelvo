@@ -11,6 +11,12 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    testOptions {
+        unitTests.all {
+            it.useJUnitPlatform()
+            it.systemProperty("lelvo.vectors", rootProject.file("../docs/test-vectors").absolutePath)
+        }
+    }
 }
 
 ksp {
@@ -21,10 +27,19 @@ ksp {
 dependencies {
     api(project(":telegram"))
     implementation(libs.argon2kt)
+    implementation(libs.kotlinx.serialization.json)
     implementation(libs.mlkit.labeling)
     // The fast version of videos (approved list: "Media3 Transformer for the fast version").
     implementation(libs.media3.transformer)
     implementation(libs.media3.effect)
     implementation(libs.room.runtime)
     ksp(libs.room.compiler)
+    // Issue #148: Google Drive Authorization API (drive.file), Debug only until 3.9.
+    debugImplementation(libs.play.services.auth)
+
+    testImplementation(platform(libs.junit.bom))
+    testImplementation(libs.junit.jupiter)
+    testRuntimeOnly(libs.junit.launcher)
+    testImplementation(kotlin("test-junit5"))
+    testImplementation(libs.kotlinx.coroutines.core)
 }

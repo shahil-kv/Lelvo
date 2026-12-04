@@ -57,6 +57,7 @@ fun RemoveFromPhoneAfterLockSheet(
     onDeleteFromPhotos: () -> Unit,
 ) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val words = app.library.words
     val n = entries.size
     val lead = if (n == 1) "This photo is" else "These ${"%,d".format(n)} photos are"
     ModalBottomSheet(onDismissRequest = onKeep, sheetState = sheet) {
@@ -70,7 +71,7 @@ fun RemoveFromPhoneAfterLockSheet(
                 textAlign = TextAlign.Center,
             )
             Text(
-                "$lead already backed up (green) and hidden in Lelvo. Deleting from Photos frees space on this phone only — the copies in Lelvo and Telegram stay.",
+                "$lead already backed up (green) and hidden in Lelvo. Deleting from Photos frees space on this phone only — the copies in Lelvo and ${words.name} stay.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -87,7 +88,7 @@ fun RemoveFromPhoneAfterLockSheet(
                 Text("Delete from Photos app only", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
             }
             Text(
-                "Your Locked Folder and Telegram library are untouched.",
+                "Your Locked Folder and ${words.yourLibrary} are untouched.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,

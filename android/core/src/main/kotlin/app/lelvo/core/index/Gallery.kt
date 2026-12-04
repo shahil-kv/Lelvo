@@ -43,13 +43,20 @@ fun captureDate(taken: Long?, modifiedSeconds: Long?, added: Long?): Long? {
 
 /** What a tile's small badge says about its backup (iOS `BackupBadge`, same meanings and words). */
 enum class BackupBadge(val label: String, val explanation: String) {
-    BackedUp("On phone and in the cloud", "Safe: on this phone and verified in your Telegram library."),
+    BackedUp("On phone and in the cloud", "Safe: on this phone and verified in your library."),
     PhoneOnly("Only on this phone", "Not backed up. It isn't in your backup selection (Settings) or isn't queued yet."),
-    CloudOnly("Only in the cloud", "Not on this phone (deleted here or from another device). Opens from Telegram."),
+    CloudOnly("Only in the cloud", "Not on this phone (deleted here or from another device). Opens from your storage."),
     Waiting("Waiting to upload", "Queued. It uploads on the next backup run."),
     Uploading("Uploading now", "Being uploaded right now."),
     Failed("Backup failed", "The upload didn't go through. Backup → Failed shows why; tap Retry."),
-    TooLarge("Too large to back up", "Larger than Telegram allows, so it stays on this phone only."),
+    TooLarge("Too large to back up", "Larger than your storage allows, so it stays on this phone only.");
+
+    fun explanation(storage: app.lelvo.core.support.StorageWords): String = when (this) {
+        BackedUp -> "Safe: on this phone and verified in ${storage.yourLibrary}."
+        CloudOnly -> "Not on this phone (deleted here or from another device). Opens from ${storage.name}."
+        TooLarge -> "Larger than ${storage.name} allows, so it stays on this phone only."
+        PhoneOnly, Waiting, Uploading, Failed -> explanation
+    }
 }
 
 /** One tile in the unified timeline: a phone photo, a cloud item, or both (iOS `GalleryEntry`). */
@@ -82,6 +89,7 @@ sealed class GalleryFilter(val title: String) : java.io.Serializable {
     data object Videos : GalleryFilter("Videos") { private fun readResolve(): Any = Videos }
     data object LivePhotos : GalleryFilter("Live Photos") { private fun readResolve(): Any = LivePhotos }
     data object Favorites : GalleryFilter("Favorites") { private fun readResolve(): Any = Favorites }
+    data object InCloud : GalleryFilter("In the cloud") { private fun readResolve(): Any = InCloud }
     data object CloudOnly : GalleryFilter("Only in the cloud") { private fun readResolve(): Any = CloudOnly }
     data object NotBackedUp : GalleryFilter("Not backed up") { private fun readResolve(): Any = NotBackedUp }
 
@@ -101,6 +109,7 @@ sealed class GalleryFilter(val title: String) : java.io.Serializable {
         Videos -> e.isVideo
         LivePhotos -> e.isLive
         Favorites -> e.asset?.isFavorite == true || e.item?.favorite == true
+        InCloud -> e.badge == BackupBadge.BackedUp || e.badge == BackupBadge.CloudOnly
         CloudOnly -> e.isCloudOnly
         NotBackedUp -> e.badge in setOf(BackupBadge.PhoneOnly, BackupBadge.Waiting, BackupBadge.Failed)
         is Album -> e.item?.albums?.contains(name) == true
@@ -111,7 +120,7 @@ sealed class GalleryFilter(val title: String) : java.io.Serializable {
 
     companion object {
         /** The Photos tab's menu. */
-        val entries: List<GalleryFilter> get() = listOf(Videos, LivePhotos, Favorites, CloudOnly, NotBackedUp)
+        val entries: List<GalleryFilter> get() = listOf(InCloud, CloudOnly, NotBackedUp, Videos, LivePhotos, Favorites)
     }
 }
 

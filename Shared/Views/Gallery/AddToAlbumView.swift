@@ -1,3 +1,4 @@
+import LelvoCore
 import SwiftUI
 import Photos
 
@@ -23,7 +24,7 @@ struct AddToAlbumView: View {
                         Label("New Album…", systemImage: "plus.rectangle.on.rectangle")
                     }
                 } footer: {
-                    Text("\(count.formatted()) item\(count == 1 ? "" : "s"). Items only in your Telegram library stay there and join the album in Photos when you save them.")
+                    Text("\(count.formatted()) item\(count == 1 ? "" : "s"). Items only in \(StorageWords.current.yourLibrary) stay there and join the album in Photos when you save them.")
                 }
                 if !albums.isEmpty {
                     Section("My Albums") {

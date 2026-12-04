@@ -46,6 +46,8 @@ object Memories {
         data object Trip : Kind
         data object Recent : Kind
         data class Theme(val theme: Memories.Theme) : Kind
+        /** An album played from its page (Play): never found by [all]. */
+        data object Album : Kind
     }
 
     /** Vision's identifiers (iOS) and ML Kit's names (Android) for the same things: each phone labels its own photos. */
@@ -252,6 +254,12 @@ object Memories {
         }
         return picked
     }
+
+    /**
+     * An album played as a story from its page, like Ente's album slideshow and Photos' Play (iOS `Memories.album`):
+     * its best photos spread over its time, picked the way a memory's are. Null when it has no dated photos.
+     */
+    fun album(photos: List<Photo>): Memory? = if (photos.isEmpty()) null else memory(Kind.Album, photos)
 
     private fun memory(kind: Kind, list: List<Photo>): Memory {
         val ordered = list.sortedBy { it.date }

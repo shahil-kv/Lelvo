@@ -46,9 +46,9 @@ space safely, and leave any time: the [storage format](docs/CLOUD_FORMAT.md) is 
 
 | | |
 |---|---|
+| **iPhone** | [Download on the App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) · iOS 17 or later |
 | **Mac** | [Download Lelvo.dmg](https://github.com/shahil-kv/Lelvo/releases/latest/download/Lelvo.dmg) · macOS 15 or later |
 | **Android** | `.apk` from the [latest release](https://github.com/shahil-kv/Lelvo/releases/latest) · Android 10 or later |
-| **iPhone** <sup>beta</sup> | [TestFlight](https://testflight.apple.com/join/N9uhRuEy) or [sideload the IPA](docs/INSTALL.md#sideloading-on-iphone) · iOS 17 or later |
 
 Setup steps, and what to know [before you trust it with your only copy](docs/INSTALL.md#before-you-trust-it-with-your-only-copy),
 are in the [install guide](docs/INSTALL.md).

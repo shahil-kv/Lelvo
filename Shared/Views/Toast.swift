@@ -141,14 +141,14 @@ enum LibraryRescan {
     /// Returns when the scan is over. A tap while one runs only brings its progress back on screen.
     static func run() async {
         let toast = ToastCenter.shared
-        toast.progress("Checking your Telegram library…")
+        toast.progress("Checking \(StorageWords.current.yourLibrary)…")
         guard !isRunning else { return }
         isRunning = true
         defer { isRunning = false }
         let env = AppEnvironment.shared
         if DemoMode.isActive {
             let count = await Task.detached { (try? env.store.itemCount()) ?? 0 }.value
-            let report = RescanReport(itemsBefore: count, itemsAfter: count, incomplete: 0, duplicates: 0)
+            let report = RescanReport(itemsBefore: count, itemsAfter: count, incomplete: 0, duplicates: 0, storage: StorageWords.current)
             toast.show(.success, report.title, detail: report.detail)
             Haptics.success()
             return
@@ -158,7 +158,7 @@ enum LibraryRescan {
             let summary = try await env.library.scan(full: true) { read in
                 // A late hop must not replace the result.
                 Task { @MainActor in
-                    if isRunning { toast.progress("Checking your Telegram library…", detail: "\(read.formatted()) messages read") }
+                    if isRunning { toast.progress("Checking \(StorageWords.current.yourLibrary)…", detail: "\(read.formatted()) files read") }
                 }
             }
             // Also tidies notes and matches favorites with Photos, so a re-scan finds and fixes those too.
@@ -168,11 +168,11 @@ enum LibraryRescan {
                 return ((try? env.store.itemCount()) ?? 0, favorites)
             }.value
             let report = RescanReport(itemsBefore: before, itemsAfter: after, incomplete: summary.incomplete, duplicates: summary.orphans.count,
-                                      favoritesMatched: favorites)
+                                      favoritesMatched: favorites, storage: StorageWords.current)
             toast.show(report.upToDate ? .success : .info, report.title, detail: report.detail)
             Haptics.success()
         } catch {
-            toast.show(.failure, "Couldn't check your Telegram library", detail: error.localizedDescription, seconds: 5)
+            toast.show(.failure, "Couldn't check \(StorageWords.current.yourLibrary)", detail: error.localizedDescription, seconds: 5)
             Haptics.error()
         }
     }

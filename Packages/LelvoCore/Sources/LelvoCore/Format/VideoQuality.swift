@@ -4,7 +4,7 @@ import Foundation
 public enum VideoQuality: String, Sendable {
     /// The original (or its edit, role `e`): full resolution, full bitrate.
     case original
-    /// The fast version (role `sp`): at most 1080p, ~2 Mbit/s.
+    /// The fast version (role `sp`): at most 720p 30 fps, ~1.1 Mbit/s.
     case streamingCopy
 }
 
@@ -16,17 +16,20 @@ public enum VideoQualityPreference: String, CaseIterable, Sendable {
     case original
 }
 
-/// When to make a fast version (role `sp`) of a video. Telegram sends free accounts about 1 MB/s (8 Mbit/s), while
-/// iPhone videos are 15–60 Mbit/s, so originals can't stream smoothly. Like Ente's streams (720p, 2 Mbit/s), the fast
-/// version is small enough to play at once at that speed. Videos that already stream fine are skipped.
+/// When to make a fast version (role `sp`) of a video. Telegram sends free accounts ~300–900 KB/s (and mobile 4G can
+/// dip lower), while phone originals are 15–60 Mbit/s. At 720p30 HEVC ~1.1 Mbit/s (~140 KB/s), playback starts at once
+/// on 4G/5G and Wi-Fi alike, 512 KB of preload buffers ~3.5 s, and Drive storage overhead stays ~2.5% of a 4K original.
 public enum StreamingCopyPolicy {
-    /// The fast version's video bitrate (Ente's streams use the same): measured Telegram speeds were 300–900 KB/s,
-    /// and 2 Mbit/s (250 KB/s) stays below even the low end, so playback doesn't stop to load.
-    public static let targetBitsPerSecond: Double = 2_000_000
-    /// Bitrate for a fast version at `fps`: 60 fps videos keep their fluid motion with half as much again.
-    public static func targetBitsPerSecond(fps: Double) -> Double { fps > 31 ? 3_000_000 : targetBitsPerSecond }
+    /// Max long side in pixels (720p for 16:9 / 9:16).
+    public static let maxLongSide: Int = 1280
+    /// Max frame rate for the fast version (30 fps keeps decode effortless on low-end phones and halves bitrate).
+    public static let maxFrameRate: Double = 30
+    /// Target video bitrate (~140 KB/s): smooth even on congested 4G and throttled Telegram free accounts.
+    public static let targetBitsPerSecond: Double = 1_100_000
+    /// Bitrate for a fast version at `fps` (capped at `maxFrameRate`).
+    public static func targetBitsPerSecond(fps: Double) -> Double { targetBitsPerSecond }
     /// Below this the original streams about as easily as a fast version would.
-    public static let minimumBitsPerSecond: Double = 4_000_000
+    public static let minimumBitsPerSecond: Double = 2_500_000
     /// Smaller videos load in a moment anyway.
     public static let minimumBytes: Int64 = 4 << 20
     /// A copy at least this much smaller than the original is worth storing.
@@ -35,6 +38,7 @@ public enum StreamingCopyPolicy {
     public static func shouldMake(_ item: MediaItem) -> Bool {
         guard item.kind == .video, item.fileSize >= minimumBytes, let bits = item.originalBitsPerSecond else { return false }
         let longSide = max(item.pixelWidth, item.pixelHeight), shortSide = min(item.pixelWidth, item.pixelHeight)
+        // Only force by resolution above 1080p (4K/1440p for low-end decoders); already-small 1080p (<= 2.5 Mbit/s) streams fine as-is.
         return bits > minimumBitsPerSecond || longSide > 1920 || shortSide > 1080
     }
 
@@ -101,11 +105,12 @@ extension MediaItem {
     }
 
     /// Resolution label of a version, from the original's pixel size: "4K", "1080p", "720p"… The fast version is
-    /// at most 1920 pixels on its long side.
+    /// at most `StreamingCopyPolicy.maxLongSide` (1280) pixels on its long side.
     public func resolutionLabel(_ quality: VideoQuality) -> String? {
         let long = max(pixelWidth, pixelHeight), short = min(pixelWidth, pixelHeight)
         guard long > 0, short > 0 else { return nil }
-        let shown = quality == .original ? short : Int((Double(short) * min(1, 1920 / Double(long))).rounded())
+        let maxLong = Double(StreamingCopyPolicy.maxLongSide)
+        let shown = quality == .original ? short : Int((Double(short) * min(1, maxLong / Double(long))).rounded())
         switch shown {
         case 2160...: return "4K"
         case 1440..<2160: return "1440p"

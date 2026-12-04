@@ -30,28 +30,36 @@ final class ScreenTourTests: XCTestCase {
         XCTAssertTrue(start.waitForExistence(timeout: 20))
         sleep(1); shot("intro-hook")
         start.tap()
-        let next = app.buttons["Continue"], last = app.buttons["Continue to Lelvo"]
+        // Pages 2–4, then page 5: its Photos prompt (App Review 5.1.1(iv)), then Start using Lelvo.
+        let next = app.buttons["Continue"], last = app.buttons["Start using Lelvo"]
         var page = 1
-        while next.waitForExistence(timeout: 5), !last.exists, page < 6 {
+        while !last.exists, page < 7, next.waitForExistence(timeout: 5) {
             sleep(1); shot("intro-\(page)"); page += 1
             next.tap()
+            // The Photos prompt is a springboard sheet on recent iOS, not always an alert: find its button.
+            let deny = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons
+                .matching(NSPredicate(format: "label BEGINSWITH 'Don'")).firstMatch
+            if deny.waitForExistence(timeout: 2) {
+                sleep(1); shot("photos-ask")
+                deny.tap()
+            }
         }
         XCTAssertTrue(last.waitForExistence(timeout: 5))
         sleep(1); shot("intro-\(page)")
         last.tap()
-        // With Photos not asked yet, "Continue" goes straight to the system prompt (App Review 5.1.1(iv)), then sign-in.
-        if app.buttons["Continue"].waitForExistence(timeout: 4) { sleep(1); shot("photos-page"); app.buttons["Continue"].tap() }
-        let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
-        if alert.waitForExistence(timeout: 4) {
-            sleep(1); shot("photos-ask")
-            let deny = alert.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Don'")).firstMatch
-            (deny.exists ? deny : alert.buttons.firstMatch).tap()
-        } else if app.buttons["Continue with Telegram"].exists { app.buttons["Continue with Telegram"].tap() }
+        // The app opens on the photos with no storage; backup starts from the card.
+        XCTAssertTrue(app.buttons["turnOnBackup"].waitForExistence(timeout: 10))
+        sleep(1); shot("no-storage-home")
+        app.buttons["turnOnBackup"].tap()
+        XCTAssertTrue(app.buttons["storage-telegram"].waitForExistence(timeout: 5))
+        sleep(1); shot("storage-chooser")
+        app.buttons["storage-telegram"].tap()
 
         let phone = app.textFields["Phone number"]
         XCTAssertTrue(phone.waitForExistence(timeout: 15))
         sleep(1); shot("phone-empty")
         let dial = app.textFields["Country code"]
+        dial.waitUntilHittable()
         dial.tap()
         dial.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4) + "1")
         phone.tap()
@@ -71,7 +79,8 @@ final class ScreenTourTests: XCTestCase {
     }
 
     /// Test plan 10.14 / 10.15: every main tab and Settings on the demo library, for light, dark and largest text.
-    /// A sideways swipe that starts on a feature row or an FAQ row turns the page instead of only tapping the row.
+    /// A sideways swipe that starts on a feature row or on page 4's text turns the page instead of only tapping the row.
+
     func testSwipeOnRowsTurnsPage() {
         let app = XCUIApplication()
         app.launchArguments = ["-UITestReset"]
@@ -79,17 +88,19 @@ final class ScreenTourTests: XCTestCase {
         XCTAssertTrue(app.buttons["Get started"].waitForExistence(timeout: 20))
         app.buttons["Get started"].tap()
         app.buttons["Continue"].tap()
-        let row = app.staticTexts["Search your photos"]
+        let row = app.staticTexts["Every original, backed up"]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
-        row.swipeLeft()
+        // A finger-length swipe that starts on the row. `row.swipeLeft()` only travels the label's width (about a
+        // quarter of the page), so paging on it was hit or miss even on a settled page.
+        let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: -300, dy: 0)),
+                    withVelocity: .fast, thenHoldForDuration: 0)
         sleep(1)
         XCTAssertFalse(row.exists && row.isHittable, "Swipe on a feature row turned the page")
-        app.buttons["Continue"].tap()
-        let faq = app.staticTexts["Can Telegram see my photos?"]
-        XCTAssertTrue(faq.waitForExistence(timeout: 5))
-        faq.swipeRight()
+        // Now on page 4. Its questions moved into a sheet (Phase 1), so it has no rows; swiping back returns to page 3.
+        app.swipeRight()
         sleep(1)
-        XCTAssertFalse(faq.exists && faq.isHittable, "Swipe on an FAQ row turned the page back")
+        XCTAssertTrue(row.exists && row.isHittable, "Swipe back from page 4 returned to page 3")
     }
 
     func testMainTabsTour() {
@@ -100,6 +111,7 @@ final class ScreenTourTests: XCTestCase {
         let phone = app.textFields["Phone number"]
         XCTAssertTrue(phone.waitForExistence(timeout: 15))
         let dial = app.textFields["Country code"]
+        dial.waitUntilHittable()
         dial.tap(); dial.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4) + "1")
         phone.tap(); phone.typeText("5550100199")
         app.buttons["Continue"].tap()

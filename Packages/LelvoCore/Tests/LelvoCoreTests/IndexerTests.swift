@@ -15,6 +15,66 @@ import LelvoCore
         return CloudMessage(messageId: mid, meta: m, fileId: "f\(mid)", uniqueId: "u\(mid)", size: size)
     }
 
+    @Test func driveObjectsIndexByRefAndKeepTheFirstInOrder() throws {
+        // A Drive listing: messageId is only the place in object order (CLOUD_FORMAT §10.4).
+        func drive(_ rank: Int64, _ fileId: String) -> CloudMessage {
+            let m = msg(rank)
+            return CloudMessage(messageId: rank, meta: m.meta, fileId: "", uniqueId: "", size: 100,
+                                objectRef: ObjectRef(provider: .drive, id: fileId))
+        }
+        let r = LibraryIndexer.build([drive(2, "later-copy"), drive(1, "first-copy")])
+        #expect(r.items.count == 1)
+        #expect(r.orphanMessageIds == [2])
+        let part = try #require(r.items[0].cloudParts?["o"]?.first)
+        #expect(part.provider == .drive && part.objectId == "first-copy")
+        // A rank is never stored as a message id: it means nothing in the next listing.
+        #expect(part.messageId == 0)
+        #expect(part.ref == ObjectRef(provider: .drive, id: "first-copy"))
+    }
+
+    /// EDGE_CASES F9: files deleted in Drive outside Lelvo, matched by object id (Drive parts have no message id).
+    @Test func driveFilesDeletedOutsideLelvoUpdateTheirItemsOnly() throws {
+        func drive(_ role: CaptionMeta.Role, _ fileId: String, item: String) -> CloudMessage {
+            var m = msg(0, role: role).meta
+            m.id = item
+            return CloudMessage(messageId: 0, meta: m, fileId: "", uniqueId: "", size: 100, objectRef: ObjectRef(provider: .drive, id: fileId))
+        }
+        let items = LibraryIndexer.build([drive(.original, "a-o", item: "a"), drive(.thumbnail, "a-t", item: "a"),
+                                          drive(.original, "b-o", item: "b"), drive(.thumbnail, "b-t", item: "b")]).items
+        var a = try #require(items.first { $0.id == "a" })
+        let b = try #require(items.first { $0.id == "b" })
+        a.localIdentifier = "asset-a"
+        // B's thumbnail went: B keeps its original; A is untouched although every part has message id 0.
+        #expect(LibraryIndexer.afterDeleting(objects: ["b-t"], from: a) == .unchanged)
+        let bOutcome = LibraryIndexer.afterDeleting(objects: ["b-t"], from: b)
+        guard case .update(let bAfter) = bOutcome else { Issue.record("expected update, got \(bOutcome)"); return }
+        #expect(bAfter.parts("t").isEmpty && bAfter.parts("o").first?.objectId == "b-o")
+        // A's original went; it is still on the phone, so it is backed up again rather than forgotten.
+        guard case .update(let aAfter) = LibraryIndexer.afterDeleting(objects: ["a-o"], from: a) else { Issue.record("expected update"); return }
+        #expect(aAfter.status == .failed && aAfter.cloudParts == nil && aAfter.localIdentifier == "asset-a")
+        // A cloud-only item whose original went is removed from the index.
+        #expect(LibraryIndexer.afterDeleting(objects: ["b-o"], from: b) == .remove)
+    }
+
+    @Test func libraryLocationsRoundTripAndKeepTelegramKeys() throws {
+        let tg = LibraryLocation.telegram(chatId: -1001234567890)
+        let dr = LibraryLocation.drive(folderId: "folder-1", libraryId: "0123456789abcdef0123456789abcdef")
+        for loc in [tg, dr] {
+            #expect(try JSONDecoder().decode(LibraryLocation.self, from: JSONEncoder().encode(loc)) == loc)
+        }
+        // Telegram keeps the bare chat id existing installs saved their per-library state under.
+        #expect(tg.key == "-1001234567890")
+        #expect(dr.key == "drive:0123456789abcdef0123456789abcdef")
+        #expect(tg.telegramChatId == -1001234567890 && dr.telegramChatId == nil)
+        // The folder may move; the tag is the identity.
+        #expect(dr.isSameLibrary(as: .drive(folderId: "folder-2", libraryId: "0123456789abcdef0123456789abcdef")))
+        // Never guessed: an unknown kind or a bad library id doesn't decode.
+        #expect(throws: (any Error).self) { try JSONDecoder().decode(LibraryLocation.self, from: Data(#"{"kind":"s3","chatId":1}"#.utf8)) }
+        #expect(throws: (any Error).self) {
+            try JSONDecoder().decode(LibraryLocation.self, from: Data(#"{"kind":"drive","folderId":"f","libraryId":"nope"}"#.utf8))
+        }
+    }
+
     @Test func theThumbHashInACaptionReachesTheItemAndSurvivesAMerge() throws {
         let built = LibraryIndexer.build([msg(10, th: "AAECAwQ=")]).items[0]
         #expect(built.thumbHash == "AAECAwQ=")
@@ -189,6 +249,17 @@ import LelvoCore
 }
 
 @Suite struct ScanPagingTests {
+    /// Phase 2: the scan pages through `StorageProvider.list`. Only a nil cursor is the end; an empty page that still
+    /// has a cursor goes on, and a cursor that isn't a message id stops the scan early instead of finishing it.
+    @Test func providerCursorMapsToTelegramPaging() {
+        #expect(ScanPaging.nextFromMessageId(nil, from: 500) == 0)
+        #expect(ScanPaging.nextFromMessageId(ListCursor("420"), from: 500) == 420)
+        var paging = ScanPaging()
+        #expect(paging.step(from: 500, nextFromMessageId: ScanPaging.nextFromMessageId(ListCursor("420"), from: 500), pageWasEmpty: true) == .next(420))
+        let bad = ScanPaging.nextFromMessageId(ListCursor("not-a-message"), from: 420)
+        #expect(paging.step(from: 420, nextFromMessageId: bad, pageWasEmpty: false) == .gaveUp)
+    }
+
     @Test func zeroNextIdIsTheOnlyRealEnd() {
         var paging = ScanPaging()
         #expect(paging.step(from: 0, nextFromMessageId: 500, pageWasEmpty: false) == .next(500))

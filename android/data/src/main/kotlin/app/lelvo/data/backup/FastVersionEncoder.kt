@@ -22,7 +22,10 @@ import androidx.media3.transformer.VideoEncoderSettings
 import app.lelvo.core.video.StreamingCopyPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.File
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -38,29 +41,38 @@ class FastVersionUnsupported(message: String) : Exception(message)
 object FastVersionEncoder {
     data class Result(val file: File, val width: Int, val height: Int, val codec: String)
 
-    suspend fun encode(context: Context, source: Uri, out: File): Result {
+    // Run at most one hardware MediaCodec transcode at a time so low-RAM phones (2–3 GB) don't OOM or exhaust codecs.
+    private val encodeMutex = Mutex()
+    private const val ENCODE_TIMEOUT_MS = 5 * 60_000L
+
+    suspend fun encode(context: Context, source: Uri, out: File): Result = encodeMutex.withLock {
+        withTimeout(ENCODE_TIMEOUT_MS) { encodeOnce(context, source, out) }
+    }
+
+    private suspend fun encodeOnce(context: Context, source: Uri, out: File): Result {
         val (fps, shown) = withContext(Dispatchers.IO) { frameRate(context, source) to shownSize(context, source) }
         out.delete()
         val bitrate = StreamingCopyPolicy.targetBitsPerSecond(fps)
-        val target = shown?.let { (w, h) -> val k = minOf(1f, 1920f / maxOf(w, h, 1)); even(w * k) to even(h * k) }
+        val maxLong = StreamingCopyPolicy.MAX_LONG_SIDE.toFloat()
+        val target = shown?.let { (w, h) -> val k = minOf(1f, maxLong / maxOf(w, h, 1)); even(w * k) to even(h * k) }
         // HEVC like iOS when an encoder takes the full size; otherwise H.264. A weak HEVC encoder (the emulator's
         // stops at 480p) made Media3 shrink the video to fit it.
         val mime = if (target == null || canEncode(MimeTypes.VIDEO_H265, target.first, target.second)) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264
         val video = EditedMediaItem.Builder(MediaItem.fromUri(source))
             .setEffects(Effects(emptyList(), buildList {
-                // Slow-motion originals (120/240 fps) play at 60; 30 and 60 fps videos keep their own rate.
-                if (fps > 60) add(FrameDropEffect.createDefaultFrameDropEffect(60f))
-                // At most 1920 on the long side, as iOS: a 1080×2424 screen recording becomes 856×1920.
+                // Cap at 30 fps so mobile data streams stay smooth and low-end phones decode effortlessly.
+                if (fps > StreamingCopyPolicy.MAX_FRAME_RATE) add(FrameDropEffect.createDefaultFrameDropEffect(StreamingCopyPolicy.MAX_FRAME_RATE))
+                // At most 1280 on the long side (720p), matching iOS.
                 target?.let { (w, h) -> add(Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT)) }
-                    ?: add(Presentation.createForShortSide(1080))
+                    ?: add(Presentation.createForShortSide(720))
             }))
             .build()
         val composition = Composition.Builder(EditedMediaItemSequence.withAudioAndVideoFrom(listOf(video)))
             .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
             .build()
         // Transformer must be built and started on a thread with a Looper; the work itself runs on its own threads.
-        return withContext(Dispatchers.Main) {
-            suspendCancellableCoroutine { cont ->
+        withContext(Dispatchers.Main) {
+            suspendCancellableCoroutine<Unit> { cont ->
                 val transformer = Transformer.Builder(context)
                     .setVideoMimeType(mime)
                     .setAudioMimeType(MimeTypes.AUDIO_AAC)
@@ -72,8 +84,7 @@ object FastVersionEncoder {
                     )
                     .addListener(object : Transformer.Listener {
                         override fun onCompleted(composition: Composition, result: ExportResult) {
-                            // Read back from the file: what the caption says (`wh`, `c`) must be what was written.
-                            cont.resume(describe(context, out))
+                            cont.resume(Unit)
                         }
 
                         override fun onError(composition: Composition, result: ExportResult, e: ExportException) {
@@ -94,6 +105,8 @@ object FastVersionEncoder {
                 }
             }
         }
+        // Read back from the file off the main thread: what the caption says (`wh`, `c`) must be what was written.
+        return withContext(Dispatchers.IO) { describe(context, out) }
     }
 
     private fun describe(context: Context, file: File): Result {

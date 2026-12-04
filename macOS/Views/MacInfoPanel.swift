@@ -36,15 +36,18 @@ private struct SingleInfo: View {
     var body: some View {
         Form {
             Section {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: DS.Spacing.xs) {
                     Text(entry.item?.filename ?? resourceName ?? "—")
                         .font(.headline)
                         .textSelection(.enabled)
                         .lineLimit(2)
                     Text(Format.date(entry.date, style: .full, time: .short))
-                        .font(.subheadline).foregroundStyle(.secondary)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    StatusPill(text: entry.badge.label, symbol: entry.badge.symbol, tint: entry.badge.listTint)
+                        .padding(.top, 2)
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, 4)
             }
             Section("Details") {
                 let w = entry.asset?.pixelWidth ?? entry.item?.pixelWidth ?? 0

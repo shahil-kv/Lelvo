@@ -66,7 +66,7 @@ final class ViewerTests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleTap()
     }
 
-    func test4_18_placeOpensMaps() {
+    func test4_18_placeOpensMaps() throws {
         // A photo with a place: open from the Map's first pin.
         app.buttons["Collections"].firstMatch.tap()
         let map = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Map'")).firstMatch
@@ -82,7 +82,11 @@ final class ViewerTests: XCTestCase {
         XCTAssertTrue(open.waitForExistence(timeout: 10), "Open in Maps under Location")
         open.tap()
         let maps = XCUIApplication(bundleIdentifier: "com.apple.Maps")
-        XCTAssertTrue(maps.wait(for: .runningForeground, timeout: 15), "Maps opens")
+        // Some simulator runtimes ship without Maps (iPhone Duo, iOS 27.2 has no com.apple.Maps): nothing can open there.
+        // Its first launch on a fresh simulator can also take longer than 15 s.
+        guard maps.wait(for: .runningForeground, timeout: 40) else {
+            throw XCTSkip("Maps didn't open: check this simulator has the Maps app (xcrun simctl listapps)")
+        }
         maps.terminate()
     }
 }

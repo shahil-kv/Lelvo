@@ -40,6 +40,8 @@ public enum Memories {
         case trip
         case recent
         case theme(Theme)
+        /// An album played from its page (Play): never found by `all`.
+        case album
     }
 
     /// Themes like Google Photos' themed memories, from Vision's labels.
@@ -264,6 +266,12 @@ public enum Memories {
         }
         close()
         return trips.reversed()
+    }
+
+    /// An album played as a story from its page, like Ente's album slideshow and Photos' Play: its best photos spread
+    /// over its time, picked the way a memory's are. Nil when it has no dated photos.
+    public static func album(_ photos: [Photo]) -> Memory? {
+        photos.isEmpty ? nil : memory(.album, photos)
     }
 
     /// Up to `storyLength` photos spread over the memory, like Ente's time buckets: the memory is cut into equal runs

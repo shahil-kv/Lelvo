@@ -19,6 +19,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -28,6 +29,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -35,6 +37,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.lelvo.android.R
 import app.lelvo.android.ui.theme.Lelvo
+import app.lelvo.android.ui.theme.LelvoSectionCard
+import app.lelvo.android.ui.theme.LelvoSpacing
 
 /*
  * The pieces every Settings page is made of, the way Google Photos' and Android's settings look: a plain list with
@@ -63,22 +67,49 @@ internal fun SettingsPage(
 }
 
 @Composable
-internal fun SectionHeader(text: String) {
+internal fun SectionHeader(text: String, destructive: Boolean = false) {
     Text(
-        text, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 4.dp).semantics { heading() },
+        text, style = MaterialTheme.typography.titleSmall,
+        color = if (destructive) Lelvo.colors.red else MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 8.dp).semantics { heading() },
     )
 }
 
 @Composable
-internal fun SectionDivider() = HorizontalDivider(Modifier.padding(top = 8.dp), color = Lelvo.colors.separator)
+internal fun SectionDivider() = HorizontalDivider(
+    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+    color = MaterialTheme.colorScheme.outlineVariant,
+)
+
+/** Subtle inset divider between rows inside a [SettingsGroup] card. */
+@Composable
+internal fun RowDivider() = HorizontalDivider(
+    Modifier.padding(start = 56.dp, end = 16.dp),
+    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+)
+
+/** Material 3 grouped settings card with optional section header and footer. */
+@Composable
+internal fun SettingsGroup(
+    title: String? = null,
+    destructive: Boolean = false,
+    footer: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (title != null) SectionHeader(title, destructive = destructive)
+    LelvoSectionCard(
+        modifier = Modifier.padding(horizontal = LelvoSpacing.md, vertical = if (title == null) LelvoSpacing.xs else 0.dp),
+        content = content,
+    )
+    if (footer != null) Footnote(footer)
+}
 
 /** What iOS puts in a section footer: a short explanation under the rows. */
 @Composable
 internal fun Footnote(text: String) {
     Text(
         text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
+        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 4.dp),
     )
 }
 
@@ -86,7 +117,7 @@ internal fun Footnote(text: String) {
 @Composable
 internal fun SettingRow(
     title: String, value: String? = null, icon: Int? = null, destructive: Boolean = false, enabled: Boolean = true,
-    pro: Boolean = false,
+    pro: Boolean = false, showChevron: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     val colour = when {
@@ -99,13 +130,17 @@ internal fun SettingRow(
             androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Text(title, color = colour)
                 if (pro) {
-                    androidx.compose.foundation.layout.Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(8.dp))
                     app.lelvo.android.ui.ProBadge()
                 }
             }
         },
         supportingContent = value?.takeIf { it.isNotEmpty() }?.let { { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
         leadingContent = icon?.let { { Icon(painterResource(it), contentDescription = null, tint = if (destructive) colour else MaterialTheme.colorScheme.onSurfaceVariant) } },
+        trailingContent = if (showChevron && onClick != null) {
+            { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)) }
+        } else null,
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = if (onClick != null) Modifier.clickable(enabled = enabled, onClick = onClick) else Modifier,
     )
 }
@@ -117,6 +152,7 @@ internal fun ToggleRow(title: String, detail: String?, on: Boolean, enabled: Boo
         leadingContent = icon?.let { { Icon(painterResource(it), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) } },
         supportingContent = detail?.let { { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
         trailingContent = { Switch(on, onCheckedChange = null, enabled = enabled) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier.toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = onChange),
     )
 }

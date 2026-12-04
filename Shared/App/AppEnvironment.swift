@@ -14,6 +14,61 @@ final class AppEnvironment: @unchecked Sendable {
 
     // Created at the end of init so access from any thread is safe.
     private(set) var library: LibraryService!
+    /// The current library's storage behind the shared contract (Phase 2), nil without a library (or, for Drive, when
+    /// this device isn't signed in to Google). A provider is pinned to one library: callers take it once at the start
+    /// of a job, like they took `chatId`, and it refuses to act after a library switch.
+    var storage: (any StorageProvider)? {
+        guard let location = library.location else { return nil }
+        return storageLock.withLock {
+            if let current = currentStorage, current.location == location { return current.provider }
+            let made: any StorageProvider
+            switch location {
+            case .telegram(let chatId):
+                made = TelegramProvider(td: td, library: library, chatId: chatId, pacer: uploadPacer)
+            case .drive(let folderId, _):
+                guard let drive = makeDriveProvider(folderId: folderId) else { return nil }
+                made = drive
+            }
+            currentStorage = (location, made)
+            return made
+        }
+    }
+    /// The provider for this channel, only while it is still the library: for jobs that took `chatId` earlier.
+    func storage(for chatId: Int64) -> (any StorageProvider)? {
+        storage(for: .telegram(chatId: chatId))
+    }
+    /// The provider for this library, only while it is still the current one: for jobs that took it earlier.
+    func storage(for location: LibraryLocation) -> (any StorageProvider)? {
+        guard library.location == location else { return nil }
+        return storage
+    }
+    private let storageLock = NSLock()
+    private var currentStorage: (location: LibraryLocation, provider: any StorageProvider)?
+    private let driveSessions = DriveUploadSessionFile(directory: AppPaths.support)
+
+    /// A Drive client for this device's Google sign-in; nil when not signed in or the build has no client id.
+    func driveClient() -> DriveClient? {
+        guard let tokens = GoogleSignIn.tokenSource() else { return nil }
+        return DriveClient(transport: GoogleSignIn.transport, tokens: tokens)
+    }
+
+    /// A provider for a Drive library folder that may not be the current library (setup, verify). For the current
+    /// library, use `storage`.
+    func driveProvider(folderId: String) -> DriveProvider? { makeDriveProvider(folderId: folderId) }
+
+    private func makeDriveProvider(folderId: String) -> DriveProvider? {
+        guard let client = driveClient() else { return nil }
+        let store = self.store
+        return DriveProvider(client: client, folderId: folderId, sessions: driveSessions,
+                             // An empty listing of a library this device has items from is an error, never "all gone".
+                             // One grouped count, not a read of the library; when the index can't say, assume it had items.
+                             hadItems: {
+                                 guard let c = try? store.counts() else { return true }
+                                 return (c[.backedUp] ?? 0) + (c[.trashed] ?? 0) > 0
+                             },
+                             forgetSignIn: { GoogleSignIn.forget() })
+    }
+    private(set) var uploadPacer: TelegramUploadPacer!
     private(set) var reader: MediaReader!
     private(set) var uploader: CloudUploader!
     private(set) var engine: BackupEngine!
@@ -52,7 +107,9 @@ final class AppEnvironment: @unchecked Sendable {
         reader = MediaReader(td: td, library: library)
         uploader = CloudUploader(td: td, library: library, staging: stagingDirectory)
         engine = BackupEngine(environment: self)
-        uploader.beforeSend = { [engine = engine!] in try await engine.waitBeforeSending() }
+        uploadPacer = TelegramUploadPacer(acquire: { [engine = engine!] in try await engine.acquireProviderSlot() },
+                                          release: { [engine = engine!] in engine.releaseProviderSlot() },
+                                          beforeSend: { [engine = engine!] in try await engine.waitBeforeSending() })
         media = CloudMediaService(environment: self)
         freeUpSpace = FreeUpSpaceService(environment: self)
         similar = SimilarPhotosService(photos: photos, store: store, media: { [unowned self] in self.media })
@@ -60,10 +117,27 @@ final class AppEnvironment: @unchecked Sendable {
         search = SearchService(store: store, photos: photos, media: { [unowned self] in self.media })
         secondCopy = SecondCopyService(environment: self)
         importer = TakeoutImporter(environment: self)
+        uploader.storage = { [unowned self] in self.storage(for: $0) }
     }
 
-    /// Signed in to Telegram, library chosen and (if encrypted) unlocked.
-    var isConfigured: Bool { TDCredentials.load() != nil && library.isConfigured && library.isUnlocked }
+    /// False only for a library somewhere else (Drive): then nothing talks to Telegram, and Telegram's sign-in state
+    /// says nothing about the library.
+    var usesTelegram: Bool { library.location?.kind != .drive && !library.hasUnreadableLocation }
+
+    /// Forgets the provider made for the current library, so the next call makes a new one (after a Google sign-in or
+    /// sign-out: a cached Drive provider would keep the old account's token until it expired).
+    func dropStorageCache() { storageLock.withLock { currentStorage = nil } }
+
+    /// Waits until the library's storage can answer: TDLib's session for a Telegram library. A Drive library needs no
+    /// wait (its provider gets a token on its first call), and must never start TDLib (D-008: nothing talks to Telegram
+    /// without a reason).
+    func waitForStorage(timeout: TimeInterval) async throws {
+        guard usesTelegram else { return }
+        try await td.waitUntilReady(timeout: timeout)
+    }
+
+    /// Signed in to the library's storage (Telegram keys for a channel), library chosen and (if encrypted) unlocked.
+    var isConfigured: Bool { (!usesTelegram || TDCredentials.load() != nil) && library.isConfigured && library.isUnlocked }
 
     /// Trims every cache to its cap, including TDLib's own file cache.
     func enforceCacheLimits() async {
@@ -76,13 +150,19 @@ final class AppEnvironment: @unchecked Sendable {
         }.value
     }
 
-    /// Temporary export, encode and download files a run left behind when the app was closed or killed mid-way (a
-    /// finished or failed run removes its own). A day old is never in use.
-    private static func removeStaleStagingFiles(olderThan age: TimeInterval = 24 * 60 * 60) {
+    /// Temporary export, encode and encrypted-part folders a run left behind when the app was closed or killed mid-way
+    /// (a finished or failed run removes its own). Two hours leaves any active upload alone while reclaiming GBs quickly.
+    private static func removeStaleStagingFiles(olderThan age: TimeInterval = 2 * 60 * 60) {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.contentModificationDateKey]
-        let raw = AppEnvironment.shared.stagingDirectory.appendingPathComponent("raw", isDirectory: true)
+        let staging = AppEnvironment.shared.stagingDirectory
+        let raw = staging.appendingPathComponent("raw", isDirectory: true)
         for url in (try? fm.contentsOfDirectory(at: raw, includingPropertiesForKeys: keys)) ?? [] {
+            let date = (try? url.resourceValues(forKeys: Set(keys)))?.contentModificationDate
+            if let date, Date().timeIntervalSince(date) > age { try? fm.removeItem(at: url) }
+        }
+        // Also reap orphaned `Staging/up-<UUID>/` part directories leaked when iOS kills the process mid-upload.
+        for url in (try? fm.contentsOfDirectory(at: staging, includingPropertiesForKeys: keys)) ?? [] where url.lastPathComponent.hasPrefix("up-") {
             let date = (try? url.resourceValues(forKeys: Set(keys)))?.contentModificationDate
             if let date, Date().timeIntervalSince(date) > age { try? fm.removeItem(at: url) }
         }
@@ -115,6 +195,7 @@ final class AppEnvironment: @unchecked Sendable {
         lap("backup stopped, current index saved")
         await TrashSync.shared.sendBeforeLeaving()
         await MetaSync.shared.sendBeforeLeaving()
+        TrashSync.shared.resetState()
         let previousChat = library.chatId
         if let previousChat { LibrarySnapshots.saveChoices(chatId: previousChat, store: store) }
         reader.forgetCaches()
@@ -138,7 +219,11 @@ final class AppEnvironment: @unchecked Sendable {
         }
         if let saved = LibrarySnapshots.load(chatId: chatId), !saved.isEmpty {
             try store.upsert(saved)
-            await MainActor.run { BackupActivity.shared.lastSummary = nil; BackupActivity.shared.message = nil }
+            await MainActor.run {
+                LockedFolderStore.shared.reloadForLibrary()
+                BackupActivity.shared.lastSummary = nil
+                BackupActivity.shared.message = nil
+            }
             lap("saved index restored (\(saved.count) items)")
             Task.detached(priority: .utility) { [self] in
                 let summary = try? await library.scan(full: true)
@@ -148,7 +233,11 @@ final class AppEnvironment: @unchecked Sendable {
             return
         }
         let summary = try await library.scan(full: true)
-        await MainActor.run { BackupActivity.shared.lastSummary = nil; BackupActivity.shared.message = nil }
+        await MainActor.run {
+            LockedFolderStore.shared.reloadForLibrary()
+            BackupActivity.shared.lastSummary = nil
+            BackupActivity.shared.message = nil
+        }
         lap("scanned")
         appLog("Switched library: \(summary.items) items")
         Task.detached(priority: .utility) { [self] in
@@ -165,14 +254,51 @@ final class AppEnvironment: @unchecked Sendable {
         for _ in 0..<40 where engine.isRunning { try? await Task.sleep(nanoseconds: 250_000_000) }
         await TrashSync.shared.sendBeforeLeaving()
         await MetaSync.shared.sendBeforeLeaving()
+        TrashSync.shared.resetState()
         if let current = library.chatId { LibrarySnapshots.saveChoices(chatId: current, store: store) }
+        // Made first: if that fails, the current library and its index stay exactly as they were.
+        let recovery: RecoveryKey?
+        if usesTelegram {
+            recovery = try await library.createLibrary(title: title, passphrase: passphrase).recoveryKey
+        } else {
+            // A Drive library's new library goes in the same Google Drive; Drive libraries are always encrypted.
+            guard let passphrase else { throw LibraryError.locked }
+            recovery = try await library.createDriveLibrary(title: title, passphrase: passphrase).1
+        }
         try store.deleteAll()
         reader.forgetCaches()
-        library.forget()
-        let created = try await library.createLibrary(title: title, passphrase: passphrase)
-        await MainActor.run { BackupActivity.shared.lastSummary = nil; BackupActivity.shared.message = nil }
+        await MainActor.run {
+            LockedFolderStore.shared.reloadForLibrary()
+            BackupActivity.shared.lastSummary = nil
+            BackupActivity.shared.message = nil
+        }
         appLog("Created and switched to a new library")
-        return created.recoveryKey
+        return recovery
+    }
+
+    /// Switches to another Drive library in the same Google account, checked first (header, passphrase) so a wrong
+    /// passphrase leaves the open library as it is. Then the index is rebuilt from the new library.
+    func switchLibrary(toDrive target: DriveProvider.Library, passphrase: String?) async throws {
+        guard let verified = try await library.verify(drive: target, secret: passphrase) else { throw LibraryError.noLibrary }
+        engine.stopForLibrarySwitch()
+        for _ in 0..<40 where engine.isRunning { try? await Task.sleep(nanoseconds: 250_000_000) }
+        await TrashSync.shared.sendBeforeLeaving()
+        await MetaSync.shared.sendBeforeLeaving()
+        TrashSync.shared.resetState()
+        reader.forgetCaches()
+        library.use(verified)
+        try store.deleteAll()
+        let summary = try await library.scan(full: true)
+        await MainActor.run {
+            LockedFolderStore.shared.reloadForLibrary()
+            BackupActivity.shared.lastSummary = nil
+            BackupActivity.shared.message = nil
+        }
+        appLog("Switched Drive library: \(summary.items) items")
+        Task.detached(priority: .utility) { [self] in
+            let linked = engine.relinkRestoredItems()
+            if linked > 0 { appLog("Linked \(linked) restored items to this \(Device.name)") }
+        }
     }
 
     /// Wipes local state (sign out / reset). The Telegram channel is not touched.
@@ -183,17 +309,21 @@ final class AppEnvironment: @unchecked Sendable {
         DemoMode.exit()
         // Stop uploads before the session goes; the paused flag is wiped with the other settings below.
         engine.pause()
+        for _ in 0..<20 where engine.isRunning { try? await Task.sleep(nanoseconds: 250_000_000) }
         // The second copy's folder isn't touched; only the setting goes, with the others below.
         secondCopy.cancelRun()
         await TrashSync.shared.sendBeforeLeaving()
         await MetaSync.shared.sendBeforeLeaving()
+        TrashSync.shared.resetState()
+        dropStorageCache()
         if keepingChoices, let current = library.chatId { LibrarySnapshots.saveChoices(chatId: current, store: store) }
-        await td.logOut()
-        await td.destroyLocalData()
+        // Clear library location and local index before waiting on TDLib so any in-flight scan or rebuilt UI sees an empty store.
+        library.forget()
         try? store.deleteAll()
+        await MainActor.run { LockedFolderStore.shared.reloadForLibrary() }
+        await td.destroyLocalData()
         thumbnailCache.clear()
         originalsCache.clear()
-        library.forget()
         reader.forgetCaches()
         try? FileManager.default.removeItem(at: stagingDirectory)
         try? FileManager.default.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)

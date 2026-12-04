@@ -8,7 +8,7 @@ final class SignInErrorsTests: XCTestCase {
         app.passIntro()
         let phone = app.textFields["Phone number"]
         XCTAssertTrue(phone.waitForExistence(timeout: 15))
-        let dial = app.textFields["Country code"]; dial.tap()
+        let dial = app.textFields["Country code"]; dial.waitUntilHittable(); dial.tap()
         dial.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4) + "1")
         phone.tap(); phone.typeText("5550100199")
         app.buttons["Continue"].tap()

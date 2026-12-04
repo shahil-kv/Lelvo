@@ -60,12 +60,12 @@ public enum JobMachine {
             j.state = .failed
             j.transientFailure = false
             j.attempts += 1
-            j.lastError = "Telegram stored a file with a different size than was uploaded."
+            j.lastError = "The cloud stored a file with a different size than was uploaded."
         case (.uploading, .floodWait(let s)):
-            // Telegram's instruction, not our failure: wait and try again without counting an attempt.
+            // Rate limit from the storage provider, not our failure: wait and try again without counting an attempt.
             j.state = .pending
             j.notBefore = now.addingTimeInterval(TimeInterval(max(1, s)))
-            j.lastError = "Telegram asked to wait \(s) s (FLOOD_WAIT)."
+            j.lastError = "Storage asked to wait \(s) s before trying again."
         case (.uploading, .error(let reason, let transient)):
             j.attempts += 1
             j.lastError = reason

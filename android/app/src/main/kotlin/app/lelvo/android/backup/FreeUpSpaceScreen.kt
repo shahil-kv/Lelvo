@@ -123,27 +123,41 @@ fun FreeUpSpaceScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mo
         }
     }
 
-    fun remove() = scope.launch {
-        try {
-            val safe = service.safeToRemove(verified)
-            if (safe.isEmpty()) { Messages.show(Messages.Style.Info, "Nothing to remove", "Check what's safe to remove again."); return@launch }
-            if (Build.VERSION.SDK_INT < 30) { Messages.show(Messages.Style.Info, "Removing needs Android 11 or later"); return@launch }
-            val uris = withContext(Dispatchers.IO) { service.files(safe).map { it.uri } }
-            if (uris.isEmpty()) { Messages.show(Messages.Style.Info, "Nothing to remove", "Those items are already off this phone."); reload++; return@launch }
-            removing = safe
-            // Small pictures of the first few, loaded now: once in the trash, the phone no longer hands them out.
-            if (!reduceMotion) previews = withContext(Dispatchers.IO) {
-                val loader = SingletonImageLoader.get(context)
-                safe.take(8).mapNotNull { item ->
-                    val id = item.localId ?: return@mapNotNull null
-                    val uri = app.photos.uris(listOf(id)).firstOrNull() ?: return@mapNotNull null
-                    val image = (loader.execute(ImageRequest.Builder(context).data(PhoneThumbnail(uri)).size(120).build()) as? SuccessResult)?.image
-                    image?.let { id to it.toBitmap() }
-                }.toMap()
+    var removingBusy by remember { mutableStateOf(false) }
+
+    fun remove() {
+        if (removingBusy) return
+        removingBusy = true
+        scope.launch {
+            try {
+                // Slice to Android's 400-URI Binder batch limit BEFORE re-verifying against Telegram/Drive.
+                val candidates = verified.take(400)
+                val safe = service.safeToRemove(candidates)
+                if (safe.isEmpty()) { Messages.show(Messages.Style.Info, "Nothing to remove", "Check what's safe to remove again."); return@launch }
+                if (Build.VERSION.SDK_INT < 30) { Messages.show(Messages.Style.Info, "Removing needs Android 11 or later"); return@launch }
+                val batch = safe
+                val uris = withContext(Dispatchers.IO) { service.files(batch).map { it.uri } }
+                if (uris.isEmpty()) { Messages.show(Messages.Style.Info, "Nothing to remove", "Those items are already off this phone."); reload++; return@launch }
+                removing = batch
+                // Small pictures of the first few, loaded now: once in the trash, the phone no longer hands them out.
+                if (!reduceMotion) previews = withContext(Dispatchers.IO) {
+                    val loader = SingletonImageLoader.get(context)
+                    batch.take(8).mapNotNull { item ->
+                        val id = item.localId ?: return@mapNotNull null
+                        val uri = app.photos.uris(listOf(id)).firstOrNull() ?: return@mapNotNull null
+                        val image = (loader.execute(ImageRequest.Builder(context).data(PhoneThumbnail(uri)).size(120).build()) as? SuccessResult)?.image
+                        image?.let { id to it.toBitmap() }
+                    }.toMap()
+                }
+                trash.launch(IntentSenderRequest.Builder(MediaStore.createTrashRequest(context.contentResolver, uris, true).intentSender).build())
+            } catch (e: IllegalStateException) {
+                Messages.show(Messages.Style.Failure, "Couldn't check your library", e.message)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                Messages.show(Messages.Style.Failure, "Couldn't remove items", e.message)
+            } finally {
+                removingBusy = false
             }
-            trash.launch(IntentSenderRequest.Builder(MediaStore.createTrashRequest(context.contentResolver, uris, true).intentSender).build())
-        } catch (e: IllegalStateException) {
-            Messages.show(Messages.Style.Failure, "Couldn't check your library", e.message)
         }
     }
 
@@ -168,7 +182,7 @@ fun FreeUpSpaceScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mo
                         Text("Free up space on this phone", style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
                     }
                     Text(
-                        if (f != null) "Freed from ${"%,d".format(f.first)} item${if (f.first == 1) "" else "s"}. They're still in your Telegram library and in Lelvo. Empty the trash in your gallery app to get the space back now."
+                        if (f != null) "Freed from ${"%,d".format(f.first)} item${if (f.first == 1) "" else "s"}. They're still in ${app.library.words.yourLibrary} and in Lelvo. Empty the trash in your gallery app to get the space back now."
                         else "Remove photos and videos from this phone that are already safely backed up, to get storage back. They stay in Lelvo, and you can save any of them back anytime.",
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
                     )
@@ -179,7 +193,7 @@ fun FreeUpSpaceScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mo
                 ValueRow("Backed up and on this phone", list?.size?.let { "%,d".format(it) } ?: "…")
                 ValueRow("Checked, safe to remove", "%,d".format(verified.size))
                 ValueRow("Space you can free", Formatter.formatShortFileSize(context, FreeUpSpace.bytes(verified)))
-                Note("Before anything is offered, Lelvo checks in Telegram that every part of it is really there. Items not fully backed up, or changed after their backup, are never offered.")
+                Note("Before anything is offered, Lelvo checks in ${app.library.words.name} that every part of it is really there. Items not fully backed up, or changed after their backup, are never offered.")
             }
             item("actions") {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -193,9 +207,21 @@ fun FreeUpSpaceScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mo
                                 checking = scope.launch {
                                     val all = list.orEmpty()
                                     checked = 0
+                                    val now = System.currentTimeMillis()
                                     val ok = ArrayList<LibraryItem>()
+                                    // Drive answers for the whole library in a few calls; Telegram is asked item by item.
+                                    val known = try {
+                                        service.describeParts(all)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        Messages.show(Messages.Style.Failure, "Couldn't check ${app.library.words.yourLibrary}", e.message ?: "Check your connection and try again.")
+                                        checking = null
+                                        return@launch
+                                    }
                                     for (item in all) {
-                                        if (service.verify(item)) ok += item
+                                        // Freshly verified items were intentionally skipped by describeParts(); keep them verified.
+                                        if (FreeUpSpace.isFreshlyVerified(item, now) || service.verify(item, known)) ok += item
                                         checked++
                                         verified = ok.toList()
                                     }
@@ -203,12 +229,12 @@ fun FreeUpSpaceScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mo
                                     reload++
                                 }
                             },
-                            enabled = !list.isNullOrEmpty(), modifier = Modifier.fillMaxWidth(),
+                            enabled = !list.isNullOrEmpty() && !removingBusy, modifier = Modifier.fillMaxWidth(),
                         ) { Text("Check what's safe to remove") }
                         if (verified.isNotEmpty()) Button(
-                            onClick = { remove() }, modifier = Modifier.fillMaxWidth(),
+                            onClick = { remove() }, enabled = !removingBusy, modifier = Modifier.fillMaxWidth(),
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                        ) { Text("Remove ${"%,d".format(verified.size)} item${if (verified.size == 1) "" else "s"} (${Formatter.formatShortFileSize(context, FreeUpSpace.bytes(verified))})") }
+                        ) { Text(if (removingBusy) "Preparing…" else "Remove ${"%,d".format(verified.size)} item${if (verified.size == 1) "" else "s"} (${Formatter.formatShortFileSize(context, FreeUpSpace.bytes(verified))})") }
                     }
                 }
                 Note("Android asks you to confirm. Removed items go to the trash on this phone for 30 days; empty it to get the space back right away. They stay in Lelvo as cloud items.")

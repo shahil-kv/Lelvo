@@ -83,10 +83,14 @@ fun LibrariesScreen(app: LelvoApp, onClose: () -> Unit) {
     var switching by remember { mutableStateOf<ChannelChoice?>(null) }
     var renaming by remember { mutableStateOf<ChannelChoice?>(null) }
     var creating by remember { mutableStateOf<LibrarySetup?>(null) }
-    val current = app.library.chatId
+    val currentLocation = app.library.location
+    val words = app.library.words
+    val isDrive = !app.library.usesTelegram
 
     LaunchedEffect(reload) {
-        channels = runCatching { app.library.candidateChannels() }.getOrElse {
+        channels = runCatching {
+            if (isDrive) app.library.driveChoices() else app.library.candidateChannels()
+        }.getOrElse {
             if (it !is CancellationException) Messages.show(Messages.Style.Failure, "Couldn't load your libraries", it.sentence())
             channels ?: emptyList()
         }
@@ -117,13 +121,18 @@ fun LibrariesScreen(app: LelvoApp, onClose: () -> Unit) {
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(16.dp),
             )
-            val libraries = channels?.filter { it.isLibrary }?.sortedWith(compareBy({ it.id != current }, { it.title.lowercase() }))
+            fun isCurrentChoice(c: ChannelChoice): Boolean = when (currentLocation) {
+                is app.lelvo.core.storage.LibraryLocation.Telegram -> c.drive == null && c.id == currentLocation.chatId
+                is app.lelvo.core.storage.LibraryLocation.Drive -> c.drive?.libraryId == currentLocation.libraryId
+                null -> false
+            }
+            val libraries = channels?.filter { it.isLibrary }?.sortedWith(compareBy({ !isCurrentChoice(it) }, { it.title.lowercase() }))
             if (libraries == null) Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                 Text("Looking for your libraries…", Modifier.padding(start = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             libraries?.forEach { c ->
-                val isCurrent = c.id == current
+                val isCurrent = isCurrentChoice(c)
                 ListItem(
                     leadingContent = { LibraryTile(c.encrypted) },
                     headlineContent = { Text(c.title) },
@@ -150,8 +159,8 @@ fun LibrariesScreen(app: LelvoApp, onClose: () -> Unit) {
             ListItem(
                 leadingContent = { Icon(painterResource(R.drawable.ic_sync), null) },
                 headlineContent = { Text("Re-scan the current library") },
-                supportingContent = { Text("Reads it from Telegram again", color = MaterialTheme.colorScheme.onSurfaceVariant) },
-                modifier = Modifier.clickable(enabled = busy == null && current != null) {
+                supportingContent = { Text("Reads it from ${words.name} again", color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                modifier = Modifier.clickable(enabled = busy == null && currentLocation != null) {
                     busy = "Re-scanning…"
                     scope.launch {
                         try {
@@ -174,18 +183,31 @@ fun LibrariesScreen(app: LelvoApp, onClose: () -> Unit) {
                 headlineContent = { Text("New library") },
                 supportingContent = { Text("Empty and end-to-end encrypted. Your current library stays as it is.", color = MaterialTheme.colorScheme.onSurfaceVariant) },
                 modifier = Modifier.clickable(enabled = busy == null) {
-                    creating = LibrarySetup(app.library, scope, beforeCreate = { app.model.prepareForLibraryChange() }).also { it.load() }
+                    creating = LibrarySetup(
+                        library = app.library,
+                        scope = scope,
+                        beforeCreate = {
+                            app.model.prepareForLibraryChange()
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { app.store.deleteAll() }
+                        },
+                        staging = java.io.File(app.noBackupFilesDir, "staging"),
+                    ).also { it.forDrive = isDrive; it.load() }
                 },
             )
         }
     }
 
     switching?.let { c ->
-        SwitchDialog(c, onDismiss = { switching = null }) { secret, fail ->
+        SwitchDialog(c, words.name, onDismiss = { switching = null }) { secret, fail ->
             busy = "Switching to ${c.title}…"
             scope.launch {
                 try {
-                    app.model.switchLibrary(c.id, secret)
+                    val driveLib = c.drive
+                    if (driveLib != null) {
+                        app.model.switchDriveLibrary(driveLib, secret)
+                    } else {
+                        app.model.switchLibrary(c.id, secret)
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -217,7 +239,9 @@ fun LibrariesScreen(app: LelvoApp, onClose: () -> Unit) {
             busy = "Renaming…"
             scope.launch {
                 try {
-                    app.library.rename(c.id, title)
+                    val driveLib = c.drive
+                    if (driveLib != null) app.library.renameDrive(driveLib.folderId, title)
+                    else app.library.rename(c.id, title)
                     reload++
                 } catch (e: CancellationException) {
                     throw e
@@ -245,7 +269,7 @@ private fun LibraryTile(encrypted: Boolean) {
 
 /** Asks for the other library's passphrase; it's checked before this phone leaves the current library. */
 @Composable
-private fun SwitchDialog(c: ChannelChoice, onDismiss: () -> Unit, onSwitch: (String, (String) -> Unit) -> Unit) {
+private fun SwitchDialog(c: ChannelChoice, storageName: String, onDismiss: () -> Unit, onSwitch: (String, (String) -> Unit) -> Unit) {
     var secret by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var working by remember { mutableStateOf(false) }
@@ -260,7 +284,7 @@ private fun SwitchDialog(c: ChannelChoice, onDismiss: () -> Unit, onSwitch: (Str
         title = { Text("Switch to “${c.title}”?") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Lelvo loads this library from Telegram and links this phone's photos to it. Backups then go here.")
+                Text("Lelvo loads this library from $storageName and links this phone's photos to it. Backups then go here.")
                 OutlinedTextField(
                     secret, { secret = it; error = null }, singleLine = true, enabled = !working,
                     label = { Text("Passphrase or recovery key") }, isError = error != null,

@@ -13,6 +13,7 @@ dependencies {
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.launcher)
     testImplementation(kotlin("test-junit5"))
+    testImplementation(libs.kotlinx.coroutines.core)
     // Argon2id for the format 2 header vectors. Tests only: the app plugs argon2kt into `Argon2id`.
     testImplementation(libs.bouncycastle.provider)
 }

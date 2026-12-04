@@ -28,6 +28,7 @@ final class BackupButtonsTests: XCTestCase {
         let phone = app.textFields["Phone number"]
         XCTAssertTrue(phone.waitForExistence(timeout: 15))
         let dial = app.textFields["Country code"]
+        dial.waitUntilHittable()
         dial.tap()
         dial.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4) + "1")
         phone.tap()
@@ -92,7 +93,7 @@ final class BackupButtonsTests: XCTestCase {
     }
 
     func testKeepAwakeSwitch() {
-        let toggle = app.switches["Keep iPhone awake while backing up"]
+        let toggle = app.switches["Keep iPhone awake"]
         for _ in 0..<4 where !toggle.isHittable { app.swipeUp() }
         XCTAssertTrue(toggle.exists)
         let before = toggle.value as? String

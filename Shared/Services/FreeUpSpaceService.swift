@@ -38,29 +38,53 @@ final class FreeUpSpaceService: @unchecked Sendable {
         return Date().timeIntervalSince(at) < Self.verificationLifetime
     }
 
-    /// Confirms every part of every required resource is still in the channel with the recorded size.
-    func verify(_ item: MediaItem) async -> Bool {
-        guard item.status == .backedUp, item.sizeClass == .normal, let chatId = env.library.chatId else { return false }
+    /// Every part `verify` must find, or nil when the item can't pass (a part never uploaded).
+    private func requiredParts(_ item: MediaItem) -> [RemoteFile]? {
         var parts: [RemoteFile] = []
         if item.cloudParts != nil {
             for role in item.requiredCaptionRoles where role != "t" {
                 let p = item.parts(role)
-                guard !p.isEmpty, p.count == (item.expectedParts?[role] ?? 1) else { return false }
+                guard !p.isEmpty, p.count == (item.expectedParts?[role] ?? 1) else { return nil }
                 parts += p
             }
         } else {
             parts = [item.original, item.pairedVideo].compactMap { $0 }
-            if item.kind == .livePhoto && item.pairedVideo == nil { return false }
+            if item.kind == .livePhoto && item.pairedVideo == nil { return nil }
         }
-        guard !parts.isEmpty else { return false }
+        return parts.isEmpty ? nil : parts
+    }
+
+    /// What the storage says about every part of `items`, asked in one go where that takes a few calls instead of one
+    /// per part (Drive lists the folder: EDGE_CASES F8). nil where asking part by part is the way (Telegram). Fresh:
+    /// call it right before the checks it feeds, never keep it.
+    func describeParts(of items: [MediaItem], skippingFresh: Bool = true) async throws -> [ObjectRef: ObjectInfo]? {
+        guard let storage = env.storage, storage.kind == .drive else { return nil }
+        let refs = items.filter { !skippingFresh || !isFreshlyVerified($0) }.flatMap { requiredParts($0) ?? [] }
+            .filter { $0.provider == storage.kind }.map(\.ref)
+        guard !refs.isEmpty else { return [:] }
+        return try await storage.describeAll(refs)
+    }
+
+    /// Confirms every part of every required resource is still in the channel with the recorded size. `known`: what
+    /// `describeParts` just said; a part missing from it is gone.
+    func verify(_ item: MediaItem, known: [ObjectRef: ObjectInfo]? = nil) async -> Bool {
+        guard item.status == .backedUp, item.sizeClass == .normal, let storage = env.storage,
+              let parts = requiredParts(item) else { return false }
         do {
-            try await env.td.waitUntilReady(timeout: 20)
+            if storage.kind == .telegram { try await env.td.waitUntilReady(timeout: 20) }
             for part in parts {
-                guard let (file, _) = try await env.td.documentFile(chatId: chatId, messageId: part.messageId) else {
-                    AppLog.shared.warn("Verification: message \(part.messageId) of \(item.filename) is gone")
+                // Each part is checked where it is stored. A part from another storage than the library's can't be
+                // checked here, so the phone copy stays.
+                guard part.provider == storage.kind else {
+                    AppLog.shared.warn("Verification: a part of \(item.filename) is in another storage; keeping the photo")
                     return false
                 }
-                guard file.size == part.size, file.remote.isUploadingCompleted || !file.remote.id.isEmpty else {
+                let found = if let known { known[part.ref] } else { try await storage.describe(part.ref) }
+                guard let info = found else {
+                    AppLog.shared.warn("Verification: a part of \(item.filename) is gone")
+                    return false
+                }
+                guard info.size == part.size else {
                     AppLog.shared.warn("Verification: size mismatch for \(item.filename)")
                     return false
                 }
@@ -75,19 +99,25 @@ final class FreeUpSpaceService: @unchecked Sendable {
 
     /// Deletes verified items from the photo library. Their records stay, so they remain in the gallery as cloud items.
     /// Returns the local identifiers that are really gone from the photo library.
-    func delete(_ items: [MediaItem]) async throws -> Set<String> {
+    func delete(_ items: [MediaItem], requireFreshVerification: Bool = true) async throws -> Set<String> {
         // A photo may have been deleted from the backup on another device since this list was made. If that can't be
         // checked, nothing goes, and the current state of each item decides, not the state when it was listed.
         do { try await env.library.catchUp() } catch { throw TrashError.needsConnection }
         guard !env.library.needsRepairScan else { throw TrashError.needsConnection }
         let current = (try? env.store.items(ids: items.map(\.id))) ?? []
+        // Asked again right now, all at once where the storage can (a check from earlier isn't enough to delete on).
+        let known: [ObjectRef: ObjectInfo]?
+        do { known = try await describeParts(of: current, skippingFresh: false) } catch {
+            AppLog.shared.warn("Free up space: couldn't check \(StorageWords.current.yourLibrary) just now: \(error.localizedDescription)")
+            throw TrashError.needsConnection
+        }
         var safe: [MediaItem] = []
         for item in current {
-            guard isFreshlyVerified(item), item.sizeClass == .normal, item.status == .backedUp else { continue }
+            guard (!requireFreshVerification || isFreshlyVerified(item)), item.sizeClass == .normal, item.status == .backedUp else { continue }
             guard let id = item.localIdentifier, let asset = env.photos.asset(localIdentifier: id),
                   !hasUnbackedChanges(item, asset: asset) else { continue }
             // Checked in Telegram again right now: a check from earlier (up to a day old) isn't enough to delete on.
-            guard await verify(item) else {
+            guard await verify(item, known: known) else {
                 AppLog.shared.warn("Free up space: kept \(item.filename), it couldn't be confirmed in Telegram just now")
                 continue
             }

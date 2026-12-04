@@ -9,13 +9,17 @@ public struct CloudMessage: Equatable, Sendable {
     public let uniqueId: String
     /// Size of the stored document (part size for split files).
     public let size: Int64
+    /// The object on a provider other than Telegram (Drive). Its `messageId` is then only the object's place in this
+    /// listing's order (CLOUD_FORMAT §10.4), never stored. nil: a Telegram message.
+    public let objectRef: ObjectRef?
 
-    public init(messageId: Int64, meta: CaptionMeta, fileId: String, uniqueId: String, size: Int64) {
+    public init(messageId: Int64, meta: CaptionMeta, fileId: String, uniqueId: String, size: Int64, objectRef: ObjectRef? = nil) {
         self.messageId = messageId
         self.meta = meta
         self.fileId = fileId
         self.uniqueId = uniqueId
         self.size = size
+        self.objectRef = objectRef
     }
 }
 
@@ -31,6 +35,10 @@ public enum LibraryIndexer {
     /// item's newer messages. Each role's caption comes from the item itself (that role's own name, size and hash),
     /// never from whichever message happened to be new: a fast version uploaded later must not become the original.
     public static func knownMessages(of item: MediaItem, excluding scanned: Set<Int64>) -> [CloudMessage] {
+        knownMessages(of: item) { scanned.contains($0.messageId) }
+    }
+
+    static func knownMessages(of item: MediaItem, without gone: (RemoteFile) -> Bool) -> [CloudMessage] {
         let kind: CaptionMeta.Kind = item.kind == .livePhoto ? .live : (item.kind == .video ? .video : .photo)
         var out: [CloudMessage] = []
         for (role, parts) in item.cloudParts ?? [:] {
@@ -60,10 +68,11 @@ public enum LibraryIndexer {
             meta.ed = role == "o" && item.hasEdit == true ? 1 : nil
             meta.e = item.encrypted ? 1 : nil
             let count = item.expectedParts?[role] ?? parts.count
-            for (i, f) in parts.enumerated() where !scanned.contains(f.messageId) {
+            for (i, f) in parts.enumerated() where !gone(f) {
                 var m = meta
                 m.p = count > 1 ? [Int64(i), Int64(count), parts.first?.size ?? 0] : nil
-                out.append(CloudMessage(messageId: f.messageId, meta: m, fileId: f.fileId, uniqueId: f.fileUniqueId, size: f.size))
+                out.append(CloudMessage(messageId: f.messageId, meta: m, fileId: f.fileId, uniqueId: f.fileUniqueId, size: f.size,
+                                        objectRef: f.provider == .telegram ? nil : f.ref))
             }
         }
         return out
@@ -79,11 +88,20 @@ public enum LibraryIndexer {
     /// deleted them): rebuilt from the messages left, or handled like an item that vanished. Phone-linked items are never
     /// removed; they become "not found" so they upload again.
     public static func afterDeleting(_ deleted: Set<Int64>, from item: MediaItem) -> DeleteOutcome {
-        let owned = (item.cloudParts ?? [:]).values.flatMap { $0.map(\.messageId) }
-        guard owned.contains(where: deleted.contains) else { return .unchanged }
+        afterDeleting(item) { deleted.contains($0.messageId) }
+    }
+
+    /// The same for a library without message ids (Drive): the objects with these ids are gone, deleted or trashed
+    /// outside Lelvo (EDGE_CASES F9). Object ids, never ranks: a rank from one listing means nothing in the next.
+    public static func afterDeleting(objects deleted: Set<String>, from item: MediaItem) -> DeleteOutcome {
+        afterDeleting(item) { $0.provider != .telegram && deleted.contains($0.objectId) }
+    }
+
+    static func afterDeleting(_ item: MediaItem, gone: (RemoteFile) -> Bool) -> DeleteOutcome {
+        guard (item.cloudParts ?? [:]).values.contains(where: { $0.contains(where: gone) }) else { return .unchanged }
         // Being uploaded by this device: the upload path owns its parts and checks them itself.
         guard item.status != .uploading, item.status != .queued else { return .unchanged }
-        if var rebuilt = build(knownMessages(of: item, excluding: deleted)).items.first(where: { $0.id == item.id }) {
+        if var rebuilt = build(knownMessages(of: item, without: gone)).items.first(where: { $0.id == item.id }) {
             rebuilt = rebuilt.keepingLocalState(from: item)
             // Incomplete ones too: part of the item going doesn't take it out of Recently Deleted.
             if item.status == .trashed {
@@ -155,7 +173,13 @@ public enum LibraryIndexer {
             for (role, parts) in roles {
                 let ordered = parts.sorted { $0.key < $1.key }.map(\.value)
                 let expected = ordered.first?.meta.part?.count ?? 1
-                let files = ordered.map { RemoteFile(messageId: $0.messageId, fileId: $0.fileId, fileUniqueId: $0.uniqueId, size: $0.size) }
+                let files = ordered.map { m -> RemoteFile in
+                    guard let ref = m.objectRef, ref.provider != .telegram else {
+                        return RemoteFile(messageId: m.messageId, fileId: m.fileId, fileUniqueId: m.uniqueId, size: m.size)
+                    }
+                    // A Drive object's place in one listing means nothing later: it is addressed by its ref only.
+                    return RemoteFile(messageId: 0, fileId: "", fileUniqueId: "", size: m.size, provider: ref.provider, objectId: ref.id)
+                }
                 // Gaps in the part sequence mean an incomplete upload.
                 let contiguous = parts.keys.sorted() == Array(0..<parts.count)
                 item.setParts(files, role: role, expected: contiguous ? expected : expected + 1)

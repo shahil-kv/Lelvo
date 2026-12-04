@@ -41,8 +41,10 @@ If you need the 14-day closed test, plan at least 3–4 weeks from first upload 
    Declaration** in Play Console with a clear explanation.
 2. **Foreground Service (`FOREGROUND_SERVICE_DATA_SYNC`) declaration + video** (Phase 3.3). Play Console requires a
    declaration and a short screen recording proving the foreground notification is visible during user-started backups.
-3. **App Access / Demo mode instructions** (Phase 2). Reviewers cannot receive a Telegram SMS/app login code. You must
-   enter the demo phone number (`+1 555 010 0199`) and code (`24680`) in Play Console → *App content → App access*.
+3. **App Access / Demo mode instructions** (Phase 2). Reviewers can finish the 5-page intro and browse the local photo
+   timeline with **no sign-in**. To test cloud backup without a real Telegram SMS/app login code, enter the demo phone
+   number (`+1 555 010 0199`) and code (`24680`) after tapping **Turn on backup → Telegram**, and include those
+   instructions in Play Console → *App content → App access*.
 4. **Telegram's disclosure and naming rules** (Phase 1.2, 5.4). Keep the Telegram API disclosure at the top of the store
    description, and never put "Telegram" in the app title, icon or feature graphic.
 
@@ -77,7 +79,7 @@ Verified by manual audit + `sunvali/play-store-review-skill` (`scan_android.py`,
 | Sign out & local data reset | ✅ | `SettingsScreen.kt` → "Sign out and reset this phone" |
 | Open-source acknowledgements | ✅ | Fixed: **MapLibre Native** and **Google ML Kit** added to `HelpScreens.kt` and `NOTICE.md` |
 | Release artifact format | ✅ | Fixed: `.github/workflows/android-release.yml` now builds both `.apk` and Play Store `.aab` + `mapping.txt` (`lelvo-android-play` artifact) |
-| In-app intro screenshots | 🔧 (optional) | `IntroScreen.kt` (`drawable-nodpi/feature_*.jpg`) currently uses iPhone 17 Pro screenshots; replace with Android screenshots when convenient |
+| In-app intro | ✅ | Native Material 3 5-page intro (`IntroScreen.kt`, `IntroSheets.kt`) with demo photo wall, Material Symbols tiles, light/dark support, Baseline Profile, and no sign-in required to reach the app |
 
 ### Upcoming Play Console deadlines to watch (2026–2027)
 
@@ -258,11 +260,16 @@ Select **All or some functionality in my app is restricted**, click **Add instru
 - **Any other information:**
   ```
   Lelvo backs up photos and videos to a private channel in the user's own Telegram account using
-  the official Telegram API (TDLib). We run no servers of our own. Because real Telegram sign-in
-  requires a one-time code sent to that account's Telegram app or SMS, we provide a built-in demo
-  mode with a full sample library:
+  the official Telegram API (TDLib). We run no servers of our own.
 
-  1. Tap through the intro screens and grant or deny Photos permission (both work).
+  NO SIGN-IN NEEDED TO TRY THE APP:
+  1. Swipe or tap through the 5-page intro and grant or deny Photos permission on page 5 (both work).
+  2. Tap "Start using Lelvo". The app opens directly onto the phone's photo timeline with no sign-in.
+
+  TESTING CLOUD BACKUP (DEMO MODE):
+  Because real Telegram sign-in requires a one-time code sent to that account's Telegram app or SMS,
+  we provide a built-in demo mode with a full sample library:
+  1. On the Photos or Backup tab, tap "Turn on backup", then choose "Telegram".
   2. On the sign-in screen, enter phone number +1 555 010 0199 and tap Continue.
   3. Enter verification code 24680.
   4. The demo library opens with a banner at the top. You can test the timeline, photo viewer,
@@ -522,7 +529,7 @@ A rejection is normal and fixable. Read the exact policy email and Play Console 
 | **Release (R8) build tested on the Pixel_9 emulator, clean install** (28 Nov): intro, Photos denied, demo sign-in, timeline, video playback, map tiles, search, simulated backup, About links, Sign out and reset. No crash, no R8 errors | ✅ done |
 | Intro promised search by "text and things" (Pro-only / not on Android): now "Places, dates and kinds of photos" (Android and iOS) | ✅ done |
 | Demo Backup tab showed 0 everywhere: now 6 on this phone · 36 only in the cloud, 6 verified after Back up now (Android; iOS counts aligned) | ✅ done |
-| Intro feature pictures on Android are iPhone screenshots (iOS status bar and tab bar) | ⬜ polish, not a rejection cause: replace with Android demo screens |
+| Native Material 3 5-page intro, no sign-in before the app, Baseline Profile, and Compose UI tests (`OnboardingFlowTest`) | ✅ done |
 | Real Telegram sign-in on the release build (production servers) | 🧪 todo with a spare account, not the owner's |
 | Play Console account, declarations, Data Safety, screenshots | 📝 todo |
 | Closed testing (12 testers × 14 days, if Personal account) | 🧪 todo |

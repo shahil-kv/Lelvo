@@ -53,13 +53,12 @@ final class SearchButtonsTests: XCTestCase {
         }
     }
 
-    func testScreenshotsSuggestionAnswers() {
-        let row = button("Screenshots")
-        reveal(row)
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
-        row.tap()
-        XCTAssertTrue(app.staticTexts["No Results"].waitForExistence(timeout: 10) || grid.waitForExistence(timeout: 5),
-                      "It shows results or says there are none")
+    /// Kinds are offered only when they find something: the sample library has videos but no screenshots.
+    func testKindsShownOnlyWhenTheyHaveItems() {
+        let videos = button("Videos")
+        reveal(videos)
+        XCTAssertTrue(videos.waitForExistence(timeout: 10))
+        XCTAssertFalse(button("Screenshots").exists, "An empty kind isn't offered")
     }
 
     func testTypingFindsAndOpensAResult() {
@@ -96,17 +95,33 @@ final class SearchButtonsTests: XCTestCase {
         XCTAssertFalse(recent.waitForExistence(timeout: 2), "Clear forgets recent searches")
     }
 
-    func testShowMoreAndLessOnMonths() {
-        let more = button("Show More")
-        reveal(more)
-        XCTAssertTrue(more.waitForExistence(timeout: 10), "Long sections offer Show More")
-        more.tap()
-        let less = button("Show Less")
-        reveal(less)
-        XCTAssertTrue(less.waitForExistence(timeout: 5), "Show More opens the rest")
-        screenshot("show-more")
-        less.tap()
-        XCTAssertTrue(button("Show More").waitForExistence(timeout: 5), "Show Less closes it")
+    func testSeeAllListsEverythingAndSearches() throws {
+        screenshot("home")
+        let seeAll = button("See All")
+        reveal(seeAll)
+        guard seeAll.waitForExistence(timeout: 10) else {
+            XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "20")).firstMatch.exists, "Months are suggested")
+            throw XCTSkip("The sample library has too few places and months for See All")
+        }
+        seeAll.tap()
+        XCTAssertTrue(app.navigationBars["Months"].waitForExistence(timeout: 5) || app.navigationBars["Places"].exists,
+                      "See All opens the whole section")
+        screenshot("see-all")
+        let tile = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS[c] %@", "20", "Kochi")).firstMatch
+        XCTAssertTrue(tile.waitForExistence(timeout: 5))
+        tile.tap()
+        XCTAssertTrue(grid.cells.firstMatch.waitForExistence(timeout: 15), "Choosing one searches")
+    }
+
+    func testTypingSuggestsAMonth() {
+        field.tap()
+        field.typeText("2026")
+        let suggestion = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "2026, Month")).firstMatch
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 10), "Matching months are suggested while typing")
+        screenshot("typing")
+        suggestion.tap()
+        XCTAssertTrue(grid.cells.firstMatch.waitForExistence(timeout: 15), "A suggestion searches")
+        XCTAssertFalse(suggestion.waitForExistence(timeout: 2), "The chosen suggestion isn't offered again")
     }
 
     func testAMonthSuggestionSearches() {

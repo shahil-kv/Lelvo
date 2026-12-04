@@ -53,6 +53,7 @@ struct MinuteBackupRow: View {
 // MARK: - Screen D: automatic backup
 
 struct AutomaticBackupExplainerView: View {
+    @AppStorage("autoBackup") private var autoBackup = false
     @StateObject private var status = AutomationStatus()
     @State private var showSetup = false
 
@@ -61,12 +62,24 @@ struct AutomaticBackupExplainerView: View {
     var body: some View {
         List {
             Section {
-                if working {
-                    Label("New photos back up within a minute of closing Camera.", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                        .padding(.vertical, 4)
-                } else {
-                    BackupTimingComparison()
+                Toggle("Back up automatically", isOn: $autoBackup)
+                    .onChange(of: autoBackup) { _, on in
+                        if on { BackgroundTasks.scheduleAll() }
+                    }
+            } footer: {
+                if !autoBackup {
+                    Text("Automatic backup is off. New photos only back up when you tap Back Up Now.")
+                }
+            }
+            if autoBackup {
+                Section {
+                    if working {
+                        Label("New photos back up within a minute of closing Camera.", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                            .padding(.vertical, 4)
+                    } else {
+                        BackupTimingComparison()
+                    }
                 }
             }
             if case .seemsOff = status.health {
@@ -99,7 +112,7 @@ struct AutomaticBackupExplainerView: View {
             }
             Section {
                 DisclosureGroup("Why does iPhone need this?") {
-                    Text("Your photos are encrypted on this iPhone and go straight to your Telegram library. There is no Lelvo server. iPhone pauses apps soon after you leave them, which closes the connection to Telegram, so Lelvo backs up at the moments above instead.")
+                    Text("Your photos are encrypted on this iPhone and go straight to \(StorageWords.current.yourLibrary). There is no Lelvo server. iPhone pauses apps soon after you leave them, which closes the connection to \(StorageWords.current.name), so Lelvo backs up at the moments above instead.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
             }
@@ -140,7 +153,7 @@ struct BackupTimingComparison: View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("You take a photo at \(Self.clock(Self.start))").font(.headline)
-                Text("When is it safe in your Telegram library?").font(.subheadline).foregroundStyle(.secondary)
+                Text("When is it safe in \(StorageWords.current.yourLibrary)?").font(.subheadline).foregroundStyle(.secondary)
             }
             lane(title: "Today", minutes: todayMinutes, fill: todayFill, color: .orange,
                  done: todayMinutes == Self.opened, when: "when you open Lelvo")
@@ -499,5 +512,60 @@ struct AutomationOfferCard: View {
             }
         }
         .task { status.refresh() }
+    }
+}
+
+// MARK: - Background App Refresh
+
+/// Shown on the Backup tab when automatic backup is on but iOS won't let Lelvo run in the background: without it,
+/// backups only run while Lelvo is open (EDGE_CASES P1; Immich and Ente document the same requirement).
+struct BackgroundRefreshCard: View {
+    @AppStorage(Prefs.Key.autoBackup) private var autoBackup = false
+    @State private var refresh = Self.current
+
+    private static var current: BackgroundRefresh {
+        #if DEBUG
+        // Screenshots: the simulator can't turn Background App Refresh off for one app.
+        if ProcessInfo.processInfo.arguments.contains("-QABackgroundRefreshOff") { return .denied }
+        #endif
+        return switch UIApplication.shared.backgroundRefreshStatus {
+        case .available: .available
+        case .denied: .denied
+        case .restricted: .restricted
+        @unknown default: .available
+        }
+    }
+
+    var body: some View {
+        Group {
+            if let notice = BackgroundRuns.backgroundRefreshNotice(autoBackup: autoBackup, refresh: refresh) {
+                Section {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label("Background App Refresh is off", systemImage: "arrow.clockwise.icloud")
+                            .font(.headline)
+                        Text(notice == .turnOn
+                             ? "Backups only run while Lelvo is open. Turn on Background App Refresh for Lelvo in Settings to back up while it's closed."
+                             : "Backups only run while Lelvo is open. Background App Refresh is blocked on this iPhone, for example by Screen Time.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if notice == .turnOn {
+                            Button("Open Settings") {
+                                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .accessibilityElement(children: .contain)
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.backgroundRefreshStatusDidChangeNotification)) { _ in
+            refresh = Self.current
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            refresh = Self.current
+        }
     }
 }

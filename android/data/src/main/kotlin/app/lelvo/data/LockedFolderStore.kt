@@ -169,7 +169,8 @@ class LockedFolderStore(context: Context) {
     }
 
     fun noteEnteredBackground() {
-        backgroundedAtMs = System.currentTimeMillis()
+        // Time since boot: setting the clock back can't stretch the auto-lock grace (iOS uses `systemUptime`).
+        backgroundedAtMs = android.os.SystemClock.elapsedRealtime()
         if (autoLockMs() == 0) lockSession()
     }
 
@@ -177,7 +178,8 @@ class LockedFolderStore(context: Context) {
         val at = backgroundedAtMs
         backgroundedAtMs = null
         if (!_unlocked.value || at == null) return
-        if (System.currentTimeMillis() - at >= autoLockMs()) lockSession()
+        val elapsed = android.os.SystemClock.elapsedRealtime() - at
+        if (elapsed >= autoLockMs() || elapsed < 0) lockSession()
     }
 
     fun autoLockMs(): Int = p.getInt(AUTO_LOCK_MS, DEFAULT_AUTO_LOCK_MS).coerceAtLeast(0)

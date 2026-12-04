@@ -39,6 +39,15 @@ object ThumbHashPlaceholder {
     /** Drops every decoded picture; they are rebuilt on demand. */
     fun trim() = cache.evictAll()
 
+    @Volatile private var animationsEnabled: Boolean? = null
+
+    internal fun animationsOn(context: android.content.Context): Boolean {
+        animationsEnabled?.let { return it }
+        val on = Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
+        animationsEnabled = on
+        return on
+    }
+
     /** Call off the main thread. Null for a malformed hash. */
     fun load(hash: String): ImageBitmap? {
         cache.get(hash)?.let { return it }
@@ -73,7 +82,7 @@ object ThumbHashPlaceholder {
 internal fun ThumbHashLayer(hash: String?, loaded: Boolean, modifier: Modifier) {
     if (hash == null) return
     val context = LocalContext.current
-    val animate = remember { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f }
+    val animate = remember { ThumbHashPlaceholder.animationsOn(context) }
     val alpha by animateFloatAsState(if (loaded) 0f else 1f, if (animate) tween(150) else snap(), label = "thumbhash")
     if (loaded && alpha == 0f) return
     // Keyed by the hash, so a recycled tile never shows another photo's blur.

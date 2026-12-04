@@ -26,10 +26,14 @@ class BackupNotifications(private val context: Context) {
     var lastKey = ""
         private set
 
+    private val words: app.lelvo.core.support.StorageWords
+        get() = (context.applicationContext as? app.lelvo.android.LelvoApp)?.library?.words
+            ?: app.lelvo.core.support.StorageWords(null)
+
     init {
         // Low importance: no sound, no pop-up, like Google Photos' backup notification.
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "Backup", NotificationManager.IMPORTANCE_LOW).apply {
-            description = "Progress while Lelvo backs up to your Telegram library"
+            description = "Progress while Lelvo backs up to ${words.yourLibrary}"
             setShowBadge(false)
         })
         manager.createNotificationChannel(NotificationChannel(SUMMARY_CHANNEL, "Backup summaries", NotificationManager.IMPORTANCE_LOW).apply {
@@ -67,7 +71,7 @@ class BackupNotifications(private val context: Context) {
         lastKey = "$text|${done * 100 / total}|${a.notice}"
         return NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_cloud_upload)
-            .setContentTitle("Backing up to Telegram")
+            .setContentTitle("Backing up to ${words.name}")
             .setContentText(text)
             .apply { a.notice?.let { setStyle(NotificationCompat.BigTextStyle().bigText("$text\n$it")) } }
             .setProgress(total, done, a.total == 0)

@@ -9,6 +9,8 @@ final class BackupStatsModel: ObservableObject {
     @Published var failed = 0
     @Published var cloudOnly = 0
     @Published var onDevice = 0
+    /// True once the counts were read: before that, 0 photos means "not known yet", not "none".
+    @Published var loaded = false
     @Published var notQueued = 0
     /// Everything "Back Up Now" would upload.
     @Published var left = 0
@@ -100,6 +102,7 @@ final class BackupStatsModel: ObservableObject {
                 self.missingFromCloud = result.missingFromCloud
                 self.cloudOnly = cloudOnlyCount
                 self.onDevice = onDeviceCount
+                self.loaded = true
                 self.notQueued = result.notQueued
                 self.left = result.left
                 self.removedFromBackup = removedCount
@@ -155,16 +158,18 @@ struct BackupDashboardView: View {
         NavigationStack {
             List {
                 #if os(iOS)
+                BackgroundRefreshCard()
                 AutomationOfferCard(firstFullBackupDone: firstFullBackupDone, showGuide: $showAutomationGuide)
                 #endif
                 Section {
                     statusHeader
                     if !activity.isRunning && !activity.isStarting,
-                       let cause = activity.lastSummary?.stopCause, let label = cause.actionLabel {
+                       let cause = activity.lastSummary?.stopCause, let label = cause.actionLabel(for: StorageWords.current.kind) {
                         switch cause {
                         case .sessionEnded:
                             Button {
-                                app.reset(keepingChoices: true)
+                                // Drive: sign in to Google again, never a reset (that would remove this library here).
+                                if AppEnvironment.shared.usesTelegram { app.reset(keepingChoices: true) } else { GoogleReconnect.start() }
                             } label: {
                                 Label(label, systemImage: "person.crop.circle.badge.exclamationmark").frame(maxWidth: .infinity)
                             }
@@ -178,12 +183,13 @@ struct BackupDashboardView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .listRowSeparator(.hidden)
-                        case .deviceStorageFull:
+                        case .deviceStorageFull, .storageFull:
                             EmptyView()
                         }
                     }
                     if activity.isRunning {
                         Button(role: .destructive) {
+                            debugLog("UI tap: Pause backup")
                             AppEnvironment.shared.engine.pause()
                             ToastCenter.shared.show(.info, "Pausing the backup")
                         } label: {
@@ -203,10 +209,12 @@ struct BackupDashboardView: View {
                         .disabled(true)
                         .listRowSeparator(.hidden)
                     } else if stats.pending > 0 || stats.notQueued > 0 {
-                        let hasStopAction = activity.lastSummary?.stopCause?.actionLabel != nil
+                        let hasStopAction = activity.lastSummary?.stopCause?.actionLabel(for: StorageWords.current.kind) != nil
                         Button {
+                            let everything = stats.pending == 0
+                            debugLog("UI tap: \(paused ? "Resume backup" : "Back up now") (everything=\(everything))")
                             Haptics.start()
-                            ContinuedBackup.start(everything: true)
+                            ContinuedBackup.start(everything: everything)
                         } label: {
                             Label(paused ? "Resume backup" : "Back up now", systemImage: "icloud.and.arrow.up.fill")
                                 .frame(maxWidth: .infinity)
@@ -214,7 +222,7 @@ struct BackupDashboardView: View {
                         .modifier(BackupPrimaryButtonStyle(prominent: !hasStopAction))
                         .listRowSeparator(.hidden)
                         if paused {
-                            Label("Paused. Shortcuts and overnight backups won't run until you resume.", systemImage: "pause.circle")
+                            Label("Paused. Automatic backups won't run until you resume.", systemImage: "pause.circle")
                                 .font(.footnote).foregroundStyle(.orange)
                         }
                     } else if stats.retryable > 0 {
@@ -238,6 +246,10 @@ struct BackupDashboardView: View {
                                 .font(.subheadline.monospacedDigit())
                                 .contentTransition(.numericText())
                                 .motion(Motion.standard, value: activity.done)
+                        }
+                        if activity.videosWaitingForWiFi > 0 {
+                            Label("\(activity.videosWaitingForWiFi) video\(activity.videosWaitingForWiFi == 1 ? "" : "s") waiting for Wi-Fi", systemImage: "wifi")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                         if let notice = activity.notice {
                             Label(notice, systemImage: "hourglass").font(.caption).foregroundStyle(.orange)
@@ -270,11 +282,11 @@ struct BackupDashboardView: View {
                         }
                     }
                     if headerState == .running || headerState == .pending {
-                        if let message = activity.message, !(activity.isRunning && activity.total > 0) {
+                        if let message = activity.message, !(activity.isRunning && activity.total > 0), !(paused && !activity.isRunning) {
                             Text(message).font(.footnote).foregroundStyle(.secondary)
                         }
                         if wifiOnly || chargingOnly {
-                            Label([wifiOnly ? (photosOnMobile ? "Videos on Wi-Fi only" : "Wi-Fi only") : nil, chargingOnly ? "charging only" : nil].compactMap { $0 }.joined(separator: ", ") + ". Change in Settings.",
+                            Label([wifiOnly ? (photosOnMobile ? "Videos on Wi-Fi only" : "Wi-Fi only") : nil, chargingOnly ? "charging only" : nil].compactMap { $0 }.joined(separator: ", "),
                                   systemImage: "slider.horizontal.3")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
@@ -283,12 +295,13 @@ struct BackupDashboardView: View {
 
                 #if os(iOS)
                 // Its own row, like a switch in Settings (squeezed into the status card it overflowed the card).
-                Section {
-                    Toggle("Keep iPhone awake while backing up", isOn: $keepAwake)
-                } footer: {
-                    Text(keepAwake
-                         ? "While a backup runs and Lelvo is open, your iPhone won't lock. It locks as usual once the backup is done.\n\nTip: for a big backup, start it at night with your iPhone charging and Lelvo open. It locks on its own when the backup is done."
-                         : "Your iPhone may lock and pause a backup; open Lelvo to continue.")
+                // Only while there is something to back up: under "Backup complete" it has nothing to do.
+                if headerState == .running || headerState == .pending || headerState == .notBackedUp {
+                    Section {
+                        Toggle("Keep \(Device.name) awake", isOn: $keepAwake)
+                    } footer: {
+                        Text(keepAwake ? "Only while Lelvo is open and backing up." : "Your \(Device.name) may lock and pause the backup.")
+                    }
                 }
                 #endif
 
@@ -303,10 +316,19 @@ struct BackupDashboardView: View {
                 }
 
                 Section("Library") {
-                    statRow("On this \(Device.name)", stats.onDevice, Device.symbol, .secondary)
-                    statRow("Backed up (verified)", stats.backedUp, BackupBadge.backedUp.symbol, BackupBadge.backedUp.tint)
-                    statRow("Only in the cloud", stats.cloudOnly, BackupBadge.cloudOnly.symbol, BackupBadge.cloudOnly.tint)
-                    statRow("Waiting to upload", stats.pending, BackupBadge.waiting.symbol, .secondary)
+                    LazyVGrid(
+                        columns: [GridItem(.flexible(), spacing: DS.Spacing.xs), GridItem(.flexible(), spacing: DS.Spacing.xs)],
+                        spacing: DS.Spacing.xs
+                    ) {
+                        MetricTile(title: "On this \(Device.name)", value: stats.onDevice, symbol: Device.symbol, tint: .secondary)
+                        MetricTile(title: "Backed up", value: stats.backedUp, symbol: BackupBadge.backedUp.symbol, tint: DS.ColorToken.verified)
+                        MetricTile(title: "Only in cloud", value: stats.cloudOnly, symbol: BackupBadge.cloudOnly.symbol, tint: DS.ColorToken.brand)
+                        MetricTile(title: "Waiting", value: stats.pending, symbol: BackupBadge.waiting.symbol, tint: stats.pending > 0 ? DS.ColorToken.attention : .secondary)
+                    }
+                    .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    CloudSpaceRow()
                     NavigationLink { FailedItemsView() } label: {
                         statRow("Failed", stats.failed, "exclamationmark.icloud.fill", stats.failed > 0 ? .red : .secondary)
                     }
@@ -323,19 +345,29 @@ struct BackupDashboardView: View {
                 }
 
                 Section("Tools") {
-                    NavigationLink { FreeUpSpaceView() } label: { Label("Free up space", systemImage: "internaldrive") }
-                    NavigationLink { SaveAllToPhotosView() } label: { Label("Save all to Photos", systemImage: "square.and.arrow.down.on.square") }
-                    NavigationLink { TakeoutGuideView(source: .photos) } label: { Label("Import from Google Photos", systemImage: "photo.stack") }
-                    NavigationLink { TakeoutGuideView(source: .drive) } label: { Label("Import from Google Drive", systemImage: "folder") }
+                    NavigationLink { FreeUpSpaceView() } label: {
+                        ToolLabel("Free up space", "Remove backed-up photos from this \(Device.name)", symbol: "internaldrive", tint: DS.ColorToken.brand)
+                    }
+                    NavigationLink { SaveAllToPhotosView() } label: {
+                        ToolLabel("Save all to Photos", "Download \(StorageWords.current.yourLibrary) here", symbol: "square.and.arrow.down.on.square", tint: .teal)
+                    }
+                    NavigationLink { ImportSourcesView() } label: {
+                        ToolLabel("Import", "From Google Photos or Google Drive", symbol: "photo.stack", tint: DS.ColorToken.attention)
+                    }
                     #if os(iOS)
-                    NavigationLink { AutomaticBackupExplainerView() } label: { Label("Automatic backup", systemImage: "bolt.badge.clock") }
+                    NavigationLink { AutomaticBackupExplainerView() } label: {
+                        ToolLabel("Automatic backup", "Back up without opening Lelvo", symbol: "bolt.fill", tint: DS.ColorToken.verified)
+                    }
                     #endif
                     Button {
                         Task {
                             await LibraryRescan.run()
                             stats.refresh()
                         }
-                    } label: { Label("Re-scan the Telegram library", systemImage: "arrow.triangle.2.circlepath") }
+                    } label: {
+                        ToolLabel("Re-scan \(StorageWords.current.theLibrary)", "Rebuild this list from \(StorageWords.current.yourLibrary)", symbol: "arrow.triangle.2.circlepath", tint: .gray)
+                    }
+                    .foregroundStyle(.primary)
                 }
             }
             .navigationTitle("Backup")
@@ -372,6 +404,8 @@ struct BackupDashboardView: View {
 
     private var headerState: HeaderState {
         if activity.isRunning { return .running }
+        // A paused backup is pending, not an error/stopped state.
+        if Prefs.backupPaused && stats.pending > 0 { return .pending }
         // A run that hit an error every file would hit (signed out, channel gone, disk full) says why, not "complete".
         if activity.lastSummary?.error != nil { return .stopped }
         if stats.pending > 0 { return .pending }
@@ -381,27 +415,33 @@ struct BackupDashboardView: View {
 
     /// Shared with the Mac card: the photos deleted from the library that stay on this device.
     static func removedLine(_ n: Int, device: String) -> String {
-        "\(n.formatted()) \(n == 1 ? "photo" : "photos") deleted from your Telegram library \(n == 1 ? "stays" : "stay") on this \(device) and \(n == 1 ? "isn't" : "aren't") backed up again. See Removed from backup."
+        "\(n.formatted()) \(n == 1 ? "photo" : "photos") deleted from \(StorageWords.current.yourLibrary) \(n == 1 ? "stays" : "stay") on this \(device) and \(n == 1 ? "isn't" : "aren't") backed up again. See Removed from backup."
     }
 
     /// Mirrors Google Photos: "Backup complete" when nothing is left, failures called out separately.
     private var statusHeader: some View {
-        // A run that is still listing its photos has no total yet: the photos it's about to queue count, not "0 left".
+        // A run that is still listing its photos has no total yet: show the waiting queue, or all unbacked-up items when starting from scratch.
         let left = activity.isRunning
-            ? (activity.total > 0 ? activity.remaining : max(stats.pending, stats.notQueued))
+            ? (activity.total > 0 ? activity.remaining : (stats.pending > 0 ? stats.pending : stats.notQueued))
             : stats.pending
         let state = headerState
         let icon: String, tint: Color, title: String
         switch state {
+        case .complete where stats.loaded && stats.onDevice == 0:
+            // Nothing in Photos at all: "complete" would claim photos are safe that don't exist.
+            (icon, tint, title) = ("photo.on.rectangle", .secondary, "No photos on this \(Device.name)")
         case .complete:
             (icon, tint, title) = ("checkmark.icloud.fill", .green, "Backup complete")
         case .completeWithFailures:
             (icon, tint, title) = ("exclamationmark.icloud.fill", .orange,
-                                   stats.failureWords.failedHeadline)
+                                   stats.failureWords.failedHeadline(storage: StorageWords.current))
         case .stopped:
             (icon, tint, title) = ("exclamationmark.icloud.fill", .orange, "Backup stopped")
         case .running, .pending:
-            (icon, tint, title) = ("icloud.and.arrow.up", .accentColor, "\(left) item\(left == 1 ? "" : "s") left to back up")
+            let unit = state == .running && activity.videosWaitingForWiFi > 0
+                ? (left == 1 ? "photo" : "photos")
+                : (left == 1 ? "item" : "items")
+            (icon, tint, title) = ("icloud.and.arrow.up", .accentColor, "\(left) \(unit) left to back up")
         case .notBackedUp:
             (icon, tint, title) = ("icloud.slash", .secondary,
                                    "\(stats.notQueued) item\(stats.notQueued == 1 ? "" : "s") not in the cloud")
@@ -424,14 +464,17 @@ struct BackupDashboardView: View {
                     Image(systemName: icon).foregroundStyle(tint)
                 }
             }
+            .motion(Motion.standard, value: title)
             // Photos deleted from the library on another device stay here and aren't sent again. Say so: "Everything else"
             // alone read like a bug next to their crossed-out cloud badges in the grid.
-            Text(state == .complete ? (stats.removedFromBackup > 0
+            Text(state == .complete && stats.loaded && stats.onDevice == 0
+                    ? "New photos and videos go to \(StorageWords.current.yourLibrary) as you add them."
+                 : state == .complete ? (stats.removedFromBackup > 0
                     ? "Everything else on this \(Device.name) is backed up. \(Self.removedLine(stats.removedFromBackup, device: Device.name))"
                     : "Everything on this \(Device.name) is backed up")
                  : state == .stopped ? (activity.lastSummary?.error ?? "")
                  : state == .notBackedUp ? "Back up now uploads them all, or choose photos in Photos and tap Back up."
-                 : "To your Telegram library")
+                 : "To \(StorageWords.current.yourLibrary)")
                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
             if let last = UserDefaults.standard.object(forKey: Prefs.Key.lastBackupAt) as? Date {
                 Text("Last upload \(Format.relative(last))").font(.caption).foregroundStyle(.secondary)
@@ -439,7 +482,6 @@ struct BackupDashboardView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 6)
-        .motion(Motion.standard, value: title)
         .accessibilityElement(children: .combine)
     }
 
@@ -489,7 +531,7 @@ struct FailedItemsView: View {
                             Label("Move \(stranded.count) to Recently Deleted", systemImage: "trash")
                         }
                     } footer: {
-                        Text("Part of \(stranded.count == 1 ? "this item is" : "these items are") missing from your Telegram library, and \(stranded.count == 1 ? "it isn't" : "they aren't") on this \(Device.name). Back up from the device that has \(stranded.count == 1 ? "it" : "them"), or delete what's left.")
+                        Text("Part of \(stranded.count == 1 ? "this item is" : "these items are") missing from \(StorageWords.current.yourLibrary), and \(stranded.count == 1 ? "it isn't" : "they aren't") on this \(Device.name). Back up from the device that has \(stranded.count == 1 ? "it" : "them"), or delete what's left.")
                     }
                 }
                 Section("\(items.count) failed") {
@@ -498,7 +540,7 @@ struct FailedItemsView: View {
                             FailedThumbnail(localIdentifier: item.localIdentifier)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(item.filename).lineLimit(1)
-                                Text(item.isStrandedInCloud ? "Incomplete in your Telegram library" : item.lastError ?? "Unknown error").font(.caption).foregroundStyle(.red)
+                                Text(item.isStrandedInCloud ? "Incomplete in \(StorageWords.current.yourLibrary)" : item.lastError ?? "Unknown error").font(.caption).foregroundStyle(.red)
                                 Text("\(Format.date(item.creationDate, style: .medium, time: .none)) · \(item.attempts) attempt(s)")
                                     .font(.caption2).foregroundStyle(.secondary)
                             }
@@ -548,7 +590,7 @@ struct FailedItemsView: View {
                 }
             }
         } message: {
-            Text("What's left of them stays there for 30 days, then it's deleted from your Telegram library.")
+            Text("What's left of them stays there for 30 days, then it's deleted from \(StorageWords.current.yourLibrary).")
         }
         .alert(item: $alert) { Alert(title: Text($0.title), message: Text($0.message)) }
     }
@@ -636,7 +678,7 @@ struct DuplicatesView: View {
             if telegramExtraBytes > 0 || !phoneGroups.isEmpty || proEstimateBytes > 0 || !smart.isEmpty {
                 Section {
                     if telegramExtraBytes > 0 {
-                        LabeledContent("Extra copies in Telegram", value: Format.bytes(telegramExtraBytes))
+                        LabeledContent("Extra copies in \(StorageWords.current.name)", value: Format.bytes(telegramExtraBytes))
                     }
                     if !phoneGroups.isEmpty {
                         LabeledContent("Identical copies on this \(Device.name)", value: "\(phoneGroups.flatMap(\.copies).count)")
@@ -674,9 +716,9 @@ struct DuplicatesView: View {
                         }
                     }
                     Button(role: .destructive) { confirmCloud = true } label: {
-                        Label("Remove extra copies from Telegram", systemImage: "trash")
+                        Label("Remove extra copies from \(StorageWords.current.name)", systemImage: "trash")
                     }
-                } header: { Text("In your Telegram library") } footer: {
+                } header: { Text("In \(StorageWords.current.yourLibrary)") } footer: {
                     Text("One copy of each always stays, and photos on this \(Device.name) stay linked to it.")
                 }
             }
@@ -758,7 +800,7 @@ struct DuplicatesView: View {
             let unsafe = chosen.filter { $0.asset != nil && $0.item?.status != .backedUp }.count
             Text(unsafe > 0
                  ? "\(unsafe) of these are not backed up yet and are lost once Recently Deleted in Photos is emptied."
-                 : "Photos on this \(Device.name) go to Recently Deleted in Photos; photos only in your Telegram library go to Recently Deleted in Lelvo.")
+                 : "Photos on this \(Device.name) go to Recently Deleted in Photos; photos only in \(StorageWords.current.yourLibrary) go to Recently Deleted in Lelvo.")
         }
         .alert("Delete \(selectedIds(in: confirmSmart).count) \(confirmSmart?.title ?? "items") from Photos?", isPresented: Binding(
             get: { confirmSmart != nil },
@@ -767,7 +809,7 @@ struct DuplicatesView: View {
             Button("Cancel", role: .cancel) { confirmSmart = nil }
             Button("Delete from Photos", role: .destructive) { deleteSmart() }
         } message: {
-            Text("They move to Recently Deleted in Photos. Your Telegram library is not changed.")
+            Text("They move to Recently Deleted in Photos. \(StorageWords.current.YourLibrary) is not changed.")
         }
         .alert("Remove extra copies?", isPresented: $confirmCloud) {
             Button("Cancel", role: .cancel) {}
@@ -847,7 +889,7 @@ struct DuplicatesView: View {
             } header: {
                 HStack { Text("Similar Photos"); ProBadge() }
             } footer: {
-                Text("Photos taken moments apart that look almost the same. The suggested one to keep is marked Best. Photos on this \(Device.name) go to Recently Deleted in Photos; photos only in your Telegram library go to Recently Deleted in Lelvo.")
+                Text("Photos taken moments apart that look almost the same. The suggested one to keep is marked Best. Photos on this \(Device.name) go to Recently Deleted in Photos; photos only in \(StorageWords.current.yourLibrary) go to Recently Deleted in Lelvo.")
             }
         }
     }
@@ -923,7 +965,7 @@ struct DuplicatesView: View {
         case .screenshots:
             return "Screenshots on this \(Device.name). Deleting moves them to Recently Deleted in Photos."
         case .largeVideos:
-            return "Videos over \(Int(SmartCleanupService.largeVideoSeconds / 60)) minutes or \(Format.bytes(SmartCleanupService.largeVideoBytes)). Your Telegram library is not changed."
+            return "Videos over \(Int(SmartCleanupService.largeVideoSeconds / 60)) minutes or \(Format.bytes(SmartCleanupService.largeVideoBytes)). \(StorageWords.current.YourLibrary) is not changed."
         case .blurry:
             return "Photos Vision marked as low quality on this \(Device.name). Available after Search has read them."
         }
@@ -1090,5 +1132,38 @@ private struct DuplicateThumb: View {
                 }.value
                 if let local { image = local } else { image = try? await env.media.thumbnail(for: item) }
             }
+    }
+}
+
+/// A Tools row like Settings: a coloured symbol tile, a title and one short line saying what it does.
+struct ToolLabel: View {
+    let title: String
+    let detail: String?
+    let symbol: String
+    let tint: Color
+
+    init(_ title: String, _ detail: String? = nil, symbol: String, tint: Color) {
+        self.title = title
+        self.detail = detail
+        self.symbol = symbol
+        self.tint = tint
+    }
+
+    @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 30
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: tile * 0.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: tile, height: tile)
+                .background(tint.gradient, in: RoundedRectangle(cornerRadius: tile * 0.26, style: .continuous))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                if let detail { Text(detail).font(.footnote).foregroundStyle(.secondary).lineLimit(2) }
+            }
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
     }
 }

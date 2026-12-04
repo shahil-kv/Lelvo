@@ -557,9 +557,9 @@ final class TakeoutImporter: ObservableObject {
                     try await self.send(key: key, laneKey: laneKey, epoch: epoch, sources: sources)
                 }
                 break
-            } catch is CancellationError {
-                return
             } catch {
+                // A pause or cancel comes back as `StorageError.cancelled` from the storage provider: still not a failure.
+                if BackupEngine.isCancellation(error) { return }
                 if let space = error as? NotEnoughSpaceError {
                     control.noteSpace(name: filename, shortfall: space.needed)
                     return
@@ -568,7 +568,7 @@ final class TakeoutImporter: ObservableObject {
                     control.noteSpace(name: filename, shortfall: needed)
                     return
                 }
-                if case .floodWait = (error.asTD as? TDServiceError)?.kind, floods < 6 {
+                if case .floodWait = error.backupKind, floods < 6 {
                     floods += 1
                     continue
                 }
@@ -732,8 +732,8 @@ final class TakeoutImporter: ObservableObject {
             plannedFavorite: recorded.sidecar?.favorite == true, hasConfirmedPart: hasParts)
         item.albums = mergedAlbums
         item.favorite = mergedFavorite
-        if !lateNotes.isEmpty, let chatId = MetaSync.shared.noteChatId {
-            try? env.store.queueMetaChanges([item.id: lateNotes], chatId: chatId)
+        if !lateNotes.isEmpty, let libraryKey = MetaSync.shared.noteLibraryKey {
+            try? env.store.queueMetaChanges([item.id: lateNotes], libraryKey: libraryKey)
             MetaSync.shared.schedule()
         }
         item.hasEdit = planned.edited == nil ? nil : true
@@ -1051,8 +1051,8 @@ final class TakeoutImporter: ObservableObject {
         let additions = TakeoutLateNotes.additions(existingAlbums: item.albums ?? [], existingFavorite: item.favorite == true,
                                                    albums: albums, favorite: favorite)
         guard !additions.isEmpty else { return }
-        if let chatId = MetaSync.shared.noteChatId {
-            try? env.store.queueMetaChanges([itemId: additions], chatId: chatId)
+        if let libraryKey = MetaSync.shared.noteLibraryKey {
+            try? env.store.queueMetaChanges([itemId: additions], libraryKey: libraryKey)
             MetaSync.shared.schedule()
         }
         _ = try? env.store.update(id: itemId) { MetaLog.apply(additions, to: &$0) }
@@ -1128,10 +1128,9 @@ final class TakeoutImporter: ObservableObject {
         let rows = (try? env.store.importItems(status: nil)) ?? []
         let work = rows.filter { [.pending, .uploading, .failed, .waitingForDetails].contains($0.1) }
         let largest = work.map { max($0.0.primary.entry.size, $0.0.pairedVideo?.entry.size ?? 0, $0.0.edited?.entry.size ?? 0) }.max() ?? 0
-        var needed = largest + min(largest, PartLayout.standardLimit) + Self.readyMargin
-        for record in (try? env.store.importSources()) ?? [] where record.kind == "zip" && Self.volumeIsInternal(record) {
-            needed += record.size
-        }
+        // Zips already on the internal drive are already deducted from `free`; we only need room for extracting and
+        // staging one item at a time plus the safety margin.
+        let needed = largest + min(largest, PartLayout.standardLimit) + Self.readyMargin
         return (needed, CloudUploader.freeSpace(at: env.stagingDirectory) ?? 0)
     }
 
@@ -1206,9 +1205,22 @@ final class TakeoutImporter: ObservableObject {
         await MainActor.run { self.message = text }
     }
 
+    #if os(macOS)
+    private var sleepActivity: NSObjectProtocol?
+    #endif
+
     private func setAwake(_ on: Bool) {
         #if os(iOS)
-        UIApplication.shared.isIdleTimerDisabled = on
+        IdleTimerHold.set("takeoutImport", on)
+        #else
+        if on {
+            if sleepActivity == nil {
+                sleepActivity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Importing photos")
+            }
+        } else if let activity = sleepActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+            sleepActivity = nil
+        }
         #endif
     }
 

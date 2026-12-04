@@ -1,25 +1,22 @@
 import SwiftUI
 import Photos
+import MapKit
 import LelvoCore
 
-/// The Collections tab, laid out like Photos' Collections in iOS 18: Memories (trips included) and Recent Days as rows of covers,
-/// then albums, places, media types and utilities. Long sections show their first few with See All or Show More.
-/// Everything shown is counted once per library change, off the main thread, never while drawing.
-struct AlbumsView: View {
-    @EnvironmentObject private var model: GalleryModel
-    @EnvironmentObject private var memories: MemoriesModel
-    @State private var playing: MemoriesModel.Card?
-    @State private var showingAll: MemoriesModel.Card?
-    @State private var content = Content()
-    @State private var mediaExpanded = false
-    /// Each section shows this many first; Show More or See All opens the rest.
-    private static let shown = 4
-
-    /// Albums and smart albums from PhotoKit, read once per visit (they change rarely).
-    @State private var albums: [(title: String, ids: Set<String>)] = []
-    @State private var smartTypes: [(title: String, symbol: String, ids: Set<String>)] = []
-    @State private var albumsVersion = 0
-    @State private var loadingAlbums = false
+/// Pre-computed sections for the Collections tab, owned by `RootView` so switching to Collections never pops in
+/// sections after the tab appears.
+@MainActor
+final class CollectionsModel: ObservableObject {
+    @Published private(set) var content = AlbumsView.Content()
+    private var albums: [(title: String, ids: Set<String>)] = []
+    private var smartTypes: [(title: String, symbol: String, ids: Set<String>)] = []
+    private var albumsStale = true
+    private var revision = -1
+    private var wanted = -1
+    private var building = false
+    private var forceAgain = false
+    private var lastEntries: [GalleryEntry] = []
+    private var observers: [NSObjectProtocol] = []
 
     private static let smartAlbums: [(PHAssetCollectionSubtype, String, String)] = [
         (.smartAlbumSelfPortraits, "Selfies", "person.crop.square"),
@@ -34,6 +31,242 @@ struct AlbumsView: View {
         (.smartAlbumRAW, "RAW", "r.square")
     ]
 
+    init() {
+        for name in [Notification.Name.photoLibraryChanged, .albumsChanged] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.albumsStale = true
+                    guard self.revision >= 0 else { return }
+                    await self.refresh(entries: self.lastEntries, revision: self.wanted, force: true)
+                }
+            })
+        }
+        // Documents and Receipts comes from search's photo facts; refresh as newly restored photos are read.
+        observers.append(NotificationCenter.default.addObserver(forName: SearchService.didIndex, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.revision >= 0 else { return }
+                await self.refresh(entries: self.lastEntries, revision: self.wanted, force: true)
+            }
+        })
+    }
+
+    deinit { observers.forEach { NotificationCenter.default.removeObserver($0) } }
+
+    func refresh(entries: [GalleryEntry], revision: Int, force: Bool = false) async {
+        guard force || revision != self.revision || albumsStale else { return }
+        lastEntries = entries
+        wanted = revision
+        if force { forceAgain = true }
+        guard !building else { return }
+        building = true
+        defer { building = false }
+        while true {
+            let rev = wanted
+            let entries = lastEntries
+            let reloadAlbums = albumsStale
+            albumsStale = false
+            forceAgain = false
+            if reloadAlbums {
+                let types = Self.smartAlbums
+                let (loaded, smart) = await Task.detached(priority: .utility) { () -> ([(title: String, ids: Set<String>)], [(title: String, symbol: String, ids: Set<String>)]) in
+                    var byTitle: [String: Set<String>] = [:]
+                    var smart: [(title: String, symbol: String, ids: Set<String>)] = []
+                    if PhotoLibraryService.hasAccess {
+                        PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil).enumerateObjects { c, _, _ in
+                            var ids = Set<String>()
+                            PHAsset.fetchAssets(in: c, options: nil).enumerateObjects { a, _, _ in ids.insert(a.localIdentifier) }
+                            byTitle[c.localizedTitle ?? "Album", default: []].formUnion(ids)
+                        }
+                        for (subtype, title, symbol) in types {
+                            var ids = Set<String>()
+                            PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: subtype, options: nil).enumerateObjects { c, _, _ in
+                                PHAsset.fetchAssets(in: c, options: nil).enumerateObjects { a, _, _ in ids.insert(a.localIdentifier) }
+                            }
+                            if !ids.isEmpty { smart.append((title, symbol, ids)) }
+                        }
+                    }
+                    let albums = byTitle.map { (title: $0.key, ids: $0.value) }.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+                    return (albums, smart)
+                }.value
+                self.albums = loaded
+                self.smartTypes = smart
+            }
+            let albums = self.albums, smartTypes = self.smartTypes
+            let store = AppEnvironment.shared.store
+            let computed = await Task.detached(priority: .utility) {
+                Self.compute(entries: entries, albums: albums, smartTypes: smartTypes, store: store)
+            }.value
+            self.revision = rev
+            self.content = computed
+            guard forceAgain || albumsStale || wanted != rev else { return }
+        }
+    }
+
+    nonisolated private static func compute(
+        entries: [GalleryEntry],
+        albums: [(title: String, ids: Set<String>)],
+        smartTypes: [(title: String, symbol: String, ids: Set<String>)],
+        store: LibraryStore
+    ) -> AlbumsView.Content {
+        var c = AlbumsView.Content()
+        // Every album, as Photos shows them: also empty ones (just made) and ones that so far hold only items in the
+        // Telegram library. Normalized via `MetaLog.albumName` so trailing spaces don't create duplicate rows.
+        var all = albums
+        let known = Set(all.map { MetaLog.albumName($0.title) ?? $0.title })
+        let cloudNames = Set(entries.compactMap(\.item).flatMap { $0.albums ?? [] }.compactMap { MetaLog.albumName($0) }).subtracting(known)
+        all += cloudNames.map { (title: $0, ids: Set<String>()) }
+        all.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+
+        // Reverse indexes so every album, smart album and media type is counted in one O(N) pass over `entries`.
+        var assetToAlbums: [String: [Int]] = [:]
+        var titleToAlbum: [String: Int] = [:]
+        for (i, album) in all.enumerated() {
+            titleToAlbum[MetaLog.albumName(album.title) ?? album.title] = i
+            for id in album.ids { assetToAlbums[id, default: []].append(i) }
+        }
+        var assetToSmart: [String: [Int]] = [:]
+        var titleToSmart: [String: Int] = [:]
+        for (i, s) in smartTypes.enumerated() {
+            titleToSmart[s.title] = i
+            for id in s.ids { assetToSmart[id, default: []].append(i) }
+        }
+        let documents = Set(((try? store.photoFacts()) ?? [:]).filter(\.value.utility).keys)
+
+        var albumCounts = Array(repeating: 0, count: all.count)
+        var albumCovers = Array<GalleryEntry?>(repeating: nil, count: all.count)
+        var smartCounts = Array(repeating: 0, count: smartTypes.count)
+        var smartCovers = Array<GalleryEntry?>(repeating: nil, count: smartTypes.count)
+        var favCount = 0, videoCount = 0, liveCount = 0, inCloudCount = 0, cloudCount = 0, notBackedCount = 0, docCount = 0
+        var favCover: GalleryEntry?, videoCover: GalleryEntry?, liveCover: GalleryEntry?, inCloudCover: GalleryEntry?, cloudCover: GalleryEntry?, notBackedCover: GalleryEntry?, docCover: GalleryEntry?
+
+        let calendar = Calendar.current
+        var days: [(Date, [GalleryEntry])] = []
+        var daysDone = false
+
+        for e in entries {
+            if !daysDone, let d = e.date {
+                let day = calendar.startOfDay(for: d)
+                if let last = days.last, last.0 == day {
+                    days[days.count - 1].1.append(e)
+                } else if days.count < 10 {
+                    days.append((day, [e]))
+                } else {
+                    daysDone = true
+                }
+            }
+            if e.asset?.isFavorite == true || e.item?.favorite == true {
+                favCount += 1; if favCover == nil { favCover = e }
+            }
+            if e.isVideo {
+                videoCount += 1; if videoCover == nil { videoCover = e }
+            }
+            if e.isLive {
+                liveCount += 1; if liveCover == nil { liveCover = e }
+            }
+            if e.badge == .backedUp || e.badge == .cloudOnly {
+                inCloudCount += 1; if inCloudCover == nil { inCloudCover = e }
+            }
+            if e.isCloudOnly {
+                cloudCount += 1; if cloudCover == nil { cloudCover = e }
+            }
+            if [.phoneOnly, .waiting, .failed].contains(e.badge) {
+                notBackedCount += 1; if notBackedCover == nil { notBackedCover = e }
+            }
+            if documents.contains(e.id) {
+                docCount += 1; if docCover == nil { docCover = e }
+            }
+            // Newest first, so this stops at the first photo with a place; 0,0 is a missing location.
+            if c.mapCenter == nil {
+                if let l = e.asset?.location?.coordinate, l.latitude != 0 || l.longitude != 0 {
+                    c.mapCenter = (l.latitude, l.longitude)
+                } else if let item = e.item, let lat = item.latitude, let lon = item.longitude, lat != 0 || lon != 0 {
+                    c.mapCenter = (lat, lon)
+                }
+            }
+            var matchedAlbums = Set<Int>()
+            if let localId = e.asset?.localIdentifier, let idxs = assetToAlbums[localId] {
+                matchedAlbums.formUnion(idxs)
+            }
+            if let itemAlbums = e.item?.albums {
+                for name in itemAlbums {
+                    if let idx = titleToAlbum[MetaLog.albumName(name) ?? name] { matchedAlbums.insert(idx) }
+                }
+            }
+            for idx in matchedAlbums {
+                albumCounts[idx] += 1; if albumCovers[idx] == nil { albumCovers[idx] = e }
+            }
+            var matchedSmart = Set<Int>()
+            if let localId = e.asset?.localIdentifier, let idxs = assetToSmart[localId] {
+                matchedSmart.formUnion(idxs)
+            }
+            if let itemAlbums = e.item?.albums {
+                for name in itemAlbums {
+                    if let idx = titleToSmart[name] { matchedSmart.insert(idx) }
+                }
+            }
+            for idx in matchedSmart {
+                smartCounts[idx] += 1; if smartCovers[idx] == nil { smartCovers[idx] = e }
+            }
+        }
+
+        let dayTitle = DateFormatter()
+        dayTitle.setLocalizedDateFormatFromTemplate("EEEdMMM")
+        c.days = days.map { day, list in
+            let title = calendar.isDateInToday(day) ? "Today" : (calendar.isDateInYesterday(day) ? "Yesterday" : dayTitle.string(from: day))
+            return .init(filter: .matching(title: title, ids: Set(list.map(\.id))), symbol: "calendar", count: list.count, cover: list.first)
+        }
+        func makeRow(_ f: GalleryFilter, _ symbol: String, count: Int, cover: GalleryEntry?) -> AlbumsView.Content.Row? {
+            count == 0 ? nil : .init(filter: f, symbol: symbol, count: count, cover: cover)
+        }
+        // Like Photos: Favorites and Screenshots first, then every album, including the ones apps make (WhatsApp,
+        // Instagram, Snapchat…).
+        let pinned = ["Screenshots"]
+        var albumRows: [AlbumsView.Content.Row?] = [makeRow(.favorites, "heart", count: favCount, cover: favCover)]
+        for (i, s) in smartTypes.enumerated() where pinned.contains(s.title) {
+            albumRows.append(makeRow(.album(title: s.title, localIds: s.ids), s.symbol, count: smartCounts[i], cover: smartCovers[i]))
+        }
+        for (i, album) in all.enumerated() {
+            let filter = GalleryFilter.album(title: album.title, localIds: album.ids)
+            albumRows.append(.init(filter: filter, symbol: "photo.on.rectangle", count: albumCounts[i], cover: albumCovers[i]))
+        }
+        c.albums = albumRows.compactMap { $0 }
+        var media: [AlbumsView.Content.Row?] = [
+            makeRow(.videos, "video", count: videoCount, cover: videoCover),
+            makeRow(.livePhotos, "livephoto", count: liveCount, cover: liveCover)
+        ]
+        for (i, s) in smartTypes.enumerated() where !pinned.contains(s.title) {
+            media.append(makeRow(.album(title: s.title, localIds: s.ids), s.symbol, count: smartCounts[i], cover: smartCovers[i]))
+        }
+        c.cloud = [
+            makeRow(.inCloud, "checkmark.icloud", count: inCloudCount, cover: inCloudCover),
+            makeRow(.cloudOnly, "icloud", count: cloudCount, cover: cloudCover),
+            makeRow(.notBackedUp, "icloud.slash", count: notBackedCount, cover: notBackedCover)
+        ].compactMap { $0 }
+        c.media = media.compactMap { $0 }
+        c.documents = makeRow(.matching(title: "Documents and Receipts", ids: documents), "doc.text", count: docCount, cover: docCover)
+        c.trashed = GalleryActions.trashedItems().count
+        return c
+    }
+}
+
+/// The Collections tab, laid out like Photos' Collections in iOS 18: pinned shortcuts, Memories (trips included) as large
+/// cards, Recent Days as a row of covers, then albums, a map of places, media types and utilities. Long sections show
+/// their first few with See All. Everything shown is counted once per library change, off the main thread, never while
+/// drawing; albums are read from Photos once, then again only when its library changes.
+struct AlbumsView: View {
+    @EnvironmentObject private var app: AppModel
+    @EnvironmentObject private var memories: MemoriesModel
+    @EnvironmentObject private var collections: CollectionsModel
+    @State private var playing: MemoriesModel.Card?
+    @State private var showingAll: MemoriesModel.Card?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// Each section shows this many first; Show More or See All opens the rest.
+    private static let shown = 4
+    private static let shownMemories = 6
+
+    private var content: Content { collections.content }
+
     /// What the sections show, computed together.
     struct Content {
         struct Row: Identifiable {
@@ -44,38 +277,49 @@ struct AlbumsView: View {
             /// Kind and title: an album named "Favorites" or "Screenshots" is not the pinned row of that name.
             var id: String { "\(symbol)|\(filter.title)" }
         }
+        var cloud: [Row] = []
         var days: [Row] = []
         var albums: [Row] = []
         var media: [Row] = []
         var documents: Row?
         var trashed = 0
+        /// The newest photo with a location, for the map preview: (latitude, longitude).
+        var mapCenter: (Double, Double)?
+        var videos: Row? { media.first { $0.filter == .videos } }
+        var favorites: Row? { albums.first { $0.filter == .favorites } }
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
+                LazyVStack(alignment: .leading, spacing: 28) {
+                    pinnedRow
+                    if app.onboardingComplete, !content.cloud.isEmpty { cloudSection }
                     if !memories.cards.isEmpty { memoriesRow }
                     if !content.days.isEmpty { coverRow("Recent Days", rows: content.days) }
                     if !content.albums.isEmpty { albumsSection }
-                    groupedSection("Places") {
-                        linkRow("Map", symbol: "map") { PhotoMapView { filter in GalleryView(filter: filter, embedInNavigation: false) } }
-                    }
+                    placesSection
                     if !content.media.isEmpty { mediaSection }
-                    groupedSection("Utilities") {
-                        if ProStore.offered {
-                            linkRow("Locked Folder", symbol: "lock.fill", pro: true) {
-                                LockedFolderView()
+                    if app.onboardingComplete || ProStore.offered || content.documents != nil {
+                        groupedSection("Utilities") {
+                            if ProStore.offered {
+                                if app.onboardingComplete {
+                                    linkRow("Locked Folder", symbol: "lock.fill", pro: true) {
+                                        LockedFolderView()
+                                    }
+                                    Divider().padding(.leading, 52)
+                                }
+                                linkRow("Smart Cleanup", symbol: "wand.and.stars", pro: true) { DuplicatesView() }
                             }
-                            Divider().padding(.leading, 52)
-                            linkRow("Smart Cleanup", symbol: "wand.and.stars", pro: true) { DuplicatesView() }
+                            if let docs = content.documents {
+                                if ProStore.offered { Divider().padding(.leading, 52) }
+                                linkRow(docs.filter.title, symbol: docs.symbol, count: docs.count) { GalleryView(filter: docs.filter, embedInNavigation: false) }
+                            }
+                            if app.onboardingComplete {
+                                if ProStore.offered || content.documents != nil { Divider().padding(.leading, 52) }
+                                linkRow("Recently Deleted", symbol: "trash", count: content.trashed) { RecentlyDeletedView() }
+                            }
                         }
-                        if let docs = content.documents {
-                            if ProStore.offered { Divider().padding(.leading, 52) }
-                            linkRow(docs.filter.title, symbol: docs.symbol, count: docs.count) { GalleryView(filter: docs.filter, embedInNavigation: false) }
-                        }
-                        if ProStore.offered || content.documents != nil { Divider().padding(.leading, 52) }
-                        linkRow("Recently Deleted", symbol: "trash", count: content.trashed) { RecentlyDeletedView() }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -96,12 +340,8 @@ struct AlbumsView: View {
                 )
             }
             .navigationDestination(item: $showingAll) { card in
-                GalleryView(filter: .matching(title: card.title, ids: Set(card.memory.allIds)), embedInNavigation: false)
+                GalleryView(filter: .matching(title: card.title, ids: Set(card.memory.allIds)), embedInNavigation: false, showsAlbumHeader: true)
             }
-            // Read again on every visit, so an album an app just made (WhatsApp, Instagram…) shows at once.
-            .onAppear { Task { await loadAlbums() } }
-            .onReceive(NotificationCenter.default.publisher(for: .albumsChanged)) { _ in Task { await loadAlbums() } }
-            .task(id: "\(model.revision)-\(albumsVersion)") { await recompute() }
         }
     }
 
@@ -115,21 +355,85 @@ struct AlbumsView: View {
         }
     }
 
-    /// Memories as a row of covers, like Google Photos; tap plays, See All lists them.
+    /// Shortcuts to what people open most, like Photos' pinned collections: Favorites, Videos, the map and Recently
+    /// Deleted, each one tap away.
+    private var pinnedRow: some View {
+        let count = app.onboardingComplete ? 4 : 3
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: typeSize.isAccessibilitySize ? 2 : count)
+        return LazyVGrid(columns: columns, spacing: 12) {
+            pinnedTile("Favorites", symbol: "heart.fill", cover: content.favorites?.cover) {
+                GalleryView(filter: .favorites, embedInNavigation: false, showsAlbumHeader: true)
+            }
+            pinnedTile("Videos", symbol: "play.fill", cover: content.videos?.cover) {
+                GalleryView(filter: .videos, embedInNavigation: false)
+            }
+            pinnedTile("Map", symbol: "map.fill", cover: nil) {
+                PhotoMapView { filter in GalleryView(filter: filter, embedInNavigation: false) }
+            }
+            if app.onboardingComplete {
+                pinnedTile("Recently Deleted", symbol: "trash.fill", cover: nil) { RecentlyDeletedView() }
+            }
+        }
+    }
+
+    private func pinnedTile<Destination: View>(_ title: String, symbol: String, cover: GalleryEntry?,
+                                               @ViewBuilder destination: @escaping () -> Destination) -> some View {
+        NavigationLink(destination: destination) {
+            VStack(spacing: 6) {
+                SuggestionCover(entry: cover, symbol: symbol, points: 90)
+                    .aspectRatio(1, contentMode: .fit)
+                    .overlay {
+                        // On a photo the symbol sits on a soft shade; without one it is the tile's own icon.
+                        if cover != nil {
+                            Color.black.opacity(0.22)
+                            Image(systemName: symbol).font(.title3.weight(.semibold)).foregroundStyle(.white)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(TilePressStyle())
+        .accessibilityLabel(title)
+    }
+
+    /// Memories as large cards that snap into place, the next one peeking in, like Photos and Google Photos; tap plays,
+    /// See All lists them.
     private var memoriesRow: some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionHeader("Memories") { MemoriesView(model: memories) { f in GalleryView(filter: f, embedInNavigation: false) } }
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 12) {
-                    ForEach(memories.cards.prefix(Self.shown)) { card in
+                    ForEach(memories.cards.prefix(Self.shownMemories)) { card in
                         Button { playing = card } label: {
-                            MemoryCover(card: card, cover: memories.entries[card.memory.cover]).frame(width: 150, height: 200)
+                            MemoryCover(card: card, cover: memories.entries[card.memory.cover], large: true)
+                                .overlay(alignment: .topTrailing) {
+                                    Image(systemName: "play.fill")
+                                        .font(.footnote.weight(.bold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 32, height: 32)
+                                        .background(.black.opacity(0.35), in: Circle())
+                                        .padding(12)
+                                        .accessibilityHidden(true)
+                                }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TilePressStyle())
+                        .containerRelativeFrame(.horizontal) { width, _ in (width * 0.8).rounded() }
+                        .frame(height: 230)
                         .accessibilityLabel("\(card.title), \(card.subtitle)")
+                        .accessibilityHint("Plays the memory")
                     }
                 }
+                .scrollTargetLayout()
             }
+            .scrollTargetBehavior(.viewAligned)
+            .contentMargins(.horizontal, 16, for: .scrollContent)
+            .padding(.horizontal, -16)
         }
     }
 
@@ -144,7 +448,7 @@ struct AlbumsView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 AlbumCover(entry: row.cover, symbol: row.symbol).frame(width: 130)
                                 Text(row.filter.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
-                                Text(row.count.formatted()).font(.caption).foregroundStyle(.secondary)
+                                Text(row.count.formatted()).font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
                             }
                             .frame(width: 130)
                         }
@@ -164,23 +468,69 @@ struct AlbumsView: View {
         }
     }
 
-    private var mediaSection: some View {
-        let rows = mediaExpanded ? content.media : Array(content.media.prefix(Self.shown))
-        return VStack(alignment: .leading, spacing: 12) {
-            Text("Media Types").font(.title3.bold()).accessibilityAddTraits(.isHeader)
-            VStack(spacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
-                    linkRow(row.filter.title, symbol: row.symbol, count: row.count) { GalleryView(filter: row.filter, embedInNavigation: false) }
-                    if i < rows.count - 1 { Divider().padding(.leading, 52) }
-                }
-                if content.media.count > Self.shown {
-                    Divider().padding(.leading, 52)
-                    Button { withAnimation { mediaExpanded.toggle() } } label: {
-                        Text(mediaExpanded ? "Show Less" : "Show More").frame(maxWidth: .infinity, minHeight: 44)
-                    }
+    /// The map, as a preview around the newest photo with a place, instead of a plain row.
+    private var placesSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Places").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+            NavigationLink { PhotoMapView { filter in GalleryView(filter: filter, embedInNavigation: false) } } label: {
+                MapPreview(center: content.mapCenter)
+            }
+            .buttonStyle(TilePressStyle())
+            .accessibilityLabel("Map")
+            .accessibilityHint("Shows your photos on a map")
+        }
+    }
+
+    /// Cloud backup status right at the top of Collections so users can immediately see what's only in the cloud
+    /// (safe on their library, not taking space on this iPhone) and what still needs backing up.
+    private var cloudSection: some View {
+        groupedSection("Cloud Library") {
+            ForEach(Array(content.cloud.enumerated()), id: \.element.id) { index, row in
+                if index > 0 { Divider().padding(.leading, 52) }
+                linkRow(row.filter.title, symbol: row.symbol, count: row.count) {
+                    GalleryView(filter: row.filter, embedInNavigation: false)
                 }
             }
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        }
+    }
+
+    /// Media types as tiles two across, with title above count so long names and large numbers never wrap or break.
+    private var mediaSection: some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 1 : 2)
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("Media Types").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(content.media) { row in
+                    NavigationLink { GalleryView(filter: row.filter, embedInNavigation: false) } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: row.symbol)
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.tint)
+                                .frame(width: 24)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(row.filter.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                Text(row.count.formatted())
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+                        .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                    }
+                    .buttonStyle(TilePressStyle())
+                    .accessibilityLabel("\(row.filter.title), \(row.count) \(row.count == 1 ? "item" : "items")")
+                }
+            }
         }
     }
 
@@ -195,12 +545,18 @@ struct AlbumsView: View {
     private func linkRow<Destination: View>(_ title: String, symbol: String, count: Int? = nil, pro: Bool = false,
                                             @ViewBuilder destination: @escaping () -> Destination) -> some View {
         NavigationLink(destination: destination) {
-            HStack(spacing: 14) {
+            HStack(spacing: 12) {
                 Image(systemName: symbol).font(.body).foregroundStyle(.tint).frame(width: 24)
-                Text(title).foregroundStyle(.primary)
+                Text(title).foregroundStyle(.primary).lineLimit(1)
                 if pro { ProBadge() }
-                Spacer()
-                if let count { Text(count.formatted()).foregroundStyle(.secondary).monospacedDigit() }
+                Spacer(minLength: 8)
+                if let count {
+                    Text(count.formatted())
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
             }
             .padding(.horizontal, 14)
@@ -210,174 +566,68 @@ struct AlbumsView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(count.map { "\(title)\(pro ? ", Pro" : ""), \($0) \($0 == 1 ? "item" : "items")" } ?? "\(title)\(pro ? ", Pro" : "")")
     }
+}
 
-    // MARK: - Data
+/// A map snapshot around the newest photo with a place, made by MapKit off the main thread and kept for the session, so
+/// coming back to Collections doesn't draw it again.
+private struct MapPreview: View {
+    let center: (Double, Double)?
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var scale
+    @State private var image: UIImage?
+    private static let cache = NSCache<NSString, UIImage>()
+    private static let size = CGSize(width: 400, height: 150)
 
-    /// Counts, covers and recent days for every section in one pass over the timeline, off the main thread.
-    private func recompute() async {
-        let entries = model.entries
-        let albums = self.albums, smartTypes = self.smartTypes
-        let store = AppEnvironment.shared.store
-        content = await Task.detached(priority: .userInitiated) { () -> Content in
-            var c = Content()
-            // Every album, as Photos shows them: also empty ones (just made) and ones that so far hold only items in the
-            // Telegram library. Normalized via `MetaLog.albumName` so trailing spaces don't create duplicate rows.
-            var all = albums
-            let known = Set(all.map { MetaLog.albumName($0.title) ?? $0.title })
-            let cloudNames = Set(entries.compactMap(\.item).flatMap { $0.albums ?? [] }.compactMap { MetaLog.albumName($0) }).subtracting(known)
-            all += cloudNames.map { (title: $0, ids: Set<String>()) }
-            all.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-
-            // Reverse indexes so every album, smart album and media type is counted in one O(N) pass over `entries`.
-            var assetToAlbums: [String: [Int]] = [:]
-            var titleToAlbum: [String: Int] = [:]
-            for (i, album) in all.enumerated() {
-                titleToAlbum[MetaLog.albumName(album.title) ?? album.title] = i
-                for id in album.ids { assetToAlbums[id, default: []].append(i) }
-            }
-            var assetToSmart: [String: [Int]] = [:]
-            var titleToSmart: [String: Int] = [:]
-            for (i, s) in smartTypes.enumerated() {
-                titleToSmart[s.title] = i
-                for id in s.ids { assetToSmart[id, default: []].append(i) }
-            }
-            let documents = Set(((try? store.photoFacts()) ?? [:]).filter(\.value.utility).keys)
-
-            var albumCounts = Array(repeating: 0, count: all.count)
-            var albumCovers = Array<GalleryEntry?>(repeating: nil, count: all.count)
-            var smartCounts = Array(repeating: 0, count: smartTypes.count)
-            var smartCovers = Array<GalleryEntry?>(repeating: nil, count: smartTypes.count)
-            var favCount = 0, videoCount = 0, liveCount = 0, cloudCount = 0, notBackedCount = 0, docCount = 0
-            var favCover: GalleryEntry?, videoCover: GalleryEntry?, liveCover: GalleryEntry?, cloudCover: GalleryEntry?, notBackedCover: GalleryEntry?, docCover: GalleryEntry?
-
-            let calendar = Calendar.current
-            var days: [(Date, [GalleryEntry])] = []
-            var daysDone = false
-
-            for e in entries {
-                if !daysDone, let d = e.date {
-                    let day = calendar.startOfDay(for: d)
-                    if let last = days.last, last.0 == day {
-                        days[days.count - 1].1.append(e)
-                    } else if days.count < 10 {
-                        days.append((day, [e]))
-                    } else {
-                        daysDone = true
-                    }
-                }
-                if e.asset?.isFavorite == true || e.item?.favorite == true {
-                    favCount += 1; if favCover == nil { favCover = e }
-                }
-                if e.isVideo {
-                    videoCount += 1; if videoCover == nil { videoCover = e }
-                }
-                if e.isLive {
-                    liveCount += 1; if liveCover == nil { liveCover = e }
-                }
-                if e.isCloudOnly {
-                    cloudCount += 1; if cloudCover == nil { cloudCover = e }
-                }
-                if [.phoneOnly, .waiting, .failed].contains(e.badge) {
-                    notBackedCount += 1; if notBackedCover == nil { notBackedCover = e }
-                }
-                if documents.contains(e.id) {
-                    docCount += 1; if docCover == nil { docCover = e }
-                }
-                var matchedAlbums = Set<Int>()
-                if let localId = e.asset?.localIdentifier, let idxs = assetToAlbums[localId] {
-                    matchedAlbums.formUnion(idxs)
-                }
-                if let itemAlbums = e.item?.albums {
-                    for name in itemAlbums {
-                        if let idx = titleToAlbum[MetaLog.albumName(name) ?? name] { matchedAlbums.insert(idx) }
-                    }
-                }
-                for idx in matchedAlbums {
-                    albumCounts[idx] += 1; if albumCovers[idx] == nil { albumCovers[idx] = e }
-                }
-                var matchedSmart = Set<Int>()
-                if let localId = e.asset?.localIdentifier, let idxs = assetToSmart[localId] {
-                    matchedSmart.formUnion(idxs)
-                }
-                if let itemAlbums = e.item?.albums {
-                    for name in itemAlbums {
-                        if let idx = titleToSmart[name] { matchedSmart.insert(idx) }
-                    }
-                }
-                for idx in matchedSmart {
-                    smartCounts[idx] += 1; if smartCovers[idx] == nil { smartCovers[idx] = e }
-                }
-            }
-
-            let dayTitle = DateFormatter()
-            dayTitle.setLocalizedDateFormatFromTemplate("EEEdMMM")
-            c.days = days.map { day, list in
-                let title = calendar.isDateInToday(day) ? "Today" : (calendar.isDateInYesterday(day) ? "Yesterday" : dayTitle.string(from: day))
-                return .init(filter: .matching(title: title, ids: Set(list.map(\.id))), symbol: "calendar", count: list.count, cover: list.first)
-            }
-            func makeRow(_ f: GalleryFilter, _ symbol: String, count: Int, cover: GalleryEntry?) -> Content.Row? {
-                count == 0 ? nil : .init(filter: f, symbol: symbol, count: count, cover: cover)
-            }
-            // Like Photos: Favorites and Screenshots first, then every album, including the ones apps make (WhatsApp,
-            // Instagram, Snapchat…).
-            let pinned = ["Screenshots"]
-            var albumRows: [Content.Row?] = [makeRow(.favorites, "heart", count: favCount, cover: favCover)]
-            for (i, s) in smartTypes.enumerated() where pinned.contains(s.title) {
-                albumRows.append(makeRow(.album(title: s.title, localIds: s.ids), s.symbol, count: smartCounts[i], cover: smartCovers[i]))
-            }
-            for (i, album) in all.enumerated() {
-                let filter = GalleryFilter.album(title: album.title, localIds: album.ids)
-                albumRows.append(.init(filter: filter, symbol: "photo.on.rectangle", count: albumCounts[i], cover: albumCovers[i]))
-            }
-            c.albums = albumRows.compactMap { $0 }
-            var media: [Content.Row?] = [
-                makeRow(.videos, "video", count: videoCount, cover: videoCover),
-                makeRow(.livePhotos, "livephoto", count: liveCount, cover: liveCover)
-            ]
-            for (i, s) in smartTypes.enumerated() where !pinned.contains(s.title) {
-                media.append(makeRow(.album(title: s.title, localIds: s.ids), s.symbol, count: smartCounts[i], cover: smartCovers[i]))
-            }
-            media += [
-                makeRow(.cloudOnly, "icloud", count: cloudCount, cover: cloudCover),
-                makeRow(.notBackedUp, "icloud.slash", count: notBackedCount, cover: notBackedCover)
-            ]
-            c.media = media.compactMap { $0 }
-            c.documents = makeRow(.matching(title: "Documents and Receipts", ids: documents), "doc.text", count: docCount, cover: docCover)
-            c.trashed = GalleryActions.trashedItems().count
-            return c
-        }.value
+    private var key: String {
+        guard let center else { return "" }
+        // A ~10 km step: a new photo nearby keeps the same map.
+        return String(format: "%.1f,%.1f,%@", center.0, center.1, scheme == .dark ? "d" : "l")
     }
 
-    private func loadAlbums() async {
-        guard !loadingAlbums else { return }
-        loadingAlbums = true
-        defer { loadingAlbums = false }
-        let types = Self.smartAlbums
-        let (albums, smart) = await Task.detached(priority: .userInitiated) { () -> ([(title: String, ids: Set<String>)], [(title: String, symbol: String, ids: Set<String>)]) in
-            var byTitle: [String: Set<String>] = [:]
-            var smart: [(title: String, symbol: String, ids: Set<String>)] = []
-            if PhotoLibraryService.hasAccess {
-                PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil).enumerateObjects { c, _, _ in
-                    var ids = Set<String>()
-                    PHAsset.fetchAssets(in: c, options: nil).enumerateObjects { a, _, _ in ids.insert(a.localIdentifier) }
-                    byTitle[c.localizedTitle ?? "Album", default: []].formUnion(ids)
-                }
-                for (subtype, title, symbol) in types {
-                    var ids = Set<String>()
-                    PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: subtype, options: nil).enumerateObjects { c, _, _ in
-                        PHAsset.fetchAssets(in: c, options: nil).enumerateObjects { a, _, _ in ids.insert(a.localIdentifier) }
-                    }
-                    if !ids.isEmpty { smart.append((title, symbol, ids)) }
+    var body: some View {
+        Color.cardBackground
+            .frame(height: Self.size.height)
+            .overlay {
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFill()
+                        .overlay {
+                            Image(systemName: "mappin.circle.fill")
+                                .font(.title)
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(.white, Color.brandAccent)
+                                .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+                        }
+                } else {
+                    Image(systemName: "map").font(.largeTitle).foregroundStyle(.secondary)
                 }
             }
-            let albums = byTitle.map { (title: $0.key, ids: $0.value) }.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-            return (albums, smart)
-        }.value
-        let changed = albums.map(\.title) != self.albums.map(\.title) || albums.map(\.ids) != self.albums.map(\.ids)
-            || smart.map(\.title) != smartTypes.map(\.title) || smart.map(\.ids) != smartTypes.map(\.ids)
-        self.albums = albums
-        smartTypes = smart
-        if changed || albumsVersion == 0 { albumsVersion += 1 }
+            .overlay(alignment: .bottomLeading) {
+                Label("Map", systemImage: "map")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(10)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
+            .task(id: key) { await load() }
+    }
+
+    private func load() async {
+        guard let center else { image = nil; return }
+        if let cached = Self.cache.object(forKey: key as NSString) { image = cached; return }
+        let options = MKMapSnapshotter.Options()
+        options.region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: center.0, longitude: center.1),
+                                            latitudinalMeters: 60_000, longitudinalMeters: 160_000)
+        options.size = Self.size
+        options.scale = scale
+        options.traitCollection = UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light)
+        options.pointOfInterestFilter = .excludingAll
+        guard let snapshot = try? await MKMapSnapshotter(options: options).start(), !Task.isCancelled else { return }
+        Self.cache.setObject(snapshot.image, forKey: key as NSString)
+        image = snapshot.image
     }
 }
 
@@ -393,11 +643,11 @@ private struct AlbumGrid: View {
     var body: some View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
             ForEach(albums.filter { !deleted.contains($0.id) }) { row in
-                NavigationLink { GalleryView(filter: row.filter, embedInNavigation: false) } label: {
+                NavigationLink { GalleryView(filter: row.filter, embedInNavigation: false, showsAlbumHeader: true) } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         AlbumCover(entry: row.cover, symbol: row.symbol)
                         Text(row.filter.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1).padding(.top, 4)
-                        Text(row.count.formatted()).font(.subheadline).foregroundStyle(.secondary)
+                        Text(row.count.formatted()).font(.subheadline).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
                     }
                 }
                 .buttonStyle(.plain)
@@ -417,7 +667,7 @@ private struct AlbumGrid: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The album is removed from Photos on this iPhone and from Lelvo on your other devices. The photos stay in your library and your Telegram library.")
+            Text("The album is removed from Photos on this iPhone and from Lelvo on your other devices. The photos stay in your library and \(StorageWords.current.yourLibrary).")
         }
         // A list read again after a delete no longer has the album; one made again with that name must show.
         .onChange(of: albums.map(\.id)) { _, _ in deleted.removeAll() }

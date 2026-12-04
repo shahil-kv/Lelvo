@@ -1,0 +1,29 @@
+# Baseline Profile for Lelvo Android cold start and 5-page onboarding intro.
+# Compiled by AGP into assets/dexopt/baseline.prof in release builds so ART pre-compiles
+# startup and onboarding paths on install, eliminating first-launch JIT jank on low-end phones.
+
+# Cold start: Application, MainActivity, launch host, theme, and prefs
+HSPLapp/lelvo/android/LelvoApp;->**(**)**
+HSPLapp/lelvo/android/MainActivity;->**(**)**
+HSPLapp/lelvo/android/MainActivityKt;->**(**)**
+HSPLapp/lelvo/android/AppModel;->**(**)**
+HSPLapp/lelvo/android/brand/LaunchOverlayKt;->**(**)**
+HSPLapp/lelvo/android/brand/CatchingMarkKt;->**(**)**
+HSPLapp/lelvo/android/ui/theme/ThemeKt;->**(**)**
+HSPLapp/lelvo/android/ui/theme/LelvoColorsKt;->**(**)**
+HSPLapp/lelvo/android/ui/theme/MotionKt;->**(**)**
+HSPLapp/lelvo/data/Prefs;->**(**)**
+
+# Onboarding copy and 5-page intro + sheets + storage chooser
+HSPLapp/lelvo/core/onboarding/**;->**(**)**
+HSPLapp/lelvo/android/onboarding/IntroScreenKt;->**(**)**
+HSPLapp/lelvo/android/onboarding/IntroScreenKt$**;->**(**)**
+HSPLapp/lelvo/android/onboarding/IntroSheetsKt;->**(**)**
+HSPLapp/lelvo/android/onboarding/IntroSheetsKt$**;->**(**)**
+HSPLapp/lelvo/android/onboarding/StorageChooserSheetKt;->**(**)**
+HSPLapp/lelvo/android/onboarding/OnboardingKitKt;->**(**)**
+HSPLapp/lelvo/data/media/PhotoAccess;->**(**)**
+
+# First app screen after onboarding (local phone timeline + TurnOnBackupCard)
+HSPLapp/lelvo/android/timeline/TimelineScreenKt;->**(**)**
+HSPLapp/lelvo/android/shell/AppShellKt;->**(**)**

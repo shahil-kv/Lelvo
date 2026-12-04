@@ -23,40 +23,65 @@ struct FreeUpSpaceView: View {
     var body: some View {
         Form {
             Section {
-                VStack(spacing: 12) {
+                VStack(spacing: DS.Spacing.sm) {
                     CatchingMark(status: freed == nil ? .idle : .complete, width: 84, burst: burst)
                         .padding(.top, 6)
                     if let freed {
+                        StatusPill(text: "Space freed", symbol: "checkmark.circle.fill", tint: DS.ColorToken.verified)
                         Text(Format.bytes(shownBytes))
                             .font(.system(.largeTitle, design: .rounded, weight: .bold).monospacedDigit())
-                            .foregroundStyle(.tint)
+                            .foregroundStyle(DS.ColorToken.brand)
                             .contentTransition(.numericText(value: Double(shownBytes)))
-                        Text("Freed from \(freed.count.formatted()) item\(freed.count == 1 ? "" : "s"). They're still in your Telegram library and in Lelvo. Empty Recently Deleted in Photos to get the space back now.")
+                        Text("Freed from \(freed.count.formatted()) item\(freed.count == 1 ? "" : "s"). They're still in \(StorageWords.current.yourLibrary) and in Lelvo. Empty Recently Deleted in Photos to get the space back now.")
                             .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     } else {
+                        if !verified.isEmpty {
+                            StatusPill(
+                                text: "\(Format.bytes(FreeUpSpaceService.bytes(of: verified))) ready to free",
+                                symbol: "checkmark.shield.fill",
+                                tint: DS.ColorToken.verified
+                            )
+                        }
                         Text("Remove photos and videos from this \(Device.name) that are already safely backed up, to get storage back. They stay in Lelvo, and you can save any of them back anytime.")
                             .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 4)
+                .padding(.vertical, 6)
                 .accessibilityElement(children: .combine)
             }
 
             Section {
-                LabeledContent("Backed up and on this \(Device.name)", value: candidates.count.formatted())
-                LabeledContent("Checked, safe to remove", value: verified.count.formatted())
-                LabeledContent("Space you can free", value: Format.bytes(FreeUpSpaceService.bytes(of: verified)))
+                LabeledContent("Backed up and on this \(Device.name)") {
+                    Text(candidates.count.formatted()).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                }
+                LabeledContent("Checked, safe to remove") {
+                    Text(verified.count.formatted())
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .foregroundStyle(verified.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(DS.ColorToken.verified))
+                }
+                LabeledContent("Space you can free") {
+                    Text(Format.bytes(FreeUpSpaceService.bytes(of: verified)))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .fontWeight(verified.isEmpty ? .regular : .semibold)
+                        .foregroundStyle(verified.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                }
             } footer: {
-                Text("Before anything is offered, Lelvo checks in Telegram that every part of it is really there. Items not fully backed up, or edited after their backup, are never offered.")
+                Text("Before anything is offered, Lelvo checks in \(StorageWords.current.name) that every part of it is really there. Items not fully backed up, or edited after their backup, are never offered.")
             }
 
             Section {
                 if verifying {
                     ProgressView(value: Double(checked), total: Double(max(candidates.count, 1))) {
-                        Text(candidates.isEmpty ? "Finding your backed up photos…" : "Checking \(checked) of \(candidates.count)…")
+                        Text(candidates.isEmpty ? "Finding your backed up photos…" : "Checking \(checked.formatted()) of \(candidates.count.formatted())…")
+                            .monospacedDigit()
                     }
+                    .tint(DS.ColorToken.brand)
                 }
                 actions
             } footer: {
@@ -137,11 +162,21 @@ struct FreeUpSpaceView: View {
         }
         // Offline, each photo would wait its own 20 seconds, and the bar would look stuck.
         if !DemoMode.isActive {
-            do { try await AppEnvironment.shared.td.waitUntilReady(timeout: 20) } catch {
-                toast.show(.failure, "Couldn't reach Telegram", detail: "Check your connection and try again.", seconds: 5)
+            do { try await AppEnvironment.shared.waitForStorage(timeout: 20) } catch {
+                toast.show(.failure, "Couldn't reach \(StorageWords.current.name)", detail: "Check your connection and try again.", seconds: 5)
                 Haptics.error()
                 return
             }
+        }
+        // Drive answers for the whole library in a few calls; Telegram is asked item by item below.
+        let all = candidates
+        let known: [ObjectRef: ObjectInfo]?
+        do {
+            known = try await Task.detached { try await AppEnvironment.shared.freeUpSpace.describeParts(of: all) }.value
+        } catch {
+            toast.show(.failure, "Couldn't reach \(StorageWords.current.name)", detail: "Check your connection and try again.", seconds: 5)
+            Haptics.error()
+            return
         }
         var passed: [MediaItem] = []
         for item in candidates {
@@ -149,7 +184,7 @@ struct FreeUpSpaceView: View {
             let current: MediaItem? = await Task.detached {
                 let service: FreeUpSpaceService = AppEnvironment.shared.freeUpSpace
                 var ok = service.isFreshlyVerified(item)
-                if !ok { ok = await service.verify(item) }
+                if !ok { ok = await service.verify(item, known: known) }
                 return ok ? ((try? AppEnvironment.shared.store.item(id: item.id)) ?? item) : nil
             }.value
             if let current { passed.append(current) }
@@ -163,10 +198,10 @@ struct FreeUpSpaceView: View {
         Haptics.success()
         let unsafe = candidates.count - passed.count
         if passed.isEmpty {
-            toast.show(.failure, "Nothing is safe to remove", detail: "\(unsafe.formatted()) couldn't be confirmed in your Telegram library.", seconds: 5)
+            toast.show(.failure, "Nothing is safe to remove", detail: "\(unsafe.formatted()) couldn't be confirmed in \(StorageWords.current.yourLibrary).", seconds: 5)
         } else {
             toast.show(.success, "\(passed.count.formatted()) safe to remove",
-                       detail: unsafe > 0 ? "\(unsafe.formatted()) couldn't be confirmed, so they stay." : "Telegram has every part of them.")
+                       detail: unsafe > 0 ? "\(unsafe.formatted()) couldn't be confirmed, so they stay." : "\(StorageWords.current.name) has every part of them.")
         }
     }
 

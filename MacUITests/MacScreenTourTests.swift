@@ -18,18 +18,24 @@ final class MacScreenTourTests: XCTestCase {
         XCTAssertTrue(start.waitForExistence(timeout: 30))
         sleep(2); shot(app, "\(look)-01-intro")
         start.click()
-        let next = app.buttons["Continue"], last = app.buttons["Continue to Lelvo"]
+        // Pages 2–5; "Continue" on page 5 asks for Photos, then "Start using Lelvo" opens the photos.
+        let next = app.buttons["Continue"], last = app.buttons["Start using Lelvo"]
         var page = 2
-        while next.waitForExistence(timeout: 5), !last.exists, page < 7 {
+        while !last.exists, page < 8, next.waitForExistence(timeout: 5) {
             sleep(1); shot(app, "\(look)-0\(page)-intro"); page += 1
             next.click()
         }
-        XCTAssertTrue(last.waitForExistence(timeout: 5))
+        XCTAssertTrue(last.waitForExistence(timeout: 10))
         sleep(1); shot(app, "\(look)-0\(page)-intro")
         last.click()
-        let signIn = app.buttons["Continue with Telegram"], notNow = app.buttons["Not now"]
-        if notNow.waitForExistence(timeout: 3), !signIn.exists { sleep(1); shot(app, "\(look)-08-photos"); notNow.click() }
-        else if signIn.exists { signIn.click() }
+        let card = app.buttons["turnOnBackup"]
+        XCTAssertTrue(card.waitForExistence(timeout: 10), "The app opens on this Mac's photos, no sign-in")
+        sleep(2); shot(app, "\(look)-08-photos")
+        card.click()
+        let telegram = app.buttons["storage-telegram"]
+        XCTAssertTrue(telegram.waitForExistence(timeout: 5))
+        sleep(1); shot(app, "\(look)-08b-chooser")
+        telegram.click()
         sleep(2); shot(app, "\(look)-09-signin")
     }
 

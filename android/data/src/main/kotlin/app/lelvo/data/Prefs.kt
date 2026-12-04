@@ -47,6 +47,8 @@ class Prefs(context: Context) {
     var streamingCopies by flag("streamingCopies", true)
     var keepAwakeDuringBackup by flag("keepAwakeDuringBackup", true)
     var backupPaused by flag("backupPaused", false)
+    /** True once the user finishes the welcome intro and enters the app (even with no storage configured). */
+    var introFinished by flag("introFinished", false)
     /** The one-time "Found a bug? Tell me" note was shown, after the photos first appeared. */
     var communityNoteShown by flag("communityNoteShown", false)
     /** Android 13+: the notification permission was asked for once (the first Back up now). */
@@ -98,10 +100,18 @@ class Prefs(context: Context) {
         get() = p.getInt("emptyChainedRuns", 0)
         set(v) = p.edit().putInt("emptyChainedRuns", v).apply()
 
-    /** Telegram's FLOOD_WAIT, epoch ms. Written so a new process does not send before the wait is over. */
+    /** Provider rate-limit pause (Telegram FLOOD_WAIT or Drive daily cap), epoch ms. Committed synchronously so a kill doesn't lose it. */
     var floodUntil: Long
         get() = p.getLong("floodUntil", 0)
-        set(v) = p.edit().putLong("floodUntil", v).apply()
+        set(v) { p.edit().putLong("floodUntil", v).commit() }
+
+    fun floodUntilFor(kind: String): Long = p.getLong("floodUntil_$kind", 0)
+    fun setFloodUntilFor(kind: String, ms: Long) { p.edit().putLong("floodUntil_$kind", ms).commit() }
+
+    /** True once the user taps × on the "Turn on backup" banner on the Photos tab. */
+    var backupCardDismissed: Boolean
+        get() = p.getBoolean("backupCardDismissed", false)
+        set(v) = p.edit().putBoolean("backupCardDismissed", v).apply()
 
     /** The newest backup runs, counts only. Not library data, so it stays out of the index. */
     var runRecords: List<RunRecord>

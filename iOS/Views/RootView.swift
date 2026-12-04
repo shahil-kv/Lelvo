@@ -3,16 +3,23 @@ import SwiftUI
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var activity: BackupActivity
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage(Prefs.Key.keepAwakeDuringBackup) private var keepAwake = true
     @StateObject private var gallery = GalleryModel()
     @StateObject private var memories = MemoriesModel()
+    @StateObject private var collections = CollectionsModel()
+    @StateObject private var search = SearchModel()
     @AppStorage(Prefs.Key.communityNoteShown) private var communityNoteShown = false
     @State private var showingCommunityNote = false
     @State private var communityNoteHeight: CGFloat = 640
+    /// Telegram was picked in the chooser; its sign-in opens once the chooser has gone.
+    @State private var signInAfterChooser = false
 
     var body: some View {
         Group {
-            if model.onboardingComplete {
+            // The whole app, with or without storage: with none yet, Photos shows this iPhone's photos under a
+            // "Turn on backup" card and nothing signs in, uploads or syncs until a storage kind is chosen (D-008).
+            if model.onboardingComplete || model.introDone {
                 TabView(selection: $model.selectedTab) {
                     GalleryView()
                         .noBottomEdgeEffect()
@@ -27,18 +34,44 @@ struct RootView: View {
                         .noBottomEdgeEffect()
                         .tabItem { Label("Search", systemImage: "magnifyingglass") }
                         .tag(AppModel.Tab.search)
-                    BackupDashboardView()
+                    Group {
+                        if model.onboardingComplete { BackupDashboardView() } else { NoStorageBackupView() }
+                    }
                         .noBottomEdgeEffect()
                         .tabItem { Label("Backup", systemImage: "icloud.and.arrow.up") }
                         .tag(AppModel.Tab.backup)
                 }
+                // Set here, not left to the asset catalog's global accent: on iOS 27 the tab bar and every `.tint` came up
+                // in system blue without it.
+                .tint(Color.brandAccent)
                 .environmentObject(gallery)
                 .environmentObject(memories)
-                .task(id: gallery.revision) { if gallery.loaded { await memories.refresh(entries: gallery.entries, revision: gallery.revision) } }
-                .modifier(DemoBannerAbove())
+                .environmentObject(collections)
+                .environmentObject(search)
+                .task(id: gallery.revision) {
+                    guard gallery.loaded else { return }
+                    let entries = gallery.entries, rev = gallery.revision
+                    search.update(entries: entries)
+                    async let m: Void = memories.refresh(entries: entries, revision: rev)
+                    async let c: Void = collections.refresh(entries: entries, revision: rev)
+                    _ = await (m, c)
+                }
+                .modifier(DemoBannerAbove(active: model.onboardingComplete && DemoMode.isActive))
                 .toastHost(bottomPadding: 64)
                 .fullScreenCover(isPresented: $model.needsSignIn) {
-                    OnboardingView().environmentObject(model)
+                    OnboardingView(signInOnly: true).environmentObject(model)
+                }
+                .sheet(isPresented: $model.showStorageChooser, onDismiss: {
+                    if signInAfterChooser { signInAfterChooser = false; model.turningOnBackup = true }
+                }) {
+                    StorageChooserSheet { kind in
+                        model.chosenStorage = kind
+                        signInAfterChooser = kind == .telegram || kind == .drive
+                        model.showStorageChooser = false
+                    }
+                }
+                .fullScreenCover(isPresented: $model.turningOnBackup) {
+                    OnboardingView(signInOnly: true) { model.turningOnBackup = false }.environmentObject(model)
                 }
                 // Once, a moment after the photos first show: someone who just signed in sees their library working
                 // before being asked anything. Marked seen only when closed, so a killed app shows it again.
@@ -49,7 +82,7 @@ struct RootView: View {
                     forced = ProcessInfo.processInfo.arguments.contains("-ShowCommunityNote")
                     #endif
                     // Not in UI tests either: the sheet would cover the screens they tap.
-                    guard gallery.loaded, forced || (!communityNoteShown && !DemoMode.isActive && !UITestSupport.isRunning),
+                    guard gallery.loaded, model.onboardingComplete || forced, forced || (!communityNoteShown && !DemoMode.isActive && !UITestSupport.isRunning),
                           !model.needsSignIn else { return }
                     try? await Task.sleep(for: .seconds(3))
                     if !Task.isCancelled, !model.needsSignIn { showingCommunityNote = true }
@@ -67,11 +100,20 @@ struct RootView: View {
             }
         }
         .motion(Motion.standard, value: model.onboardingComplete)
+        .motion(Motion.standard, value: model.introDone)
 
         // While a backup runs with Lelvo open, the iPhone doesn't auto-lock: on iOS 26, a locked phone that goes to
         // sleep stops background tasks (an iOS bug Apple has acknowledged), which paused long backups.
-        .onChange(of: activity.isRunning, initial: true) { _, running in UIApplication.shared.isIdleTimerDisabled = running && keepAwake }
-        .onChange(of: keepAwake) { _, on in UIApplication.shared.isIdleTimerDisabled = on && activity.isRunning }
+        .onChange(of: activity.isRunning, initial: true) { _, running in IdleTimerHold.set("backup", running && keepAwake) }
+        .onChange(of: keepAwake) { _, on in IdleTimerHold.set("backup", on && activity.isRunning) }
+        .onChange(of: scenePhase) { _, phase in
+            debugLog("App lifecycle: scenePhase=\(phase)")
+            if phase == .active { IdleTimerHold.reapply() }
+        }
+        .onChange(of: model.selectedTab) { _, tab in
+            debugLog("UI tap: tab=\(tab)")
+            IdleTimerHold.reapply()
+        }
     }
 }
 
@@ -86,9 +128,13 @@ private extension View {
 /// Stacks the banner above the tabs. A top safe area inset on a TabView doesn't move each tab's navigation bar down,
 /// so the banner covered the toolbar buttons.
 private struct DemoBannerAbove: ViewModifier {
+    /// Passed in, not read here: the demo starts inside the sign-in cover over a tab view that already exists, and a
+    /// modifier with no inputs isn't drawn again, so the banner never showed (App Review must always see it).
+    let active: Bool
+
     func body(content: Content) -> some View {
         VStack(spacing: 0) {
-            if DemoMode.isActive { DemoBanner() }
+            if active { DemoBanner() }
             content
         }
     }

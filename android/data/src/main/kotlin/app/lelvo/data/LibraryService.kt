@@ -1,72 +1,221 @@
 package app.lelvo.data
 
 import android.content.Context
-import app.lelvo.core.support.AppLog
-import app.lelvo.telegram.TelegramException
 import app.lelvo.core.crypto.Argon2id
 import app.lelvo.core.crypto.E2EKeys
 import app.lelvo.core.crypto.RecoveryKey
 import app.lelvo.core.format.HeaderResult
 import app.lelvo.core.format.LibraryHeader
 import app.lelvo.core.format.LibraryNames
+import app.lelvo.core.onboarding.StorageKind
+import app.lelvo.core.storage.LibraryLocation
+import app.lelvo.core.storage.StorageError
+import app.lelvo.core.support.AppLog
+import app.lelvo.core.support.StorageWords
+import app.lelvo.data.storage.DriveBridge
+import app.lelvo.data.storage.DriveLibraryChoice
 import app.lelvo.telegram.TdClient
+import app.lelvo.telegram.TelegramException
 import com.lambdapioneer.argon2kt.Argon2Kt
 import com.lambdapioneer.argon2kt.Argon2Mode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.drinkless.tdlib.TdApi
+import java.io.File
 
 /** What the user reads when a library can't be used. Same sentences as iOS `LibraryError`, plus Android's E2E-only rule. */
 class LibraryException(message: String) : Exception(message) {
     companion object {
         val notALibrary = LibraryException("That channel isn't a Lelvo library. Pick another channel or create a new library.")
         val wrongPassphrase = LibraryException("That passphrase or recovery key doesn't open this library.")
+        val wrongRecoveryKey = LibraryException("That recovery key doesn't open this library. Check each group of four characters and try again.")
+        val noRecoveryKey = LibraryException("This older library doesn't have a recovery key yet. Open it on a device where it's already unlocked and add one in Settings.")
         val newerVersion = LibraryException("This library was set up by a newer version of Lelvo. Update Lelvo to open it.")
-        val damaged = LibraryException("This library's settings in Telegram can't be read. Open it in Lelvo on iPhone or Mac.")
+        val damaged = LibraryException("This library's settings can't be read. Open it in Lelvo on iPhone or Mac.")
         val noLibrary = LibraryException("Choose or create your Lelvo library first.")
         val headerNotSaved = LibraryException(
-            "Telegram didn't save the change. Check your connection and try again; your library still opens as before.",
+            "Your storage didn't save the change. Check your connection and try again; your library still opens as before.",
         )
         val notEncrypted = LibraryException(
             "This library isn't end-to-end encrypted. Lelvo for Android opens only encrypted libraries. Open it in Lelvo on iPhone or Mac.",
         )
+        val samePassphrase = LibraryException("Choose a different passphrase from your current one.")
     }
 }
 
 /**
- * The user's library channel: finding it, its header and its keys. The Android counterpart of the choosing and
- * unlocking half of iOS `LibraryService`.
+ * The user's library (Telegram channel or Google Drive folder): finding it, its header and its keys.
  */
 class LibraryService(
     private val context: Context,
     private val td: TdClient,
     private val secrets: SecretStore,
+    private val drive: DriveBridge? = null,
 ) {
     private val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
     @Volatile private var cachedKeys: E2EKeys? = null
 
-    data class ChannelChoice(val id: Long, val title: String, val isLibrary: Boolean, val encrypted: Boolean)
+    data class ChannelChoice(
+        val id: Long,
+        val title: String,
+        val isLibrary: Boolean,
+        val encrypted: Boolean,
+        val drive: DriveLibraryChoice? = null,
+    )
 
-    val chatId: Long? get() = if (prefs.contains(CHAT_ID)) prefs.getLong(CHAT_ID, 0) else null
+    /**
+     * Where the current library lives (`Telegram(chatId)` or `Drive(folderId, libraryId)`).
+     * Saved as JSON under [LOCATION]; Telegram also keeps legacy [CHAT_ID] so existing installs read unchanged.
+     * An unknown location kind never decodes as Telegram (bug #1).
+     */
+    val location: LibraryLocation?
+        get() {
+            val raw = prefs.getString(LOCATION, null)
+            if (raw != null) {
+                return runCatching { LibraryLocation.fromJson(raw) }.getOrNull()
+            }
+            return if (prefs.contains(CHAT_ID)) LibraryLocation.Telegram(prefs.getLong(CHAT_ID, 0)) else null
+        }
+
+    /** Null for Drive libraries so every Telegram-only path stops on its own (bug #1). */
+    val chatId: Long? get() = location?.telegramChatId
+
+    /** False for Drive libraries: nothing talks to Telegram, and Telegram's auth state says nothing about the library. */
+    val usesTelegram: Boolean get() = location?.kind != StorageKind.OwnCloud
+
+    /** Provider-aware words for UI copy ("your Google Drive library" / "your Telegram library" / "your library"). */
+    val words: StorageWords get() = StorageWords(location?.kind)
 
     val header: LibraryHeader?
         get() = prefs.getString(HEADER, null)?.let { (LibraryHeader.parse(it) as? HeaderResult.Found)?.header }
 
-    val isConfigured: Boolean get() = chatId != null && header != null
+    val isConfigured: Boolean get() = location != null && header != null
 
-    /** The keys, only when they were stored for this very channel (as iOS ties keys to their library). */
+    /** The keys, only when they were stored for this very library (`location.key`). */
     val keys: E2EKeys?
         get() {
             cachedKeys?.let { return it }
-            val chat = chatId ?: return null
-            if (!prefs.contains(KEYS_CHAT_ID) || prefs.getLong(KEYS_CHAT_ID, 0) != chat) return null
+            val loc = location ?: return null
+            val savedKey = prefs.getString(KEYS_LOCATION_KEY, null)
+            val matches = if (savedKey != null) {
+                savedKey == loc.key
+            } else {
+                val chat = loc.telegramChatId
+                chat != null && prefs.contains(KEYS_CHAT_ID) && prefs.getLong(KEYS_CHAT_ID, 0) == chat
+            }
+            if (!matches) return null
             val raw = (secrets.read(MASTER_KEY) as? SecretStore.Read.Found)?.value ?: return null
             if (raw.size != 32) return null
             return E2EKeys(raw).also { cachedKeys = it }
         }
 
     val isUnlocked: Boolean get() = keys != null
+
+    /** Drive libraries with a readable header, as choices for the library step (§10.1). */
+    suspend fun driveChoices(): List<ChannelChoice> = withContext(Dispatchers.IO) {
+        val d = drive ?: return@withContext emptyList()
+        val out = ArrayList<ChannelChoice>()
+        for ((i, lib) in d.libraries().withIndex()) {
+            val lines = d.readHeaderLines(lib.folderId) ?: continue
+            val parsed = LibraryHeader.parse(lines.joinToString("\n"))
+            if (parsed is HeaderResult.Missing) continue
+            val h = (parsed as? HeaderResult.Found)?.header
+            out += ChannelChoice(
+                id = (i + 1).toLong(),
+                title = lib.title,
+                isLibrary = true,
+                encrypted = h?.encrypted == true,
+                drive = lib,
+            )
+        }
+        out
+    }
+
+    /** Creates a new E2E library in Google Drive (My Drive -> Lelvo -> [title]) and makes it current. */
+    suspend fun createDriveLibrary(title: String, passphrase: String, staging: File): RecoveryKey {
+        val d = drive?.takeIf { it.isAvailable } ?: throw StorageError.Refused
+        val made = withContext(Dispatchers.Default) { LibraryHeader.newLibrary(passphrase, argon2) }
+        return withContext(Dispatchers.IO) {
+            val clean = LibraryNames.plain(title).trim()
+            val lib = d.createLibrary(clean, staging)
+            val lines = made.header.messageText.lines().filter { it.isNotBlank() }
+            d.writeHeader(lib.folderId, lines, staging)
+            val loc = LibraryLocation.Drive(folderId = lib.folderId, libraryId = lib.libraryId)
+            saveLocation(loc, made.header, setupFinished = false)
+            storeKeys(made.keys)
+            AppLog.info("Created Google Drive library (E2E, header format ${made.header.version})")
+            made.recoveryKey
+        }
+    }
+
+    /** Selects an existing Drive library; caller unlocks it next. */
+    private val headerCheckedFor: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
+
+    /**
+     * EDGE_CASES F1: once a launch, puts back a Drive library's `library.cg` or its copy in the folder's tags when the
+     * user deleted one in Drive (CLOUD_FORMAT §10.1), from the header this unlocked device holds. Never throws: a
+     * failure is tried again on the next scan.
+     */
+    suspend fun repairDriveHeaderOnce() {
+        val loc = location as? LibraryLocation.Drive ?: return
+        // Drive libraries are format 2 only (§10.1).
+        val h = header as? LibraryHeader.V2 ?: return
+        val d = drive ?: return
+        if (!isUnlocked || !headerCheckedFor.add(loc.key)) return
+        try {
+            val staging = File(context.cacheDir, "staging").apply { mkdirs() }
+            if (d.repairHeader(loc.folderId, h.messageText.lines().filter { it.isNotBlank() }, staging)) {
+                AppLog.info("Put back a missing copy of this Google Drive library's key file")
+            }
+        } catch (e: CancellationException) {
+            headerCheckedFor.remove(loc.key)
+            throw e
+        } catch (e: Exception) {
+            headerCheckedFor.remove(loc.key)
+        }
+    }
+
+    /** Drive's change list for the current Drive library (EDGE_CASES F9); see [DriveBridge.goneSince]. */
+    suspend fun driveGoneSince(token: String?): Pair<Set<String>, String>? {
+        val loc = location as? LibraryLocation.Drive ?: return null
+        return drive?.goneSince(loc.folderId, token)
+    }
+
+    suspend fun useExistingDrive(lib: DriveLibraryChoice): LibraryHeader = withContext(Dispatchers.IO) {
+        val d = drive?.takeIf { it.isAvailable } ?: throw StorageError.Refused
+        val lines = d.readHeaderLines(lib.folderId) ?: throw LibraryException.notALibrary
+        val header = when (val r = LibraryHeader.parse(lines.joinToString("\n"))) {
+            is HeaderResult.Found -> r.header
+            is HeaderResult.Newer -> throw LibraryException.newerVersion
+            HeaderResult.Damaged -> throw LibraryException.damaged
+            HeaderResult.Missing -> throw LibraryException.notALibrary
+        }
+        if (!header.encrypted) throw LibraryException.notEncrypted
+        val loc = LibraryLocation.Drive(folderId = lib.folderId, libraryId = lib.libraryId)
+        val switched = location?.isSameLibrary(loc) != true
+        saveLocation(loc, header, setupFinished = false)
+        if (switched) forgetKeys()
+        header
+    }
+
+    /** Renames a Drive library folder without touching its hidden tags (§10.1). */
+    suspend fun renameDrive(folderId: String, title: String) = withContext(Dispatchers.IO) {
+        val d = drive?.takeIf { it.isAvailable } ?: throw StorageError.Refused
+        val clean = LibraryNames.plain(title).trim()
+        if (clean.isEmpty()) return@withContext
+        d.renameFolder(folderId, clean.take(128))
+        AppLog.info("Renamed Google Drive library folder")
+    }
+
+    /** Renames the current library (Telegram channel or Drive folder). */
+    suspend fun renameCurrent(title: String) {
+        when (val loc = location) {
+            is LibraryLocation.Telegram -> rename(loc.chatId, title)
+            is LibraryLocation.Drive -> renameDrive(loc.folderId, title)
+            null -> throw LibraryException.noLibrary
+        }
+    }
 
     /**
      * Set once the scan and the photos step after choosing or creating this library are done (iOS
@@ -116,7 +265,7 @@ class LibraryService(
             runCatching { td.send(TdApi.PinChatMessage(chat.id, message.id, true, false)) }
                 .onFailure { AppLog.warn("Pinning the library header failed") }
             decorate(chat.id)
-            prefs.edit().putLong(CHAT_ID, chat.id).putString(HEADER, made.header.line).putBoolean(SETUP_FINISHED, false).apply()
+            saveLocation(LibraryLocation.Telegram(chat.id), made.header, setupFinished = false)
             storeKeys(made.keys)
             AppLog.info("Created library channel (E2E, header format ${made.header.version})")
             made.recoveryKey
@@ -205,8 +354,9 @@ class LibraryService(
             HeaderResult.Missing -> throw LibraryException.notALibrary
         }
         if (!header.encrypted) throw LibraryException.notEncrypted
-        val switched = this.chatId != chatId
-        prefs.edit().putLong(CHAT_ID, chatId).putString(HEADER, header.line).putBoolean(SETUP_FINISHED, false).apply()
+        val loc = LibraryLocation.Telegram(chatId)
+        val switched = location?.isSameLibrary(loc) != true
+        saveLocation(loc, header, setupFinished = false)
         if (switched) forgetKeys()
         return header
     }
@@ -214,10 +364,22 @@ class LibraryService(
     /**
      * Opens the library with its passphrase or recovery key. Something shaped like a recovery key is tried as one
      * first: that's instant, while Argon2id takes seconds and 256 MiB (iOS learned to order it this way).
+     * If the cached header rejects [secret], refreshes once in case another device changed the passphrase or
+     * recovery key while this device was sitting on the unlock screen.
      */
     suspend fun unlock(secret: String) {
         val header = header ?: throw LibraryException.notALibrary
-        storeKeys(keysFor(header, secret))
+        try {
+            storeKeys(keysFor(header, secret))
+        } catch (e: LibraryException) {
+            if (e !== LibraryException.wrongPassphrase) throw e
+            val fresh = runCatching { refreshHeader() }.getOrNull()
+            if (fresh != null && fresh != header) {
+                storeKeys(keysFor(fresh, secret))
+                return
+            }
+            throw e
+        }
     }
 
     private suspend fun keysFor(header: LibraryHeader, secret: String): E2EKeys = withContext(Dispatchers.Default) {
@@ -229,7 +391,9 @@ class LibraryService(
     }
 
     /** Another library, opened and checked but not yet in use: the current one stays as it is until [switchTo]. */
-    class Opened internal constructor(val chatId: Long, internal val header: LibraryHeader, internal val keys: E2EKeys)
+    class Opened internal constructor(val location: LibraryLocation, internal val header: LibraryHeader, internal val keys: E2EKeys) {
+        val chatId: Long? get() = location.telegramChatId
+    }
 
     /**
      * Reads another library's header and checks [secret] against it, changing nothing here. iOS forgets the current
@@ -243,12 +407,26 @@ class LibraryService(
             HeaderResult.Missing -> throw LibraryException.notALibrary
         }
         if (!header.encrypted) throw LibraryException.notEncrypted
-        return Opened(chatId, header, keysFor(header, secret))
+        return Opened(LibraryLocation.Telegram(chatId), header, keysFor(header, secret))
     }
 
-    /** Uses an opened library from now on. Its index is rebuilt by the next scan (the scanner sees the new chat). */
+    /** Reads another Drive library's header and checks [secret] against it, changing nothing here. */
+    suspend fun openDrive(lib: DriveLibraryChoice, secret: String): Opened = withContext(Dispatchers.IO) {
+        val d = drive?.takeIf { it.isAvailable } ?: throw StorageError.Refused
+        val lines = d.readHeaderLines(lib.folderId) ?: throw LibraryException.notALibrary
+        val header = when (val r = LibraryHeader.parse(lines.joinToString("\n"))) {
+            is HeaderResult.Found -> r.header
+            is HeaderResult.Newer -> throw LibraryException.newerVersion
+            HeaderResult.Damaged -> throw LibraryException.damaged
+            HeaderResult.Missing -> throw LibraryException.notALibrary
+        }
+        if (!header.encrypted) throw LibraryException.notEncrypted
+        Opened(LibraryLocation.Drive(lib.folderId, lib.libraryId), header, keysFor(header, secret))
+    }
+
+    /** Uses an opened library from now on. Its index is rebuilt by the next scan (the scanner sees the new location). */
     fun switchTo(opened: Opened) {
-        prefs.edit().putLong(CHAT_ID, opened.chatId).putString(HEADER, opened.header.line).putBoolean(SETUP_FINISHED, true).apply()
+        saveLocation(opened.location, opened.header, setupFinished = true)
         storeKeys(opened.keys)
         AppLog.info("Switched library")
     }
@@ -270,12 +448,24 @@ class LibraryService(
      * would replace a header that already has a recovery key with a new one.
      */
     suspend fun refreshHeader(): LibraryHeader {
-        val chat = chatId ?: throw LibraryException.noLibrary
-        val current = when (val r = withContext(Dispatchers.IO) { readHeader(chat) }) {
-            is HeaderResult.Found -> r.header
-            is HeaderResult.Newer -> throw LibraryException.newerVersion
-            HeaderResult.Damaged -> throw LibraryException.damaged
-            HeaderResult.Missing -> throw LibraryException.notALibrary
+        val loc = location ?: throw LibraryException.noLibrary
+        val current = when (loc) {
+            is LibraryLocation.Telegram -> when (val r = withContext(Dispatchers.IO) { readHeader(loc.chatId) }) {
+                is HeaderResult.Found -> r.header
+                is HeaderResult.Newer -> throw LibraryException.newerVersion
+                HeaderResult.Damaged -> throw LibraryException.damaged
+                HeaderResult.Missing -> throw LibraryException.notALibrary
+            }
+            is LibraryLocation.Drive -> {
+                val d = drive?.takeIf { it.isAvailable } ?: throw StorageError.Refused
+                val lines = withContext(Dispatchers.IO) { d.readHeaderLines(loc.folderId) } ?: throw LibraryException.notALibrary
+                when (val r = LibraryHeader.parse(lines.joinToString("\n"))) {
+                    is HeaderResult.Found -> r.header
+                    is HeaderResult.Newer -> throw LibraryException.newerVersion
+                    HeaderResult.Damaged -> throw LibraryException.damaged
+                    HeaderResult.Missing -> throw LibraryException.notALibrary
+                }
+            }
         }
         if (current != header) prefs.edit().putString(HEADER, current.line).apply()
         return current
@@ -287,7 +477,10 @@ class LibraryService(
      * is returned to show; otherwise null.
      */
     suspend fun changePassphrase(current: String, new: String): RecoveryKey? {
-        val chat = chatId ?: throw LibraryException.noLibrary
+        val loc = location ?: throw LibraryException.noLibrary
+        val normNew = java.text.Normalizer.normalize(app.lelvo.core.crypto.Passphrase.normalized(new), java.text.Normalizer.Form.NFC)
+        val normCur = java.text.Normalizer.normalize(app.lelvo.core.crypto.Passphrase.normalized(current), java.text.Normalizer.Form.NFC)
+        if (normNew == normCur) throw LibraryException.samePassphrase
         val header = refreshHeader()
         val (changed, recovery) = withContext(Dispatchers.Default) {
             val keys = keysFor(header, current)
@@ -297,9 +490,31 @@ class LibraryService(
                 else -> throw LibraryException.notEncrypted
             }
         }
-        replaceHeader(chat, changed)
+        replaceHeader(loc, changed)
         AppLog.info("Changed the library passphrase")
         return recovery
+    }
+
+    /**
+     * Unlocks a library with its recovery key and sets a new passphrase in one step ("Forgot passphrase?").
+     * The recovery key keeps working, and the library is left unlocked on this device.
+     */
+    suspend fun resetPassphrase(recoveryKey: String, newPassphrase: String) {
+        val loc = location ?: throw LibraryException.noLibrary
+        val header = refreshHeader()
+        val v2 = when (header) {
+            is LibraryHeader.V2 -> header
+            is LibraryHeader.V1 -> throw LibraryException.noRecoveryKey
+            else -> throw LibraryException.notEncrypted
+        }
+        val (changed, keys) = withContext(Dispatchers.Default) {
+            val parsed = RecoveryKey.parse(recoveryKey) ?: throw LibraryException.wrongRecoveryKey
+            val keys = v2.unlock(parsed) ?: throw LibraryException.wrongRecoveryKey
+            v2.changingPassphrase(keys, newPassphrase, argon2) to keys
+        }
+        replaceHeader(loc, changed)
+        storeKeys(keys)
+        AppLog.info("Reset the library passphrase using recovery key")
     }
 
     /**
@@ -307,7 +522,7 @@ class LibraryService(
      * library is upgraded to format 2 on the way (iOS `upgradeHeader`).
      */
     suspend fun newRecoveryKey(passphrase: String): RecoveryKey {
-        val chat = chatId ?: throw LibraryException.noLibrary
+        val loc = location ?: throw LibraryException.noLibrary
         val header = refreshHeader()
         val (replaced, recovery) = withContext(Dispatchers.Default) {
             when (header) {
@@ -317,48 +532,117 @@ class LibraryService(
                 else -> throw LibraryException.notEncrypted
             }
         }
-        replaceHeader(chat, replaced)
+        replaceHeader(loc, replaced)
+        if (hasSavedRecoveryKey) saveRecoveryKey(recovery)
         AppLog.info(if (header is LibraryHeader.V1) "Upgraded the library header to format 2 (recovery key added)" else "Replaced the library recovery key")
         return recovery
     }
 
-    /**
-     * Writes [new] to both places (iOS `replaceHeader`): the description first, then the pinned message edited in
-     * place, so the old header doesn't stay readable in the channel. Either partial state still opens with the same
-     * master key. Saved here only once Telegram returns exactly this header.
-     */
-    private suspend fun replaceHeader(chat: Long, new: LibraryHeader.V2) = withContext(Dispatchers.IO) {
-        try {
-            td.send(TdApi.SetChatDescription(chat, "Lelvo Library · do not edit\n" + new.line))
-            val content = TdApi.InputMessageText(TdApi.FormattedText(new.messageText, emptyArray()), null, false)
-            // A failed read must not look like "no pinned header": that sent a second header and left the old one readable.
-            val pinned = pinnedMessage(chat)
-            val pinnedText = (pinned?.content as? TdApi.MessageText)?.text?.text
-            if (pinned != null && pinnedText != null && LibraryHeader.parse(pinnedText) !is HeaderResult.Missing) {
-                td.send(TdApi.EditMessageText(chat, pinned.id, null, content))
-            } else {
-                val message = td.sendText(chat, new.messageText)
-                td.send(TdApi.PinChatMessage(chat, message.id, true, false))
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AppLog.error("Writing the library header failed", e)
-            throw LibraryException.headerNotSaved
+    // Opt-in on-device recovery key backup sealed with Android Keystore (for viewing in Settings behind screen lock
+    // to unlock another device). Deliberately separate from forgetKeys() so signing out doesn't wipe it silently.
+
+    private fun recoverySecretName(locationKey: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(locationKey.toByteArray(Charsets.UTF_8))
+        val hex = digest.take(16).joinToString("") { "%02x".format(it) }
+        return "recovery-$hex"
+    }
+
+    val hasSavedRecoveryKey: Boolean
+        get() {
+            val key = location?.key ?: return false
+            return secrets.read(recoverySecretName(key)) is SecretStore.Read.Found
         }
-        if ((readHeader(chat) as? HeaderResult.Found)?.header != new) throw LibraryException.headerNotSaved
-        prefs.edit().putString(HEADER, new.line).apply()
+
+    fun savedRecoveryKey(): RecoveryKey? {
+        val key = location?.key ?: return null
+        val bytes = (secrets.read(recoverySecretName(key)) as? SecretStore.Read.Found)?.value ?: return null
+        return RecoveryKey.parse(bytes.toString(Charsets.UTF_8))
+    }
+
+    fun saveRecoveryKey(recovery: RecoveryKey): Boolean {
+        val key = location?.key ?: return false
+        return runCatching {
+            secrets.write(recoverySecretName(key), recovery.text.toByteArray(Charsets.UTF_8))
+            true
+        }.getOrDefault(false)
+    }
+
+    fun deleteSavedRecoveryKey() {
+        val key = location?.key ?: return
+        secrets.delete(recoverySecretName(key))
+    }
+
+    /**
+     * Writes [new] to the active library (Telegram: description + pinned message; Drive: `library.cg` + `appProperties`).
+     * Persists locally once the write itself succeeds so a trailing read hiccup never discards a new recovery key.
+     */
+    private suspend fun replaceHeader(loc: LibraryLocation, new: LibraryHeader.V2) = withContext(Dispatchers.IO) {
+        when (loc) {
+            is LibraryLocation.Drive -> {
+                val d = drive?.takeIf { it.isAvailable } ?: throw StorageError.Refused
+                val lines = new.messageText.lines().filter { it.isNotBlank() }
+                val staging = File(context.cacheDir, "header-staging").apply { mkdirs() }
+                try {
+                    d.replaceHeader(loc.folderId, lines, staging)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.error("Writing the Drive library header failed", e)
+                    throw LibraryException.headerNotSaved
+                }
+                prefs.edit().putString(HEADER, new.line).apply()
+            }
+            is LibraryLocation.Telegram -> {
+                val chat = loc.chatId
+                try {
+                    td.send(TdApi.SetChatDescription(chat, "Lelvo Library · do not edit\n" + new.line))
+                    val content = TdApi.InputMessageText(TdApi.FormattedText(new.messageText, emptyArray()), null, false)
+                    // A failed read must not look like "no pinned header": that sent a second header and left the old one readable.
+                    val pinned = pinnedMessage(chat)
+                    val pinnedText = (pinned?.content as? TdApi.MessageText)?.text?.text
+                    if (pinned != null && pinnedText != null && LibraryHeader.parse(pinnedText) !is HeaderResult.Missing) {
+                        td.send(TdApi.EditMessageText(chat, pinned.id, null, content))
+                    } else {
+                        val message = td.sendText(chat, new.messageText)
+                        td.send(TdApi.PinChatMessage(chat, message.id, true, false))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.error("Writing the library header failed", e)
+                    throw LibraryException.headerNotSaved
+                }
+                prefs.edit().putString(HEADER, new.line).apply()
+            }
+        }
+    }
+
+    private fun saveLocation(loc: LibraryLocation, header: LibraryHeader, setupFinished: Boolean) {
+        prefs.edit().apply {
+            putString(LOCATION, loc.toJson())
+            when (loc) {
+                is LibraryLocation.Telegram -> putLong(CHAT_ID, loc.chatId)
+                is LibraryLocation.Drive -> remove(CHAT_ID)
+            }
+            putString(HEADER, header.line)
+            putBoolean(SETUP_FINISHED, setupFinished)
+        }.apply()
     }
 
     private fun forgetKeys() {
         secrets.delete(MASTER_KEY)
-        prefs.edit().remove(KEYS_CHAT_ID).apply()
+        prefs.edit().remove(KEYS_CHAT_ID).remove(KEYS_LOCATION_KEY).apply()
         cachedKeys = null
     }
 
     private fun storeKeys(keys: E2EKeys) {
         secrets.write(MASTER_KEY, keys.master)
-        chatId?.let { prefs.edit().putLong(KEYS_CHAT_ID, it).apply() }
+        location?.let { loc ->
+            prefs.edit().apply {
+                putString(KEYS_LOCATION_KEY, loc.key)
+                loc.telegramChatId?.let { putLong(KEYS_CHAT_ID, it) } ?: remove(KEYS_CHAT_ID)
+            }.apply()
+        }
         cachedKeys = keys
         AppLog.info("Library unlocked")
     }
@@ -369,9 +653,11 @@ class LibraryService(
     }
 
     private companion object {
+        const val LOCATION = "location"
         const val CHAT_ID = "chatId"
         const val HEADER = "header"
         const val KEYS_CHAT_ID = "keysChatId"
+        const val KEYS_LOCATION_KEY = "keysLocationKey"
         const val MASTER_KEY = "e2e-master-key"
         const val SETUP_FINISHED = "setupFinished"
     }

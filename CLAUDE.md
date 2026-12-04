@@ -5,13 +5,14 @@
 Only what the code can't tell you. Area rules load from `.claude/rules/` when you touch those files; procedures live
 in `.claude/skills/`. Personal settings go in `CLAUDE.local.md` (ignored by git).
 
-## Priorities (owner, 2026-11-17)
+## Priorities (owner, 2026-11-30)
 
-- **Stability first, Pro later.** Backup, sync, counts, sign-in, gallery and video must be stable, fast and smooth
-  before any Pro feature work. Don't spend effort on Pro (Locked Folder, Smart cleanup, paywall, memory themes)
-  unless the owner asks, except to fix a crash, data risk or slowdown it causes.
-- **One app on three platforms.** A bug found on iPhone, Mac or Android is checked and fixed on the other two in the
-  same change. Every feature ships on all three.
+- **Phase 2 is approved on the `phase2` branch** (multi-provider storage, Plus/Pro plans, sharing, Lelvo Cloud). Read
+  `docs/phase2/PROGRESS.md` first before starting any Phase 2 work. Stability remains non-negotiable on `main` and
+  across all Phase 2 changes.
+- **One app on three platforms, native to each.** A bug found on iPhone, Mac or Android is checked and fixed on the
+  other two in the same change. Every feature ships on all three, using Apple-native UI on iOS/macOS and Material 3 /
+  Google-native UI on Android.
 - **Polished-product bar.** No main-thread work, no whole-library reads in automatic paths (launch, every backup,
   every sync), no stutter on a 40k-photo library. Every Telegram call honours `FLOOD_WAIT`.
 - **Code reviews run at low effort** (`/code-review low`) unless the owner asks for more.
@@ -47,7 +48,7 @@ in `.claude/skills/`. Personal settings go in `CLAUDE.local.md` (ignored by git)
 - Large files (`BackupEngine`, `OnboardingView`, `ViewerView`, `TDService`: 1,000+ lines each): grep for the symbol,
   then read only that range.
 - Read `docs/ARCHITECTURE.md` or `docs/CLOUD_FORMAT.md` only for the section you need, not whole.
-- Handoff when resuming: `docs/OPEN_ISSUES.md` (bugs), `docs/MANUAL_TEST_PLAN.md` (test runs), `docs/ANDROID_PLAN.md` (Android).
+- Handoff when resuming: `docs/phase2/PROGRESS.md` (Phase 2), `docs/OPEN_ISSUES.md` (bugs), `docs/MANUAL_TEST_PLAN.md` (test runs), `docs/ANDROID_PLAN.md` (Android).
 - Hand wide searches ("every caller of X across both apps") to the Explore agent so only the answer comes back.
 - Start a fresh session (`/clear`) between unrelated tasks. Before `/compact`, say what to keep.
 

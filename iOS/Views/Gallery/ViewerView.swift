@@ -6,6 +6,51 @@ import PhotosUI
 import MapKit
 import LelvoCore
 
+/// Keeps the last few screen-sized decoded photos in RAM so fast swiping across local or cloud photos lands in 0 ms
+/// instead of re-decoding HEICs from PhotoKit or disk on every swipe. Automatically evicted on memory warning.
+@MainActor
+private final class IOSViewerImageCache {
+    static let shared = IOSViewerImageCache()
+    private let cache = NSCache<NSString, UIImage>()
+    private var loading = Set<String>()
+
+    init() {
+        cache.countLimit = 8
+        cache.totalCostLimit = 64 * 1024 * 1024
+    }
+
+    func image(for id: String) -> UIImage? { cache.object(forKey: id as NSString) }
+
+    func store(_ image: UIImage, for id: String) {
+        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        cache.setObject(image, forKey: id as NSString, cost: cost)
+    }
+
+    func preload(_ entry: GalleryEntry, target: CGSize, allowCellular: Bool = false) {
+        guard image(for: entry.id) == nil, !entry.isVideo, !entry.isLive, !loading.contains(entry.id) else { return }
+        loading.insert(entry.id)
+        Task {
+            defer { loading.remove(entry.id) }
+            let env = AppEnvironment.shared
+            var img: UIImage?
+            if let asset = entry.asset {
+                if let raw = await env.photos.image(for: asset, targetSize: target) {
+                    img = await raw.byPreparingForDisplay() ?? raw
+                }
+            } else if let item = entry.item, item.kind == .photo, item.isViewableFromCloud {
+                await env.media.prefetchPhoto(item, allowCellular: allowCellular)
+                let role = item.hasEdit == true && !item.parts("e").isEmpty ? "e" : "o"
+                let url = env.originalsCache.url(for: CloudMediaService.originalKey(item, role: role))
+                    ?? env.originalsCache.url(for: CloudMediaService.originalKey(item, role: "d"))
+                if let url {
+                    img = await ViewerPage.decode(url, maxPixel: max(target.width, target.height))
+                }
+            }
+            if let img { store(img, for: entry.id) }
+        }
+    }
+}
+
 struct ViewerView: View {
     let entries: [GalleryEntry]
     /// Reports the item on screen, so the grid can follow and the close animation returns to it.
@@ -16,6 +61,9 @@ struct ViewerView: View {
     @State private var showInfo = false
     /// Favorites changed here, shown at once: Photos and the index report the change a moment later.
     @State private var favoriteOverrides: [String: Bool] = [:]
+    /// Entries saved to Photos or deleted from cloud during this viewer session (since `entries` is a snapshot).
+    @State private var savedIds: Set<String> = []
+    @State private var deletedCloudIds: Set<String> = []
     @State private var share: ShareItems?
     @State private var message: GalleryAlert?
     @State private var busy = false
@@ -30,10 +78,17 @@ struct ViewerView: View {
 
     /// Set when presented from UIKit (the grid); SwiftUI presentations use `dismiss`.
     var onClose: (() -> Void)?
+    /// Reports zoom state to the overlay host so swipe-down dismiss stays disabled while zoomed in.
+    var onZoomChange: (Bool) -> Void = { _ in }
+    /// True when the overlay host draws the dimming backdrop behind the photo during interactive swipe-down.
+    var transparentBackground = false
 
-    init(entries: [GalleryEntry], startId: String, onPageChange: @escaping (String) -> Void = { _ in }, onClose: (() -> Void)? = nil) {
+    init(entries: [GalleryEntry], startId: String, onPageChange: @escaping (String) -> Void = { _ in },
+         onZoomChange: @escaping (Bool) -> Void = { _ in }, transparentBackground: Bool = false, onClose: (() -> Void)? = nil) {
         self.entries = entries
         self.onPageChange = onPageChange
+        self.onZoomChange = onZoomChange
+        self.transparentBackground = transparentBackground
         self.onClose = onClose
         _currentId = State(initialValue: startId)
     }
@@ -57,8 +112,9 @@ struct ViewerView: View {
             .scrollPosition(id: $currentId)
             .scrollIndicators(.hidden)
             .scrollDisabled(zoomed)
-            .background(Color.black.ignoresSafeArea())
+            .background((transparentBackground ? Color.clear : Color.black).ignoresSafeArea())
             .ignoresSafeArea()
+            .onChange(of: zoomed) { _, now in onZoomChange(now) }
             .onAppear {
                 if let currentId { proxy.scrollTo(currentId) }
                 prefetchNeighbours(of: currentId)
@@ -73,14 +129,20 @@ struct ViewerView: View {
             videos.beginClose(note.object as? String ?? "close")
         }
         .onReceive(NotificationCenter.default.publisher(for: .viewerCloseCancelled)) { _ in videos.cancelClose() }
-        .onDisappear { videos.closeAll() }
+        .onDisappear {
+            transferTask?.cancel()
+            transferTask = nil
+            videos.closeAll()
+        }
         .overlay(alignment: .top) { if !chromeHidden { topBar.transition(.opacity) } }
         .overlay(alignment: .bottom) { if !chromeHidden { bottomBar.transition(.opacity) } }
         .overlay { if busy { ProgressView().tint(.white).scaleEffect(1.4) } }
         // Under the top bar, where it covers neither the picture's centre nor the video controls.
         .overlay(alignment: .top) { if let transfer { transferBanner(transfer).padding(.top, 58).transition(.opacity) } }
         .statusBarHidden(chromeHidden)
-        .background(CloseObserver())
+        .background(CloseObserver(onSwipeUp: {
+            if !zoomed && !showInfo { showInfo = true }
+        }))
         .sheet(isPresented: $showInfo) {
             if let current { InfoSheet(entry: current).presentationDetents([.medium, .large]) }
         }
@@ -90,7 +152,7 @@ struct ViewerView: View {
             Button("Cancel", role: .cancel) {}
             Button("Delete from Backup", role: .destructive) { Task { await deleteCurrent() } }
         } message: {
-            Text("It moves to Recently Deleted in Lelvo and is removed from your Telegram library after 30 days. If it's still on this iPhone, it stays there.")
+            Text("It moves to Recently Deleted in Lelvo and is removed from \(StorageWords.current.yourLibrary) after 30 days. If it's still on this iPhone, it stays there.")
         }
     }
 
@@ -130,44 +192,57 @@ struct ViewerView: View {
         .background(LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
     }
 
+    private func isLockedEntry(_ entry: GalleryEntry?) -> Bool {
+        guard let entry else { return false }
+        return entry.item?.locked == true || LockedFolderStore.shared.hidesFromTimeline(entry)
+    }
+
     private var bottomBar: some View {
-        HStack {
-            // Tap shares what's shown (the edit, like Photos); touch and hold offers the untouched original.
-            Menu {
-                Button("Copy", systemImage: "doc.on.clipboard") { transferTask = Task { await copyCurrent() } }
-                Button("Share Original", systemImage: "doc.on.doc") { transferTask = Task { await shareCurrent(original: true) } }
-            } label: {
-                Image(systemName: "square.and.arrow.up")
-            } primaryAction: {
-                transferTask = Task { await shareCurrent() }
-            }
-            .disabled(transfer != nil)
-            .accessibilityLabel("Share")
-            Spacer()
-            if let current, current.isCloudOnly, current.item?.isViewableFromCloud == true {
-                Button { transferTask = Task { await saveCurrent() } } label: { Image(systemName: "square.and.arrow.down") }
-                    .disabled(transfer != nil)
-                    .accessibilityLabel("Save to Photos")
+        let locked = isLockedEntry(current)
+        let cloudDeleted = current.map { deletedCloudIds.contains($0.id) } ?? false
+        let alreadySaved = current.map { savedIds.contains($0.id) } ?? false
+        return HStack {
+            if !locked {
+                // Tap shares what's shown (the edit, like Photos); touch and hold offers the untouched original.
+                Menu {
+                    Button("Copy", systemImage: "doc.on.clipboard") { transferTask = Task { await copyCurrent() } }
+                    Button("Share Original", systemImage: "doc.on.doc") { transferTask = Task { await shareCurrent(original: true) } }
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                } primaryAction: {
+                    transferTask = Task { await shareCurrent() }
+                }
+                .disabled(transfer != nil)
+                .accessibilityLabel("Share")
                 Spacer()
-            }
-            if let current, let id = current.asset?.localIdentifier, [.phoneOnly, .failed, .waiting].contains(current.badge) {
-                Button { backUp(id) } label: { Image(systemName: "icloud.and.arrow.up") }
-                    .accessibilityLabel("Back up to the cloud")
-                Spacer()
-            }
-            if let current {
-                let favorite = isFavorite(current)
-                Button { toggleFavorite(current) } label: { Image(systemName: favorite ? "heart.fill" : "heart") }
-                    .accessibilityLabel(favorite ? "Remove from Favorites" : "Add to Favorites")
-                    .disabled(current.asset == nil && current.item?.status != .backedUp)
-                Spacer()
+                if let current, current.isCloudOnly, !alreadySaved, current.item?.isViewableFromCloud == true {
+                    Button { transferTask = Task { await saveCurrent() } } label: { Image(systemName: "square.and.arrow.down") }
+                        .disabled(transfer != nil)
+                        .accessibilityLabel("Save to Photos")
+                    Spacer()
+                }
+                if let current, let id = current.asset?.localIdentifier,
+                   cloudDeleted || [.phoneOnly, .failed, .waiting].contains(current.badge) {
+                    Button { backUp(id) } label: { Image(systemName: "icloud.and.arrow.up") }
+                        .accessibilityLabel("Back up to the cloud")
+                    Spacer()
+                }
+                if let current {
+                    let favorite = isFavorite(current)
+                    Button { toggleFavorite(current) } label: { Image(systemName: favorite ? "heart.fill" : "heart") }
+                        .accessibilityLabel(favorite ? "Remove from Favorites" : "Add to Favorites")
+                        .disabled(current.asset == nil && (cloudDeleted || current.item?.status != .backedUp))
+                    Spacer()
+                }
             }
             Button { showInfo = true } label: { Image(systemName: "info.circle") }
                 .accessibilityLabel("Info")
-            Spacer()
-            Button(role: .destructive) { confirmDelete = true } label: { Image(systemName: "trash") }
-                .accessibilityLabel("Delete from cloud")
-                .disabled(current?.item?.status != .backedUp)
+            if !locked, AppModel.shared.onboardingComplete {
+                Spacer()
+                Button(role: .destructive) { confirmDelete = true } label: { Image(systemName: "trash") }
+                    .accessibilityLabel("Delete from cloud")
+                    .disabled(cloudDeleted || current?.item?.status != .backedUp)
+            }
         }
         .font(.title3)
         .foregroundStyle(.white)
@@ -198,16 +273,30 @@ struct ViewerView: View {
 
     /// Fetches the first few MB of adjacent cloud videos so swiping to them starts playback instantly.
     private func close() {
+        debugLog("Viewer close")
         if let onClose { onClose() } else { dismiss() }
     }
 
-    /// Fetches the start of adjacent cloud videos once the one on screen plays smoothly, so swiping to them starts
-    /// playback at once without slowing the current one down.
+    /// Fetches the start of adjacent cloud videos and pre-decodes adjacent photos into RAM so swiping lands in 0 ms
+    /// without slowing down the item currently on screen.
     private func prefetchNeighbours(of id: String?) {
         guard let id, let i = entries.firstIndex(where: { $0.id == id }) else { prefetcher.cancel(); return }
-        // Cloud videos (their start) and cloud photos (their original): the next one first.
+        let cur = entries[i]
+        debugLog("Viewer page: \(i)/\(entries.count) kind=\(cur.isVideo ? "video" : "photo") cloudOnly=\(cur.isCloudOnly) sizeKB=\((cur.item?.fileSize ?? 0) >> 10) hasSP=\(cur.item?.hasStreamingCopy == true) hasD=\(cur.item?.hasScreenCopy == true) net=\(NetworkStatus.shared.isExpensive ? "cellular" : "wifi")")
+        let screen = UIScreen.main.bounds.size
+        let scale = max(UIScreen.main.scale, 2)
+        let target = CGSize(width: screen.width * scale, height: screen.height * scale)
+        // Pre-decode adjacent photos (local and cloud) into RAM for instant swipes.
+        // On cellular (when Low Data Mode is off), only the single next photo (i + 1) is prefetched.
+        for j in [i + 1, i - 1, i + 2] where entries.indices.contains(j) {
+            let e = entries[j]
+            if !e.isVideo && !e.isLive {
+                IOSViewerImageCache.shared.preload(e, target: target, allowCellular: j == i + 1)
+            }
+        }
+        // Cloud videos (their start): the next one first, once the active video has plenty buffered.
         let items = [i + 1, i - 1].filter(entries.indices.contains).compactMap { j -> MediaItem? in
-            guard let item = entries[j].item, entries[j].isCloudOnly, item.isViewableFromCloud else { return nil }
+            guard let item = entries[j].item, entries[j].isCloudOnly, item.kind == .video, item.isViewableFromCloud else { return nil }
             return item
         }
         let current = entries[i]
@@ -219,6 +308,12 @@ struct ViewerView: View {
     }
 
     private func backUp(_ localIdentifier: String) {
+        if !AppModel.shared.onboardingComplete {
+            // ViewerView is presented modally over RootView, so dismiss it before RootView opens the storage chooser sheet.
+            close()
+            Task { try? await Task.sleep(for: .milliseconds(350)); AppModel.shared.showStorageChooser = true }
+            return
+        }
         Task {
             _ = await Task.detached { AppEnvironment.shared.engine.enqueue(localIdentifiers: [localIdentifier]) }.value
             Haptics.success()
@@ -306,12 +401,14 @@ struct ViewerView: View {
     }
 
     private func saveCurrent() async {
-        guard let item = current?.item else { return }
+        guard let entry = current, let item = entry.item else { return }
+        let entryId = entry.id
         let started = Transfer(verb: "Saving original", total: item.fileSize)
         transfer = started
         defer { finish(started) }
         do {
             try await GalleryActions.saveToPhotos(item) { p in report(p, to: started) }
+            savedIds.insert(entryId)
             Haptics.success()
             message = GalleryAlert(title: "Saved", message: "Saved to your photo library.")
         } catch is CancellationError {
@@ -325,13 +422,16 @@ struct ViewerView: View {
 
 
     private func deleteCurrent() async {
-        guard let item = current?.item else { return }
+        guard let entry = current, let item = entry.item else { return }
+        let entryId = entry.id
+        let wasCloudOnly = entry.isCloudOnly
         busy = true
         defer { busy = false }
         do {
             try await GalleryActions.deleteFromCloud([item])
+            deletedCloudIds.insert(entryId)
             Haptics.success()
-            if current?.isCloudOnly == true { close() }
+            if wasCloudOnly { close() }
         } catch {
             message = GalleryAlert(title: "Couldn't delete", message: error.localizedDescription)
         }
@@ -401,6 +501,7 @@ struct ViewerPage: View {
     @State private var content: Content = .loading(nil)
     /// The photo is shown at screen resolution; zooming in loads more detail once (see `loadFullDetail`).
     @State private var fullDetailLoaded = false
+    @State private var loadingFullDetail = false
     /// A cloud video's player and quality (original or fast version).
     @State private var session: CloudVideoSession?
     @EnvironmentObject private var videos: ViewerVideoSessions
@@ -412,15 +513,42 @@ struct ViewerPage: View {
     @State private var reopenedAfterFailure = false
     /// The side last double-tapped to skip (-1 back, 1 forward), shown for a moment.
     @State private var skipShown: (side: Int, id: UUID)?
+    /// Delayed 350 ms so fast/cached photos never flash an indicator (Apple Photos pattern).
+    @State private var showLoadingIndicator = false
+    /// Tracks an in-flight local video load so swiping back and forth cancels any earlier load instead of leaking a second AVPlayer.
+    @State private var localVideoTask: Task<Void, Never>?
 
     var body: some View {
         ZStack {
             switch content {
             case .loading(let placeholder):
-                if let placeholder { Image(uiImage: placeholder).resizable().scaledToFit() }
-                VideoDownloadRing(progress: nil)
-                    .contentShape(Rectangle())
-                    .onTapGesture(perform: onToggleChrome)
+                ZStack {
+                    Color.clear
+                    if let placeholder { Image(uiImage: placeholder).resizable().scaledToFit() }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onToggleChrome)
+                .overlay(alignment: .bottomTrailing) {
+                    if showLoadingIndicator {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.white)
+                            .frame(width: 28, height: 28)
+                            .background(.black.opacity(0.45), in: Circle())
+                            .padding(.trailing, 16)
+                            .padding(.bottom, 108)
+                            .transition(.opacity)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .task(id: entry.id) {
+                    showLoadingIndicator = false
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    guard !Task.isCancelled else { return }
+                    if case .loading = content {
+                        withAnimation(.easeIn(duration: 0.2)) { showLoadingIndicator = true }
+                    }
+                }
             case .image(let image):
                 ZoomableImageView(image: image, entry: entry, zoomed: $zoomed, onSingleTap: onToggleChrome)
             case .live(let live):
@@ -445,7 +573,13 @@ struct ViewerPage: View {
                     .overlay { if let session { VideoSwitchingOverlay(session: session) } }
                     .overlay { if let skipShown { SkipFeedback(side: skipShown.side).id(skipShown.id).allowsHitTesting(false) } }
                     .overlay(alignment: .bottom) {
-                        if !chromeHidden { VideoControls(player: player).padding(.bottom, 112).transition(.opacity) }
+                        // Keep VideoControls mounted when chrome hides so PlaybackState holds the screen awake and
+                        // keeps playback speed and the extracted frame strip intact across show/hide taps.
+                        VideoControls(player: player)
+                            .padding(.bottom, 112)
+                            .opacity(chromeHidden ? 0 : 1)
+                            .allowsHitTesting(!chromeHidden)
+                            .animation(.easeOut(duration: 0.2), value: chromeHidden)
                     }
                     .onChange(of: session?.quality) { _, q in
                         // A new item after a quality switch: trace it like the first.
@@ -458,8 +592,9 @@ struct ViewerPage: View {
                     .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { note in
                         // "Loop videos" in Settings: start again instead of stopping on the last frame.
                         guard Prefs.loopVideos, isCurrent, let ended = note.object as? AVPlayerItem, ended === player.currentItem else { return }
-                        player.seek(to: .zero)
-                        player.play()
+                        player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
+                            if finished { Task { @MainActor in player.play() } }
+                        }
                     }
                     .onChange(of: isCurrent) { _, now in if now, !videos.closing { player.play() } else { player.pause() } }
                     .onDisappear {
@@ -485,6 +620,21 @@ struct ViewerPage: View {
                               raw == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
                         player.pause()
                     }
+                    .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
+                        // Phone call, Siri or another app taking audio: pause cleanly so state stays in sync.
+                        guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                              raw == AVAudioSession.InterruptionType.began.rawValue else { return }
+                        player.pause()
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                        // Pause before iOS tears down the display surface on lock, avoiding a 1 s decoder jerk on unlock.
+                        rememberPosition(player)
+                        player.pause()
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+                        rememberPosition(player)
+                        player.pause()
+                    }
             case .unavailable(let reason, let placeholder):
                 VStack(spacing: 16) {
                     if let placeholder { Image(uiImage: placeholder).resizable().scaledToFit().frame(maxHeight: 280) }
@@ -500,11 +650,29 @@ struct ViewerPage: View {
             restartVideoAfterReset()
         }
         .onChange(of: zoomed) { _, now in
-            guard now, isCurrent, !fullDetailLoaded, case .image = content else { return }
-            fullDetailLoaded = true
+            guard now, isCurrent, !fullDetailLoaded, !loadingFullDetail, case .image = content else { return }
             Task { await loadFullDetail() }
         }
         .onChange(of: isCurrent) { _, now in
+            if let asset = entry.asset, asset.mediaType == .video {
+                if now {
+                    if case .loading = content {
+                        localVideoTask?.cancel()
+                        localVideoTask = Task { await load() }
+                    }
+                } else {
+                    localVideoTask?.cancel()
+                    localVideoTask = nil
+                    if case .video(let player) = content {
+                        rememberPosition(player)
+                        player.pause()
+                        trace = nil
+                        videoReady = false
+                        content = .loading(poster)
+                    }
+                }
+                return
+            }
             guard entry.asset == nil, let item = entry.item, item.kind == .video, item.isViewableFromCloud else { return }
             if now, session == nil {
                 startCloudVideo(item)
@@ -519,19 +687,31 @@ struct ViewerPage: View {
     }
 
     private func load() async {
+        if let ready = IOSViewerImageCache.shared.image(for: entry.id) {
+            content = .image(ready)
+            return
+        }
         let env = AppEnvironment.shared
-        let screen = await MainActor.run { UIScreen.main.bounds.size }
-        let target = CGSize(width: screen.width * 3, height: screen.height * 3)
+        let (screen, scale) = await MainActor.run { (UIScreen.main.bounds.size, max(UIScreen.main.scale, 2)) }
+        let target = CGSize(width: screen.width * scale, height: screen.height * scale)
 
         if let asset = entry.asset {
-            let preview = await env.photos.image(for: asset, targetSize: CGSize(width: 400, height: 400), mode: .fastFormat)
-            poster = preview
-            content = .loading(preview)
+            if let cached = ThumbnailPipeline.shared.cached(entry)?.image {
+                poster = cached
+                content = .loading(cached)
+            } else {
+                let preview = await env.photos.image(for: asset, targetSize: CGSize(width: 400, height: 400), mode: .fastFormat, allowNetwork: false)
+                poster = preview
+                content = .loading(preview)
+            }
             if asset.mediaType == .video {
+                // Offscreen neighbor page: keep the poster ready and wait until `isCurrent` becomes true to allocate AVPlayer.
+                guard isCurrent else { return }
                 if let item = await Self.playerItem(for: asset) {
                     // Photos can take seconds to hand over an iCloud video. If the viewer closed or the page scrolled
                     // away meanwhile, a player made now would play with nothing on screen.
-                    guard !Task.isCancelled, !videos.closing else { return }
+                    guard !Task.isCancelled, !videos.closing, isCurrent else { return }
+                    if case .video(let existing) = content { existing.pause() }
                     trace = VideoTrace(item: item, name: entry.item?.filename ?? "local video", source: "iPhone")
                     trace?.onFailure = { videoFailed($0) }
                     let player = AVPlayer(playerItem: item)
@@ -542,24 +722,57 @@ struct ViewerPage: View {
                 else { content = .unavailable("Couldn't load this video.", nil) }
             } else if asset.mediaSubtypes.contains(.photoLive), let live = await Self.livePhoto(for: asset, size: target) {
                 content = .live(live)
-            } else if let image = await env.photos.image(for: asset, targetSize: target) {
-                content = .image(image)
             } else {
-                content = .unavailable("Couldn't load this photo.", nil)
+                var raw = await env.photos.image(for: asset, targetSize: target, allowNetwork: false)
+                if raw == nil, NetworkStatus.shared.isOnline {
+                    raw = await env.photos.image(for: asset, targetSize: target, allowNetwork: true)
+                }
+                if let raw {
+                    let image = await raw.byPreparingForDisplay() ?? raw
+                    IOSViewerImageCache.shared.store(image, for: entry.id)
+                    content = .image(image)
+                } else if let poster {
+                    content = .image(poster)
+                } else {
+                    content = .unavailable("Couldn't load this photo.", nil)
+                }
             }
             return
         }
 
         guard let item = entry.item else { return }
-        let thumb = try? await env.media.thumbnail(for: item)
-        poster = thumb
-        // Swiped to while the thumbnail loaded (slow after Clear caches): the video already started from the `isCurrent`
-        // change, and this load still sees the page as off screen. Putting the placeholder back closed that player and
-        // left a still frame that never played.
+        // Never show a black screen on swipe: check RAM, then the 300 MB disk thumbnail cache, then instant ThumbHash.
+        var thumb = ThumbnailPipeline.shared.cached(entry)?.image ?? env.media.cachedThumbnail(for: item)
+        if thumb == nil {
+            thumb = await Task.detached(priority: .userInitiated) { env.media.diskCachedThumbnail(for: item) }.value
+        }
+        let placeholder: UIImage?
+        if let thumb {
+            placeholder = thumb
+        } else if let hash = entry.placeholderHash {
+            if let cached = ThumbHashImages.shared.cached(hash) {
+                placeholder = cached
+            } else {
+                placeholder = await ThumbHashImages.shared.image(for: hash)
+            }
+        } else {
+            placeholder = nil
+        }
+        if let placeholder { poster = placeholder }
+        debugLog("Viewer load: kind=\(item.kind.rawValue) sizeKB=\(item.fileSize >> 10) placeholder=\(thumb != nil ? "thumb" : (placeholder != nil ? "thumbhash" : "none")) hasD=\(item.hasScreenCopy) hasSP=\(item.hasStreamingCopy)")
+        // Swiped to while loading: the video already started from the `isCurrent` change; keep that player alive.
         if session != nil { return }
-        content = .loading(thumb)
+        content = .loading(placeholder)
+        if thumb == nil {
+            Task {
+                if let fetched = try? await env.media.thumbnail(for: item), !Task.isCancelled {
+                    poster = fetched
+                    if case .loading = content { content = .loading(fetched) }
+                }
+            }
+        }
         guard item.isViewableFromCloud else {
-            content = .unavailable("This item isn't fully in your Telegram library yet.", thumb)
+            content = .unavailable("This item isn't fully in \(StorageWords.current.yourLibrary) yet.", thumb)
             return
         }
         do {
@@ -570,23 +783,25 @@ struct ViewerPage: View {
                 if isCurrent { startCloudVideo(item) }
             case .livePhoto:
                 // The screen copy shows at once; the Live Photo itself needs the original still and its video.
-                if item.hasScreenCopy, let first = try? await env.media.shownFirst(for: item), first.isScreenCopy,
+                if item.hasScreenCopy, let first = try? await env.media.shownFirst(for: item, priority: 32), first.isScreenCopy,
                    let image = await Self.decode(first.url, maxPixel: max(target.width, target.height)) {
                     content = .image(image)
                 }
-                let url = try await env.media.displayed(for: item)
+                let url = try await env.media.displayed(for: item, priority: 32)
                 if let image = await Self.decode(url, maxPixel: max(target.width, target.height)) { content = .image(image) }
-                if let video = try? await env.media.original(for: item, role: .pairedVideo),
+                if let video = try? await env.media.original(for: item, role: .pairedVideo, priority: 32),
                    let live = await Self.livePhoto(urls: [url, video]) {
                     content = .live(live)
                 }
             case .photo:
                 // Progressive: thumbnail → screen copy or screen-size decode → full detail of the original when zooming.
                 let opened = Date(), cached = env.media.hasDisplayed(item) || env.media.hasCachedScreenCopy(item)
-                let first = try await env.media.shownFirst(for: item)
+                let first = try await env.media.shownFirst(for: item, priority: 32)
                 if let image = await Self.decode(first.url, maxPixel: max(target.width, target.height)) {
+                    IOSViewerImageCache.shared.store(image, for: entry.id)
                     content = .image(image)
                     CloudMediaService.logPhotoTiming(item, opened: opened, wasCached: cached, screenCopy: first.isScreenCopy)
+                    if !first.isScreenCopy { env.engine.healScreenCopyIfNeeded(for: item, source: first.url) }
                 } else {
                     content = .unavailable("This file format can't be previewed. Use Share to open it in another app.", thumb)
                 }
@@ -603,10 +818,14 @@ struct ViewerPage: View {
         reopenVideo("Media services were reset; reopening the video on screen")
     }
 
-    /// A player that failed for any other reason used to leave a black screen and one line in the log. Open it once
-    /// more; if that fails too, say so and offer "Try again" instead of looping.
+    /// A player that failed for any other reason used to leave a black screen and one line in the log. Try the other
+    /// cloud version first when available, else reopen once; if that fails too, show "Try again" instead of looping.
     private func videoFailed(_ error: NSError?) {
         guard case .video = content, error?.code != -11819 else { return }
+        if !reopenedAfterFailure, let session, session.fallbackAfterFailure() {
+            reopenedAfterFailure = true
+            return
+        }
         if reopenedAfterFailure {
             if entry.asset == nil { videos.close(entry.id); session = nil }
             trace = nil
@@ -680,19 +899,26 @@ struct ViewerPage: View {
     /// Zoomed in: replace the screen-size image with up to 4800 px of the original (all of a 12 MP photo; enough of a
     /// 48 MP one to zoom into, at ~70 MB instead of ~195 MB decoded), like Photos. The zoom and position stay.
     private func loadFullDetail() async {
+        guard !loadingFullDetail, !fullDetailLoaded else { return }
+        loadingFullDetail = true
+        defer { loadingFullDetail = false }
         let env = AppEnvironment.shared
         let started = Date()
         let image: UIImage?
         if let asset = entry.asset {
-            guard asset.mediaType == .image, !asset.mediaSubtypes.contains(.photoLive) else { return }
+            guard asset.mediaType == .image, !asset.mediaSubtypes.contains(.photoLive) else { fullDetailLoaded = true; return }
             image = await env.photos.image(for: asset, targetSize: CGSize(width: 4800, height: 4800))
         } else if let item = entry.item, item.kind == .photo, let url = try? await env.media.displayed(for: item) {
             let long = CGFloat(max(item.pixelWidth, item.pixelHeight))
             image = await Self.decode(url, maxPixel: long > 0 ? min(4800, long) : 4800)
         } else {
+            // Download failed or was cancelled: leave `fullDetailLoaded` false so zooming again retries.
             return
         }
-        guard let image, case .image(let current) = content, image.size.width * image.scale > current.size.width * current.scale else { return }
+        guard let image else { return }
+        fullDetailLoaded = true
+        guard case .image(let current) = content, image.size.width * image.scale > current.size.width * current.scale else { return }
+        IOSViewerImageCache.shared.store(image, for: entry.id)
         content = .image(image)
         appLog(String(format: "Photo detail: %@ at %.0f px after %.2f s", entry.item?.filename ?? "photo", max(image.size.width, image.size.height) * image.scale, Date().timeIntervalSince(started)))
     }
@@ -778,6 +1004,8 @@ struct ZoomableImageView: UIViewRepresentable {
         scroll.showsHorizontalScrollIndicator = false
         scroll.contentInsetAdjustmentBehavior = .never
         scroll.backgroundColor = .clear
+        // At 1x zoom, disable the scroll view's pan so fast swipe-down dismiss and horizontal paging never fight it.
+        scroll.panGestureRecognizer.isEnabled = false
         let imageView = UIImageView(image: image)
         imageView.contentMode = .scaleAspectFit
         imageView.translatesAutoresizingMaskIntoConstraints = false
@@ -824,7 +1052,7 @@ struct ZoomableImageView: UIViewRepresentable {
 
         /// The file is made only when another app takes the drop (a cloud photo downloads then), not when the drag starts.
         func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: UIDragSession) -> [UIDragItem] {
-            guard let entry else { return [] }
+            guard let entry, entry.item?.locked != true, !LockedFolderStore.shared.hidesFromTimeline(entry) else { return [] }
             // Only the latest drag's file is kept; the one before was dropped already.
             HandOffFiles.shared.replace(.drag, with: [])
             let name = Self.filename(for: entry)
@@ -870,6 +1098,7 @@ struct ZoomableImageView: UIViewRepresentable {
 
         func scrollViewDidZoom(_ scrollView: UIScrollView) {
             let isZoomed = scrollView.zoomScale > 1.01
+            scrollView.panGestureRecognizer.isEnabled = isZoomed
             if zoomed.wrappedValue != isZoomed { zoomed.wrappedValue = isZoomed }
         }
 
@@ -1028,6 +1257,7 @@ struct PlayerView: UIViewRepresentable {
 
         func scrollViewDidZoom(_ scrollView: UIScrollView) {
             let isZoomed = scrollView.zoomScale > 1.01
+            scrollView.panGestureRecognizer.isEnabled = isZoomed
             if zoomed.wrappedValue != isZoomed { zoomed.wrappedValue = isZoomed }
         }
 
@@ -1066,6 +1296,8 @@ struct PlayerView: UIViewRepresentable {
         scroll.showsHorizontalScrollIndicator = false
         scroll.contentInsetAdjustmentBehavior = .never
         scroll.backgroundColor = .black
+        // At 1x zoom, disable the scroll view's pan so fast swipe-down dismiss and horizontal paging never fight it.
+        scroll.panGestureRecognizer.isEnabled = false
 
         let view = LayerView()
         view.backgroundColor = .black
@@ -1133,7 +1365,10 @@ struct PlayerView: UIViewRepresentable {
         context.coordinator.player = player
         context.coordinator.onSkip = onSkip
         context.coordinator.onSingleTap = onSingleTap
-        if let layer = context.coordinator.layerView?.playerLayer, layer.player !== player { layer.player = player }
+        if let layer = context.coordinator.layerView?.playerLayer, layer.player !== player {
+            layer.player?.pause()
+            layer.player = player
+        }
     }
 }
 
@@ -1168,6 +1403,8 @@ struct VideoControls: View {
     private static let speeds: [Float] = [0.5, 1, 1.25, 1.5, 2]
     @State private var scrubbing = false
     @State private var scrubValue: Double = 0
+    /// Keeps the thumb and clock pinned at the dropped time until the final async seek finishes (no snap-back).
+    @State private var seekingTo: Double?
     @StateObject private var strip = FrameStrip()
 
     var body: some View {
@@ -1188,37 +1425,54 @@ struct VideoControls: View {
     private var bar: some View {
         HStack(spacing: 12) {
             Button {
-                if state.isPlaying {
+                if state.showsPauseIcon {
                     player.pause()
-                } else {
-                    if state.duration > 0, state.current >= state.duration - 0.15 {
-                        player.seek(to: .zero)
+                } else if state.duration > 0, state.current >= state.duration - 0.15 {
+                    player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
+                        if finished { Task { @MainActor in player.play() } }
                     }
+                } else {
                     player.play()
                 }
             } label: {
                 ZStack {
-                    if state.isBuffering {
+                    if state.isBuffering && !scrubbing {
                         ProgressView().tint(.white)
                     } else {
-                        Image(systemName: state.isPlaying ? "pause.fill" : "play.fill").font(.title3)
+                        Image(systemName: state.showsPauseIcon ? "pause.fill" : "play.fill").font(.title3)
                     }
                 }
                 .frame(width: 28, height: 28)
             }
-            .accessibilityLabel(state.isPlaying ? "Pause" : "Play")
-            Text(Self.time(scrubbing ? scrubValue : state.current)).font(.caption.monospacedDigit())
-            Slider(value: Binding(get: { scrubbing ? scrubValue : state.current }, set: { scrubValue = $0 }),
-                   in: 0...max(state.duration, 0.1)) { editing in
-                scrubbing = editing
-                if !editing { Self.seek(player, to: scrubValue) }
-                else { scrubValue = state.current }
-            }
-            .tint(.white)
-            .onChange(of: scrubValue) { _, v in
-                if scrubbing { player.seek(to: CMTime(seconds: v, preferredTimescale: 600), toleranceBefore: .positiveInfinity, toleranceAfter: .positiveInfinity) }
-            }
-            Text("-" + Self.time(max(0, state.duration - (scrubbing ? scrubValue : state.current)))).font(.caption.monospacedDigit())
+            .accessibilityLabel(state.showsPauseIcon ? "Pause" : "Play")
+            let shownTime = scrubbing ? scrubValue : (seekingTo ?? state.current)
+            let maxTime = max(state.duration, 0.1)
+            Text(Self.time(shownTime)).font(.caption.monospacedDigit())
+            VideoScrubber(
+                value: min(max(shownTime, 0), maxTime),
+                total: maxTime,
+                buffered: state.bufferProgress ?? 0,
+                dragging: scrubbing,
+                onBegin: { target in
+                    scrubbing = true
+                    seekingTo = nil
+                    scrubValue = target
+                    state.beginScrub()
+                },
+                onChange: { target in
+                    scrubValue = target
+                    state.scrub(to: target)
+                },
+                onEnd: { target in
+                    scrubbing = false
+                    scrubValue = target
+                    seekingTo = target
+                    state.endScrub(at: target) {
+                        if seekingTo == target { seekingTo = nil }
+                    }
+                }
+            )
+            Text("-" + Self.time(max(0, state.duration - shownTime))).font(.caption.monospacedDigit())
             Button { player.isMuted.toggle(); state.isMuted = player.isMuted } label: {
                 Image(systemName: state.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill").font(.body).frame(width: 28)
             }
@@ -1244,19 +1498,29 @@ struct VideoControls: View {
         .background(.ultraThinMaterial, in: Capsule())
         .environment(\.colorScheme, .dark)
         .padding(.horizontal, 16)
-        .onAppear { state.attach(player) }
+        .onAppear {
+            state.attach(player)
+            if player.defaultRate > 0 { speed = player.defaultRate }
+        }
+        .onChange(of: ObjectIdentifier(player)) { _, _ in
+            state.attach(player)
+            if player.defaultRate > 0 { speed = player.defaultRate }
+        }
         .onDisappear { state.detach() }
     }
 
     /// Where the scrubber was let go. Landing up to half a second early on a keyframe shows the picture at once; an
     /// exact frame would first need everything from the keyframe before it, which may still be downloading.
-    static func seek(_ player: AVPlayer, to seconds: Double) {
+    static func seek(_ player: AVPlayer, to seconds: Double, completion: ((Bool) -> Void)? = nil) {
         let started = Date()
         let name = (player.currentItem?.asset as? AVURLAsset)?.url.pathComponents.dropLast().last ?? "video"
+        let before = seconds <= 0.05 ? CMTime.zero : CMTime(seconds: 0.5, preferredTimescale: 600)
         player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),
-                    toleranceBefore: CMTime(seconds: 0.5, preferredTimescale: 600), toleranceAfter: .zero) { finished in
-            guard finished else { return }
-            appLog(String(format: "Video timing: seek in %@ to %.1f s shown after %.2f s", String(name.prefix(8)), seconds, Date().timeIntervalSince(started)))
+                    toleranceBefore: before, toleranceAfter: .zero) { finished in
+            if finished {
+                appLog(String(format: "Video timing: seek in %@ to %.1f s shown after %.2f s", String(name.prefix(8)), seconds, Date().timeIntervalSince(started)))
+            }
+            completion?(finished)
         }
     }
 
@@ -1384,11 +1648,83 @@ final class PlaybackState: ObservableObject {
     /// Custom AVPlayerLayer doesn't keep the screen awake like AVPlayerViewController; track our own hold so we never
     /// clear another screen's hold (e.g. Save All / Takeout Import).
     private var keptAwake = false
+    private var seekInProgress = false
+    private var pendingScrubTime: Double?
+    private var lastScrubTime: Double?
+    @Published private(set) var isScrubbing = false
+    @Published private(set) var resumeAfterScrub = false
+
+    /// Keeps the play/pause button showing Pause while scrubbing a playing video, so it never flickers to Play and back.
+    var showsPauseIcon: Bool { isPlaying || (isScrubbing && resumeAfterScrub) }
+
+    /// Pauses playback during a scrub so audio and frames never fight the slider thumb.
+    func beginScrub() {
+        guard let player else { return }
+        if !isScrubbing {
+            resumeAfterScrub = player.timeControlStatus != .paused
+            isScrubbing = true
+        }
+        player.pause()
+        lastScrubTime = nil
+        pendingScrubTime = nil
+    }
+
+    /// Coalesced live preview seek while dragging: at most one seek in flight at a time, skipping tiny jitters
+    /// (especially at 0 s) so the player never jerks or stutters.
+    func scrub(to seconds: Double) {
+        let clamped = max(0, min(seconds, duration > 0 ? duration : seconds))
+        if let last = lastScrubTime, abs(clamped - last) < 0.03 { return }
+        pendingScrubTime = clamped
+        guard !seekInProgress else { return }
+        drainScrubSeek()
+    }
+
+    private func drainScrubSeek() {
+        guard let player, let target = pendingScrubTime else { seekInProgress = false; return }
+        pendingScrubTime = nil
+        lastScrubTime = target
+        seekInProgress = true
+        let tol = target <= 0.05 ? CMTime.zero : CMTime(seconds: 0.25, preferredTimescale: 600)
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.seekInProgress = false
+                if self.pendingScrubTime != nil { self.drainScrubSeek() }
+            }
+        }
+    }
+
+    /// Commits the final scrub position and resumes playback only when this seek completes (not if another scrub started).
+    func endScrub(at seconds: Double, onDone: @escaping () -> Void) {
+        pendingScrubTime = nil
+        lastScrubTime = nil
+        let target = max(0, min(seconds, duration > 0 ? duration : seconds))
+        let shouldResume = resumeAfterScrub
+        guard let player else {
+            isScrubbing = false
+            resumeAfterScrub = false
+            onDone()
+            return
+        }
+        current = target
+        VideoControls.seek(player, to: target) { [weak self] finished in
+            Task { @MainActor in
+                guard let self else { return }
+                if finished {
+                    self.current = target
+                    if shouldResume { player.play() }
+                }
+                self.isScrubbing = false
+                self.resumeAfterScrub = false
+                onDone()
+            }
+        }
+    }
 
     private func setAwake(_ on: Bool) {
         guard keptAwake != on else { return }
         keptAwake = on
-        UIApplication.shared.isIdleTimerDisabled = on
+        IdleTimerHold.set("videoViewer", on)
     }
 
     func attach(_ player: AVPlayer) {
@@ -1423,7 +1759,88 @@ final class PlaybackState: ObservableObject {
         if let timeObserver { player?.removeTimeObserver(timeObserver) }
         timeObserver = nil
         statusObservation = nil
+        seekInProgress = false
+        pendingScrubTime = nil
+        lastScrubTime = nil
+        isScrubbing = false
+        resumeAfterScrub = false
         setAwake(false)
+    }
+}
+
+/// Custom video scrubber track with buffer bar and direct drag/tap seeking. Avoids iOS 26 UISlider's edge rubber-band
+/// bounce, which fired a second editing-ended event ~350 ms after releasing at 0 s and made the start echo twice.
+private struct VideoScrubber: View {
+    let value: Double
+    let total: Double
+    let buffered: Double
+    let dragging: Bool
+    let onBegin: (Double) -> Void
+    let onChange: (Double) -> Void
+    let onEnd: (Double) -> Void
+
+    @State private var active = false
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(geo.size.width, 1)
+            let playedFrac = total > 0 ? min(max(value / total, 0), 1) : 0
+            let bufFrac = min(max(buffered, playedFrac), 1)
+            let trackH: CGFloat = dragging ? 6 : 4
+            let thumbSize: CGFloat = dragging ? 16 : 12
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.25))
+                    .frame(height: trackH)
+                if bufFrac > 0 {
+                    Capsule()
+                        .fill(Color.white.opacity(0.45))
+                        .frame(width: w * bufFrac, height: trackH)
+                }
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: w * playedFrac, height: trackH)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: thumbSize, height: thumbSize)
+                    .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                    .offset(x: min(max(w * playedFrac - thumbSize / 2, 0), max(0, w - thumbSize)))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .animation(.easeOut(duration: 0.12), value: dragging)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { g in
+                        let frac = min(max(g.location.x / w, 0), 1)
+                        let target = frac * total
+                        if !active {
+                            active = true
+                            onBegin(target)
+                        }
+                        onChange(target)
+                    }
+                    .onEnded { g in
+                        let frac = min(max(g.location.x / w, 0), 1)
+                        let target = frac * total
+                        if active {
+                            active = false
+                            onEnd(target)
+                        }
+                    }
+            )
+        }
+        .frame(height: 32)
+        .accessibilityElement()
+        .accessibilityLabel("Position")
+        .accessibilityValue("\(VideoControls.time(value)) of \(VideoControls.time(total))")
+        .accessibilityAdjustableAction { dir in
+            let step = max(total * 0.05, 5)
+            let target = min(max(value + (dir == .increment ? step : -step), 0), total)
+            onBegin(target)
+            onEnd(target)
+        }
     }
 }
 
@@ -1439,34 +1856,70 @@ extension Notification.Name {
 /// UIKit tells the presented screen `viewWillDisappear` as soon as a dismissal starts (including the
 /// interactive swipe-down), and `viewDidAppear` again if the swipe is cancelled.
 private struct CloseObserver: UIViewControllerRepresentable {
-    final class Controller: UIViewController {
+    var onSwipeUp: () -> Void = {}
+    final class Controller: UIViewController, UIGestureRecognizerDelegate {
         private var closing = false
+        private weak var attachedHost: UIView?
+        private var swipeUp: UISwipeGestureRecognizer?
+        var onSwipeUp: () -> Void = {}
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            debugLog("Viewer lifecycle: viewWillAppear")
+        }
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
+            debugLog("Viewer lifecycle: viewWillDisappear (isBeingDismissed=\(parent?.isBeingDismissed ?? isBeingDismissed))")
             // Sound stops the moment a close starts, swipe down included. Waiting for the swipe to go through left a
             // second or two of sound on an iPhone; a swipe that's let go plays on (`viewDidAppear`).
             willClose()
         }
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
+            debugLog("Viewer lifecycle: viewDidAppear (wasClosing=\(closing))")
             if closing { NotificationCenter.default.post(name: .viewerCloseCancelled, object: nil) }
             closing = false
+            attachSwipeUpIfNeeded()
         }
         override func viewDidDisappear(_ animated: Bool) {
             super.viewDidDisappear(animated)
+            debugLog("Viewer lifecycle: viewDidDisappear (closing=\(closing))")
             guard closing else { return }
+            if let swipeUp, let attachedHost { attachedHost.removeGestureRecognizer(swipeUp) }
+            self.swipeUp = nil
+            self.attachedHost = nil
             // Hand the sound back to Music or a podcast that the video interrupted, as Photos does. Blocks briefly.
             Task.detached(priority: .utility) {
                 try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             }
         }
+        private func attachSwipeUpIfNeeded() {
+            guard swipeUp == nil, let host = parent?.view else { return }
+            let g = UISwipeGestureRecognizer(target: self, action: #selector(swipedUp))
+            g.direction = .up
+            g.cancelsTouchesInView = false
+            g.delegate = self
+            host.addGestureRecognizer(g)
+            swipeUp = g
+            attachedHost = host
+        }
+        @objc private func swipedUp() {
+            debugLog("Viewer gesture: swipedUp")
+            onSwipeUp()
+        }
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
         private func willClose() {
             closing = true
             NotificationCenter.default.post(name: .viewerWillClose, object: "screen closing")
         }
     }
-    func makeUIViewController(context: Context) -> Controller { Controller() }
-    func updateUIViewController(_ vc: Controller, context: Context) {}
+    func makeUIViewController(context: Context) -> Controller {
+        let vc = Controller()
+        vc.onSwipeUp = onSwipeUp
+        return vc
+    }
+    func updateUIViewController(_ vc: Controller, context: Context) {
+        vc.onSwipeUp = onSwipeUp
+    }
 }
 
 /// Logs what each opened video does: time to first frame, stalls, and AVPlayer's own errors, which are

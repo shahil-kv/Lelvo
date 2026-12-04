@@ -36,8 +36,10 @@ everything in one private channel.
  └──────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-`AppEnvironment` (in `Shared/App`) creates the services once per process; the UI, background tasks and App Intents
-all use the same instance. `AppModel` holds UI-wide state (onboarding, tabs, sign-in sheet).
+`AppEnvironment` (in `Shared/App`) creates the services once per process; the UI, background tasks and App Intents all
+use the same instance. `AppModel` holds UI-wide state (onboarding, tabs, sign-in sheet). `onboardingComplete` means a
+library is set up and gates everything that talks to storage; `introDone` means the welcome pages were seen, so without
+a library the app shows the device's photos and a "Turn on backup" card (Phase 2, D-008).
 
 ## Principles
 

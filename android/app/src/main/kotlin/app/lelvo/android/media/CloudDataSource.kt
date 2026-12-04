@@ -16,6 +16,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import java.io.IOException
 
@@ -81,6 +82,7 @@ class CloudDataSource(private val reader: MediaReader, private val item: Library
     override fun close() {
         ahead?.second?.cancel()
         ahead = null
+        scope.cancel()
         if (uri != null) { uri = null; block = null; transferEnded() }
     }
 

@@ -181,6 +181,7 @@ enum MacActions {
     }
 
     static func backUp(_ entries: [GalleryEntry], toast: ToastCenter) async {
+        guard AppModel.shared.storageReadyForBackup() else { return }
         let ids = entries.filter { [.phoneOnly, .failed, .waiting].contains($0.badge) }.compactMap { $0.asset?.localIdentifier }
         guard !ids.isEmpty else { return }
         let n = await Task.detached { AppEnvironment.shared.engine.enqueue(localIdentifiers: ids) }.value
@@ -195,10 +196,10 @@ enum MacActions {
             let result = try await GalleryActions.addToAlbum(entries, albumId: albumId, title: title)
             if result.failed > 0 {
                 toast.show(.failure, "Added \(result.added), \(result.failed) still backing up",
-                           detail: "Add them once they're in your Telegram library.")
+                           detail: "Add them once they're in \(StorageWords.current.yourLibrary).")
             } else {
                 toast.show(.success, "Added \(result.added) to “\(title)”",
-                           detail: "Items in your Telegram library join the album in Photos when you save them.")
+                           detail: "Items in \(StorageWords.current.yourLibrary) join the album in Photos when you save them.")
             }
         } catch {
             toast.show(.failure, "Nothing was added", detail: error.localizedDescription)
@@ -212,7 +213,7 @@ enum MacActions {
             let removed = try await GalleryActions.removeFromAlbum(entries, title: title)
             if removed < entries.count {
                 toast.show(.failure, "Removed \(removed) from “\(title)”",
-                           detail: "The others are still backing up. Remove them once they're in your Telegram library.")
+                           detail: "The others are still backing up. Remove them once they're in \(StorageWords.current.yourLibrary).")
             } else {
                 toast.show(.success, "Removed \(removed) from “\(title)”", detail: "They stay in your library.")
             }

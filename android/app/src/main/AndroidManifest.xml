@@ -3,6 +3,8 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- The screen lock before Settings › Delete library (framework BiometricPrompt; no prompt for this permission). -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Photos and videos to back up: Android 13+ media, Android 14+ partial access, Android 10–12 storage. -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />

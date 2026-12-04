@@ -57,7 +57,14 @@ import app.lelvo.android.media.PhoneThumbnail
 import app.lelvo.android.ui.theme.Lelvo
 import app.lelvo.android.ui.theme.LelvoMark
 import app.lelvo.android.ui.theme.rememberReduceMotion
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.toBitmap
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -90,14 +97,17 @@ fun CatchingMark(
     val camel = remember { PathParser().parsePathString(LelvoMark.CAMEL).toPath() }
     val cloud = remember { PathParser().parsePathString(LelvoMark.CLOUD).toPath() }
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    // iOS `Brand.gradient` (violet to deep). On black the deep end disappears, so dark mode ends on the lighter accent.
-    val brush = Brush.linearGradient(listOf(VIOLET, if (dark) Lelvo.colors.accent else DEEP), start = Offset(0f, hPx), end = Offset(wPx, 0f))
+    // iOS `Brand.gradient(for:)`: violet to deep on light; on a dark card both ends lighter (iOS `gradientOnDark`),
+    // or the mark sinks into the background. Remembered so a recomposition doesn't build a new brush.
+    val brush = remember(dark, wPx, hPx) {
+        Brush.linearGradient(if (dark) listOf(VIOLET_ON_DARK, LILAC_ON_DARK) else listOf(VIOLET, DEEP), start = Offset(0f, hPx), end = Offset(wPx, 0f))
+    }
 
     val squashX = remember { Animatable(1f) }
     val squashY = remember { Animatable(1f) }
     val flights = remember { mutableStateListOf<Flight>() }
     var lastFlight by remember { mutableLongStateOf(0L) }
-    val dim by animateFloatAsState(if (status == CatchingStatus.Idle) 0.6f else 1f, label = "mark dim")
+    val dim by animateFloatAsState(if (status == CatchingStatus.Idle) 0.85f else 1f, label = "mark dim")
 
     fun squashOnce() {
         scope.launch {
@@ -118,9 +128,14 @@ fun CatchingMark(
         if (reduceMotion || saver || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
         if (now - lastFlight < 250 || flights.size >= 3) return@LaunchedEffect
         val uri = photoUri(id) ?: return@LaunchedEffect
-        lastFlight = now
+        // Pre-decode the small thumbnail before starting the 520 ms flight so video thumbnails never pop in mid-air.
+        val req = ImageRequest.Builder(context).data(PhoneThumbnail(uri)).size(120).build()
+        val bitmap = (SingletonImageLoader.get(context).execute(req) as? SuccessResult)?.image?.toBitmap()?.asImageBitmap()
+            ?: return@LaunchedEffect
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || flights.size >= 3) return@LaunchedEffect
+        lastFlight = System.currentTimeMillis()
         val side = (Math.random().toFloat() - 0.5f) * 0.7f
-        val flight = Flight(PhoneThumbnail(uri), Offset(wPx * (0.5f + side), hPx + with(density) { 70.dp.toPx() }), System.nanoTime())
+        val flight = Flight(model = null, bitmap = bitmap, from = Offset(wPx * (0.5f + side), hPx + with(density) { 70.dp.toPx() }), started = System.nanoTime())
         flights += flight
         // Not cancelled by the next landing: each flight finishes on its own.
         scope.launch {
@@ -137,7 +152,7 @@ fun CatchingMark(
         val below = with(density) { 84.dp.toPx() }
         models.forEachIndexed { i, model ->
             val spread = if (models.size > 1) i.toFloat() / (models.size - 1) - 0.5f else 0f
-            val flight = Flight(model, Offset(wPx * (0.5f + spread * 1.6f), hPx + below), System.nanoTime())
+            val flight = Flight(model = model, bitmap = null, from = Offset(wPx * (0.5f + spread * 1.6f), hPx + below), started = System.nanoTime())
             flights += flight
             scope.launch {
                 delay(FLIGHT_MS)
@@ -179,7 +194,9 @@ enum class CatchingStatus { Working, Complete, Attention, Idle }
 /** Pictures for one burst: anything Coil can show (a bitmap loaded before the photos left the phone). A new one plays. */
 class CatchingBurst(val models: List<Any>)
 
-private class Flight(val model: Any, val from: Offset, val started: Long)
+private class Flight(val model: Any?, val bitmap: ImageBitmap?, val from: Offset, val started: Long)
+
+private val FLIGHT_SHAPE = RoundedCornerShape(9.dp)
 
 /** One photo on its way into the cloud: lifts, arcs in, shrinks and fades as it goes in (iOS `FlightView`). */
 @Composable
@@ -187,26 +204,32 @@ private fun FlightView(flight: Flight, to: Offset) {
     val t = remember { Animatable(0f) }
     LaunchedEffect(Unit) { t.animateTo(1f, tween(FLIGHT_MS.toInt(), easing = LinearEasing)) }
     val density = LocalDensity.current
-    val half = with(density) { 20.dp.toPx() }
-    val mid = Offset((flight.from.x + to.x) / 2, minOf(flight.from.y, to.y) - with(density) { 26.dp.toPx() })
-    AsyncImage(
-        flight.model, null, contentScale = ContentScale.Crop,
-        modifier = Modifier.size(40.dp).graphicsLayer {
-            val ms = t.value * FLIGHT_MS
-            // Position: 300 ms up to the top of the arc, 220 ms down into the cloud.
-            val p = if (ms < 300) lerp(flight.from, mid, EASE.transform(ms / 300f)) else lerp(mid, to, EASE.transform((ms - 300) / 220f))
-            translationX = p.x - half
-            translationY = p.y - half
-            val s = when {
-                ms < 100 -> 1f + 0.05f * EASE.transform(ms / 100f)
-                ms < 340 -> 1.05f + (0.55f - 1.05f) * EASE.transform((ms - 100) / 240f)
-                else -> 0.55f + (0.12f - 0.55f) * EASE.transform(((ms - 340) / 180f).coerceAtMost(1f))
-            }
-            scaleX = s; scaleY = s
-            alpha = if (ms < 400) 0.95f else 0.95f * (1 - (ms - 400) / 120f).coerceIn(0f, 1f)
-            shadowElevation = 6.dp.toPx(); shape = RoundedCornerShape(9.dp); clip = true
-        },
-    )
+    val half = remember(density) { with(density) { 20.dp.toPx() } }
+    val mid = remember(flight.from, to, density) { Offset((flight.from.x + to.x) / 2, minOf(flight.from.y, to.y) - with(density) { 26.dp.toPx() }) }
+    val mod = Modifier.size(40.dp).graphicsLayer {
+        val ms = t.value * FLIGHT_MS
+        // Position: 300 ms up to the top of the arc, 220 ms down into the cloud.
+        val p = if (ms < 300) lerp(flight.from, mid, EASE.transform(ms / 300f)) else lerp(mid, to, EASE.transform((ms - 300) / 220f))
+        translationX = p.x - half
+        translationY = p.y - half
+        val s = when {
+            ms < 100 -> 1f + 0.05f * EASE.transform(ms / 100f)
+            ms < 340 -> 1.05f + (0.55f - 1.05f) * EASE.transform((ms - 100) / 240f)
+            else -> 0.55f + (0.12f - 0.55f) * EASE.transform(((ms - 340) / 180f).coerceAtMost(1f))
+        }
+        scaleX = s; scaleY = s
+        alpha = when {
+            ms < 60 -> (ms / 60f).coerceIn(0f, 1f)
+            ms < 400 -> 1f
+            else -> (1f - (ms - 400) / 120f).coerceIn(0f, 1f)
+        }
+        shape = FLIGHT_SHAPE; clip = true
+    }
+    if (flight.bitmap != null) {
+        Image(flight.bitmap, null, contentScale = ContentScale.Crop, modifier = mod)
+    } else {
+        AsyncImage(flight.model, null, contentScale = ContentScale.Crop, modifier = mod)
+    }
 }
 
 private fun lerp(a: Offset, b: Offset, f: Float) = Offset(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
@@ -215,6 +238,8 @@ private const val FLIGHT_MS = 520L
 private val EASE = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
 private val VIOLET = Color(0xFF5200FF)
 private val DEEP = Color(0xFF2A1A41)
+private val VIOLET_ON_DARK = Color(0xFF8B5CFF)
+private val LILAC_ON_DARK = Color(0xFFC4B0FF)
 /** The middle of the mark's cloud, as a fraction of the mark (iOS `LelvoMark.cloudCenter`). */
 private const val CLOUD_X = 0.74f
 private const val CLOUD_Y = 0.5f

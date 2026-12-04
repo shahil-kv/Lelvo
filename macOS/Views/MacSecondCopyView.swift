@@ -23,7 +23,7 @@ struct MacSecondCopyView: View {
                 Label("Encrypted items are decrypted, so the copy opens anywhere.", systemImage: "lock.open")
                 Label("Nothing is ever deleted from the copy, even when you delete a photo from your library.", systemImage: "trash.slash")
             } footer: {
-                Text("Two copies in two places: your Telegram library and a drive you own. Folder backup is included with Lelvo Pro.")
+                Text("Two copies in two places: \(StorageWords.current.yourLibrary) and a drive you own. Folder backup is included with Lelvo Pro.")
             }
             .font(.subheadline)
 

@@ -38,6 +38,8 @@ object MemoryCards {
                     MemoryCard(m, title, if (long) "${span(m)} · $days days" else "${fmt(month, m.start)} · $days days")
                 }
                 is Memories.Kind.Theme -> MemoryCard(m, k.theme.title, "${m.allIds.size} photos · ${span(m)}")
+                // Made only by an album's Play button, which names it itself.
+                Memories.Kind.Album -> MemoryCard(m, "", span(m))
             }
         }
     }

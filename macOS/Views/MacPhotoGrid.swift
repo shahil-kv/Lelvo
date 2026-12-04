@@ -204,6 +204,7 @@ struct MacPhotoGrid: NSViewRepresentable {
                 // Same ids with new content (backup status changed): update the visible tiles in place.
                 self.refreshVisible()
                 self.refreshHeaders()
+                self.preloadVisibleVideos()
             }
         }
 
@@ -711,12 +712,14 @@ final class ThumbnailView: NSView {
 
     private func load(_ entry: GalleryEntry, pixels: Int) {
         loadTask = Task { @MainActor [weak self] in
+            var gotImage = false
             for await image in ThumbnailPipeline.shared.images(for: entry, pixels: pixels) {
                 guard let self, self.entryId == entry.id, !Task.isCancelled else { return }
+                gotImage = true
                 self.setImage(image, animated: !self.hasImage)
             }
             guard let self, self.entryId == entry.id else { return }
-            self.loadedPixels = max(self.loadedPixels, pixels)
+            if gotImage { self.loadedPixels = max(self.loadedPixels, pixels) }
             self.loadTask = nil
         }
     }

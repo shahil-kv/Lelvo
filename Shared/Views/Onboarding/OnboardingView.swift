@@ -4,9 +4,15 @@ import LelvoCore
 
 @MainActor
 final class OnboardingModel: ObservableObject {
-    enum Step: Equatable { case welcome, credentials, phone, code, password, otherDevice, noAccount, library, unlock, recoveryKey, scanning, photos }
+    enum Step: Equatable { case welcome, credentials, phone, code, password, otherDevice, noAccount, google, library, unlock, recoveryKey, scanning, photos }
 
     @Published var step: Step = .welcome
+    /// Started from "Turn on backup" (or a session that ended): sign-in only, no welcome pages.
+    var signInOnly = false
+    /// Where the library goes, picked in the storage chooser. Telegram signs in with a phone number; Drive with Google.
+    var storageKind: StorageKind = .telegram
+    /// Closes sign-in from its first step; nil where there's nothing to go back to.
+    var leaveSignIn: (() -> Void)?
     /// Page of the intro, kept so Back from sign-in returns to where the user left it.
     @Published var introPage = 0
     /// Items found when an existing library was restored, for the welcome-back ending.
@@ -116,6 +122,8 @@ final class OnboardingModel: ObservableObject {
         #if DEBUG
         if replayRestored != nil { return }
         #endif
+        // Telegram's sign-in states mean nothing while setting up a library in Drive.
+        guard storageKind == .telegram else { return }
         guard step != .welcome || auth == .ready else { return }
         // Any new state from Telegram means the previous request finished: never leave the spinner on.
         if auth != .starting { busy = false; credentialsTimeout?.cancel() }
@@ -183,6 +191,11 @@ final class OnboardingModel: ObservableObject {
         Task {
             await AppModel.shared.waitForReset()
             busy = false
+            if storageKind == .drive {
+                // Already signed in to Google on this device: straight to the libraries.
+                if GoogleSignIn.isSignedIn { goToLibrary() } else { step = .google }
+                return
+            }
             if env.td.isReady { goToLibrary(); return }
             step = .phone
             if TDCredentials.load() != nil { env.td.start() }
@@ -236,15 +249,15 @@ final class OnboardingModel: ObservableObject {
         guard TDCredentials.load() != nil else { step = .credentials; return }
         let number = fullPhone
         let reset = pendingReset
-        let wasEditing = editingNumber
         run {
             // Back from the other-device step restarts TDLib; the number goes once that is done.
             if let reset { await reset.value; self.pendingReset = nil }
             self.editingNumber = false
             do {
                 try await self.env.td.submitPhone(number)
-            } catch let error as TDServiceError where wasEditing && error.isUnexpectedAuthCall {
-                // A code check was still in flight, so TDLib refused the new number: start sign-in over, then send it.
+            } catch let error as TDServiceError where error.isUnexpectedAuthCall && !self.env.td.isReady {
+                // Never when signed in: starting over logs out, and that session must only end when the user asks.
+                // A previous sign-in attempt (or a code check still in flight) left TDLib past waitPhone: start sign-in over, then send it.
                 AppLog.shared.warn("Onboarding: new number refused in the current sign-in state; starting sign-in again")
                 await self.env.td.startSignInAgain()
                 try await self.env.td.submitPhone(number)
@@ -253,7 +266,30 @@ final class OnboardingModel: ObservableObject {
     }
 
     /// Steps with a back button, like every sign-in flow people know.
-    var canGoBack: Bool { [.credentials, .phone, .code, .password, .otherDevice, .noAccount, .unlock].contains(step) }
+    var canGoBack: Bool {
+        if signInOnly, leaveSignIn == nil, [.credentials, .phone, .google].contains(step) { return false }
+        return [.credentials, .phone, .code, .password, .otherDevice, .noAccount, .google, .unlock].contains(step)
+    }
+
+    /// Forgets this device's Google sign-in (never revokes: other devices stay signed in, Q13) and asks again.
+    func useDifferentGoogleAccount() {
+        GoogleSignIn.forget()
+        channels = []
+        error = nil
+        step = .google
+    }
+
+    /// Google's own page in the system browser session; back here with access to the files Lelvo makes.
+    func signInWithGoogle() {
+        run {
+            do {
+                _ = try await GoogleSignIn.shared.signIn()
+            } catch GoogleOAuth.SignInError.cancelled {
+                return
+            }
+            self.goToLibrary()
+        }
+    }
 
     func back() {
         error = nil
@@ -265,7 +301,8 @@ final class OnboardingModel: ObservableObject {
         // Back from the phone step always leaves sign-in. It used to return to the code step TDLib still held after
         // "Wrong number?", so Back alternated phone and code forever. editingNumber stays set: TDLib is still waiting
         // for a code, and submitPhone needs to know to restart sign-in for the next number.
-        case .credentials, .phone: step = .welcome
+        case .credentials, .phone, .google:
+            if signInOnly { leaveSignIn?() } else { step = .welcome }
         case .code where demoSignIn:
             demoSignIn = false
             code = ""
@@ -334,7 +371,7 @@ final class OnboardingModel: ObservableObject {
             // Right after sign-in Telegram may still be syncing the chat list: retry before concluding there's no library.
             for attempt in 0..<3 {
                 do {
-                    channels = try await env.library.candidateChannels()
+                    channels = try await storageKind == .drive ? env.library.driveChoices() : env.library.candidateChannels()
                     error = nil
                     if channels.contains(where: \.isLibrary) || attempt == 2 { break }
                 } catch {
@@ -353,6 +390,11 @@ final class OnboardingModel: ObservableObject {
 
     func renameLibrary(_ channel: LibraryService.ChannelChoice, to title: String) {
         run {
+            if let drive = channel.drive {
+                try await self.env.library.rename(drive: drive, to: title)
+                self.channels = try await self.env.library.driveChoices()
+                return
+            }
             try await self.env.library.rename(chatId: channel.id, to: title)
             self.channels = try await self.env.library.candidateChannels()
         }
@@ -364,6 +406,13 @@ final class OnboardingModel: ObservableObject {
         #endif
         run {
             let name = self.newLibraryName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if self.storageKind == .drive {
+                let made = try await self.env.library.createDriveLibrary(title: name.isEmpty ? LibraryService.titleDefault : String(name.prefix(128)),
+                                                                          passphrase: self.passphrase)
+                Haptics.success()
+                if let key = made.1 { self.recoveryKey = key; self.step = .recoveryKey } else { self.step = .photos }
+                return
+            }
             let created = try await self.env.library.createLibrary(title: name.isEmpty ? LibraryService.titleDefault : String(name.prefix(128)),
                                                                    passphrase: self.passphrase)
             Haptics.success()
@@ -378,6 +427,12 @@ final class OnboardingModel: ObservableObject {
 
     func choose(_ channel: LibraryService.ChannelChoice) {
         run {
+            if let drive = channel.drive {
+                // Drive libraries are always end-to-end encrypted: the passphrase comes next.
+                _ = try await self.env.library.useExisting(drive: drive)
+                self.step = .unlock
+                return
+            }
             let header = try await self.env.library.useExisting(chatId: channel.id)
             // Signed in again after the session ended elsewhere: this library's choices were kept for this moment.
             let env = self.env
@@ -390,9 +445,17 @@ final class OnboardingModel: ObservableObject {
     func unlock() {
         run {
             try await self.env.library.unlock(secret: self.passphrase)
+            self.passphrase = ""
             self.step = .scanning
             self.scan()
         }
+    }
+
+    func finishPassphraseReset() {
+        passphrase = ""
+        error = nil
+        step = .scanning
+        scan()
     }
 
     func scan() {
@@ -458,6 +521,11 @@ final class OnboardingModel: ObservableObject {
 struct OnboardingView: View {
     @StateObject private var m = OnboardingModel()
     @EnvironmentObject private var app: AppModel
+    @State private var showingForgotPassphrase = false
+    /// Opens on storage sign-in instead of the welcome pages ("Turn on backup", or a session that ended).
+    var signInOnly = false
+    /// Back from the first sign-in step; nil hides that Back.
+    var onLeave: (() -> Void)?
 
     var body: some View {
         ZStack {
@@ -465,13 +533,26 @@ struct OnboardingView: View {
             Group {
                 switch m.step {
                 case .welcome:
-                    IntroView(page: $m.introPage, photoStatus: $m.photoStatus) { m.start() }
+                    if signInOnly {
+                        ProgressView()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .task {
+                                m.storageKind = app.chosenStorage
+                                m.signInOnly = true
+                                m.leaveSignIn = onLeave
+                                m.start()
+                            }
+                    } else {
+                        // No sign-in here (D-008): the app opens on this device's photos; storage comes later.
+                        IntroView(page: $m.introPage, photoStatus: $m.photoStatus) { app.finishIntro() }
+                    }
                 case .credentials: credentials
                 case .phone: PhoneScreen(m: m)
                 case .code: CodeScreen(m: m)
                 case .password: password
                 case .otherDevice: otherDevice
                 case .noAccount: noAccount
+                case .google: GoogleSetupScreen(m: m)
                 case .library: library
                 case .unlock: unlock
                 case .recoveryKey:
@@ -492,8 +573,12 @@ struct OnboardingView: View {
             }
             .transition(.asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity),
                                     removal: .move(edge: .leading).combined(with: .opacity)))
+            // The intro sizes its own Mac window; sign-in steps need room for their fields.
+            .macMinWindowSize(width: m.step == .welcome ? 0 : 820, height: m.step == .welcome ? 0 : 640)
         }
         .motion(.spring(duration: 0.45, bounce: 0.1), value: m.step)
+        // The brand violet on the Mac too, not the system accent: first impressions look the same on both.
+        .tint(Color.brandAccent)
         // Our fields draw their own rounded background and focus ring; no system bezel inside them.
         .textFieldStyle(.plain)
         .focusEffectDisabled()
@@ -557,10 +642,24 @@ struct OnboardingView: View {
 
     private var unlock: some View {
         OnboardingPage(icon: "lock.shield.fill", title: "Unlock your library",
-                       subtitle: "This library is end-to-end encrypted. Enter its passphrase, or its recovery key if you forgot the passphrase.",
+                       subtitle: "This library is end-to-end encrypted. Enter its passphrase, or reset it with your recovery key.",
                        m: m, button: .init(title: "Unlock", enabled: !m.passphrase.isEmpty) { m.unlock() }) {
-            OnboardingField(placeholder: "Passphrase or recovery key", text: $m.passphrase, secure: true, content: .password, autofocus: true) {
-                if !m.passphrase.isEmpty { m.unlock() }
+            VStack(alignment: .leading, spacing: 14) {
+                OnboardingField(placeholder: "Passphrase or recovery key", text: $m.passphrase, secure: true, content: .password, autofocus: true) {
+                    if !m.passphrase.isEmpty { m.unlock() }
+                }
+                Button {
+                    showingForgotPassphrase = true
+                } label: {
+                    Label("Forgot passphrase?", systemImage: "key.horizontal")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .disabled(m.busy)
+            }
+        }
+        .sheet(isPresented: $showingForgotPassphrase) {
+            ResetPassphraseSheet {
+                m.finishPassphraseReset()
             }
         }
     }
@@ -634,6 +733,33 @@ struct OnboardingView: View {
 
 }
 
+// MARK: - Google Drive (phase-3-drive.md, flow step 2)
+
+/// Says what Lelvo will do in Drive before Google's page opens (Google API Services User Data Policy: in context).
+private struct GoogleSetupScreen: View {
+    @ObservedObject var m: OnboardingModel
+    private let copy = OnboardingCopy.current.driveSetup
+
+    var body: some View {
+        OnboardingPage(icon: "folder.fill.badge.person.crop", title: copy.title, subtitle: copy.body, m: m,
+                       button: .init(title: copy.button, enabled: GoogleSignIn.oauth != nil, busyTitle: "Waiting for Google…") {
+                           m.signInWithGoogle()
+                       }) {
+            VStack(alignment: .leading, spacing: 14) {
+                ForEach(Array(copy.points.enumerated()), id: \.offset) { i, point in
+                    Label {
+                        Text(point).font(.subheadline)
+                    } icon: {
+                        Image(systemName: ["lock.fill", "folder.fill", "externaldrive.fill.badge.icloud"][i % 3])
+                            .foregroundStyle(Color.brandAccent)
+                    }
+                }
+                Text(copy.footnote).font(.footnote).foregroundStyle(.secondary).padding(.top, 4)
+            }
+        }
+    }
+}
+
 // MARK: - Library
 
 /// One clear decision: restore the library we found, or create one. Everything else is a secondary link.
@@ -646,13 +772,15 @@ private struct LibraryScreen: View {
     @State private var editingName = false
 
     private var libraries: [LibraryService.ChannelChoice] { m.channels.filter(\.isLibrary) }
+    private var words: StorageWords { StorageWords(kind: m.storageKind) }
+    private var place: String { words.yourPlace }
 
     var body: some View {
         Group {
             if m.loadingChannels && m.channels.isEmpty {
                 searching
             } else if m.error != nil && m.channels.isEmpty {
-                OnboardingPage(icon: "wifi.exclamationmark", title: "Couldn't check your channels",
+                OnboardingPage(icon: "wifi.exclamationmark", title: "Couldn't check \(place)",
                                subtitle: "We need to look for an existing library before creating a new one.",
                                m: m, button: .init(title: "Try again", enabled: true) { m.loadChannels() }) {
                     secondaryLinks(showCreate: false)
@@ -661,8 +789,8 @@ private struct LibraryScreen: View {
                 let chosen = libraries.first { $0.id == selectedId } ?? libraries[0]
                 OnboardingPage(icon: "checkmark.icloud.fill", title: "Welcome back",
                                subtitle: libraries.count == 1
-                                 ? "We found your library in Telegram. Restore it to see everything you've backed up."
-                                 : "We found \(libraries.count) libraries in your Telegram. Choose the one to use on this \(Device.name).",
+                                 ? "We found your library in \(place). Restore it to see everything you've backed up."
+                                 : "We found \(libraries.count) libraries in \(place). Choose the one to use on this \(Device.name).",
                                m: m, button: .init(title: "Restore “\(chosen.title)”", enabled: true) { m.choose(chosen) }) {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(libraries) { c in
@@ -676,7 +804,7 @@ private struct LibraryScreen: View {
             } else {
                 // First time: one library is made for you. Every new library is end-to-end encrypted.
                 OnboardingPage(icon: "lock.shield.fill", title: "Your library",
-                               subtitle: "Lelvo makes a private, encrypted channel in your Telegram. Only you can open what's in it.",
+                               subtitle: words.createLibraryDescription,
                                m: m, button: .init(title: "Create my library",
                                                    enabled: m.newPassphraseProblem == nil && !m.newLibraryName.trimmingCharacters(in: .whitespaces).isEmpty,
                                                    busyTitle: "Locking your library…") {
@@ -747,7 +875,7 @@ private struct LibraryScreen: View {
             Spacer()
             ProgressView().controlSize(.large)
             Text("Looking for your library…").font(.title3.weight(.semibold))
-            Text("Checking your Telegram channels").foregroundStyle(.secondary)
+            Text(words.checkingPlace).foregroundStyle(.secondary)
             Spacer()
         }
         .frame(maxWidth: .infinity)
@@ -760,7 +888,11 @@ private struct LibraryScreen: View {
             }
             // Straight to the phone step; sign-out runs behind it and submitPhone waits for it. Waiting here kept the
             // library screen and its busy button up for the whole sign-out.
-            Button { m.useDifferentAccount(inBackground: true) } label: { Label("Use a different Telegram account", systemImage: "person.crop.circle") }
+            if m.storageKind == .drive {
+                Button { m.useDifferentGoogleAccount() } label: { Label("Use a different Google account", systemImage: "person.crop.circle") }
+            } else {
+                Button { m.useDifferentAccount(inBackground: true) } label: { Label("Use a different Telegram account", systemImage: "person.crop.circle") }
+            }
         }
         .font(.subheadline.weight(.medium))
         .disabled(m.busy)
@@ -829,7 +961,12 @@ struct PassphraseSetup: View {
     static func problem(passphrase: String, confirm: String, acknowledged: Bool) -> String? {
         // Compared as they'll be used: Smart Punctuation (Show on in one field, off in the other) isn't a mismatch.
         let passphrase = Passphrase.normalized(passphrase), confirm = Passphrase.normalized(confirm)
-        if passphrase.count < 10 { return "Use at least 10 characters. A few random words work well." }
+        if passphrase.trimmingCharacters(in: .whitespacesAndNewlines) != passphrase {
+            return "Remove spaces at the start or end so typing it later always matches."
+        }
+        if passphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || passphrase.count < 10 {
+            return "Use at least 10 characters. A few random words work well."
+        }
         if passphrase != confirm { return "The passphrases don't match." }
         if !acknowledged { return "Confirm you understand that losing both the passphrase and the recovery key means losing your photos." }
         return nil
@@ -838,15 +975,17 @@ struct PassphraseSetup: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 10) {
-                // iOS offers to save a password in the Passwords app only with a user name next to it. The library's
-                // name is that user name; it's shown above, so this field stays out of sight.
-                TextField("Library", text: .constant(account))
-                    .textContentType(.username)
-                    .frame(width: 1, height: 1)
-                    .opacity(0.01)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
                 OnboardingField(placeholder: "Passphrase (10+ characters)", text: $passphrase, secure: true, content: .newPassword)
+                    .background {
+                        // iOS offers to save a password in the Passwords app only with a user name next to it. The
+                        // library's name is that user name; kept in background so it adds no extra VStack spacing.
+                        TextField("Library", text: .constant(account))
+                            .textContentType(.username)
+                            .frame(width: 1, height: 1)
+                            .opacity(0.01)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                 OnboardingField(placeholder: "Repeat passphrase", text: $confirm, secure: true, content: .newPassword)
                 if let p = Self.problem(passphrase: passphrase, confirm: confirm, acknowledged: true), !passphrase.isEmpty {
                     Text(p).font(.footnote).foregroundStyle(.secondary)
@@ -859,51 +998,59 @@ struct PassphraseSetup: View {
     /// Three short lines and a tick that has to be tapped. A paragraph next to a switch read like terms and conditions:
     /// people flipped the switch without reading it, and this is the one thing they must know.
     private var warning: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label("Only you can unlock your photos", systemImage: "lock.shield.fill")
+        let tint: Color = acknowledged ? DS.ColorToken.verified : .orange
+        return VStack(alignment: .leading, spacing: 14) {
+            Label("Only you can unlock your photos", systemImage: acknowledged ? "checkmark.shield.fill" : "lock.shield.fill")
                 .font(.headline)
-                .labelStyle(WarningTitleStyle())
+                .labelStyle(WarningTitleStyle(tint: tint))
             VStack(alignment: .leading, spacing: 10) {
-                point("key.fill", "Your passphrase opens your library on every device.")
-                point("key.horizontal.fill", "Next you'll get a recovery key, for when you forget it.")
-                point("exclamationmark.triangle.fill", "**Lose both, and your photos are gone for good.** Nobody can reset them. Not Lelvo, not Telegram.")
+                point("key.fill", "Your passphrase opens your library on every device.", tint: tint)
+                point("key.horizontal.fill", "Next you'll get a recovery key, for when you forget it.", tint: tint)
+                point("exclamationmark.triangle.fill", "**Lose both, and your photos are gone for good.** Nobody can reset them. Not Lelvo, not \(StorageWords.current.name).", tint: tint)
             }
             Button {
                 Haptics.selection()
-                acknowledged.toggle()
+                withAnimation(Motion.tap) { acknowledged.toggle() }
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: acknowledged ? "checkmark.circle.fill" : "circle")
-                        .font(.title2).foregroundStyle(acknowledged ? Color.accentColor : .secondary)
-                    Text("I understand. I'll keep both safe.").font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                        .font(.title2).foregroundStyle(acknowledged ? DS.ColorToken.verified : .secondary)
+                    Text("I understand. I'll keep both safe.")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(acknowledged ? DS.ColorToken.verified : .primary)
                     Spacer(minLength: 0)
                 }
                 .padding(12)
-                .background(Color.primary.opacity(acknowledged ? 0.1 : 0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(
+                    acknowledged ? DS.ColorToken.verified.opacity(0.14) : Color.primary.opacity(0.06),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(acknowledged ? .isSelected : [])
         }
         .padding(16)
-        .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.orange.opacity(0.35), lineWidth: 1))
+        .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(tint.opacity(0.35), lineWidth: 1))
+        .motion(Motion.tap, value: acknowledged)
     }
 
-    private func point(_ symbol: String, _ text: String) -> some View {
+    private func point(_ symbol: String, _ text: String, tint: Color) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: symbol).font(.subheadline).foregroundStyle(.orange).frame(width: 20)
+            Image(systemName: symbol).font(.subheadline).foregroundStyle(tint).frame(width: 20)
             Text(LocalizedStringKey(text)).font(.subheadline).fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
     }
 }
 
-/// An orange icon with a primary-colour title, for the warnings people must read.
+/// An icon with a primary-colour title, for the warnings people must read.
 struct WarningTitleStyle: LabelStyle {
+    var tint: Color = .orange
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 8) {
-            configuration.icon.foregroundStyle(.orange)
+            configuration.icon.foregroundStyle(tint)
             configuration.title.foregroundStyle(.primary)
         }
     }

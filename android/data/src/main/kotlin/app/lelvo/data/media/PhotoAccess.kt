@@ -16,9 +16,11 @@ import app.lelvo.core.index.captureDate
 import app.lelvo.core.index.date
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import app.lelvo.core.support.AppLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -38,6 +40,8 @@ class PhotoAccess(context: Context) {
     /** True once every photo has been ordered. The first screen must not wait for that on a large library. */
     fun ranked(): Boolean = rankCache != null
     @Volatile private var idCache: Set<String>? = null
+    private val manualChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    @Volatile private var lastObservedStatus: Status? = null
 
     private class Ranked(val id: String, val date: Long)
     // Not in the settings file on purpose: Android itself remembers a denial across a sign-out, so this must too.
@@ -72,22 +76,82 @@ class PhotoAccess(context: Context) {
         return status().also { AppLog.info("Photos access: $it") }
     }
 
-    data class Stats(val items: Int, val bytes: Long, val free: Long)
+    data class Stats(
+        val items: Int,
+        val bytes: Long,
+        val free: Long,
+        val photos: Int = 0,
+        val videos: Int = 0,
+        val oldestYear: Int? = null,
+        val newestYear: Int? = null,
+        val totalDeviceBytes: Long = 0L,
+    ) {
+        val years: Int
+            get() = when {
+                oldestYear != null && newestYear != null -> (newestYear - oldestYear + 1).coerceAtLeast(1)
+                items > 0 -> 1
+                else -> 0
+            }
+    }
 
-    /** How many photos and videos this phone has (or shared with Lelvo), their size, and the free space. */
+    /** How many photos and videos this phone has (or shared with Lelvo), their size, year span, and free space. */
     suspend fun stats(): Stats = withContext(Dispatchers.IO) {
-        var items = 0
+        var photos = 0
+        var videos = 0
         var bytes = 0L
-        for (uri in listOf(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)) {
+        var minMs = Long.MAX_VALUE
+        var maxMs = Long.MIN_VALUE
+        // Ignore bogus epoch-0 / pre-1990 timestamps from corrupted EXIF headers.
+        val minReasonableMs = 631_152_000_000L // 1990-01-01T00:00:00Z
+        val columns = arrayOf(
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_TAKEN,
+            MediaStore.MediaColumns.DATE_ADDED,
+        )
+        for ((uri, isVideo) in listOf(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI to false,
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI to true,
+        )) {
             runCatching {
-                app.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.SIZE), null, null, null)?.use { c ->
-                    while (c.moveToNext()) { items++; bytes += c.getLong(0) }
+                app.contentResolver.query(uri, columns, null, null, null)?.use { c ->
+                    while (c.moveToNext()) {
+                        if (isVideo) videos++ else photos++
+                        bytes += c.getLong(0).coerceAtLeast(0L)
+                        val taken = if (c.isNull(1)) 0L else c.getLong(1)
+                        val added = if (c.isNull(2)) 0L else c.getLong(2) * 1000L
+                        val ts = if (taken >= minReasonableMs) taken else added
+                        if (ts >= minReasonableMs) {
+                            if (ts < minMs) minMs = ts
+                            if (ts > maxMs) maxMs = ts
+                        }
+                    }
                 }
             }.onFailure { AppLog.error("Photos: count failed: ${it::class.simpleName}") }
         }
-        val free = runCatching { StatFs(Environment.getDataDirectory().path).availableBytes }.getOrDefault(0L)
-        AppLog.info("Intro: library has $items items, ${bytes shr 20} MB")
-        Stats(items, bytes, free)
+        val items = photos + videos
+        val statFs = runCatching { StatFs(Environment.getDataDirectory().path) }.getOrNull()
+        val free = statFs?.availableBytes ?: 0L
+        val total = statFs?.totalBytes ?: 0L
+        val cal = java.util.Calendar.getInstance()
+        val oldestYear = if (minMs != Long.MAX_VALUE) {
+            cal.timeInMillis = minMs
+            cal.get(java.util.Calendar.YEAR)
+        } else null
+        val newestYear = if (maxMs != Long.MIN_VALUE) {
+            cal.timeInMillis = maxMs
+            cal.get(java.util.Calendar.YEAR)
+        } else null
+        AppLog.info("Intro: library has $items items ($photos photos, $videos videos), ${bytes shr 20} MB")
+        Stats(
+            items = items,
+            bytes = bytes,
+            free = free,
+            photos = photos,
+            videos = videos,
+            oldestYear = oldestYear,
+            newestYear = newestYear,
+            totalDeviceBytes = total,
+        )
     }
 
     /** Thumbnails of the newest photos, newest first. */
@@ -367,8 +431,24 @@ class PhotoAccess(context: Context) {
         if (asset.isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI, asset.localId.toLong(),
     )
 
-    /** Emits once at start and again (at most every 1.5 s) when photos are added, removed or changed. */
+    /**
+     * Re-checks photo permission (call on ON_RESUME / pull-to-refresh). MediaStore's ContentObserver does not fire
+     * when the user grants or expands permission in system Settings, so this invalidates caches and triggers a reload.
+     */
+    fun refreshIfPermissionChanged(force: Boolean = false) {
+        val current = status()
+        val previous = lastObservedStatus
+        lastObservedStatus = current
+        if (force || (previous != null && previous != current)) {
+            rankCache = null
+            idCache = null
+            manualChanges.tryEmit(Unit)
+        }
+    }
+
+    /** Emits once at start and again (at most every 1.5 s) when photos or permissions change. */
     fun changes(): Flow<Unit> = callbackFlow {
+        if (lastObservedStatus == null) lastObservedStatus = status()
         val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) {
                 rankCache = null
@@ -377,8 +457,12 @@ class PhotoAccess(context: Context) {
             }
         }
         app.contentResolver.registerContentObserver(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL), true, observer)
+        val manualJob = launch { manualChanges.collect { trySend(Unit) } }
         trySend(Unit)
-        awaitClose { app.contentResolver.unregisterContentObserver(observer) }
+        awaitClose {
+            manualJob.cancel()
+            app.contentResolver.unregisterContentObserver(observer)
+        }
     }.conflate().throttle(1_500)
 
     private companion object { const val ASKED = "asked" }

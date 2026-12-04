@@ -18,6 +18,14 @@ public struct ScanPaging: Sendable {
 
     public init() {}
 
+    /// The message id a Telegram provider's cursor stands for. nil (the provider says the listing is complete) is
+    /// Telegram's 0. A cursor that isn't a message id is never read as the end: it gives the current position, so the
+    /// scan stops early and nothing is marked gone.
+    public static func nextFromMessageId(_ cursor: ListCursor?, from: Int64) -> Int64 {
+        guard let cursor else { return 0 }
+        return Int64(cursor.value) ?? from
+    }
+
     public mutating func step(from: Int64, nextFromMessageId: Int64, pageWasEmpty: Bool) -> Step {
         if nextFromMessageId == 0 { return .finished }
         if nextFromMessageId == from { return .gaveUp }

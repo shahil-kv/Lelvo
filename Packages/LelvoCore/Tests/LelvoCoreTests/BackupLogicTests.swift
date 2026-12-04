@@ -530,14 +530,16 @@ import LelvoCore
         #expect(compute(failed: [setAside, other]).retryable == 2, "nothing set aside: both retryable as before")
     }
 
-    @Test func photosGoneFromTelegramAreOfferedAgain() {
+    @Test func photosGoneFromCloudAreOfferedAgain() {
         var gone = item(.failed); gone.lastError = MediaItem.notInCloudError
-        var gone2 = item(.failed, local: "B"); gone2.lastError = MediaItem.notInCloudError
+        var goneLegacy = item(.failed, local: "B"); goneLegacy.lastError = MediaItem.legacyNotInCloudError
         var other = item(.failed, local: "C"); other.lastError = "timeout"
         let one = compute(failed: [gone])
-        #expect(one.failedHeadline == "1 photo is no longer in your Telegram library. Back it up again?")
+        #expect(one.failedHeadline == "1 photo is no longer in your library. Back it up again?")
+        #expect(one.failedHeadline(storage: StorageWords(kind: .telegram)) == "1 photo is no longer in your Telegram library. Back it up again?")
+        #expect(one.failedHeadline(storage: StorageWords(kind: .drive)) == "1 photo is no longer in your Google Drive library. Back it up again?")
         #expect(one.retryLabel == "Back up again")
-        #expect(compute(failed: [gone, gone2]).failedHeadline == "2 photos are no longer in your Telegram library. Back them up again?")
+        #expect(compute(failed: [gone, goneLegacy]).failedHeadline(storage: StorageWords(kind: .drive)) == "2 photos are no longer in your Google Drive library. Back them up again?")
         let mixed = compute(failed: [gone, other])
         #expect(mixed.missingFromCloud == 1)
         #expect(mixed.failedHeadline == "Backup complete, 2 items couldn't be backed up")
@@ -883,14 +885,36 @@ import LelvoCore
                      item("live", .livePhoto, day: 7), halfDone, editCheck]
         #expect(UploadOrder.sorted(items).map(\.filename) == ["halfDone", "editCheck", "live", "oldPhoto", "newVideo", "oldVideo"])
     }
+
+    @Test func manuallyChosenItemsGoBeforeAutomaticOnes() {
+        var halfDone = item("halfDone", .video, day: 1)
+        halfDone.cloudParts = ["o": [RemoteFile(messageId: 1, fileId: "f", fileUniqueId: "u", size: 10)]]
+        var chosenPhoto = item("chosenPhoto", .photo, day: 2)
+        chosenPhoto.chosen = true
+        var chosenVideo = item("chosenVideo", .video, day: 3)
+        chosenVideo.chosen = true
+        let autoPhoto = item("autoPhoto", .photo, day: 10)
+        let autoVideo = item("autoVideo", .video, day: 11)
+        let items = [autoPhoto, autoVideo, chosenVideo, chosenPhoto, halfDone]
+        #expect(UploadOrder.sorted(items).map(\.filename) == ["halfDone", "chosenPhoto", "chosenVideo", "autoPhoto", "autoVideo"])
+    }
 }
 
 @Suite struct RescanReportTests {
     @Test func nothingChangedSaysSo() {
-        let report = RescanReport(itemsBefore: 3, itemsAfter: 3, incomplete: 0, duplicates: 0)
-        #expect(report.upToDate)
-        #expect(report.title == "Everything is up to date")
-        #expect(report.detail == "3 items in your Telegram library.")
+        let neutral = RescanReport(itemsBefore: 3, itemsAfter: 3, incomplete: 0, duplicates: 0)
+        #expect(neutral.upToDate)
+        #expect(neutral.title == "Everything is up to date")
+        #expect(neutral.detail == "3 items in your library.")
+
+        let drive = RescanReport(itemsBefore: 74, itemsAfter: 74, incomplete: 0, duplicates: 0, storage: StorageWords(kind: .drive))
+        #expect(drive.detail == "74 items in your Google Drive library.")
+
+        let telegram = RescanReport(itemsBefore: 1, itemsAfter: 1, incomplete: 0, duplicates: 0, storage: StorageWords(kind: .telegram))
+        #expect(telegram.detail == "1 item in your Telegram library.")
+
+        let cloud = RescanReport(itemsBefore: 5, itemsAfter: 5, incomplete: 0, duplicates: 0, storage: StorageWords(kind: .lelvoCloud))
+        #expect(cloud.detail == "5 items in your Lelvo Cloud library.")
     }
 
     @Test func newAndMissingItemsAreCounted() {
@@ -962,7 +986,19 @@ import LelvoCore
     }
 
     @Test func everyCauseHasAPlainMessage() {
-        for c in [RunStopCause.sessionEnded, .channelUnavailable, .deviceStorageFull] {
+        let all = [RunStopCause.sessionEnded, .channelUnavailable, .deviceStorageFull, .storageFull]
+        for c in all {
+            #expect(c.message(for: .telegram) == c.message)
+            #expect(c.actionLabel(for: .telegram) == c.actionLabel)
+            // Non-Telegram libraries never read "Telegram".
+            for kind: StorageKind? in [.drive, .lelvoCloud, nil] {
+                #expect(!c.message(for: kind).contains("Telegram") && !c.message(for: kind).contains("!"))
+            }
+            #expect(c.actionLabel(for: .drive) != "Sign in again")
+        }
+        #expect(RunStopCause.sessionEnded.actionLabel(for: .drive) == "Sign in to Google again")
+        #expect(RunStopCause.storageFull.actionLabel == nil)
+        for c in all {
             #expect(!c.message.isEmpty)
             #expect(!c.message.contains("!"))
             if let action = c.actionLabel {
@@ -989,5 +1025,54 @@ struct HashCancellationTests {
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(try Deduplicator.sha256(of: url).count == 64)
+    }
+}
+
+/// Parts kept for a resumed Drive upload must be exactly the bytes the session started with.
+@Suite struct KeptPartTests {
+    let salt = Data(repeating: 7, count: 16)
+    var after: FileCrypto.ResumePoint { .init(cipherOffset: 100, chunkSize: 4, fileSalt: salt, nonce: nil, plaintextHash: "h") }
+    func kept(base: Int64 = 0, encrypted: Bool = true) -> KeptPart {
+        KeptPart(size: 100, sha256: String(repeating: "a", count: 64), base: base, partCount: 2, plaintextHash: "h",
+                 encrypted: encrypted, fileSalt: salt, after: after)
+    }
+
+    @Test func firstPartMatchesOnlyAFreshStart() {
+        #expect(kept().matches(size: 100, base: 0, partCount: 2, plaintextHash: "h", encrypted: true, continuing: nil))
+        #expect(!kept().matches(size: 100, base: 0, partCount: 2, plaintextHash: "other", encrypted: true, continuing: nil))
+        #expect(!kept().matches(size: 99, base: 0, partCount: 2, plaintextHash: "h", encrypted: true, continuing: nil))
+        #expect(!kept().matches(size: 100, base: 0, partCount: 3, plaintextHash: "h", encrypted: true, continuing: nil))
+    }
+
+    @Test func laterPartMustContinueTheSameCiphertext() {
+        let k = kept(base: 100)
+        #expect(k.matches(size: 100, base: 100, partCount: 2, plaintextHash: "h", encrypted: true, continuing: after))
+        let otherSalt = FileCrypto.ResumePoint(cipherOffset: 100, chunkSize: 4, fileSalt: Data(repeating: 9, count: 16),
+                                               nonce: nil, plaintextHash: "h")
+        #expect(!k.matches(size: 100, base: 100, partCount: 2, plaintextHash: "h", encrypted: true, continuing: otherSalt))
+        #expect(!k.matches(size: 100, base: 100, partCount: 2, plaintextHash: "h", encrypted: true, continuing: nil))
+    }
+
+    @Test func saveLoadRemoveAndPrune() throws {
+        let staging = FileManager.default.temporaryDirectory.appendingPathComponent("kept-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: staging) }
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        let part = staging.appendingPathComponent("p")
+        try Data(repeating: 1, count: 100).write(to: part)
+        let key = KeptPart.Key(itemId: "1b4e28ba-2fa1-11d2-883f-0016d3cca427", role: "o", index: 0)
+        let moved = try KeptPart.save(part, key: key, in: staging, record: kept())
+        #expect(moved == KeptPart.url(key, in: staging))
+        #expect(KeptPart.load(key, in: staging) == kept())
+        // A part file cut short (the disk, a crash) is never offered.
+        try Data(repeating: 1, count: 50).write(to: moved)
+        #expect(KeptPart.load(key, in: staging) == nil)
+        KeptPart.prune(in: staging, now: Date().addingTimeInterval(KeptPart.maxAge + 60))
+        #expect(!FileManager.default.fileExists(atPath: moved.path))
+    }
+
+    @Test func opaqueNamesSayNothing() {
+        let n = KeptPart.opaqueName()
+        #expect(n.count == 35 && n.hasSuffix(".cg"))
+        #expect(n.dropLast(3).allSatisfy { $0.isHexDigit && !$0.isUppercase })
     }
 }

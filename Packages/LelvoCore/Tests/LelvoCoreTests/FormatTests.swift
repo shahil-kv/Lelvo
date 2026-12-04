@@ -493,3 +493,138 @@ func sampleMeta() -> CaptionMeta {
         }
     }
 }
+
+/// docs/test-vectors/format2-drive.json (CLOUD_FORMAT §10, #149). Kotlin runs the same file (DriveFormatVectorTest).
+@Suite struct DriveFormatTests {
+    static let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("docs/test-vectors/format2-drive.json")
+
+    var json: [String: Any] {
+        get throws { try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: Self.url)) as? [String: Any]) }
+    }
+
+    func objects(_ list: Any?) -> [[String: Any]] { list as? [[String: Any]] ?? [] }
+    func key(_ o: [String: Any]) throws -> DriveFormat.OrderKey {
+        DriveFormat.OrderKey(created: try #require(DriveFormat.date(o["t"] as! String)), fileId: o["f"] as! String)
+    }
+
+    @Test func version() throws { #expect(try json["v"] as? Int == 2) }
+
+    @Test func captionCap() throws {
+        let cap = try #require(try json["captionCap"] as? [String: Any])
+        #expect(cap["maxBytes"] as? Int == DriveFormat.maxCaptionBytes)
+        for c in objects(cap["cases"]) {
+            let s = String(repeating: c["repeat"] as! String, count: c["count"] as! Int)
+            #expect(DriveFormat.captionFits(s) == (c["fits"] as! Bool), "\(c["count"]!) × \(c["repeat"]!)")
+        }
+    }
+
+    @Test func objectNames() throws {
+        for c in objects(try json["objectNames"]) {
+            #expect(DriveFormat.isObjectName(c["name"] as! String) == (c["valid"] as! Bool), "\(c["name"]!)")
+        }
+        #expect(DriveFormat.isObjectName(DriveFormat.newObjectName()))
+        #expect(DriveFormat.isObjectName(KeptPart.opaqueName()))
+    }
+
+    @Test func headerFile() throws {
+        let h = try #require(try json["headerFile"] as? [String: Any])
+        #expect(h["name"] as? String == DriveFormat.headerFileName)
+        let lines = DriveFormat.headerLines(Data((h["content"] as! String).utf8))
+        #expect(lines == h["lines"] as! [String])
+        #expect(DriveFormat.headerLines(DriveFormat.headerData(lines)) == lines)
+    }
+
+    @Test func headerCopy() throws {
+        let h = try #require(try json["headerCopy"] as? [String: Any])
+        #expect(h["keyPrefix"] as? String == DriveFormat.HeaderCopy.keyPrefix)
+        #expect(h["shaKey"] as? String == DriveFormat.HeaderCopy.shaKey)
+        #expect(h["chunkBytes"] as? Int == DriveFormat.HeaderCopy.chunkBytes)
+        #expect(h["maxChunks"] as? Int == DriveFormat.HeaderCopy.maxChunks)
+        let lines = h["lines"] as! [String]
+        let written = try #require(DriveFormat.HeaderCopy.tags(lines))
+        #expect(written.compactMapValues { $0 } == h["tags"] as! [String: String])
+        #expect(written.count == DriveFormat.HeaderCopy.maxChunks + 1)
+        for c in objects(h["read"]) {
+            #expect(DriveFormat.HeaderCopy.lines(c["tags"] as! [String: String]) == c["lines"] as! [String], "\(c["about"]!)")
+        }
+        for c in objects(h["choose"]) {
+            #expect(DriveFormat.chosenHeader(file: c["file"] as! [String], copy: c["copy"] as! [String]) == c["use"] as! [String], "\(c["about"]!)")
+        }
+        let long = try #require(h["tooLong"] as? [String: Any])
+        #expect(DriveFormat.HeaderCopy.tags([String(repeating: long["repeat"] as! String, count: long["count"] as! Int)]) == nil)
+        let wide = try #require(h["notAscii"] as? [String: Any])
+        #expect(DriveFormat.HeaderCopy.tags(wide["lines"] as! [String]) == nil)
+    }
+
+    @Test func objectOrder() throws {
+        let o = try #require(try json["order"] as? [String: Any])
+        let sorted = try objects(o["objects"]).map(key).sorted().map(\.fileId)
+        #expect(sorted == o["sorted"] as! [String])
+    }
+
+    @Test func duplicatesKeepTheFirstInOrder() throws {
+        let d = try #require(try json["duplicates"] as? [String: Any])
+        var kept: [String: String] = [:]
+        var orphans: [String] = []
+        let list = try objects(d["objects"]).map { (try key($0), "\($0["id"]!)/\($0["r"]!)/\($0["part"]!)") }
+        let ranks = DriveFormat.orderedRanks(list.map(\.0))
+        for (k, slot) in list.sorted(by: { ranks[$0.0]! < ranks[$1.0]! }) {
+            if kept[slot] == nil { kept[slot] = k.fileId } else { orphans.append(k.fileId) }
+        }
+        #expect(Set(kept.values) == Set(d["kept"] as! [String]))
+        #expect(Set(orphans) == Set(d["orphans"] as! [String]))
+    }
+
+    @Test func newestNoteWins() throws {
+        let n = try #require(try json["notesNewestWins"] as? [String: Any])
+        let last = try objects(n["notes"]).map(key).max()
+        #expect(last?.fileId == n["winner"] as? String)
+    }
+
+    @Test func confirmation() throws {
+        for c in objects(try json["confirmation"]) {
+            let got = DriveFormat.confirms(sentSize: Int64(c["sentSize"] as! Int), sentSha256: c["sentSha"] as! String,
+                                           storedSize: Int64(c["storedSize"] as! Int), storedSha256: c["storedSha"] as? String)
+            #expect(got == (c["confirmed"] as! Bool), "\(c)")
+            // The provider-level rule agrees.
+            let out = OutgoingObject(name: "x.cg", file: URL(fileURLWithPath: "/dev/null"), size: Int64(c["sentSize"] as! Int),
+                                     meta: .caption("CG1E:"), sha256: c["sentSha"] as? String)
+            let stored = StoredObject(ref: ObjectRef(provider: .drive, id: "x"), size: Int64(c["storedSize"] as! Int),
+                                      sha256: c["storedSha"] as? String, date: .distantPast, meta: .caption("CG1E:"))
+            #expect(StorageConfirmation.confirms(stored, sent: out, requireChecksum: true) == got)
+        }
+    }
+
+    @Test func layoutAndTags() throws {
+        let l = try #require(try json["layout"] as? [String: Any])
+        #expect(l["rootFolderName"] as? String == DriveFormat.rootFolderName)
+        #expect(l["defaultLibraryTitle"] as? String == DriveFormat.defaultLibraryTitle)
+        #expect(l["folderColorRgb"] as? String == DriveFormat.folderColor)
+        #expect(l["readMeName"] as? String == DriveFormat.readMeName)
+        let t = try #require(l["tags"] as? [String: String])
+        #expect(t == ["kindKey": DriveFormat.Tag.kind, "libraryIdKey": DriveFormat.Tag.libraryId, "root": DriveFormat.Tag.root,
+                      "library": DriveFormat.Tag.library, "header": DriveFormat.Tag.header, "readme": DriveFormat.Tag.readMe])
+        for c in objects(l["libraryIds"]) {
+            #expect(DriveFormat.isLibraryId(c["id"] as! String) == (c["valid"] as! Bool), "\(c)")
+        }
+        #expect(DriveFormat.isLibraryId(DriveFormat.newLibraryId()))
+        for f in objects(l["folders"]) {
+            let tags = f["appProperties"] as! [String: String]
+            #expect((DriveFormat.libraryId(appProperties: tags) != nil) == (f["isLibrary"] as! Bool), "\(f)")
+        }
+    }
+
+    @Test func parts() throws {
+        let p = try #require(try json["parts"] as? [String: Any])
+        #expect(Int64(p["limit"] as! Int) == DriveFormat.partLimit)
+        #expect(Int64(p["partSize"] as! Int) == PartLayout.partSize(forLimit: DriveFormat.partLimit))
+        for c in objects(p["cases"]) {
+            let layout = PartLayout.forUpload(size: Int64(c["size"] as! Int), limit: DriveFormat.partLimit)
+            #expect(layout.partCount == c["parts"] as! Int, "\(c)")
+        }
+        #expect(DriveProvider.partLimit == DriveFormat.partLimit)
+        #expect(DriveProvider.maxCaptionBytes == DriveFormat.maxCaptionBytes)
+    }
+}

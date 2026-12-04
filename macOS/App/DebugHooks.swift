@@ -32,7 +32,9 @@ enum DebugHooks {
 
     @MainActor private static func snapshot(to url: URL) {
         guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil && $0.frame.width > 400 }),
-              let view = window.contentView?.superview ?? window.contentView,
+              // A sheet is a window of its own; snapshot it when one is open.
+              case let shown = window.attachedSheet ?? window,
+              let view = shown.contentView?.superview ?? shown.contentView,
               let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: url)

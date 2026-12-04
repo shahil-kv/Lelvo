@@ -28,6 +28,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import app.lelvo.android.LelvoApp
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.heading
@@ -86,6 +88,7 @@ internal fun BadgeMark(badge: BackupBadge, side: Dp, modifier: Modifier = Modifi
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BadgeLegend(onDismiss: () -> Unit) {
+    val words = (LocalContext.current.applicationContext as LelvoApp).library.words
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("What the icons mean", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
@@ -94,7 +97,7 @@ internal fun BadgeLegend(onDismiss: () -> Unit) {
                 Spacer(Modifier.width(16.dp))
                 Column {
                     Text(badge.label, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold))
-                    Text(badge.explanation, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(badge.explanation(words), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }

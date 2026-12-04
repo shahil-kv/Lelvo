@@ -23,7 +23,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import app.lelvo.android.LelvoApp
+import app.lelvo.android.R
 import app.lelvo.android.background.DeviceState
+import app.lelvo.android.ui.theme.Lelvo
+import app.lelvo.android.ui.theme.LelvoSectionCard
+import app.lelvo.android.ui.theme.LelvoSpacing
+import app.lelvo.android.ui.theme.LelvoStatusPill
 import app.lelvo.core.backup.BackgroundIssue
 import app.lelvo.core.backup.BackgroundRuns
 import app.lelvo.core.backup.RunSource
@@ -32,6 +37,7 @@ import app.lelvo.data.media.PhotoAccess
 /** What Android will let background backup do, and the words for the Backup tab and Settings. */
 object BackgroundStatus {
     fun issue(app: LelvoApp, waiting: Int): BackgroundIssue {
+        if (!app.prefs.autoBackup) return BackgroundIssue.None
         val context = app.applicationContext
         val last = app.prefs.runRecords
             .filter { it.source != RunSource.User && it.source != RunSource.Refresh && it.uploaded > 0 }
@@ -106,6 +112,7 @@ fun BackgroundIssueCard(issue: BackgroundIssue, onDismissForceStop: () -> Unit) 
 
 @Composable
 fun BackgroundBackupScreen(app: LelvoApp, onBack: () -> Unit) {
+    val context = LocalContext.current
     val issue by androidx.compose.runtime.produceState(BackgroundIssue.None) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { BackgroundStatus.issue(app, app.backup.readyCount()) }
     }
@@ -115,16 +122,42 @@ fun BackgroundBackupScreen(app: LelvoApp, onBack: () -> Unit) {
     val whenLast = last?.let {
         DateUtils.getRelativeTimeSpanString(it.startedAt, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
     }
+    val tint = when (issue) {
+        BackgroundIssue.None -> Lelvo.colors.green
+        BackgroundIssue.BatteryOptimized, BackgroundIssue.RareBucket, BackgroundIssue.PartialPhotoAccess -> Lelvo.colors.orange
+        else -> Lelvo.colors.red
+    }
+    val icon = when (issue) {
+        BackgroundIssue.None -> R.drawable.ic_check_circle
+        else -> R.drawable.ic_warning
+    }
     SettingsPage("Background backup", onBack) {
-        BackgroundStatus.body(issue)?.let { Text(it, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) }
-        if (issue == BackgroundIssue.None) {
-            Text("Background backup can run on this phone.", modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
-        }
-        if (issue == BackgroundIssue.BatteryOptimized || issue == BackgroundIssue.RareBucket) {
-            BackgroundStatus.makerLine()?.let { Footnote(it) }
-            val context = LocalContext.current
-            TextButton(onClick = { openLink(context, "https://dontkillmyapp.com/${Build.MANUFACTURER.lowercase()}") }) { Text("More help") }
-            TextButton(onClick = { openAppSettings(context) }) { Text("Fix") }
+        LelvoSectionCard(
+            Modifier.padding(horizontal = LelvoSpacing.md, vertical = LelvoSpacing.sm),
+        ) {
+            Column(Modifier.padding(LelvoSpacing.md), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                LelvoStatusPill(text = BackgroundStatus.label(issue), iconRes = icon, tint = tint)
+                Text(
+                    BackgroundStatus.body(issue) ?: "Background backup can run on this phone.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (issue == BackgroundIssue.BatteryOptimized || issue == BackgroundIssue.RareBucket) {
+                    BackgroundStatus.makerLine()?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                if (issue != BackgroundIssue.None && issue != BackgroundIssue.ForceStopped) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { openAppSettings(context) }) {
+                            Text(if (issue == BackgroundIssue.PartialPhotoAccess) "Allow all photos" else "Fix in Settings")
+                        }
+                        if (issue == BackgroundIssue.BatteryOptimized || issue == BackgroundIssue.RareBucket) {
+                            TextButton(onClick = { openLink(context, "https://dontkillmyapp.com/${Build.MANUFACTURER.lowercase()}") }) { Text("More help") }
+                        }
+                    }
+                }
+            }
         }
         Footnote(if (whenLast == null) "No automatic backup yet." else "Last automatic backup: $whenLast.")
     }

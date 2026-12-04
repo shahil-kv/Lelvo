@@ -62,24 +62,6 @@ object BackupScheduler {
     fun schedule(context: Context, prefs: Prefs, rulesChanged: Boolean = false) {
         val wm = WorkManager.getInstance(context)
         val network = if (prefs.wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
-        // UPDATE keeps the next run time and replaces constraints. KEEP left a Wi-Fi or charging rule that had since changed.
-        val overnight = PeriodicWorkRequestBuilder<BackupWorker>(4, TimeUnit.HOURS, 1, TimeUnit.HOURS)
-            .setInputData(Data.Builder().putString(BackupWorker.KIND, OVERNIGHT).build())
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(network).setRequiresCharging(true).build())
-            .setInitialDelay(1, TimeUnit.HOURS)
-            .build()
-        wm.enqueueUniquePeriodicWork(OVERNIGHT, if (rulesChanged) ExistingPeriodicWorkPolicy.UPDATE else ExistingPeriodicWorkPolicy.KEEP, overnight)
-
-        val safety = PeriodicWorkRequestBuilder<BackupWorker>(60, TimeUnit.MINUTES, 15, TimeUnit.MINUTES)
-            .setInputData(Data.Builder().putString(BackupWorker.KIND, SAFETY_NET).build())
-            .setConstraints(Constraints.Builder()
-                .setRequiredNetworkType(network)
-                .setRequiresBatteryNotLow(true)
-                .apply { if (prefs.chargingOnly) setRequiresCharging(true) }
-                .build())
-            .build()
-        wm.enqueueUniquePeriodicWork(SAFETY_NET, ExistingPeriodicWorkPolicy.UPDATE, safety)
-
         val refresh = PeriodicWorkRequestBuilder<BackupWorker>(4, TimeUnit.HOURS, 1, TimeUnit.HOURS)
             .setInputData(Data.Builder().putString(BackupWorker.KIND, REFRESH).build())
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).setRequiresBatteryNotLow(true).build())
@@ -87,10 +69,31 @@ object BackupScheduler {
             .build()
         wm.enqueueUniquePeriodicWork(REFRESH, ExistingPeriodicWorkPolicy.KEEP, refresh)
 
-        if (prefs.autoBackup) armNewPhotos(context, prefs, ExistingWorkPolicy.KEEP)
-        else {
+        if (prefs.autoBackup) {
+            // UPDATE keeps the next run time and replaces constraints. KEEP left a Wi-Fi or charging rule that had since changed.
+            val overnight = PeriodicWorkRequestBuilder<BackupWorker>(4, TimeUnit.HOURS, 1, TimeUnit.HOURS)
+                .setInputData(Data.Builder().putString(BackupWorker.KIND, OVERNIGHT).build())
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(network).setRequiresCharging(true).build())
+                .setInitialDelay(1, TimeUnit.HOURS)
+                .build()
+            wm.enqueueUniquePeriodicWork(OVERNIGHT, if (rulesChanged) ExistingPeriodicWorkPolicy.UPDATE else ExistingPeriodicWorkPolicy.KEEP, overnight)
+
+            val safety = PeriodicWorkRequestBuilder<BackupWorker>(60, TimeUnit.MINUTES, 15, TimeUnit.MINUTES)
+                .setInputData(Data.Builder().putString(BackupWorker.KIND, SAFETY_NET).build())
+                .setConstraints(Constraints.Builder()
+                    .setRequiredNetworkType(network)
+                    .setRequiresBatteryNotLow(true)
+                    .apply { if (prefs.chargingOnly) setRequiresCharging(true) }
+                    .build())
+                .build()
+            wm.enqueueUniquePeriodicWork(SAFETY_NET, ExistingPeriodicWorkPolicy.UPDATE, safety)
+
+            armNewPhotos(context, prefs, ExistingWorkPolicy.KEEP)
+        } else {
             wm.cancelUniqueWork(NEW_PHOTOS)
             wm.cancelUniqueWork(AUTO_RUN)
+            wm.cancelUniqueWork(SAFETY_NET)
+            wm.cancelUniqueWork(OVERNIGHT)
         }
     }
 

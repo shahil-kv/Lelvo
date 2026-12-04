@@ -1,13 +1,15 @@
 package app.lelvo.core.format
 
 import app.lelvo.core.crypto.Hashing
+import app.lelvo.core.onboarding.StorageKind
+import app.lelvo.core.storage.ObjectRef
 import kotlinx.serialization.json.JsonArray
 import java.io.ByteArrayOutputStream
 import java.util.zip.DataFormatException
 import java.util.zip.Deflater
 import java.util.zip.Inflater
 
-/** One Lelvo document message read from the channel. */
+/** One Lelvo document message read from the channel (or another storage provider). */
 data class CloudMessage(
     val messageId: Long,
     val meta: CaptionMeta,
@@ -16,6 +18,13 @@ data class CloudMessage(
     val uniqueId: String,
     /** Size of the stored document (part size for split files). */
     val size: Long,
+    val provider: StorageKind = StorageKind.Telegram,
+    val objectId: String = messageId.toString(),
+    /**
+     * The object on a provider other than Telegram (Drive). Its [messageId] is then only the object's rank in this
+     * listing's order (CLOUD_FORMAT §10.4), never stored. Null for a Telegram message.
+     */
+    val objectRef: ObjectRef? = null,
 )
 
 /**

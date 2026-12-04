@@ -114,6 +114,15 @@ final class CloudVideoSession: ObservableObject {
         Task { await switchTo(q) }
     }
 
+    /// Tries the other stored version when the current one fails to play (e.g. unsupported codec or damaged stream).
+    func fallbackAfterFailure() -> Bool {
+        let alt: VideoQuality = quality == .original ? .streamingCopy : .original
+        guard alt == .original || (hasCopy && !fastBroken && !making) else { return false }
+        appLog("Video quality: \(item.filename) failed on \(Self.name(quality)), falling back to \(Self.name(alt))")
+        Task { await switchTo(alt) }
+        return true
+    }
+
     /// "Make Fast Version" for a video without one (backed up before fast versions, and not on this device).
     /// `remake`: replaces a fast version that plays wrong (the original is untouched).
     func makeFastVersion(remake: Bool = false) {
@@ -173,8 +182,8 @@ final class CloudVideoSession: ObservableObject {
     func release() { held = false }
 
     private func switchTo(_ q: VideoQuality, whileMaking: Bool = false) async {
-        // While a fast version is being remade the old one no longer exists in Telegram.
-        guard q != quality, !switching, q == .original || (hasCopy && (!making || whileMaking)) else {
+        // While a fast version is being remade (or flagged broken) the old one can't be used.
+        guard q != quality, !switching, q == .original || (hasCopy && !fastBroken && (!making || whileMaking)) else {
             appLog("Video quality: \(item.filename) switch to \(Self.name(q)) ignored (now \(Self.name(quality)), switching \(switching), remaking \(making), fast version \(hasCopy ? "yes" : "no"))")
             return
         }
@@ -227,9 +236,11 @@ final class CloudVideoSession: ObservableObject {
             playingLogged = true
             appLog(String(format: "Video timing: %@: playing after %.2f s", item.filename, Date().timeIntervalSince(opened)))
         }
-        if player.timeControlStatus == .waitingToPlayAtSpecifiedRate { startSoon() }
+        // Only boost initial startup; forcing resume at 0.5 s during mid-playback stalls causes micro-stutter
+        // and resets the 3 s original-to-fast fallback timer.
+        if player.timeControlStatus == .waitingToPlayAtSpecifiedRate, !playingLogged { startSoon() }
         stallTask?.cancel()
-        guard player.timeControlStatus == .waitingToPlayAtSpecifiedRate, !switching,
+        guard player.timeControlStatus == .waitingToPlayAtSpecifiedRate, !switching, !fastBroken,
               VideoQualityPolicy.fallsBackOnStall(playing: quality, preference: Prefs.videoQuality, hasCopy: hasCopy, userChose: userChose)
         else { return }
         stallTask = Task { [weak self] in
@@ -397,6 +408,8 @@ final class NeighbourPrefetcher {
                     await AppEnvironment.shared.media.prefetchPhoto(item)
                     continue
                 }
+                // Don't spend cellular data (or steal bandwidth from the active video) on neighbouring videos.
+                guard !NetworkStatus.shared.isExpensive else { continue }
                 let role = VideoPlayback.role(VideoPlayback.initialQuality(for: item), for: item)
                 // A fast version starts from its first ~0.5 MB (index first); an original needs more, plus its tail.
                 await AppEnvironment.shared.reader.prefetch(item, role: role, bytes: role == "sp" ? 512 << 10 : 2 << 20)
@@ -578,7 +591,7 @@ final class VisibleVideoPreloader {
             try? await Task.sleep(nanoseconds: 400_000_000)
             // Right after launch the grid settles a second or two before Telegram is ready, and every read failed.
             // Wait for it here; the grid and thumbnails never wait for this.
-            guard (try? await AppEnvironment.shared.td.waitUntilReady(timeout: 15)) != nil, !Task.isCancelled else {
+            guard (try? await AppEnvironment.shared.waitForStorage(timeout: 15)) != nil, !Task.isCancelled else {
                 if !Task.isCancelled { lastIds = [] }
                 return
             }

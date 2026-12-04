@@ -29,6 +29,14 @@ enum SidebarItem: Hashable {
         }
     }
 
+    /// Albums and Favorites show their dates, Play and Show on Map, like an album page on iPhone.
+    var isAlbum: Bool {
+        switch self {
+        case .album, .favorites: true
+        default: false
+        }
+    }
+
     var symbol: String {
         switch self {
         case .library: return "photo.on.rectangle"
@@ -52,8 +60,8 @@ enum SidebarItem: Hashable {
         switch self {
         case .favorites: return .pink
         case .notBackedUp: return .orange
-        case .cloudOnly: return .cyan
         case .backup: return .green
+        case .recentlyDeleted: return .secondary
         default: return .accentColor
         }
     }
@@ -160,10 +168,15 @@ final class MacLibraryIndex: ObservableObject {
 
 struct MainWindowView: View {
     @EnvironmentObject private var navigation: MacNavigation
+    @EnvironmentObject private var model: AppModel
+    /// Telegram was picked in the chooser; its sign-in opens once the chooser sheet has gone.
+    @State private var signInAfterChooser = false
     @StateObject private var gallery = GalleryModel()
     @StateObject private var index = MacLibraryIndex()
     @State private var columnVisibility = NavigationSplitViewVisibility.all
     @StateObject private var memories = MemoriesModel()
+    @StateObject private var search = SearchModel()
+    @AppStorage("backupCardDismissed") private var backupCardDismissed = false
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -174,16 +187,39 @@ struct MainWindowView: View {
         }
         .environmentObject(gallery)
         .environmentObject(index)
+        .environmentObject(search)
         .frame(minWidth: 900, minHeight: 600)
         .task { if !gallery.loaded { await gallery.reload() } }
-        .task(id: gallery.revision) { await index.refresh(entries: gallery.entries, revision: gallery.revision) }
+        .task(id: gallery.revision) {
+            let entries = gallery.entries, rev = gallery.revision
+            if gallery.loaded { search.update(entries: entries) }
+            async let idx: Void = index.refresh(entries: entries, revision: rev)
+            async let mem: Void = gallery.loaded ? memories.refresh(entries: entries, revision: rev) : ()
+            _ = await (idx, mem)
+        }
+        .sheet(isPresented: $model.showStorageChooser, onDismiss: {
+            if signInAfterChooser { signInAfterChooser = false; model.turningOnBackup = true }
+        }) {
+            StorageChooserSheet { kind in
+                model.chosenStorage = kind
+                signInAfterChooser = kind == .telegram || kind == .drive
+                model.showStorageChooser = false
+            }
+        }
+        .sheet(isPresented: $model.turningOnBackup) {
+            OnboardingView(signInOnly: true) { model.turningOnBackup = false }
+                .environmentObject(model)
+                .frame(minWidth: 820, minHeight: 640)
+        }
     }
 
     @ViewBuilder private var detail: some View {
         switch navigation.selection ?? .library {
         case .backup:
-            NavigationStack { MacBackupView() }
-                .toastHost()
+            NavigationStack {
+                if model.onboardingComplete { MacBackupView() } else { MacNoStorageBackupView() }
+            }
+            .toastHost()
         case .recentlyDeleted:
             NavigationStack { RecentlyDeletedView() }
         case .locked:
@@ -199,8 +235,19 @@ struct MainWindowView: View {
         case .memories:
             NavigationStack { MemoriesView(model: memories) { filter in MacGalleryView(item: .memories, filter: filter) } }
         case let item:
-            MacGalleryView(item: item, filter: index.filter(for: item))
-                .id(item)
+            // Above the grid, not an inset: the grid is an AppKit collection view and would scroll under it.
+            VStack(spacing: 0) {
+                if !model.onboardingComplete && !backupCardDismissed && item == .library {
+                    TurnOnBackupCard(onDismiss: { withAnimation { backupCardDismissed = true } }) {
+                        model.showStorageChooser = true
+                    }
+                    .padding(.horizontal, DS.Spacing.md)
+                    .padding(.vertical, DS.Spacing.sm)
+                    Divider()
+                }
+                MacGalleryView(item: item, filter: index.filter(for: item))
+                    .id(item)
+            }
         }
     }
 }
@@ -225,7 +272,7 @@ struct MacSidebar: View {
                 row(.videos)
                 row(.livePhotos)
             }
-            Section("Telegram Backup") {
+            Section(StorageWords.current.kind.map { "\(StorageWords(kind: $0).name) Backup" } ?? "Backup") {
                 row(.notBackedUp)
                 row(.cloudOnly)
                 row(.backup)
@@ -278,6 +325,7 @@ struct MacSidebar: View {
 
 /// Always-visible backup status at the bottom of the sidebar, like Google Drive's and Photos' sync footer.
 struct SidebarBackupCard: View {
+    @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var activity: BackupActivity
     @EnvironmentObject private var navigation: MacNavigation
     @EnvironmentObject private var index: MacLibraryIndex
@@ -311,30 +359,40 @@ struct SidebarBackupCard: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(10)
-            .background(.background.secondary.opacity(hovering ? 1 : 0.7), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.separator.opacity(0.6)))
-            .contentShape(RoundedRectangle(cornerRadius: 12))
+            .padding(.horizontal, DS.Spacing.sm)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                    .fill(hovering ? Color(nsColor: .controlBackgroundColor) : Color(nsColor: .quaternarySystemFill).opacity(0.8))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                    .strokeBorder(DS.ColorToken.hairline, lineWidth: 0.75)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.15), value: hovering)
+        .motion(Motion.tap, value: hovering)
         .help("Open Backup")
     }
 
     private var icon: String {
+        if !model.onboardingComplete { return "icloud.slash" }
         if activity.isRunning { return "arrow.up" }
         if paused && notBackedUp > 0 { return "pause.fill" }
         return notBackedUp > 0 ? "icloud.slash" : "checkmark"
     }
 
     private var tint: Color {
+        if !model.onboardingComplete { return .secondary }
         if activity.isRunning { return .accentColor }
         if activity.lastSummary?.error != nil { return .orange }
         return notBackedUp > 0 ? .orange : .green
     }
 
     private var title: String {
+        if !model.onboardingComplete { return "Backup off" }
         if activity.isRunning { return "Backing up" }
         if activity.lastSummary?.error != nil { return "Backup stopped" }
         if paused && notBackedUp > 0 { return "Backup paused" }
@@ -342,6 +400,7 @@ struct SidebarBackupCard: View {
     }
 
     private var subtitle: String {
+        if !model.onboardingComplete { return OnboardingCopy.current.backupCardButton }
         if activity.isRunning {
             if let notice = activity.notice { return notice }
             return activity.total > 0 ? "\(activity.remaining.formatted()) left" : "Preparing…"
@@ -350,6 +409,55 @@ struct SidebarBackupCard: View {
         if let last = UserDefaults.standard.object(forKey: Prefs.Key.lastBackupAt) as? Date {
             return "Last upload \(Format.relative(last))"
         }
-        return "To your Telegram library"
+        return "To \(StorageWords.current.yourLibrary)"
+    }
+}
+
+/// The Backup page while no storage is connected: the one step that starts backup.
+struct MacNoStorageBackupView: View {
+    @EnvironmentObject private var model: AppModel
+    private let copy = OnboardingCopy.current
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: DS.Spacing.lg) {
+                SurfaceCard(padding: DS.Spacing.xl, radius: DS.Radius.xl) {
+                    VStack(alignment: .leading, spacing: DS.Spacing.md) {
+                        HStack(spacing: DS.Spacing.md) {
+                            CatchingMark(status: .idle, width: 64)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(copy.backupCardTitle)
+                                    .font(.title2.weight(.semibold))
+                                Text(copy.backupCardBody)
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: DS.Spacing.md)
+                            Button { model.showStorageChooser = true } label: {
+                                Text(copy.backupCardButton)
+                                    .font(.callout.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, DS.Spacing.lg)
+                                    .padding(.vertical, 8)
+                                    .background(DS.ColorToken.brand, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("turnOnBackup")
+                        }
+                        Divider()
+                        Text(copy.noStorageBackupBody)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .frame(maxWidth: 780)
+            .padding(DS.Spacing.xl)
+            .frame(maxWidth: .infinity, alignment: .top)
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .navigationTitle("Backup")
     }
 }

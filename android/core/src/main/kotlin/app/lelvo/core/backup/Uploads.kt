@@ -37,17 +37,17 @@ class UploadSlots(val limit: Int) {
 
 /**
  * The order a run uploads in (iOS `UploadOrder`): a half-done upload first (some parts already in the channel), then
- * photos, then videos, which can take many minutes each on an account Telegram slows down. Newest first in each group.
+ * items the user manually chose, then automatic-backup items. Within each tier, photos go before videos, newest first.
  */
 object UploadOrder {
     fun sorted(items: List<LibraryItem>): List<LibraryItem> =
         items.sortedWith(compareBy<LibraryItem> { rank(it) }.thenByDescending { it.createdAt ?: Long.MIN_VALUE })
 
-    /** 0 half-done, 1 photo, 2 video. The queue query uses the same order without loading every row. */
+    /** 0 half-done, 1 chosen photo, 2 chosen video, 3 auto photo, 4 auto video. The queue query uses the same order. */
     fun rank(item: LibraryItem): Int = when {
         item.hasCloudParts || item.uploadResume.isNotEmpty() -> 0
-        item.kind == ItemKind.Video -> 2
-        else -> 1
+        item.chosen -> if (item.kind == ItemKind.Video) 2 else 1
+        else -> if (item.kind == ItemKind.Video) 4 else 3
     }
 
     /**
@@ -142,12 +142,12 @@ data class BackupCounts(val activeQueue: Int = 0, val notQueued: Int = 0, val fa
     companion object {
         /**
          * The Backup header when a run is done but some items failed (iOS `BackupCounts.failedHeadline`). When every one
-         * of them only lost its messages in Telegram ([missing]), say that and offer to back them up again (D2).
+         * of them only lost its cloud copy ([missing]), say that and offer to back them up again (D2).
          */
-        fun failedHeadline(failed: Int, missing: Int): String {
+        fun failedHeadline(failed: Int, missing: Int, storage: app.lelvo.core.support.StorageWords = app.lelvo.core.support.StorageWords(null)): String {
             val one = failed == 1
             return if (missing > 0 && missing == failed) {
-                "${"%,d".format(failed)} ${if (one) "photo is" else "photos are"} no longer in your Telegram library. Back ${if (one) "it" else "them"} up again?"
+                "${"%,d".format(failed)} ${if (one) "photo is" else "photos are"} no longer in ${storage.yourLibrary}. Back ${if (one) "it" else "them"} up again?"
             } else "Backup complete, ${"%,d".format(failed)} item${if (one) "" else "s"} couldn't be backed up"
         }
 
@@ -155,9 +155,10 @@ data class BackupCounts(val activeQueue: Int = 0, val notQueued: Int = 0, val fa
         fun retryLabel(retryable: Int, failed: Int, missing: Int): String =
             if (missing > 0 && missing == failed) "Back up again" else "Retry ${"%,d".format(retryable)} failed"
 
-        /** Failed only because its messages are gone from Telegram (iOS `MediaItem.isMissingFromCloud`). */
+        /** Failed only because its cloud copy is gone (iOS `MediaItem.isMissingFromCloud`). */
         fun isMissingFromCloud(item: LibraryItem): Boolean =
-            item.status == ItemStatus.Failed && item.lastError == LibraryIndexer.NOT_FOUND
+            item.status == ItemStatus.Failed &&
+                (item.lastError == LibraryIndexer.NOT_FOUND || item.lastError == LibraryIndexer.LEGACY_NOT_FOUND)
 
         /**
          * [queued]: items in the queue, uploading included. [candidates]: phone ids the backup covers. [known]: phone
@@ -250,7 +251,7 @@ object PhotoChangeScan {
 object ScreenCopyPolicy {
     const val MAX_PIXEL = 2048
     const val JPEG_QUALITY = 82
-    const val MINIMUM_BYTES = 3L shl 20
+    const val MINIMUM_BYTES = 5L shl 20
     const val MAXIMUM_SIZE_RATIO = 0.5
     private val raw = setOf("dng", "arw", "cr2", "cr3", "nef", "nrw", "raf", "orf", "rw2", "pef", "srw", "x3f", "3fr", "iiq")
 

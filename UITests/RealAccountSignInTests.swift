@@ -20,6 +20,7 @@ final class RealAccountSignInTests: XCTestCase {
         let field = app.textFields["Phone number"]
         XCTAssertTrue(field.waitForExistence(timeout: 20))
         let dial = app.textFields["Country code"]
+        dial.waitUntilHittable()
         dial.tap()
         dial.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4) + (env["QA_DIAL"] ?? "91"))
         field.tap()

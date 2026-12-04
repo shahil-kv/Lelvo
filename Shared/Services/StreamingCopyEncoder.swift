@@ -53,15 +53,16 @@ enum StreamingCopyEncoder {
             } else {
                 composition = try await AVMutableVideoComposition.videoComposition(withPropertiesOf: asset)
             }
-            // Slow-motion originals (120/240 fps) play at 60; 30 and 60 fps videos keep their own rate.
-            if fps > 60 { composition.frameDuration = CMTime(value: 1, timescale: 60) }
-            let outFPS = min(60, Double(fps))
+            // Cap at 30 fps so mobile data streams stay smooth and low-end devices decode effortlessly.
+            let maxFPS = StreamingCopyPolicy.maxFrameRate
+            if Double(fps) > maxFPS { composition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(maxFPS)) }
+            let outFPS = min(maxFPS, Double(fps))
             composition.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
             composition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
             composition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
 
             let shown = composition.renderSize
-            let scale = min(1, 1920 / max(shown.width, shown.height, 1))
+            let scale = min(1, CGFloat(StreamingCopyPolicy.maxLongSide) / max(shown.width, shown.height, 1))
             width = Int((shown.width * scale / 2).rounded()) * 2
             height = Int((shown.height * scale / 2).rounded()) * 2
             // A fast version that came out the wrong size or turned leaves no other trace.
@@ -136,7 +137,7 @@ enum StreamingCopyEncoder {
                 ])
                 let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
                     AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 2,
-                    AVEncoderBitRateKey: 160_000
+                    AVEncoderBitRateKey: 128_000
                 ])
                 input.expectsMediaDataInRealTime = false
                 if reader.canAdd(out), writer.canAdd(input) {

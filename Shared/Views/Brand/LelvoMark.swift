@@ -299,4 +299,9 @@ enum Brand {
     static let deep = Color(red: 0.165, green: 0.102, blue: 0.255)
     static let launch = Color(red: 0.227, green: 0.047, blue: 0.659)
     static let gradient = LinearGradient(colors: [violet, deep], startPoint: .bottomLeading, endPoint: .topTrailing)
+    /// On a dark background the deep end of `gradient` disappears into the card, so the mark there runs from the
+    /// accent's dark-mode violet to a light lilac. Same hex on Android (`CatchingMark.kt`).
+    static let gradientOnDark = LinearGradient(colors: [Color(red: 0.545, green: 0.361, blue: 1.000), Color(red: 0.769, green: 0.690, blue: 1.000)],
+                                               startPoint: .bottomLeading, endPoint: .topTrailing)
+    static func gradient(for scheme: ColorScheme) -> LinearGradient { scheme == .dark ? gradientOnDark : gradient }
 }

@@ -2,7 +2,11 @@ package app.lelvo.android.timeline
 
 import app.lelvo.core.index.ScrubberMark
 import androidx.compose.foundation.shape.RoundedCornerShape
+import app.lelvo.android.onboarding.TurnOnBackupCard
+import app.lelvo.android.collections.CollectionPage
+import kotlinx.coroutines.flow.distinctUntilChanged
 import app.lelvo.android.onboarding.appSettings
+import app.lelvo.core.onboarding.OnboardingCopy
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import app.lelvo.android.ui.theme.Lelvo
 import androidx.compose.ui.semantics.selected
@@ -23,6 +27,7 @@ import androidx.compose.material3.InputChip
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Spacer
 import android.text.format.DateFormat
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -98,6 +103,7 @@ import app.lelvo.data.index.LibraryStore
 import app.lelvo.android.media.CloudThumbnail
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -110,6 +116,19 @@ import java.util.Locale
 /** Pinch steps: columns and how sections are split, like Photos' day, month and year views. */
 private val zoomLevels = listOf(2 to Timeline.Grouping.Day, 3 to Timeline.Grouping.Day, 5 to Timeline.Grouping.Month, 8 to Timeline.Grouping.Year)
 
+private fun filterIcon(f: GalleryFilter): Int = when (f) {
+    GalleryFilter.Videos -> R.drawable.ic_videocam
+    GalleryFilter.LivePhotos -> R.drawable.ic_motion_photos
+    GalleryFilter.InCloud -> R.drawable.ic_cloud_done
+    GalleryFilter.CloudOnly -> R.drawable.ic_cloud
+    GalleryFilter.NotBackedUp -> R.drawable.ic_cloud_off
+    GalleryFilter.Favorites -> R.drawable.ic_favorite
+    is GalleryFilter.Folder -> R.drawable.ic_folder
+    is GalleryFilter.Matching -> R.drawable.ic_calendar
+    is GalleryFilter.Album -> R.drawable.ic_photo_library
+    GalleryFilter.Locked -> R.drawable.ic_lock
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TimelineScreen(
@@ -120,6 +139,17 @@ fun TimelineScreen(
     onBack: () -> Unit = {},
     /** Inside another screen (Search results): no top bar of its own, except while selecting. */
     embedded: Boolean = false,
+    onboardingCopy: OnboardingCopy = OnboardingCopy.release,
+    /** Set when the user entered the app without configuring storage yet. */
+    onTurnOnBackup: (() -> Unit)? = null,
+    /** Save everything only in the library back to this phone; null hides it (no library yet). */
+    onSaveAll: (() -> Unit)? = null,
+    /**
+     * Opened from Collections as an album: its cover, dates and counts above the photos with Play and Map, like Ente's
+     * album page (iOS `AlbumHeaderView`). [onOpenPage] opens the story or the map.
+     */
+    albumHeader: Boolean = false,
+    onOpenPage: (CollectionPage) -> Unit = {},
 ) {
     var level by rememberSaveable {
         mutableIntStateOf(zoomLevels.indexOfFirst { it.first == prefs.gridColumns }.takeIf { it >= 0 } ?: 1)
@@ -137,6 +167,7 @@ fun TimelineScreen(
     var partialAccess by remember { mutableStateOf(false) }
     LifecycleResumeEffect(Unit) { partialAccess = photos.status() == PhotoAccess.Status.Partial; onPauseOrDispose {} }
     var deletingAlbum by remember { mutableStateOf(false) }
+    var headerAway by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf(emptySet<String>()) }
     val selecting = selection.isNotEmpty()
     androidx.activity.compose.BackHandler(enabled = selecting) { selection = emptySet() }
@@ -197,6 +228,7 @@ fun TimelineScreen(
     }
     val backup by demo.backup.collectAsState()
     val scope = rememberCoroutineScope()
+    var refreshing by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
 
@@ -221,7 +253,10 @@ fun TimelineScreen(
             ) else if (embedded) Unit
             else if (collection != null) TopAppBar(
                 navigationIcon = { IconButton(onClick = onBack) { Icon(painterResource(R.drawable.ic_arrow_back), "Back") } },
-                title = { Text(collection.title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+                // With the album header, its name is in the header until that scrolls away.
+                title = {
+                    if (!albumHeader || headerAway) Text(collection.title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                },
                 scrollBehavior = scrollBehavior,
                 actions = {
                     IconButton(onClick = { menu = true }) { Icon(painterResource(R.drawable.ic_more_vert), contentDescription = "More options") }
@@ -247,11 +282,13 @@ fun TimelineScreen(
                         )
                         DropdownMenuItem(
                             text = { Text("All photos") },
+                            leadingIcon = { Icon(painterResource(R.drawable.ic_photo_library), contentDescription = null) },
                             trailingIcon = { if (filter == null) Icon(painterResource(R.drawable.ic_check_circle), null) },
                             onClick = { menu = false; menuFilter = null },
                         )
                         for (f in GalleryFilter.entries) DropdownMenuItem(
                             text = { Text(f.title) },
+                            leadingIcon = { Icon(painterResource(filterIcon(f)), contentDescription = null) },
                             trailingIcon = { if (filter == f) Icon(painterResource(R.drawable.ic_check_circle), null) },
                             onClick = { menu = false; menuFilter = f },
                         )
@@ -261,56 +298,118 @@ fun TimelineScreen(
                             onClick = { menu = false; showJumpToDate = true },
                         )
                         DropdownMenuItem(text = { Text("What the icons mean") }, onClick = { menu = false; legend = true })
+                        if (onSaveAll != null) DropdownMenuItem(
+                            text = { Text("Save all to this phone") },
+                            leadingIcon = { Icon(painterResource(R.drawable.ic_download), contentDescription = null) },
+                            onClick = { menu = false; onSaveAll() },
+                        )
                     }
                 }
                 filter?.let { f ->
                     // The filter in use, one tap to clear, like Google Photos' search chips.
                     InputChip(
                         selected = true, onClick = { menuFilter = null }, label = { Text(f.title) },
+                        leadingIcon = { Icon(painterResource(filterIcon(f)), null, Modifier.size(18.dp)) },
                         trailingIcon = { Icon(painterResource(R.drawable.ic_close), "Show all photos", Modifier.size(18.dp)) },
                         modifier = Modifier.padding(horizontal = 16.dp),
                     )
                 }
                 // This branch is only when `collection == null` (see topBar when above).
                 if (filter == null && !isDemo && partialAccess) LimitedAccessBanner()
+                var backupCardDismissed by remember { mutableStateOf(app.prefs.backupCardDismissed) }
+                if (filter == null && !isDemo && onTurnOnBackup != null && !backupCardDismissed) {
+                    TurnOnBackupCard(
+                        copy = onboardingCopy,
+                        onTurnOn = onTurnOnBackup,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        onDismiss = {
+                            app.prefs.backupCardDismissed = true
+                            backupCardDismissed = true
+                        },
+                    )
+                }
                 backup?.takeIf { it.running }?.let { BackupProgress(it) }
             }
         },
     ) { padding ->
         val list = sections
-        when {
-            list == null -> Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    androidx.compose.material3.CircularProgressIndicator()
-                    Text("Loading your photos", style = MaterialTheme.typography.bodyLarge)
+        val facts by produceState<AlbumFacts?>(null, list, albumHeader) {
+            val l = list
+            value = if (!albumHeader || l.isNullOrEmpty()) null
+            else withContext(Dispatchers.Default) { AlbumFacts.of(l.flatMap { it.items }, app.search::phoneLocation) }
+        }
+        val mainBody: @Composable () -> Unit = {
+            when {
+                list == null -> Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        androidx.compose.material3.CircularProgressIndicator()
+                        Text("Loading your photos", style = MaterialTheme.typography.bodyLarge)
+                    }
                 }
+                // The album header lands with the photos, never after them: a grid already showing keeps its place by
+                // key, so a header arriving later opened the album scrolled past it.
+                albumHeader && list.isNotEmpty() && facts == null -> Box(Modifier.fillMaxSize())
+                list.isEmpty() -> if (filter != null) Text(
+                    "Nothing here.", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(padding).padding(32.dp),
+                ) else EmptyState(Modifier.padding(padding))
+                else -> Grid(
+                    list, columns, grouping, padding, photos, selection, onSelection = { selection = it },
+                    onZoom = { step ->
+                        level = (level + step).coerceIn(0, zoomLevels.lastIndex)
+                        prefs.gridColumns = zoomLevels[level].first
+                    },
+                    onOpen = { entry ->
+                        val all = list.flatMap { it.items }
+                        onOpen(all, all.indexOf(entry))
+                    },
+                    onNearEnd = {
+                        // One more page per finished load, so a short screen can't jump straight to the whole library.
+                        if (paging && !galleryComplete && galleryLoaded == pageLimit) pageLimit += FIRST_PAGE
+                    },
+                    dates = dates,
+                    windowStart = windowStart,
+                    onScrub = { index, dragging ->
+                        pendingSkip = index
+                        scrubbing = dragging
+                    },
+                    onJumpToDate = if (dates.size > 1) ({ showJumpToDate = true }) else null,
+                    header = facts?.let { f ->
+                        {
+                            AlbumHeader(
+                                collection?.title.orEmpty(), f, app,
+                                onPlay = { f.story?.let { onOpenPage(f.storyPage(collection?.title.orEmpty())) } },
+                                onMap = { onOpenPage(CollectionPage.Places(f.entries)) },
+                            )
+                        }
+                    },
+                    onHeaderScrolledAway = { headerAway = it },
+                )
             }
-            list.isEmpty() -> if (filter != null) Text(
-                "Nothing here.", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(padding).padding(32.dp),
-            ) else EmptyState(Modifier.padding(padding))
-            else -> Grid(
-                list, columns, grouping, padding, photos, selection, onSelection = { selection = it },
-                onZoom = { step ->
-                    level = (level + step).coerceIn(0, zoomLevels.lastIndex)
-                    prefs.gridColumns = zoomLevels[level].first
+        }
+        if (collection == null && !embedded) {
+            androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = {
+                    if (refreshing) return@PullToRefreshBox
+                    refreshing = true
+                    scope.launch {
+                        try {
+                            photos.refreshIfPermissionChanged(force = true)
+                            if (app.library.isConfigured && app.library.isUnlocked && !isDemo) {
+                                app.sync.syncNow { app.linker.relink() }
+                            }
+                        } finally {
+                            refreshing = false
+                        }
+                    }
                 },
-                onOpen = { entry ->
-                    val all = list.flatMap { it.items }
-                    onOpen(all, all.indexOf(entry))
-                },
-                onNearEnd = {
-                    // One more page per finished load, so a short screen can't jump straight to the whole library.
-                    if (paging && !galleryComplete && galleryLoaded == pageLimit) pageLimit += FIRST_PAGE
-                },
-                dates = dates,
-                windowStart = windowStart,
-                onScrub = { index, dragging ->
-                    pendingSkip = index
-                    scrubbing = dragging
-                },
-                onJumpToDate = if (dates.size > 1) ({ showJumpToDate = true }) else null,
-            )
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                mainBody()
+            }
+        } else {
+            mainBody()
         }
         if (selecting) {
             val byId = remember(list) { list.orEmpty().flatMap { it.items }.associateBy { it.id } }
@@ -320,6 +419,7 @@ fun TimelineScreen(
                     onDone = { selection = emptySet() },
                     album = (collection as? GalleryFilter.Album)?.name,
                     inLockedFolder = collection is GalleryFilter.Locked,
+                    onTurnOnBackup = onTurnOnBackup,
                 )
             }
         }
@@ -490,14 +590,15 @@ private fun BackupProgress(b: DemoMode.Backup) {
 @Composable
 private fun EmptyState(modifier: Modifier) {
     Column(
-        modifier.fillMaxSize().padding(32.dp),
+        modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(32.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(painterResource(R.drawable.ic_photos), contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Text("No photos yet", style = MaterialTheme.typography.titleLarge)
+        val words = (androidx.compose.ui.platform.LocalContext.current.applicationContext as LelvoApp).library.words
         Text(
-            "Photos and videos on this phone, and everything in your Telegram backup, show up here.",
+            "Photos and videos on this phone, and everything in ${words.yourLibrary}, show up here.",
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -512,6 +613,8 @@ private fun Grid(
     windowStart: Int = 0,
     onScrub: (index: Int, dragging: Boolean) -> Unit = { _, _ -> },
     onJumpToDate: (() -> Unit)? = null,
+    header: (@Composable () -> Unit)? = null,
+    onHeaderScrolledAway: (Boolean) -> Unit = {},
 ) {
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     val order = remember(sections) { sections.flatMap { s -> s.items.map { it.id } } }
@@ -523,9 +626,13 @@ private fun Grid(
     val side = LocalConfiguration.current.screenWidthDp.dp / columns
     val state = rememberLazyGridState()
     val scrollLoading = rememberScrollLoading(state)
-    val flat = remember(sections) { sections.flatMap { s -> listOf<GalleryEntry?>(null) + s.items } }
+    val hasHeader = header != null
+    val flat = remember(sections, hasHeader) {
+        (if (hasHeader) listOf<GalleryEntry?>(null) else emptyList()) + sections.flatMap { s -> listOf<GalleryEntry?>(null) + s.items }
+    }
     val sidePx = with(androidx.compose.ui.platform.LocalDensity.current) { side.roundToPx() }
     PrefetchAhead(state, scrollLoading, columns, sidePx) { flat.getOrNull(it) }
+    PreloadVisibleVideos(state) { flat.getOrNull(it) }
     val nearEnd by androidx.compose.runtime.rememberUpdatedState(onNearEnd)
     // Restart when a new page arrives, so staying at the bottom loads the page after that too.
     LaunchedEffect(state, sections) {
@@ -551,8 +658,12 @@ private fun Grid(
     // walk the whole library the way a jump to an old row did.
     LaunchedEffect(newest) { if (windowStart > 0) state.requestScrollToItem(0) }
     // Where each section's header sits in the grid: a header, then its tiles.
-    val scrub = remember(sections, titles) {
-        var index = 0
+    LaunchedEffect(state, hasHeader) {
+        if (!hasHeader) return@LaunchedEffect
+        snapshotFlow { state.firstVisibleItemIndex > 0 }.distinctUntilChanged().collect(onHeaderScrolledAway)
+    }
+    val scrub = remember(sections, titles, hasHeader) {
+        var index = if (hasHeader) 1 else 0
         sections.map { s -> ScrubSection(titles.title(s.title), index).also { index += 1 + s.items.size } }
     }
     Box(Modifier.fillMaxSize()) {
@@ -569,6 +680,7 @@ private fun Grid(
             onStep = { haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick) },
         ),
     ) {
+        if (header != null) item(key = "albumHeader", span = { GridItemSpan(maxLineSpan) }, contentType = "albumHeader") { header() }
         for (section in sections) {
             item(key = "h:${grouping.name}:${section.key}", span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
                 Text(

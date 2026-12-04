@@ -4,12 +4,25 @@ import app.lelvo.core.crypto.FileCrypto
 import app.lelvo.core.format.FieldException
 import app.lelvo.core.format.JsonFields
 import app.lelvo.core.format.JsonIO
+import app.lelvo.core.onboarding.StorageKind
+import app.lelvo.core.storage.ObjectRef
+import app.lelvo.core.storage.storageKindFromWire
+import app.lelvo.core.storage.wireName
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
-/** A stored document message. Never log [fileId] or [uniqueId]. */
-data class RemoteFile(val messageId: Long, val fileId: String, val uniqueId: String, val size: Long)
+/** A stored object part (Telegram message or another provider's object). Never log [fileId], [uniqueId] or [objectId]. */
+data class RemoteFile(
+    val messageId: Long,
+    val fileId: String,
+    val uniqueId: String,
+    val size: Long,
+    val provider: StorageKind = StorageKind.Telegram,
+    val objectId: String = messageId.toString(),
+) {
+    val ref: ObjectRef get() = ObjectRef(provider = provider, id = objectId)
+}
 
 /** Same values as the iOS `MediaKind`. */
 enum class ItemKind(val code: String) {
@@ -157,9 +170,17 @@ data class LibraryItem(
 
     val allMessageIds: List<Long> get() = parts.values.flatten().map { it.messageId }.distinct().sorted()
 
-    /** Bytes stored in Telegram for this item. */
+    /** Every stored object of this item, each where it is stored (Telegram message or Drive file), for deleting and existence checks. */
+    val allRefs: List<ObjectRef>
+        get() = parts.values.flatten().map { it.ref }.distinct()
+            .sortedWith(compareBy({ it.provider.wireName }, { it.id }))
+
+    /** Bytes stored in the library for this item. */
     val cloudBytes: Long get() = parts.values.flatten().sumOf { it.size }
 }
+
+/** Thrown by [ItemExtras.decode] when a row references a storage provider this version doesn't recognise. */
+class UnknownStorageProviderException(val wireName: String) : Exception("Unknown storage provider: $wireName")
 
 /** Everything of an item that isn't its own column, as one JSON column in the index. Local cache only, not the format. */
 object ItemExtras {
@@ -219,7 +240,19 @@ object ItemExtras {
         "m" to JsonIO.str(item.mimeType),
         "p" to JsonObject(
             item.parts.mapValues { (_, files) ->
-                JsonArray(files.map { JsonIO.obj("f" to JsonIO.str(it.fileId), "m" to JsonIO.num(it.messageId), "s" to JsonIO.num(it.size), "u" to JsonIO.str(it.uniqueId)) })
+                JsonArray(
+                    files.map {
+                        val isDefaultTelegram = it.provider == StorageKind.Telegram && it.objectId == it.messageId.toString()
+                        JsonIO.obj(
+                            "f" to JsonIO.str(it.fileId),
+                            "m" to JsonIO.num(it.messageId),
+                            "oid" to if (isDefaultTelegram) null else JsonIO.str(it.objectId),
+                            "pr" to if (isDefaultTelegram) null else JsonIO.str(it.provider.wireName),
+                            "s" to JsonIO.num(it.size),
+                            "u" to JsonIO.str(it.uniqueId),
+                        )
+                    },
+                )
             },
         ),
         "pn" to JsonIO.str(item.pairedVideoName),
@@ -237,7 +270,20 @@ object ItemExtras {
         val parts = (f.objOrNull("p") ?: JsonObject(emptyMap())).mapValues { (role, files) ->
             (files as? JsonArray ?: throw FieldException(role)).map {
                 val r = JsonFields(it as? JsonObject ?: throw FieldException(role))
-                RemoteFile(messageId = r.long("m"), fileId = r.string("f"), uniqueId = r.string("u"), size = r.long("s"))
+                val m = r.longOrNull("m") ?: 0L
+                val prRaw = r.stringOrNull("pr")
+                // Missing "pr" is a legacy v5 Telegram row; an unknown provider name skips the whole row (never read as Telegram).
+                val provider = if (prRaw == null) StorageKind.Telegram else storageKindFromWire(prRaw)
+                    ?: throw UnknownStorageProviderException(prRaw)
+                val objectId = r.stringOrNull("oid") ?: m.toString()
+                RemoteFile(
+                    messageId = m,
+                    fileId = r.stringOrNull("f") ?: "",
+                    uniqueId = r.stringOrNull("u") ?: "",
+                    size = r.long("s"),
+                    provider = provider,
+                    objectId = objectId,
+                )
             }
         }
         fun ints(key: String) = f.objOrNull(key)?.let { o -> JsonFields(o).let { of -> o.keys.associateWith { of.int(it) } } } ?: emptyMap()

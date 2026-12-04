@@ -58,7 +58,7 @@ fun AppShell(selected: MutableStateFlow<Tab>, content: @Composable (tab: Tab, mo
         // Each tab's own top bar pads for the status bar; the shell owns only the bottom.
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
-            NavigationBar(containerColor = Lelvo.colors.fill) {
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
                 for (t in Tab.entries) {
                     NavigationBarItem(
                         selected = t == tab,
@@ -107,7 +107,7 @@ fun LelvoTopBar(
 /** Always visible in the demo, so the sample library is never mistaken for a real one. */
 @Composable
 fun DemoBanner() {
-    Surface(color = Lelvo.colors.fill) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),

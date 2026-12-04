@@ -62,6 +62,9 @@ class CloudMedia(context: Context, private val reader: MediaReader, private val 
     /** The screen copy of a big photo (role `d`): a few hundred KB instead of up to 40 MB, shown while the original loads. */
     suspend fun screenCopy(item: LibraryItem): File = file(item, "d")
 
+    /** The screen copy (`d`) if already cached on disk. */
+    fun cachedScreenCopy(item: LibraryItem): File? = originals.get("o_${item.id}_d", "jpg")
+
     /** One stored resource as a plaintext file, downloaded once even when the viewer and a prefetch ask together. */
     suspend fun file(item: LibraryItem, role: String): File {
         val key = "o_${item.id}_$role"
@@ -92,11 +95,11 @@ class CloudMedia(context: Context, private val reader: MediaReader, private val 
         return job.await()
     }
 
-    /** Neighbouring photos are fetched ahead only up to this size (RAW and the like would cost too much data). */
-    suspend fun prefetch(item: LibraryItem) {
+    /** Neighbouring photos are fetched ahead up to [maxBytes] (15 MiB on Wi-Fi, 3 MiB for the single next photo on mobile data). */
+    suspend fun prefetch(item: LibraryItem, maxBytes: Long = PREFETCH_LIMIT) {
         if (cachedDisplayed(item) != null) return
         runCatching {
-            if (hasScreenCopy(item)) screenCopy(item) else if (item.fileSize <= PREFETCH_LIMIT) displayed(item)
+            if (hasScreenCopy(item)) screenCopy(item) else if (item.fileSize <= maxBytes) displayed(item)
         }
     }
 

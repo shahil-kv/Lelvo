@@ -4,12 +4,20 @@ import UserNotifications
 import LelvoCore
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
+    static let processStart = CFAbsoluteTimeGetCurrent()
+
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        let t0 = CFAbsoluteTimeGetCurrent()
         let env = AppEnvironment.shared
+        let tEnv = CFAbsoluteTimeGetCurrent()
         BackgroundTasks.register()
         UNUserNotificationCenter.current().delegate = NotificationRouter.shared
-        env.td.start()
+        // Nothing talks to Telegram before a library is set up (D-008); sign-in starts TDLib itself.
+        if Prefs.onboardingComplete, env.usesTelegram { env.td.start() }
+        let tEnd = CFAbsoluteTimeGetCurrent()
+        appLog(String(format: "Startup: didFinishLaunching %.0f ms (env=%.0f ms, sinceProcess=%.0f ms)",
+                      (tEnd - t0) * 1000, (tEnv - t0) * 1000, (tEnd - Self.processStart) * 1000))
         return true
     }
 
@@ -26,6 +34,7 @@ struct LelvoApp: App {
     @Environment(\.scenePhase) private var scenePhase
     /// True for this process launch only, so the opening plays on a cold launch and never on a return from the background.
     @State private var launching = !UITestSupport.isRunning
+    @State private var loggedFirstAppear = false
 
     init() {
         UITestSupport.prepareIfNeeded()
@@ -37,37 +46,52 @@ struct LelvoApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            Group {
+                #if DEBUG
+                // Debug only: the live Drive check (phase-3-drive.md, 3.4).
+                if ProcessInfo.processInfo.arguments.contains("-driveConformance") { DriveConformanceView() } else { RootView() }
+                #else
+                RootView()
+                #endif
+            }
                 .id(model.sessionId)
                 .environmentObject(model)
                 .environmentObject(BackupActivity.shared)
                 .lockedFolderPrivacyCover()
                 .launchOverlay(isLaunching: $launching)
+                .onAppear {
+                    guard !loggedFirstAppear else { return }
+                    loggedFirstAppear = true
+                    appLog(String(format: "Startup: first view appear %.0f ms since process start",
+                                  (CFAbsoluteTimeGetCurrent() - AppDelegate.processStart) * 1000))
+                }
         }
         .onChange(of: scenePhase) { _, phase in
             let env = AppEnvironment.shared
             switch phase {
             case .active:
                 LockedFolderStore.shared.noteBecameActive()
-                guard model.onboardingComplete else { return }
-                env.td.start()
-                Task { await env.enforceCacheLimits() }
+                // On-device search, places, documents, and memory scoring work offline even without backup connected.
+                if PhotoLibraryService.hasAccess { env.search.indexInForeground() }
                 Task.detached(priority: .utility) { HandOffFiles.shared.clearLeftoversOnce() }
+                guard model.onboardingComplete else { return }
+                if env.usesTelegram { env.td.start() }
+                Task { await env.enforceCacheLimits() }
                 Task.detached(priority: .utility) {
                     await TrashSync.shared.onOpen()
                     // Also when that stopped early (offline, a FLOOD_WAIT): changes waiting from last time still go.
                     await MetaSync.shared.send()
                 }
-                env.search.indexInForeground()
+                TrashSync.shared.startForegroundPolling()
                 Task.detached(priority: .utility) {
-                    guard env.library.needsRepairScan, (try? await env.td.waitUntilReady(timeout: 30)) != nil else { return }
+                    guard env.library.needsRepairScan, (try? await env.waitForStorage(timeout: 30)) != nil else { return }
                     _ = try? await env.library.scan(full: true)
                 }
                 #if DEBUG
                 CloudReadCheck.runIfRequested()
                 if ProcessInfo.processInfo.arguments.contains("-clearCacheTest") {
                     Task.detached {
-                        try? await env.td.waitUntilReady(timeout: 30)
+                        try? await env.waitForStorage(timeout: 30)
                         let before = env.media.cacheUsage
                         appLog("Clear test: before \(Format.bytes(before.total)) (thumbnails \(Format.bytes(before.thumbnails)), viewed \(Format.bytes(before.originals)), Telegram \(Format.bytes(before.telegram)))")
                         await env.media.clearCaches()
@@ -83,8 +107,9 @@ struct LelvoApp: App {
             case .inactive:
                 // Don't lock here: Control Center and the app switcher fire `.inactive` and would
                 // force Face ID on every peek (Ente/Google wait for real background + grace).
-                break
+                TrashSync.shared.stopForegroundPolling()
             case .background:
+                TrashSync.shared.stopForegroundPolling()
                 LockedFolderStore.shared.noteEnteredBackground()
                 Task.detached(priority: .userInitiated) { await TrashSync.shared.send(); await MetaSync.shared.send() }
                 env.search.stopForeground()
@@ -118,7 +143,7 @@ enum CloudReadCheck {
         started = true
         Task.detached(priority: .utility) {
             let env = AppEnvironment.shared
-            try? await env.td.waitUntilReady(timeout: 60)
+            try? await env.waitForStorage(timeout: 60)
             // Optional `-verifyCloudReadsName <filename>` limits the check to one file.
             let args = ProcessInfo.processInfo.arguments
             let only = args.firstIndex(of: "-verifyCloudReadsName").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }

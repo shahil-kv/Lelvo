@@ -328,15 +328,16 @@ public struct RecoveryKey: Equatable, Sendable {
         return stride(from: 0, to: out.count, by: 4).map { String(out[$0..<min($0 + 4, out.count)]) }.joined(separator: "-")
     }
 
-    /// Reads a typed or pasted key: case, spaces and dashes don't matter, and the digits 0, 1 and 8 count as the
-    /// letters O, I and B they're easily mistaken for.
+    /// Reads a typed or pasted key: case, spaces, line breaks and dashes (including typographic dashes from Notes/PDF)
+    /// don't matter, and the digits 0, 1 and 8 count as the letters O, I and B they're easily mistaken for.
     public init?(text: String) {
         let cleaned = text.uppercased().compactMap { c -> Character? in
+            if c.isWhitespace || c.isNewline { return nil }
             switch c {
             case "0": return "O"
             case "1": return "I"
             case "8": return "B"
-            case " ", "-", "\n", "\t": return nil
+            case "-", "\u{2010}", "\u{2011}", "\u{2012}", "\u{2013}", "\u{2014}", "\u{2015}", "\u{2212}": return nil
             default: return c
             }
         }

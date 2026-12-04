@@ -1,48 +1,104 @@
 import SwiftUI
 import LelvoCore
 
-/// Search tab, like Photos: suggestions under an empty field, matching photos as a grid while typing.
+/// Search tab, like Photos: places, months and kinds as photos under an empty field; while typing, matching suggestions
+/// above the matching photos.
 struct SearchView: View {
-    @EnvironmentObject private var gallery: GalleryModel
+    @EnvironmentObject private var search: SearchModel
     @ObservedObject private var pro = ProStore.shared
-    @StateObject private var search = SearchModel()
     @State private var showProPaywall = false
+    @State private var seeAll: SearchSuggestions.Category?
+    /// Lowers the keyboard after a suggestion is chosen so its photos show, without clearing the field.
+    @FocusState private var fieldFocused: Bool
 
     var body: some View {
         NavigationStack {
             Group {
                 if search.isSearching {
-                    if search.needsProForQuery {
-                        ContentUnavailableView {
-                            Label("Smart Search", systemImage: "sparkle.magnifyingglass")
-                        } description: {
-                            Text("“\(search.query)” matches text or things in your photos. That needs Lelvo Pro. Places and dates stay free.")
-                        } actions: {
-                            Button("Unlock Smart Search") { showProPaywall = true }
-                                .buttonStyle(.borderedProminent)
-                        }
-                    } else if search.results.isEmpty && search.isPending {
-                        ProgressView()
-                    } else if search.results.isEmpty {
-                        EmptyStateView(systemImage: "magnifyingglass", title: "No Results",
-                                       message: "Try a place, a month or year, or something in the photo.")
-                    } else {
-                        GalleryView(filter: .matching(title: search.query, ids: search.results), embedInNavigation: false)
+                    VStack(spacing: 0) {
+                        if !search.matches.isEmpty { matchList }
+                        results.frame(maxHeight: .infinity)
                     }
                 } else {
-                    SearchSuggestions(search: search)
+                    SearchHomeView(search: search, seeAll: $seeAll)
                 }
             }
             .navigationTitle("Search")
             .settingsButton()
-            .searchable(text: $search.query, placement: .navigationBarDrawer(displayMode: .always),
-                        prompt: pro.isPro ? "Places, dates, things, text" : "Places, dates, kinds")
+            // Lives on the root Group (not SearchHomeView) so choosing a Place/Month pops See All immediately
+            // even as `search.isSearching` switches the root from SearchHomeView to results.
+            .navigationDestination(item: $seeAll) { category in
+                AllSuggestionsView(search: search, category: category) { title in
+                    seeAll = nil
+                    search.choose(title)
+                }
+            }
+            .modifier(SearchField(text: $search.query, focused: $fieldFocused,
+                                  prompt: pro.isPro ? "Places, dates, things, text" : "Places, dates, media types",
+                                  submit: { search.submit() }))
             .onChange(of: search.query) { _, _ in search.run() }
             .onChange(of: pro.isPro) { _, _ in search.run() }
-            .onSubmit(of: .search) { search.submit() }
-            .task(id: gallery.revision) { search.update(entries: gallery.entries) }
-            .task { search.load() }
+            .onChange(of: search.choices) { _, _ in fieldFocused = false }
+            .onAppear { search.load() }
             .sheet(isPresented: $showProPaywall) { ProPaywallView() }
+        }
+    }
+
+    private var matchList: some View {
+        VStack(spacing: 0) {
+            ForEach(search.matches) { item in
+                SuggestionMatchRow(item: item, cover: search.covers[item.coverId]) { search.choose(item.title) }
+                .padding(.horizontal, 16)
+            }
+            Divider()
+        }
+        .transition(.opacity)
+        .motion(Motion.tap, value: search.matches.map(\.id))
+    }
+
+    @ViewBuilder private var results: some View {
+        if search.needsProForQuery {
+            ContentUnavailableView {
+                Label("Smart Search", systemImage: "sparkle.magnifyingglass")
+            } description: {
+                Text("“\(search.query)” matches text or things in your photos. That needs Lelvo Pro. Places and dates stay free.")
+            } actions: {
+                Button("Unlock Smart Search") { showProPaywall = true }
+                    .buttonStyle(.borderedProminent)
+            }
+        } else if search.results.isEmpty && search.isPending {
+            // Results arrive a moment after the last letter; a spinner for that long would only flicker.
+            Color.clear
+        } else if search.results.isEmpty {
+            EmptyStateView(systemImage: "magnifyingglass", title: "No Results",
+                           message: ProStore.offered
+                               ? "Try a place, a month or year, or something in the photo."
+                               : "Try a place, a month or year, or a kind of photo.")
+        } else {
+            GalleryView(filter: .matching(title: search.query, ids: search.results), embedInNavigation: false)
+        }
+    }
+}
+
+/// The search field under the title, always showing, like Photos before iOS 26. iOS 26's place for it, at the bottom
+/// in a search tab, didn't show any field on iOS 27 (the tab was an ordinary tab and the field never appeared, also
+/// reported on Apple's forums, thread 834952), so it stays here until that works. Focus control needs iOS 18.
+private struct SearchField: ViewModifier {
+    @Binding var text: String
+    var focused: FocusState<Bool>.Binding
+    let prompt: String
+    let submit: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: prompt)
+                .searchFocused(focused)
+                .onSubmit(of: .search, submit)
+        } else {
+            content
+                .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: prompt)
+                .onSubmit(of: .search, submit)
         }
     }
 }

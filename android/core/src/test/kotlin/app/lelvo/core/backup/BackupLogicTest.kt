@@ -176,6 +176,16 @@ class UploadOrderTest {
         )
         assertEquals(listOf("halfDone", "live", "oldPhoto", "newVideo", "oldVideo"), UploadOrder.sorted(items).map { it.filename })
     }
+
+    @Test fun manuallyChosenItemsGoBeforeAutomaticOnes() {
+        val halfDone = item(name = "halfDone", kind = ItemKind.Video, day = 1, cloud = true)
+        val chosenPhoto = item(name = "chosenPhoto", day = 2, chosen = true)
+        val chosenVideo = item(name = "chosenVideo", kind = ItemKind.Video, day = 3, chosen = true)
+        val autoPhoto = item(name = "autoPhoto", day = 10)
+        val autoVideo = item(name = "autoVideo", kind = ItemKind.Video, day = 11)
+        val items = listOf(autoPhoto, autoVideo, chosenVideo, chosenPhoto, halfDone)
+        assertEquals(listOf("halfDone", "chosenPhoto", "chosenVideo", "autoPhoto", "autoVideo"), UploadOrder.sorted(items).map { it.filename })
+    }
 }
 
 /** iOS `UploadStallTests`. */
@@ -262,13 +272,16 @@ class BackupCountsTest {
         known: Set<String> = emptySet(), offBackup: Set<String> = emptySet(), auto: Boolean = false, ignored: Set<String> = emptySet(),
     ) = BackupCounts.compute(queued, failed, candidates, known, offBackup, auto, ignored)
 
-    @Test fun photosGoneFromTelegramAreOfferedAgain() {
+    @Test fun photosGoneFromCloudAreOfferedAgain() {
         val gone = item(local = "A", status = ItemStatus.Failed).copy(lastError = app.lelvo.core.index.LibraryIndexer.NOT_FOUND)
+        val goneLegacy = item(local = "B", status = ItemStatus.Failed).copy(lastError = app.lelvo.core.index.LibraryIndexer.LEGACY_NOT_FOUND)
         val other = item(local = "C", status = ItemStatus.Failed).copy(lastError = "timeout")
         assertTrue(BackupCounts.isMissingFromCloud(gone))
+        assertTrue(BackupCounts.isMissingFromCloud(goneLegacy))
         assertFalse(BackupCounts.isMissingFromCloud(other))
-        assertEquals("1 photo is no longer in your Telegram library. Back it up again?", BackupCounts.failedHeadline(1, 1))
-        assertEquals("2 photos are no longer in your Telegram library. Back them up again?", BackupCounts.failedHeadline(2, 2))
+        assertEquals("1 photo is no longer in your library. Back it up again?", BackupCounts.failedHeadline(1, 1))
+        assertEquals("1 photo is no longer in your Telegram library. Back it up again?", BackupCounts.failedHeadline(1, 1, app.lelvo.core.support.StorageWords(app.lelvo.core.onboarding.StorageKind.Telegram)))
+        assertEquals("2 photos are no longer in your Google Drive library. Back them up again?", BackupCounts.failedHeadline(2, 2, app.lelvo.core.support.StorageWords(app.lelvo.core.onboarding.StorageKind.OwnCloud)))
         assertEquals("Back up again", BackupCounts.retryLabel(1, 1, 1))
         assertEquals("Backup complete, 2 items couldn't be backed up", BackupCounts.failedHeadline(2, 1))
         assertEquals("Retry 2 failed", BackupCounts.retryLabel(2, 2, 1))
@@ -325,12 +338,14 @@ class BackupCountsTest {
         val plain = item()
         assertFalse(UploadOrder.extrasMarkInProgress(ItemExtras.encode(plain)))
         assertFalse(UploadOrder.extrasMarkChosen(ItemExtras.encode(plain)))
-        assertEquals(1, UploadOrder.rank(plain))
+        assertEquals(3, UploadOrder.rank(plain))
+        assertEquals(1, UploadOrder.rank(item(chosen = true)))
+        assertEquals(2, UploadOrder.rank(item(kind = ItemKind.Video, chosen = true)))
         assertTrue(UploadOrder.extrasMarkChosen(ItemExtras.encode(item(chosen = true))))
         val half = item(cloud = true)
         assertTrue(UploadOrder.extrasMarkInProgress(ItemExtras.encode(half)))
         assertEquals(0, UploadOrder.rank(half))
-        assertEquals(2, UploadOrder.rank(item(kind = ItemKind.Video)))
+        assertEquals(4, UploadOrder.rank(item(kind = ItemKind.Video)))
         val resumed = plain.copy(uploadResume = mapOf("o" to FileCrypto.ResumePoint(0, 1024, ByteArray(16), null, "ab")))
         assertTrue(UploadOrder.extrasMarkInProgress(ItemExtras.encode(resumed)))
     }
@@ -386,8 +401,9 @@ class HashReuseAndDeletedTest {
 
 class UploadPolicyTest {
     @Test fun screenCopyOnlyForBigOrRawPhotos() {
-        assertFalse(ScreenCopyPolicy.shouldMake(item().copy(fileSize = 2L shl 20)))
-        assertTrue(ScreenCopyPolicy.shouldMake(item().copy(fileSize = 3L shl 20)))
+        assertFalse(ScreenCopyPolicy.shouldMake(item().copy(fileSize = 1L shl 20)))
+        assertFalse(ScreenCopyPolicy.shouldMake(item().copy(fileSize = 4L shl 20)))
+        assertTrue(ScreenCopyPolicy.shouldMake(item().copy(fileSize = 5L shl 20)))
         assertTrue(ScreenCopyPolicy.shouldMake(item(name = "a.DNG").copy(fileSize = 100)))
         assertFalse(ScreenCopyPolicy.shouldMake(item(kind = ItemKind.Video).copy(fileSize = 30L shl 20)))
         assertFalse(ScreenCopyPolicy.shouldMake(item().copy(fileSize = 30L shl 20, screenCopySkipped = true)))

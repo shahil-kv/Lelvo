@@ -17,12 +17,31 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
         DebugHooks.install()
         #endif
         BackgroundTasks.register()
-        AppEnvironment.shared.td.start()
-        if Prefs.onboardingComplete { BackgroundTasks.scheduleAll() }
+        // Nothing talks to Telegram before a library is set up (D-008); sign-in starts TDLib itself.
+        if Prefs.onboardingComplete {
+            if AppEnvironment.shared.usesTelegram { AppEnvironment.shared.td.start() }
+            BackgroundTasks.scheduleAll()
+        }
         AppEnvironment.shared.secondCopy.start()
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        // Switching back to Lelvo from another app doesn't always change SwiftUI's scenePhase on macOS:
+        // trigger the throttled delta catch-up and resume Drive foreground polling here too.
+        guard AppModel.shared.onboardingComplete else { return }
+        Task.detached(priority: .utility) {
+            await TrashSync.shared.onOpen()
+            await MetaSync.shared.send()
+        }
+        TrashSync.shared.startForegroundPolling()
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        TrashSync.shared.stopForegroundPolling()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        TrashSync.shared.stopForegroundPolling()
         let env = AppEnvironment.shared
         env.originalsCache.flush()
         env.thumbnailCache.flush()
@@ -49,7 +68,14 @@ struct LelvoMacApp: App {
 
     var body: some Scene {
         Window("Lelvo", id: MacNavigation.mainWindowId) {
-            MacRootView()
+            Group {
+                #if DEBUG
+                // Debug only: the live Drive check (phase-3-drive.md, 3.4).
+                if ProcessInfo.processInfo.arguments.contains("-driveConformance") { DriveConformanceView().frame(minWidth: 560, minHeight: 640) } else { MacRootView() }
+                #else
+                MacRootView()
+                #endif
+            }
                 .environmentObject(model)
                 .environmentObject(navigation)
                 .environmentObject(BackupActivity.shared)
@@ -65,6 +91,13 @@ struct LelvoMacApp: App {
             MacIconGuide()
         }
         .windowResizability(.contentSize)
+        .defaultPosition(.center)
+
+        // Also under Backup → Tools; the File menu makes it easy to find (owner, 2026-12-01).
+        Window("Save All to Photos", id: MacNavigation.saveAllWindowId) {
+            NavigationStack { SaveAllToPhotosView() }
+                .frame(minWidth: 460, minHeight: 420)
+        }
         .defaultPosition(.center)
 
         Settings {
@@ -89,27 +122,30 @@ struct LelvoMacApp: App {
         switch phase {
         case .active:
             LockedFolderStore.shared.noteBecameActive()
-            guard model.onboardingComplete else { return }
-            env.td.start()
-            Task { await env.enforceCacheLimits() }
+            // On-device search, places, documents, and memory scoring work offline even without backup connected.
+            if PhotoLibraryService.hasAccess { env.search.indexInForeground() }
             // Files from a Copy before Lelvo last quit stay while they're on the clipboard: a paste still needs them.
             let onClipboard = Set((NSPasteboard.general.readObjects(forClasses: [NSURL.self]) as? [URL]) ?? [])
             Task.detached(priority: .utility) { HandOffFiles.shared.clearLeftoversOnce(keeping: onClipboard) }
+            guard model.onboardingComplete else { return }
+            if env.usesTelegram { env.td.start() }
+            Task { await env.enforceCacheLimits() }
             Task.detached(priority: .utility) {
                 await TrashSync.shared.onOpen()
                 // Also when that stopped early (offline, a FLOOD_WAIT): changes waiting from last time still go.
                 await MetaSync.shared.send()
             }
-            env.search.indexInForeground()
+            TrashSync.shared.startForegroundPolling()
             Task.detached(priority: .utility) {
-                guard env.library.needsRepairScan, (try? await env.td.waitUntilReady(timeout: 30)) != nil else { return }
+                guard env.library.needsRepairScan, (try? await env.waitForStorage(timeout: 30)) != nil else { return }
                 _ = try? await env.library.scan(full: true)
             }
             Task.detached(priority: .userInitiated) { env.engine.relinkRestoredItems() }
         case .inactive:
             // Don't lock on inactive — only real background + grace (Ente).
-            break
+            TrashSync.shared.stopForegroundPolling()
         case .background:
+            TrashSync.shared.stopForegroundPolling()
             LockedFolderStore.shared.noteEnteredBackground()
             Task.detached(priority: .userInitiated) { await TrashSync.shared.send(); await MetaSync.shared.send() }
             env.originalsCache.flush()
@@ -131,6 +167,7 @@ final class MacNavigation: ObservableObject {
     static let shared = MacNavigation()
     static let mainWindowId = "main"
     static let legendWindowId = "icon-guide"
+    static let saveAllWindowId = "save-all-to-photos"
 
     @Published var selection: SidebarItem? = .library
     /// Commands from the menu bar, handled by whichever view is on screen.
@@ -140,7 +177,7 @@ final class MacNavigation: ObservableObject {
 /// Lightweight fan-out for menu commands (zoom, info, select all…).
 @MainActor
 final class PassthroughCommands {
-    enum Command { case zoomIn, zoomOut, toggleInfo, selectAll, find }
+    enum Command { case zoomIn, zoomOut, toggleInfo, selectAll, find, refresh }
     private var handlers: [UUID: (Command) -> Bool] = [:]
 
     func subscribe(_ handler: @escaping (Command) -> Bool) -> UUID {
@@ -161,12 +198,14 @@ struct MacRootView: View {
 
     var body: some View {
         Group {
-            if model.onboardingComplete && !model.needsSignIn {
+            // The whole app, with or without storage: with none yet, the library shows this Mac's photos under a
+            // "Turn on backup" card and nothing signs in, uploads or syncs until a storage kind is chosen (D-008).
+            if (model.onboardingComplete || model.introDone) && !model.needsSignIn {
                 MainWindowView()
                     .transition(.opacity)
             } else {
-                OnboardingView()
-                    .frame(minWidth: 820, minHeight: 640)
+                // Each step sets its own size: the intro is a 640 × 760 window, sign-in steps at least 820 × 640.
+                OnboardingView(signInOnly: model.needsSignIn)
                     .toolbar(removing: .title)
                     .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
                     .ignoresSafeArea()
@@ -174,6 +213,28 @@ struct MacRootView: View {
             }
         }
         .animation(.easeInOut(duration: 0.35), value: model.onboardingComplete && !model.needsSignIn)
+        // The intro is a small 640 × 760 window (spec, "macOS"); the library gets its usual size once it opens.
+        .animation(.easeInOut(duration: 0.35), value: model.introDone)
+        .onAppear {
+            guard showsIntro else { return }
+            DispatchQueue.main.async { Self.resizeMainWindow(to: CGSize(width: 640, height: 760), animate: false) }
+        }
+        .onChange(of: showsIntro) { _, intro in
+            guard !intro else { return }
+            Self.resizeMainWindow(to: CGSize(width: 1320, height: 860), animate: true)
+        }
+    }
+
+    /// The welcome pages are up (not the photos, and not a sign-in that a session ending brought back).
+    private var showsIntro: Bool { !model.onboardingComplete && !model.introDone }
+
+    /// Resizes the main window around its centre, kept on screen.
+    private static func resizeMainWindow(to size: CGSize, animate: Bool) {
+        guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix(MacNavigation.mainWindowId) == true })
+                ?? NSApp.keyWindow else { return }
+        var frame = window.frameRect(forContentRect: CGRect(origin: .zero, size: size))
+        frame.origin = CGPoint(x: window.frame.midX - frame.width / 2, y: window.frame.midY - frame.height / 2)
+        window.setFrame(window.constrainFrameRect(frame, to: window.screen), display: true, animate: animate)
     }
 }
 
@@ -192,6 +253,20 @@ struct MacCommands: Commands {
                 .disabled(!model.onboardingComplete)
             Button("Pause Backup") { AppEnvironment.shared.engine.pause() }
                 .keyboardShortcut("b", modifiers: [.command, .shift])
+                .disabled(!model.onboardingComplete)
+            Divider()
+            Button("Refresh") {
+                PhotoAvailability.recheckIfNeeded(force: true)
+                Task {
+                    if model.onboardingComplete {
+                        await TrashSync.shared.onOpen(force: true)
+                    }
+                    navigation.commands.send(.refresh)
+                }
+            }
+            .keyboardShortcut("r", modifiers: [.command])
+            Divider()
+            Button("Save All to Photos…") { openWindow(id: MacNavigation.saveAllWindowId) }
                 .disabled(!model.onboardingComplete)
         }
         CommandGroup(before: .toolbar) {

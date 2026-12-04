@@ -60,31 +60,103 @@ object SearchCorpus {
         if (e.asset?.bucketName.equals("Screenshots", ignoreCase = true)) addAll(listOf("screenshot", "screenshots"))
     }
 
-    /** A place suggestion: its name, how many photos, and the newest one for its cover. */
-    data class Place(val name: String, val count: Int, val coverId: String)
+    enum class Category { PLACE, MONTH, KIND }
 
-    data class Suggestions(val places: List<Place>, val months: List<String>)
+    /** The kinds of photo search knows by name (iOS `SearchSuggestions.Kind`). Titles are words the index has for them. */
+    enum class Kind(val title: String) {
+        VIDEOS("Videos"), FAVORITES("Favorites"), SCREENSHOTS("Screenshots"), LIVE_PHOTOS("Live photos"),
+    }
 
-    /** The places with the most photos (by city, the first part of the name), and the newest months. */
+    /**
+     * A place, month or kind: what is shown and typed into the field, how many items it found (for order only: its
+     * search can also match file names and albums), and the newest one for its cover.
+     */
+    data class Item(val category: Category, val title: String, val count: Int, val coverId: String, val kind: Kind? = null) {
+        /** [title] through `SearchMatcher.words`, made once so matching while typing does no string work. */
+        internal val words: List<String> = SearchMatcher.words(title)
+        val id: String get() = "$category|$title"
+    }
+
+    /** Places (most items first), months (newest first) and kinds (in [Kind] order, only ones with items). */
+    data class Suggestions(val places: List<Item>, val months: List<Item>, val kinds: List<Item> = emptyList()) {
+        val coverIds: Set<String> get() = (places + months + kinds).mapTo(HashSet()) { it.coverId }
+
+        /**
+         * Places, kinds and months with a word starting with each typed word, most items first, at most [limit]. One
+         * that is exactly the typed text is left out: it was just chosen, and its photos are already showing.
+         */
+        fun matching(query: String, limit: Int = 3): List<Item> {
+            val terms = SearchMatcher.words(query)
+            if (terms.isEmpty() || limit <= 0) return emptyList()
+            // A stable sort: ties keep places, kinds, months in their own order (newest month first).
+            return (places + kinds + months)
+                .filter { it.words != terms && SearchMatcher.matches(terms, it.words) }
+                .sortedByDescending { it.count }
+                .take(limit)
+        }
+    }
+
+    /** Collects suggestions from timeline entries given newest first (iOS `SearchSuggestions.Builder`). */
+    class Builder {
+        private val places = HashMap<String, IntArray>()
+        private val placeCovers = HashMap<String, String>()
+        private val months = LinkedHashMap<String, IntArray>()
+        private val monthCovers = HashMap<String, String>()
+        private val kinds = java.util.EnumMap<Kind, IntArray>(Kind::class.java)
+        private val kindCovers = java.util.EnumMap<Kind, String>(Kind::class.java)
+
+        fun add(id: String, place: String?, month: String?, kinds: Set<Kind>) {
+            place?.trim()?.takeIf { it.isNotEmpty() }?.let { name ->
+                places.getOrPut(name) { IntArray(1) }[0]++
+                placeCovers.putIfAbsent(name, id)
+            }
+            month?.takeIf { it.isNotEmpty() }?.let { m ->
+                months.getOrPut(m) { IntArray(1) }[0]++
+                monthCovers.putIfAbsent(m, id)
+            }
+            for (k in kinds) {
+                this.kinds.getOrPut(k) { IntArray(1) }[0]++
+                kindCovers.putIfAbsent(k, id)
+            }
+        }
+
+        fun build(): Suggestions = Suggestions(
+            places = places.entries
+                .sortedWith(compareByDescending<Map.Entry<String, IntArray>> { it.value[0] }.thenBy { it.key })
+                .map { Item(Category.PLACE, it.key, it.value[0], placeCovers.getValue(it.key)) },
+            months = months.entries.map { Item(Category.MONTH, it.key, it.value[0], monthCovers.getValue(it.key)) },
+            kinds = Kind.entries.mapNotNull { k -> kinds[k]?.let { Item(Category.KIND, k.title, it[0], kindCovers.getValue(k), k) } },
+        )
+    }
+
+    /** The kinds an entry is suggested under, from the same facts as [kindWords]. */
+    fun kinds(e: GalleryEntry): Set<Kind> = buildSet {
+        if (e.isVideo) add(Kind.VIDEOS)
+        if (e.isLive) add(Kind.LIVE_PHOTOS)
+        if (e.isFavorite) add(Kind.FAVORITES)
+        if (e.asset?.bucketName.equals("Screenshots", ignoreCase = true)) add(Kind.SCREENSHOTS)
+    }
+
+    /** Places (by city, the first part of the name), months and kinds, each with its newest item as the cover. */
     fun suggestions(
         entries: List<GalleryEntry>, places: Map<String, String>, phone: (String) -> Pair<Double, Double>?,
-        limit: Int = 10, zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault(),
+        zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault(),
     ): Suggestions {
-        val month = DateTimeFormatter.ofPattern("LLLL yyyy", locale)
-        val counts = HashMap<String, Int>()
-        val covers = HashMap<String, String>()
-        val months = LinkedHashSet<String>()
+        val format = DateTimeFormatter.ofPattern("LLLL yyyy", locale)
+        val builder = Builder()
+        // The timeline is in date order, so each month's name is made once rather than once per photo.
+        var monthKey = -1
+        var monthName: String? = null
         for (e in entries) {
-            val name = cell(e, phone)?.let { places[it] }?.substringBefore(',')?.trim()?.takeIf { it.isNotEmpty() }
-            if (name != null) {
-                counts.merge(name, 1, Int::plus)
-                // Entries are newest first: the first one seen is the cover.
-                covers.putIfAbsent(name, e.id)
+            val name = cell(e, phone)?.let { places[it] }?.substringBefore(',')
+            val month = e.date?.let { d ->
+                val day = Instant.ofEpochMilli(d).atZone(zone)
+                val key = day.year * 12 + day.monthValue
+                if (key != monthKey) { monthKey = key; monthName = format.format(day) }
+                monthName
             }
-            if (e.date != null && months.size < limit) months += month.format(Instant.ofEpochMilli(e.date).atZone(zone))
+            builder.add(e.id, name, month, kinds(e))
         }
-        val top = counts.entries.sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
-            .take(limit).map { Place(it.key, it.value, covers.getValue(it.key)) }
-        return Suggestions(top, months.toList())
+        return builder.build()
     }
 }

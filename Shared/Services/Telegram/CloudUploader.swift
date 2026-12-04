@@ -23,12 +23,13 @@ struct NotEnoughSpaceError: LocalizedError {
 }
 
 /// Uploads resources in format 1: optional CGFE encryption, splitting above the account limit,
-/// one confirmed document message per part, and a size check before anything counts as uploaded.
+/// one confirmed stored object per part (through the library's `StorageProvider`), and a size check before anything
+/// counts as uploaded.
 /// Only one part is on disk at a time next to the export: encrypted files are encrypted straight into each part.
 final class CloudUploader: @unchecked Sendable {
     private let td: TDService
-    /// Runs right before each part is sent.
-    var beforeSend: (@Sendable () async throws -> Void)?
+    /// The provider for a library, nil once it is no longer the library. Set once at launch.
+    var storage: ((LibraryLocation) -> (any StorageProvider)?)?
     private let library: LibraryService
     private let staging: URL
 
@@ -45,7 +46,8 @@ final class CloudUploader: @unchecked Sendable {
                 existing: [LelvoCore.RemoteFile], resume: FileCrypto.ResumePoint? = nil,
                 checkpoint: @escaping ([LelvoCore.RemoteFile], Int, FileCrypto.ResumePoint?) throws -> Void,
                 progress: @escaping (Int64, Int64) -> Void) async throws -> [LelvoCore.RemoteFile] {
-        guard let chatId = library.chatId else { throw LibraryError.noLibrary }
+        // Inside a backup run, the run's library: after a switch this refuses instead of uploading into the new channel.
+        guard let location = BackupRun.location ?? library.location, let provider = storage?(location) else { throw LibraryError.noLibrary }
         let workDir = staging.appendingPathComponent("up-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workDir) }
@@ -54,17 +56,37 @@ final class CloudUploader: @unchecked Sendable {
         let chunk = resource.role == "sp" ? FileCrypto.fastVersionChunkSize : FileCrypto.defaultChunkSize
         let plainSize = try Self.size(of: resource.fileURL)
         let streamSize = encrypted ? FileCrypto.encryptedSize(plaintextSize: plainSize, chunkSize: chunk) : plainSize
-        let limit = await td.uploadLimit()
+        // Telegram's limit depends on the account (Premium), which the provider's fixed limits don't know.
+        let limit = provider.kind == .telegram ? await td.uploadLimit() : provider.limits.partSize
         let layout = PartLayout.forUpload(size: streamSize, limit: limit)
 
-        // 2. Parts.
-        var done = existing.count == layout.partCount ? [] : Array(existing.prefix(layout.partCount))
-        if done.count == layout.partCount { return done }
+        // 2. Parts: only reuse existing parts when every one matches this upload's exact part sizes.
+        // If the account's upload limit or the file size changed, existing parts can't be continued and must be
+        // deleted before starting over (never truncated or overlapped).
+        let existingMatchesLayout = existing.count <= layout.partCount
+            && existing.enumerated().allSatisfy { $0.element.size == layout.size(ofPart: $0.offset) }
+        var done: [LelvoCore.RemoteFile]
+        if existingMatchesLayout && existing.count == layout.partCount {
+            // Every part of this role is already confirmed with the exact expected size.
+            return existing
+        } else if existingMatchesLayout {
+            done = existing
+        } else {
+            if !existing.isEmpty {
+                try await provider.delete(existing.map(\.ref))
+                try checkpoint([], layout.partCount, nil)
+                appLog("Starting the upload of \(resource.role) for an item over: existing parts don't match the current part layout")
+            }
+            done = []
+        }
         var encryptor: FileCrypto.Encryptor?
         var captionKey: SymmetricKeyBox?
+        // Kept for the whole upload: a kept part must continue with the same key even if the library locks meanwhile.
+        var masterKey: SymmetricKeyBox?
         if encrypted {
             guard let keys = library.keys else { throw LibraryError.locked }
             captionKey = SymmetricKeyBox(keys.captionKey)
+            masterKey = SymmetricKeyBox(keys.master)
             if !done.isEmpty, let resume,
                resume.continues(partSizes: done.map(\.size), layout: layout, chunkSize: chunk, plaintextHash: resource.meta.h) {
                 encryptor = try FileCrypto.Encryptor(input: resource.fileURL, masterKey: keys.master, resumingAt: resume)
@@ -74,7 +96,7 @@ final class CloudUploader: @unchecked Sendable {
                     // No resume point that matches (saved by an older version, the file or the account limit changed):
                     // these parts can't be continued. Start this file over (the photo is still on the device). The old
                     // parts must go first: a scan keeps the lowest message id of each part, so a stale part 1 would win.
-                    try await td.deleteMessages(chatId: chatId, ids: done.map(\.messageId))
+                    try await provider.delete(done.map(\.ref))
                     done = []
                     try checkpoint(done, layout.partCount, nil)
                     appLog("Starting the encrypted upload of \(resource.role) for an item over: an earlier try can't be continued")
@@ -87,20 +109,58 @@ final class CloudUploader: @unchecked Sendable {
         if needed > 0, let free = Self.freeSpace(at: workDir), free < needed + Self.spaceMargin {
             throw NotEnoughSpaceError(needed: needed + Self.spaceMargin - free)
         }
+        // Providers that resume an upload across launches (Drive) need the very same bytes again: an encrypted part made
+        // a second time has new nonces. So the part being sent is kept until it is confirmed, with where encryption got to.
+        let keepsParts = provider.limits.requiresChecksum
+        if keepsParts { KeptPart.prune(in: staging) }
         for index in 0..<layout.partCount {
             try Task.checkCancellation()
             let partName = Self.telegramName(itemId: itemId, role: resource.role, original: resource.meta.n,
                                              encrypted: encrypted, part: layout.isSplit ? index : nil)
-            let partURL = workDir.appendingPathComponent(partName)
+            var partURL = workDir.appendingPathComponent(partName)
             let partSize = layout.size(ofPart: index)
             if index < done.count { continue }
-            if let encryptor {
-                try Self.write(partSize, from: encryptor, to: partURL)
+            let base = Int64(index) * layout.partSize
+            let keptKey = KeptPart.Key(itemId: itemId, role: resource.role, index: index)
+            var partHash: String?
+            var resumePoint: FileCrypto.ResumePoint?
+            if keepsParts, let kept = KeptPart.load(keptKey, in: staging),
+               kept.matches(size: partSize, base: base, partCount: layout.partCount, plaintextHash: resource.meta.h,
+                            // Where this upload's ciphertext really stands now, not the saved point it was given:
+                            // after a start-over that point belongs to an abandoned stream with another salt.
+                            encrypted: encrypted,
+                            continuing: index == 0 ? nil : encryptor?.resumePoint(plaintextHash: resource.meta.h)),
+               !encrypted || kept.after != nil || index == layout.partCount - 1 {
+                partURL = KeptPart.url(keptKey, in: staging)
+                partHash = kept.sha256
+                resumePoint = kept.after
+                if encrypted, let after = kept.after {
+                    // Go on after the kept bytes, with their salt: every part of a file shares one CGFE header. Never
+                    // carry on with the old encryptor: it would send this part's range a second time as the next part.
+                    guard let masterKey else { throw LibraryError.locked }
+                    encryptor = try FileCrypto.Encryptor(input: resource.fileURL, masterKey: masterKey.key, resumingAt: after)
+                }
+                appLog("Continuing the upload of \(resource.role) for an item from part \(index + 1) of \(layout.partCount), kept from before")
             } else {
-                if layout.isSplit {
-                    try Self.copyRange(from: resource.fileURL, offset: Int64(index) * layout.partSize, length: partSize, to: partURL)
+                var hasher: SHA256? = keepsParts ? SHA256() : nil
+                if let encryptor {
+                    try Self.write(partSize, from: encryptor, to: partURL, hasher: &hasher)
                 } else {
-                    try Self.linkOrCopy(resource.fileURL, to: partURL)
+                    if layout.isSplit {
+                        try Self.copyRange(from: resource.fileURL, offset: base, length: partSize, to: partURL, hasher: &hasher)
+                    } else {
+                        try Self.linkOrCopy(resource.fileURL, to: partURL)
+                        if keepsParts { partHash = try Deduplicator.sha256(of: partURL) }
+                    }
+                }
+                if let digest = hasher?.finalize() { partHash = digest.map { String(format: "%02x", $0) }.joined() }
+                resumePoint = encryptor?.resumePoint(plaintextHash: resource.meta.h)
+                if keepsParts, let partHash {
+                    partURL = try KeptPart.save(partURL, key: keptKey, in: staging,
+                                                record: KeptPart(size: partSize, sha256: partHash, base: base,
+                                                                 partCount: layout.partCount, plaintextHash: resource.meta.h,
+                                                                 encrypted: encrypted, fileSalt: resumePoint?.fileSalt,
+                                                                 after: resumePoint))
                 }
             }
 
@@ -109,31 +169,43 @@ final class CloudUploader: @unchecked Sendable {
             meta.e = encrypted ? 1 : nil
             meta.src = "ios"
             let caption = try CaptionCodec.encode(meta, captionKey: captionKey?.key)
-            let resumePoint = encryptor?.resumePoint(plaintextHash: resource.meta.h)
 
-            let base = Int64(index) * layout.partSize
-            // Exporting and encrypting can take minutes: a FLOOD_WAIT may have started since this item was picked up.
-            try await beforeSend?()
-            let message = try await td.sendDocument(chatId: chatId, fileURL: partURL, caption: caption,
-                                                    thumbnail: index == 0 && !encrypted ? thumbnail : nil) { sent, _ in
-                progress(base + sent, streamSize)
+            // An encrypted part never carries a preview: it would be plaintext.
+            let preview = index == 0 && !encrypted ? thumbnail.map { OutgoingThumbnail(file: $0.0, width: $0.1, height: $0.2) } : nil
+            // Opaque names on providers other than Telegram (D-010): no item id, role or file name reaches them.
+            let storedName = provider.kind == .telegram ? partName : KeptPart.opaqueName()
+            let outgoing = OutgoingObject(name: storedName, file: partURL, size: partSize, meta: .caption(caption),
+                                          sha256: partHash, thumbnail: preview)
+            // The provider waits out a FLOOD_WAIT right before sending: exporting and encrypting can take minutes.
+            let stored: StoredObject
+            do {
+                stored = try await provider.put(outgoing) { sent in progress(base + sent, streamSize) }
+            } catch StorageError.integrityMismatch {
+                // Those bytes didn't arrive as sent: make them again next time.
+                KeptPart.remove(keptKey, in: staging)
+                throw StorageError.integrityMismatch
             }
-            guard case .messageDocument(let doc) = message.content else {
-                try? await td.deleteMessages(chatId: chatId, ids: [message.id])
-                throw TDServiceError.unexpectedContent
+            guard StorageConfirmation.confirms(stored, sent: outgoing, requireChecksum: provider.limits.requiresChecksum) else {
+                try? await provider.delete([stored.ref])
+                KeptPart.remove(keptKey, in: staging)
+                throw TDServiceError.sizeMismatch(expected: partSize, actual: stored.size)
             }
-            let file = doc.document.document
-            guard file.size == partSize else {
-                try? await td.deleteMessages(chatId: chatId, ids: [message.id])
-                throw TDServiceError.sizeMismatch(expected: partSize, actual: file.size)
+            let messageId: Int64
+            if stored.ref.provider == .telegram {
+                guard let id = Int64(stored.ref.id) else {
+                    try? await provider.delete([stored.ref])
+                    throw StorageError.integrityMismatch
+                }
+                messageId = id
+            } else {
+                messageId = 0
             }
-            done.append(LelvoCore.RemoteFile(messageId: message.id, fileId: file.remote.id,
-                                                    fileUniqueId: file.remote.uniqueId, size: file.size))
+            done.append(LelvoCore.RemoteFile(messageId: messageId, fileId: stored.readHandle ?? "",
+                                             fileUniqueId: stored.contentId ?? "", size: stored.size,
+                                             provider: stored.ref.provider, objectId: stored.ref.id))
             try checkpoint(done, layout.partCount, resumePoint)
-            // TDLib keeps the upload's temporary file as this file's local copy; it's deleted below, so the first
-            // read when playing from the cloud would fail and retry. Forget it now: reads then go to Telegram directly.
-            await td.deleteLocalCopy(fileId: file.id)
             try? FileManager.default.removeItem(at: partURL)
+            if keepsParts { KeptPart.remove(keptKey, in: staging) }
             progress(Int64(index + 1) * layout.partSize, streamSize)
         }
         return done
@@ -160,6 +232,12 @@ final class CloudUploader: @unchecked Sendable {
 
     /// Writes the next `length` ciphertext bytes into a new part file.
     static func write(_ length: Int64, from encryptor: FileCrypto.Encryptor, to dst: URL) throws {
+        var none: SHA256?
+        try write(length, from: encryptor, to: dst, hasher: &none)
+    }
+
+    /// Also feeds `hasher` the bytes written, so the part's SHA-256 costs no second read.
+    static func write(_ length: Int64, from encryptor: FileCrypto.Encryptor, to dst: URL, hasher: inout SHA256?) throws {
         let fm = FileManager.default
         try? fm.removeItem(at: dst)
         fm.createFile(atPath: dst.path, contents: nil)
@@ -170,6 +248,7 @@ final class CloudUploader: @unchecked Sendable {
             let bytes = try encryptor.read(upToCount: Int(min(remaining, 4 << 20)))
             guard !bytes.isEmpty else { throw CryptoError.truncated }
             try output.write(contentsOf: bytes)
+            hasher?.update(data: bytes)
             remaining -= Int64(bytes.count)
         }
     }
@@ -184,6 +263,11 @@ final class CloudUploader: @unchecked Sendable {
     }
 
     static func copyRange(from src: URL, offset: Int64, length: Int64, to dst: URL) throws {
+        var none: SHA256?
+        try copyRange(from: src, offset: offset, length: length, to: dst, hasher: &none)
+    }
+
+    static func copyRange(from src: URL, offset: Int64, length: Int64, to dst: URL, hasher: inout SHA256?) throws {
         let fm = FileManager.default
         try? fm.removeItem(at: dst)
         fm.createFile(atPath: dst.path, contents: nil)
@@ -197,6 +281,7 @@ final class CloudUploader: @unchecked Sendable {
             let n = Int(min(remaining, 4 << 20))
             guard let chunk = try input.read(upToCount: n), !chunk.isEmpty else { break }
             try output.write(contentsOf: chunk)
+            hasher?.update(data: chunk)
             remaining -= Int64(chunk.count)
         }
     }

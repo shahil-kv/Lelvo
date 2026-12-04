@@ -47,9 +47,9 @@ class VideoTest {
 
     @Test fun resolutionLabels() {
         assertEquals("4K", VideoLabels.resolution(3840, 2160, VideoVersion.Original))
-        assertEquals("1080p", VideoLabels.resolution(3840, 2160, VideoVersion.Fast))
+        assertEquals("720p", VideoLabels.resolution(3840, 2160, VideoVersion.Fast))
         assertEquals("1080p", VideoLabels.resolution(1080, 1920, VideoVersion.Original))
-        assertEquals("1080p", VideoLabels.resolution(1080, 1920, VideoVersion.Fast))
+        assertEquals("720p", VideoLabels.resolution(1080, 1920, VideoVersion.Fast))
         assertEquals("720p", VideoLabels.resolution(1280, 720, VideoVersion.Fast))
         assertNull(VideoLabels.resolution(0, 0, VideoVersion.Original))
     }
@@ -94,10 +94,10 @@ class StreamingCopyPolicyTest {
     @Test fun onlyBigOrSharpVideos() {
         // 8 Mbit/s 1080p: worth a copy.
         kotlin.test.assertTrue(StreamingCopyPolicy.shouldMake(video(10_000_000, 10.0)))
-        // 3.2 Mbit/s 1080p: streams fine as it is.
-        kotlin.test.assertFalse(StreamingCopyPolicy.shouldMake(video(40_000_000, 100.0)))
+        // 1.6 Mbit/s 720p: streams fine as it is.
+        kotlin.test.assertFalse(StreamingCopyPolicy.shouldMake(video(20_000_000, 100.0, 1280, 720)))
         // Same bitrate but 4K: a copy.
-        kotlin.test.assertTrue(StreamingCopyPolicy.shouldMake(video(40_000_000, 100.0, 3840, 2160)))
+        kotlin.test.assertTrue(StreamingCopyPolicy.shouldMake(video(20_000_000, 100.0, 3840, 2160)))
         // Small, no duration, already skipped or already there: no.
         kotlin.test.assertFalse(StreamingCopyPolicy.shouldMake(video(3_000_000, 1.0)))
         kotlin.test.assertFalse(StreamingCopyPolicy.shouldMake(video(10_000_000, null)))
@@ -109,8 +109,8 @@ class StreamingCopyPolicyTest {
         kotlin.test.assertTrue(StreamingCopyPolicy.isWorthKeeping(69, 100))
         kotlin.test.assertFalse(StreamingCopyPolicy.isWorthKeeping(70, 100))
         kotlin.test.assertFalse(StreamingCopyPolicy.isWorthKeeping(0, 100))
-        kotlin.test.assertEquals(3_000_000, StreamingCopyPolicy.targetBitsPerSecond(60f))
-        kotlin.test.assertEquals(2_000_000, StreamingCopyPolicy.targetBitsPerSecond(30f))
+        kotlin.test.assertEquals(1_100_000, StreamingCopyPolicy.targetBitsPerSecond(60f))
+        kotlin.test.assertEquals(1_100_000, StreamingCopyPolicy.targetBitsPerSecond(30f))
     }
 
     @Test

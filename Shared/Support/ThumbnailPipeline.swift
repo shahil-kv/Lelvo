@@ -53,7 +53,14 @@ final class ThumbnailPipeline: @unchecked Sendable {
         lock.lock()
         deferring = on
         let release = on ? [] : Array(waiters.values)
-        if !on { waiters.removeAll(); watchdog?.cancel(); watchdog = nil }
+        let oldWatchdog: Task<Void, Never>?
+        if !on {
+            waiters.removeAll()
+            oldWatchdog = watchdog
+            watchdog = nil
+        } else {
+            oldWatchdog = nil
+        }
         if on, watchdog == nil {
             // Safety net: whatever scrolled the list (a finger, the scrubber, code), loads are released shortly after the
             // scroll events stop, so a missed "scroll ended" callback can never leave tiles blank.
@@ -68,6 +75,7 @@ final class ThumbnailPipeline: @unchecked Sendable {
             }
         }
         lock.unlock()
+        oldWatchdog?.cancel()
         release.forEach { $0.resume() }
     }
 
@@ -191,7 +199,10 @@ final class ThumbnailPipeline: @unchecked Sendable {
                 prefetching[entry.id] = Task.detached(priority: .utility) { [self] in
                     await waitWhileDeferring()
                     if Task.isCancelled { return }
-                    if let img = try? await env.media.thumbnail(for: item, urgent: false) { store(img, pixels: Int.max, for: entry.id) }
+                    if let raw = try? await env.media.thumbnail(for: item, urgent: false), !Task.isCancelled {
+                        let img = await Self.decoded(raw)
+                        store(img, pixels: Int.max, for: entry.id)
+                    }
                     _ = lock.withLock { prefetching.removeValue(forKey: entry.id) }
                 }
             }
@@ -205,9 +216,15 @@ final class ThumbnailPipeline: @unchecked Sendable {
         if !assets.isEmpty {
             caching.stopCachingImages(for: assets, targetSize: CGSize(width: pixels, height: pixels), contentMode: .aspectFill, options: Self.cachingOptions)
         }
+        // Collect under the lock, then cancel outside it: `waitWhileDeferring`'s cancellation handler takes `lock`
+        // synchronously on the calling thread, so cancelling under `lock` deadlocks the main thread during fast scrolls.
+        var toCancel: [Task<Void, Never>] = []
         lock.lock()
-        for entry in entries { prefetching.removeValue(forKey: entry.id)?.cancel() }
+        for entry in entries {
+            if let task = prefetching.removeValue(forKey: entry.id) { toCancel.append(task) }
+        }
         lock.unlock()
+        toCancel.forEach { $0.cancel() }
     }
 
     #if DEBUG

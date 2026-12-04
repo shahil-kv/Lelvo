@@ -11,8 +11,12 @@ final class SearchModel: ObservableObject {
     @Published private(set) var isPending = false
     /// Free search found nothing, but Vision text/things would — show the Pro unlock row.
     @Published private(set) var needsProForQuery = false
-    @Published private(set) var places: [String] = []
-    @Published private(set) var months: [String] = []
+    /// Places, months and kinds under an empty field.
+    @Published private(set) var suggestions = SearchSuggestions.empty
+    /// The entries suggestions use as covers, by id.
+    @Published private(set) var covers: [String: GalleryEntry] = [:]
+    /// Suggestions matching the text being typed, shown above the results.
+    @Published private(set) var matches: [SearchSuggestions.Item] = []
     /// What was searched before, newest first (kept on this device only).
     @Published private(set) var recent: [String] = UserDefaults.standard.stringArray(forKey: SearchModel.recentKey) ?? []
     private static let recentKey = "recentSearches"
@@ -58,29 +62,63 @@ final class SearchModel: ObservableObject {
         let previous = self.lastFingerprint
         let search = AppEnvironment.shared.search!
         corpusTask = Task {
-            let result = await Task.detached(priority: .userInitiated) { () -> (Int, SearchService.Indexes, (places: [String], months: [String]))? in
+            let result = await Task.detached(priority: .userInitiated) { () -> (Int, SearchService.Indexes, SearchSuggestions, [String: GalleryEntry])? in
                 let fp = Self.fingerprint(entries)
                 if !force, fp == previous { return nil }
-                return (fp, search.index(for: entries), search.suggestions(for: entries))
+                let suggested = search.suggestions(for: entries)
+                let wanted = suggested.coverIds
+                var covers: [String: GalleryEntry] = [:]
+                covers.reserveCapacity(wanted.count)
+                for e in entries where wanted.contains(e.id) { covers[e.id] = e }
+                return (fp, search.index(for: entries), suggested, covers)
             }.value
-            guard !Task.isCancelled, let (fp, built, suggested) = result else { return }
+            guard !Task.isCancelled, let (fp, built, suggested, covers) = result else { return }
             lastFingerprint = fp
             freeIndex = built.free
             fullIndex = built.full
-            places = suggested.places
-            months = suggested.months
+            if suggested != suggestions { suggestions = suggested }
+            if covers != self.covers {
+                self.covers = covers
+                warmCovers(suggested: suggested, covers: covers)
+            }
             run()
         }
     }
 
-    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+    private var warmTask: Task<Void, Never>?
+
+    /// Quietly caches the visible Place and Month cover thumbnails so opening Search shows photos right away.
+    private func warmCovers(suggested: SearchSuggestions, covers: [String: GalleryEntry]) {
+        warmTask?.cancel()
+        let ids = suggested.places.prefix(12).map(\.coverId) + suggested.months.prefix(8).map(\.coverId)
+        let items = ids.compactMap { covers[$0]?.item }
+        guard !items.isEmpty else { return }
+        warmTask = Task.detached(priority: .utility) {
+            guard let media = AppEnvironment.shared.media else { return }
+            for item in items {
+                if Task.isCancelled { break }
+                if media.cachedThumbnail(for: item) != nil || media.diskCachedThumbnail(for: item) != nil { continue }
+                _ = try? await media.thumbnail(for: item, urgent: false, priority: 16)
+            }
+        }
+    }
+
+    deinit {
+        warmTask?.cancel()
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
 
     var isSearching: Bool { !SearchMatcher.words(query).isEmpty }
 
-    /// A suggestion was tapped: search for it.
+    /// Goes up each time a suggestion or recent search is chosen, so the screen can lower the keyboard to show the photos.
+    @Published private(set) var choices = 0
+
+    /// A suggestion was tapped: search for it immediately without typing debounce.
     func choose(_ text: String) {
         query = text
         remember(text)
+        choices += 1
+        run(immediate: true)
     }
 
     /// Keeps a search that found something, so it's offered next time.
@@ -103,14 +141,25 @@ final class SearchModel: ObservableObject {
         }
     }
 
+    /// Takes one search off the recent list.
+    func removeRecent(_ text: String) {
+        recent.removeAll { $0 == text }
+        UserDefaults.standard.set(recent, forKey: Self.recentKey)
+    }
+
     func clearRecent() {
         recent = []
         UserDefaults.standard.removeObject(forKey: Self.recentKey)
     }
 
-    func run() {
+    func run(immediate: Bool = false) {
         task?.cancel()
         let text = query
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A few hundred titles whose words were made in advance: quick enough to do on every letter.
+        // Hide a suggestion row when the query already matches it verbatim (e.g. after tapping a Place or Month).
+        let matched = suggestions.matching(text).filter { $0.title.caseInsensitiveCompare(trimmed) != .orderedSame }
+        if matched != matches { matches = matched }
         guard !SearchMatcher.words(text).isEmpty else {
             results = []; isPending = false; needsProForQuery = false; return
         }
@@ -119,8 +168,10 @@ final class SearchModel: ObservableObject {
         let full = fullIndex
         let isPro = ProStore.shared.isPro
         task = Task {
-            try? await Task.sleep(nanoseconds: 120_000_000)
-            guard !Task.isCancelled else { return }
+            if !immediate {
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                guard !Task.isCancelled else { return }
+            }
             let (freeHits, fullHits) = await Task.detached(priority: .userInitiated) {
                 (free.search(text), full.search(text))
             }.value

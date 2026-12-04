@@ -5,6 +5,8 @@ import LelvoCore
 enum Prefs {
     enum Key {
         static let onboardingComplete = "onboardingComplete"
+        /// The welcome pages were seen. With no library yet, Lelvo opens on this device's photos (D-008).
+        static let introDone = "introDone"
         static let wifiOnly = "wifiOnly"
         static let photosOnMobile = "photosOnMobile"
         static let backupVideos = "backupVideos"
@@ -109,6 +111,7 @@ enum Prefs {
     }
 
     static var onboardingComplete: Bool { defaults.bool(forKey: Key.onboardingComplete) }
+    static var introDone: Bool { defaults.bool(forKey: Key.introDone) }
     static var wifiOnly: Bool { defaults.bool(forKey: Key.wifiOnly) }
     static var photosOnMobile: Bool { defaults.bool(forKey: Key.photosOnMobile) }
     static var backupVideos: Bool { defaults.bool(forKey: Key.backupVideos) }

@@ -173,6 +173,7 @@ internal fun SelectionActions(
     modifier: Modifier = Modifier,
     album: String? = null,
     inLockedFolder: Boolean = false,
+    onTurnOnBackup: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -190,7 +191,7 @@ internal fun SelectionActions(
         androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
         if (result.resultCode == android.app.Activity.RESULT_OK) {
-            Messages.show(Messages.Style.Success, "Deleted from Photos on this phone", "Still in Locked Folder and Telegram.")
+            Messages.show(Messages.Style.Success, "Deleted from Photos on this phone", "Still in Locked Folder and ${app.library.words.name}.")
         }
         confirmRemoveFromPhone = null
         onDone()
@@ -244,11 +245,16 @@ internal fun SelectionActions(
                 // Phone photos not in the cloud yet: queued as chosen, so they go even with automatic backup off.
                 val toBackUp = chosen.filter { it.asset != null && it.badge != BackupBadge.BackedUp }
                 if (toBackUp.isNotEmpty()) Action(R.drawable.ic_cloud_upload, "Back up", enabled = true) {
-                    scope.launch {
-                        val n = app.backup.enqueue(toBackUp.mapNotNull { it.asset?.localId })
-                        Messages.show(Messages.Style.Info, if (n == 0) "Already backed up" else "Backing up $n item${if (n == 1) "" else "s"}")
-                        if (n > 0) app.startBackup(includeNew = false)
+                    if (onTurnOnBackup != null) {
                         onDone()
+                        onTurnOnBackup()
+                    } else {
+                        scope.launch {
+                            val n = app.backup.enqueue(toBackUp.mapNotNull { it.asset?.localId })
+                            Messages.show(Messages.Style.Info, if (n == 0) "Already backed up" else "Backing up $n item${if (n == 1) "" else "s"}")
+                            if (n > 0) app.startBackup(includeNew = false)
+                            onDone()
+                        }
                     }
                 }
                 Action(R.drawable.ic_favorite, if (allFavorite) "Unfavorite" else "Favorite", enabled = chosen.any { it.asset != null || it.item?.status == ItemStatus.BackedUp }) {
@@ -257,10 +263,20 @@ internal fun SelectionActions(
                 // Inside an album: take them out of it; elsewhere: add them to one (the library's albums, iOS "Add to Album").
                 if (album != null) Action(R.drawable.ic_library_add, "Remove", enabled = inLibrary) {
                     scope.launch { if (AlbumActions.remove(app, chosen, album)) onDone() }
-                } else Action(R.drawable.ic_library_add, "Add to album", enabled = chosen.isNotEmpty()) { addingToAlbum = true }
+                } else Action(R.drawable.ic_library_add, "Add to album", enabled = chosen.isNotEmpty()) {
+                    if (onTurnOnBackup != null) {
+                        onDone()
+                        onTurnOnBackup()
+                    } else {
+                        addingToAlbum = true
+                    }
+                }
                 if (ProStore.OFFERED) Action(R.drawable.ic_lock, "Lock", enabled = chosen.isNotEmpty()) {
                     if (!isPro) {
                         Messages.show(Messages.Style.Info, "Lelvo Pro", "Locked folder is included with Pro.")
+                    } else if (onTurnOnBackup != null) {
+                        onDone()
+                        onTurnOnBackup()
                     } else {
                         confirmMoveToLocked = true
                     }
@@ -279,7 +295,7 @@ internal fun SelectionActions(
             onDismissRequest = { confirmMoveToLocked = false },
             title = { Text("Move ${chosen.size} to Locked Folder?") },
             text = {
-                Text("They’ll leave your library, search and memories on every Lelvo device. Unlock Locked Folder with your phone lock to see them again. Files stay in your Telegram library.")
+                Text("They’ll leave your library, search and memories on every Lelvo device. Unlock Locked Folder with your phone lock to see them again. Files stay in ${app.library.words.yourLibrary}.")
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -308,7 +324,7 @@ internal fun SelectionActions(
                         val items = mediaItemsAfterLock(removableEntries)
                         val safe = app.freeUpSpace.safeToRemove(items)
                         if (safe.isEmpty()) {
-                            Messages.show(Messages.Style.Info, "Nothing deleted from Photos", "Couldn’t confirm every file in Telegram. Try Free Up Space later.")
+                            Messages.show(Messages.Style.Info, "Nothing deleted from Photos", "Couldn’t confirm every file in ${app.library.words.name}. Try Free Up Space later.")
                             confirmRemoveFromPhone = null
                             onDone()
                             return@launch

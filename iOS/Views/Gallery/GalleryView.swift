@@ -6,8 +6,12 @@ import LelvoCore
 struct GalleryView: View {
     var filter: GalleryFilter?
     var embedInNavigation = true
+    /// Opened from Collections as an album: its cover, dates and counts above the photos, with Play and Map, like
+    /// Ente's album page. Not for search results or the timeline.
+    var showsAlbumHeader = false
 
     @EnvironmentObject private var model: GalleryModel
+    @EnvironmentObject private var app: AppModel
     @AppStorage(Prefs.Key.gridColumns) private var columns = 4
     @State private var selecting = false
     @State private var selection = Set<String>()
@@ -20,6 +24,8 @@ struct GalleryView: View {
     /// The album this screen shows, when it's one photos can be taken out of (not a smart album such as Videos).
     @State private var removableAlbum: String?
     @State private var showLegend = false
+    @AppStorage("backupCardDismissed") private var backupCardDismissed = false
+    @State private var showSaveAll = false
     /// The item showing in the viewer (changes as the user swipes).
     @State private var viewerCurrentId: String?
     /// Per-frame scroll values live here, read only by the date scrubber, so nothing else redraws while scrolling.
@@ -36,16 +42,25 @@ struct GalleryView: View {
     /// Bumped on every Show Selected tap, so a slow grouping can't switch it back on after the user turned it off.
     @State private var shownRequest = 0
 
+    @State private var menuFilter: GalleryFilter?
+    private var activeFilter: GalleryFilter? { filter ?? menuFilter }
+
     private var grouping: GalleryModel.Grouping { GalleryModel.Grouping(columns: columns) }
     /// The timeline is already grouped by the model; filtered views (albums, Videos…) are computed once per
     /// library change off the main thread instead of on every render.
-    private var entries: [GalleryEntry] { shown?.entries ?? (filter == nil ? model.entries : filtered.entries) }
-    private var sections: [GallerySection] { shown?.sections ?? (filter == nil ? model.sections : filtered.sections) }
+    private var entries: [GalleryEntry] { shown?.entries ?? (activeFilter == nil ? model.entries : filtered.entries) }
+    private var sections: [GallerySection] { shown?.sections ?? (activeFilter == nil ? model.sections : filtered.sections) }
     @State private var filtered: (entries: [GalleryEntry], sections: [GallerySection]) = ([], [])
     /// O(1) lookup by entry id so `selectedEntries` never scans a 50k-item library on every render.
     @State private var entryById: [String: GalleryEntry] = [:]
+    /// The album header's cover, dates and story; set with the filtered items so the photos never jump down under it.
+    @State private var albumFacts: AlbumHeaderFacts?
+    /// The header's name has gone under the bar: the bar shows it instead.
+    @State private var headerAway = false
+    @State private var playingAlbum: MemoriesModel.Card?
+    @State private var showingAlbumMap = false
 
-    private struct FilterKey: Equatable { let revision: Int; let grouping: GalleryModel.Grouping; let size: Int; let takenOut: Int }
+    private struct FilterKey: Equatable { let revision: Int; let grouping: GalleryModel.Grouping; let size: Int; let takenOut: Int; let menu: GalleryFilter? }
     /// Entries taken out of this album here. The album filter holds the Photos ids it opened with, so without this
     /// they would stay on screen until the album is opened again.
     @State private var takenOut: Set<String> = []
@@ -59,21 +74,75 @@ struct GalleryView: View {
             if !model.loaded {
                 LibrarySkeleton(columns: columns)
             } else if entries.isEmpty {
-                if filter != nil {
-                    EmptyStateView(systemImage: "photo.on.rectangle", title: "Nothing here yet", message: "Items appear here as you take and back up photos.")
+                if let activeFilter {
+                    EmptyStateView(
+                        systemImage: activeFilter == .inCloud ? "checkmark.icloud" : (activeFilter == .cloudOnly ? "icloud" : (activeFilter == .notBackedUp ? "icloud.slash" : "photo.on.rectangle")),
+                        title: "Nothing here yet",
+                        message: activeFilter == .inCloud
+                            ? "Photos and videos backed up to your cloud library appear here."
+                            : (activeFilter == .cloudOnly
+                               ? "Photos and videos that are only in your cloud library appear here."
+                               : "Items appear here as you take and back up photos.")
+                    )
                 } else {
-                    emptyState
+                    refreshableEmptyState
                 }
             } else {
                 grid
             }
         }
-        .navigationTitle(selecting ? selectionTitle : (filter?.title ?? "Photos"))
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                if let menuFilter, filter == nil, !selecting {
+                    HStack {
+                        Button {
+                            withAnimation(Motion.tap) { self.menuFilter = nil }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: menuFilter == .inCloud ? "checkmark.icloud.fill" : (menuFilter == .cloudOnly ? "icloud.fill" : (menuFilter == .notBackedUp ? "icloud.slash" : "line.3.horizontal.decrease.circle.fill")))
+                                    .font(.footnote.weight(.semibold))
+                                Text(menuFilter.title)
+                                    .font(.footnote.weight(.semibold))
+                                    .lineLimit(1)
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .foregroundStyle(.tint)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(DS.ColorToken.brandSoft, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear \(menuFilter.title) filter")
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+                    .background(.bar)
+                }
+                // No storage yet: the photos are this iPhone's, and this is how backup starts (D-008).
+                if !app.onboardingComplete && !backupCardDismissed && activeFilter == nil && !selecting {
+                    TurnOnBackupCard(onDismiss: { withAnimation { backupCardDismissed = true } }) {
+                        app.showStorageChooser = true
+                    }
+                    .padding(.horizontal)
+                    .padding(.vertical, 8)
+                }
+            }
+        }
+        .navigationTitle(selecting ? selectionTitle : (albumFacts != nil && !headerAway ? "" : (activeFilter?.title ?? "Photos")))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
         // Like Photos: once something is picked, the tabs make way for the selection buttons.
         .toolbar(hasSelection ? .hidden : .visible, for: .tabBar)
         .sheet(isPresented: $showLegend) { BadgeLegendView() }
+        .sheet(isPresented: $showSaveAll) {
+            NavigationStack {
+                SaveAllToPhotosView()
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showSaveAll = false } } }
+            }
+        }
         .sheet(isPresented: $showProPaywall) { ProPaywallView() }
         .sheet(isPresented: $showJumpToDate) {
             JumpToDateSheet(datesNewestFirst: entries.compactMap(\.date)) { fraction in
@@ -103,8 +172,8 @@ struct GalleryView: View {
             }
         }
         .task { if !model.loaded { await model.reload() } }
-        .task(id: FilterKey(revision: model.revision, grouping: grouping, size: filterSize, takenOut: takenOut.count)) {
-            let filter = self.filter
+        .task(id: FilterKey(revision: model.revision, grouping: grouping, size: filterSize, takenOut: takenOut.count, menu: menuFilter)) {
+            let filter = self.activeFilter
             let folder = LockedFolderStore.shared
             let source: [GalleryEntry] = {
                 if filter?.needsAllEntries == true {
@@ -114,7 +183,8 @@ struct GalleryView: View {
             }()
             let grouping = self.grouping
             let takenOut = self.takenOut
-            let result = await Task.detached(priority: .userInitiated) { () -> ([GalleryEntry], [GallerySection], [String: GalleryEntry]) in
+            let wantsHeader = showsAlbumHeader
+            let result = await Task.detached(priority: .userInitiated) { () -> ([GalleryEntry], [GallerySection], [String: GalleryEntry], AlbumHeaderFacts?) in
                 let list: [GalleryEntry]
                 if case .locked = filter {
                     list = source
@@ -124,7 +194,8 @@ struct GalleryView: View {
                 var index: [String: GalleryEntry] = [:]
                 index.reserveCapacity(list.count)
                 for e in list { index[e.id] = e }
-                return (list, filter == nil ? [] : GalleryModel.group(list, grouping: grouping), index)
+                let facts = wantsHeader && !list.isEmpty ? AlbumHeaderFacts.make(list) : nil
+                return (list, filter == nil ? [] : GalleryModel.group(list, grouping: grouping), index, facts)
             }.value
             entryById = result.2
             if selecting, !selection.isEmpty {
@@ -134,6 +205,7 @@ struct GalleryView: View {
             if filter != nil {
                 filtered = (result.0, result.1)
                 filteredVersion += 1
+                if result.3 != albumFacts { albumFacts = result.3 }
             }
         }
         .onChange(of: columns) { _, c in
@@ -167,7 +239,7 @@ struct GalleryView: View {
             }
             Button("Cancel", role: .cancel) { pendingMoveToLocked = nil }
         } message: {
-            Text("They’ll leave your library, search and memories on every Lelvo device. Unlock Locked Folder with \(BiometricGate.biometryTitle) to see them again. Files stay in your Telegram library.")
+            Text("They’ll leave your library, search and memories on every Lelvo device. Unlock Locked Folder with \(BiometricGate.biometryTitle) to see them again. Files stay in \(StorageWords.current.yourLibrary).")
         }
         .sheet(isPresented: Binding(
             get: { pendingRemoveFromPhone != nil },
@@ -191,7 +263,7 @@ struct GalleryView: View {
     private var selectedEntries: [GalleryEntry] {
         guard !selection.isEmpty else { return [] }
         if !entryById.isEmpty { return selection.compactMap { entryById[$0] } }
-        return (filter == nil ? model.entries : filtered.entries).filter { selection.contains($0.id) }
+        return (activeFilter == nil ? model.entries : filtered.entries).filter { selection.contains($0.id) }
     }
 
     private var hasSelection: Bool { selecting && !selection.isEmpty }
@@ -228,33 +300,63 @@ struct GalleryView: View {
 
     /// Changes whenever the sections the grid shows change (library reload, regrouping on pinch, filter results).
     private var gridVersion: Int {
-        // Negative so it never matches a library or filter version.
+        // Negative so it never matches a library or filter version; even/odd separates unfiltered from filtered.
         if shown != nil { return -1 - shownVersion }
-        return filter == nil ? model.sectionsRevision : filteredVersion
+        return activeFilter == nil ? model.sectionsRevision * 2 : filteredVersion * 2 + 1
     }
 
     private var grid: some View {
-        NativePhotoGrid(entries: entries, sections: sections, dataVersion: gridVersion, columns: $columns, grouping: grouping,
-                        selecting: selecting, selection: $selection, scrubFraction: scrubFraction, scrubToken: scrubToken, motion: motion,
-                        onLongPress: { entry in
-                            Haptics.press()
-                            selecting = true
-                            selection.insert(entry.id)
-                        },
-                        onViewerPage: { viewerCurrentId = $0 })
-            .ignoresSafeArea(edges: .bottom)
-            .onAppear { NotificationCenter.default.post(name: .galleryDidAppear, object: nil) }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if model.authorization == .limited && filter == nil { limitedBanner.padding(.horizontal).padding(.vertical, 6).background(.bar) }
-            }
-            .overlay(alignment: .trailing) {
-                if sections.count > 3 {
-                    DateScrubber(motion: motion, onJumpToDate: { showJumpToDate = true }) { fraction in
-                        scrubFraction = fraction
-                        scrubToken += 1
-                    }
+        // In a ZStack so only the grid reaches under the bars (an album's cover goes up behind them); the date
+        // scrubber stays inside the safe area.
+        ZStack(alignment: .trailing) {
+            NativePhotoGrid(entries: entries, sections: sections, dataVersion: gridVersion, columns: $columns, grouping: grouping,
+                            selecting: selecting, selection: $selection, scrubFraction: scrubFraction, scrubToken: scrubToken, motion: motion,
+                            onLongPress: { entry in
+                                Haptics.press()
+                                selecting = true
+                                selection.insert(entry.id)
+                            },
+                            onViewerPage: { viewerCurrentId = $0 },
+                            onRefresh: filter == nil ? { await performRefresh() } : nil,
+                            header: albumHeader,
+                            onHeaderScrolledAway: { away in withAnimation(Motion.tap) { headerAway = away } })
+                .fullScreenCover(item: $playingAlbum) { card in
+                    MemoryStoryView(
+                        cards: [card], start: 0,
+                        entriesFor: { c in c.memory.ids.compactMap { entryById[$0] } },
+                        onClose: { playingAlbum = nil },
+                        // Show All from the story: the album is right underneath.
+                        showAll: { _ in playingAlbum = nil }
+                    )
+                }
+                .navigationDestination(isPresented: $showingAlbumMap) {
+                    PhotoMapView(destination: { f in GalleryView(filter: f, embedInNavigation: false) },
+                                 only: Set(filtered.entries.map(\.id)), title: filter?.title ?? "Map")
+                }
+                .ignoresSafeArea(edges: showsAlbumHeader ? [.top, .bottom] : .bottom)
+            if sections.count > 3 {
+                DateScrubber(motion: motion, onJumpToDate: { showJumpToDate = true }) { fraction in
+                    scrubFraction = fraction
+                    scrubToken += 1
                 }
             }
+        }
+        .onAppear { NotificationCenter.default.post(name: .galleryDidAppear, object: nil) }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if model.authorization == .limited && filter == nil { limitedBanner.padding(.horizontal).padding(.vertical, 6).background(.bar) }
+        }
+    }
+
+    private var albumHeader: AnyView? {
+        guard let facts = albumFacts, let title = filter?.title else { return nil }
+        return AnyView(AlbumHeaderView(
+            title: title, facts: facts,
+            play: {
+                guard let story = facts.story else { return }
+                playingAlbum = MemoriesModel.Card(memory: story, title: title, subtitle: facts.detail)
+            },
+            map: { showingAlbumMap = true }
+        ))
     }
 
     /// The whole banner is the button, with the same two choices Apple's apps give: pick more, or allow all.
@@ -277,6 +379,24 @@ struct GalleryView: View {
         .accessibilityHint("Select more photos or allow full access in Settings")
     }
 
+    private var refreshableEmptyState: some View {
+        GeometryReader { geo in
+            ScrollView {
+                emptyState
+                    .frame(minWidth: geo.size.width, minHeight: geo.size.height)
+            }
+            .refreshable { await performRefresh() }
+        }
+    }
+
+    private func performRefresh() async {
+        PhotoAvailability.recheckIfNeeded(force: true)
+        if app.onboardingComplete {
+            await TrashSync.shared.onOpen(force: true)
+        }
+        await model.reload()
+    }
+
     @ViewBuilder private var emptyState: some View {
         switch model.authorization {
         case .denied, .restricted:
@@ -287,16 +407,23 @@ struct GalleryView: View {
             }
         case .notDetermined:
             EmptyStateView(systemImage: "photo.on.rectangle", title: "Allow photo access",
-                           message: "Lelvo needs access to back up your library.", actionTitle: "Allow") {
+                           message: "Lelvo needs access to back up your library.", actionTitle: "Continue") {
                 Task {
                     _ = await PhotoLibraryService.requestAuthorization()
                     model.registerForChangesIfNeeded()
                     await model.reload()
                 }
             }
+        case .limited:
+            // Limited access with nothing picked looked like an empty phone.
+            EmptyStateView(systemImage: "photo.badge.plus", title: "No photos picked",
+                           message: "Lelvo can see only the photos you pick. Pick some, or allow full access in Settings.",
+                           actionTitle: "Select Photos") { presentLimitedPicker() }
         default:
             EmptyStateView(systemImage: "photo.on.rectangle", title: "No photos yet",
-                           message: "Photos and videos on this iPhone, and everything in your Telegram backup, show up here.")
+                           message: app.onboardingComplete
+                               ? "Photos and videos on this iPhone, and everything in \(StorageWords.current.yourLibrary), show up here."
+                               : "Photos and videos on this iPhone show up here.")
         }
     }
 
@@ -332,16 +459,41 @@ struct GalleryView: View {
         if !selecting {
             ToolbarItem(placement: .topBarLeading) {
                 Menu {
-                    Picker("Columns", selection: $columns) {
-                        ForEach([1, 2, 3, 4, 5, 6, 8, 10], id: \.self) { Text("\($0) column\($0 == 1 ? "" : "s")").tag($0) }
+                    if filter == nil {
+                        Section("Show") {
+                            Button { menuFilter = nil } label: {
+                                Label("All Photos", systemImage: menuFilter == nil ? "checkmark" : "photo.on.rectangle")
+                            }
+                            Button { menuFilter = .inCloud } label: {
+                                Label("In the cloud", systemImage: menuFilter == .inCloud ? "checkmark" : "checkmark.icloud")
+                            }
+                            Button { menuFilter = .cloudOnly } label: {
+                                Label("Only in the cloud", systemImage: menuFilter == .cloudOnly ? "checkmark" : "icloud")
+                            }
+                            Button { menuFilter = .notBackedUp } label: {
+                                Label("Not backed up", systemImage: menuFilter == .notBackedUp ? "checkmark" : "icloud.slash")
+                            }
+                        }
+                        Divider()
                     }
-                    Divider()
+                    // Actions first: below eight column sizes they fell off the bottom of the menu on an iPhone.
+                    if app.onboardingComplete {
+                        Button { showSaveAll = true } label: {
+                            Label("Save All to Photos", systemImage: "photo.on.rectangle.angled")
+                        }
+                    }
                     if entries.count > 1 {
                         Button { showJumpToDate = true } label: { Label("Jump to date", systemImage: "calendar") }
                     }
                     Button { showLegend = true } label: { Label("What the icons mean", systemImage: "info.circle") }
-                } label: { Image(systemName: "square.grid.3x3") }
-                .accessibilityLabel("Grid size")
+                    Divider()
+                    Picker("Columns", selection: $columns) {
+                        ForEach([1, 2, 3, 4, 5, 6, 8, 10], id: \.self) { Text("\($0) column\($0 == 1 ? "" : "s")").tag($0) }
+                    }
+                } label: {
+                    Image(systemName: menuFilter == .inCloud ? "checkmark.icloud.fill" : (menuFilter == .cloudOnly ? "icloud.fill" : (menuFilter == .notBackedUp ? "icloud.slash" : "square.grid.3x3")))
+                }
+                .accessibilityLabel("Filter and grid size")
             }
 
         }
@@ -395,13 +547,15 @@ struct GalleryView: View {
                         Label("Back Up \(notBackedUp.count.formatted())", systemImage: "icloud.and.arrow.up")
                             .font(.body.weight(.semibold))
                             .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                             .foregroundStyle(.white)
                             .padding(.horizontal, 22)
                             .frame(height: 50)
                             .background(Color.accentColor, in: Capsule())
                             .contentShape(Capsule())
                     }
-                    .accessibilityLabel("Back up \(notBackedUp.count) to your Telegram library")
+                    .accessibilityLabel("Back up \(notBackedUp.count) to \(StorageWords.current.yourLibrary)")
                 }
                 Spacer(minLength: 12)
                 Button(role: .destructive) { confirmDelete = true } label: {
@@ -510,6 +664,8 @@ struct GalleryView: View {
 
     private func moveToLocked(_ entries: [GalleryEntry]) async {
         guard ProStore.shared.isPro else { showProPaywall = true; return }
+        // Locking backs the photos up first; with no storage that would queue them for a library that doesn't exist.
+        guard AppModel.shared.storageReadyForBackup() else { return }
         pendingMoveToLocked = nil
         do {
             try await BiometricGate.unlock(reason: "Move to Locked folder")
@@ -534,16 +690,19 @@ struct GalleryView: View {
         busyMessage = "Deleting from Photos…"
         defer { busyMessage = nil }
         do {
-            let gone = try await AppEnvironment.shared.freeUpSpace.delete(items)
+            // Live verification runs inside `delete`; don't reject items just because Free Up Space wasn't run in the last 24h.
+            let gone = try await AppEnvironment.shared.freeUpSpace.delete(items, requireFreshVerification: false)
             if gone.isEmpty {
                 ToastCenter.shared.show(.info, "Nothing deleted from Photos",
-                                        detail: "Couldn’t confirm every file in Telegram. Try Free Up Space later.")
+                                        detail: "Couldn’t confirm every file in \(StorageWords.current.name). Try again when connected.")
             } else {
                 ToastCenter.shared.show(.success, "Deleted from Photos on this \(Device.name)",
-                                        detail: "Still in Locked Folder and Telegram.")
+                                        detail: "Still in Locked Folder and \(StorageWords.current.name).")
                 await model.reload()
             }
             Haptics.success()
+        } catch let error as NSError where error.domain == PHPhotosErrorDomain && error.code == PHPhotosError.userCancelled.rawValue {
+            // Cancelled in iOS's own confirmation: nothing happened.
         } catch {
             alert = GalleryAlert(
                 title: "Couldn't delete from Photos",
@@ -648,6 +807,7 @@ struct GalleryView: View {
     }
 
     private func backUp(_ chosen: [GalleryEntry]) {
+        guard AppModel.shared.storageReadyForBackup() else { return }
         let ids = chosen.compactMap { $0.asset?.localIdentifier }
         Task {
             let n = await Task.detached { AppEnvironment.shared.engine.enqueue(localIdentifiers: ids) }.value
@@ -666,7 +826,7 @@ struct GalleryView: View {
             Haptics.success()
             endSelecting()
             alert = GalleryAlert(title: "Removed from this iPhone",
-                                 message: "Backed-up items are still in your Telegram library. Empty Recently Deleted in Photos to free the space now.")
+                                 message: "Backed-up items are still in \(StorageWords.current.yourLibrary). Empty Recently Deleted in Photos to free the space now.")
         } catch let error as NSError where error.domain == PHPhotosErrorDomain && error.code == PHPhotosError.userCancelled.rawValue {
             // Cancelled in iOS's own confirmation: nothing happened.
         } catch {
@@ -719,15 +879,15 @@ struct GalleryView: View {
             guard result.added > 0 else {
                 Haptics.error()
                 alert = GalleryAlert(title: "Nothing was added",
-                                     message: "These items are still backing up. Add them to the album once they're in your Telegram library.")
+                                     message: "These items are still backing up. Add them to the album once they're in \(StorageWords.current.yourLibrary).")
                 return
             }
             Haptics.success()
             endSelecting()
             alert = GalleryAlert(title: "Added \(result.added.formatted()) to “\(title)”",
                                  message: result.failed > 0
-                                    ? "\(result.failed.formatted()) are still backing up and weren't added. Add them once they're in your Telegram library."
-                                    : "Items in your Telegram library join the album in Photos when you save them to this iPhone.")
+                                    ? "\(result.failed.formatted()) are still backing up and weren't added. Add them once they're in \(StorageWords.current.yourLibrary)."
+                                    : "Items in \(StorageWords.current.yourLibrary) join the album in Photos when you save them to this iPhone.")
         } catch is CancellationError {
         } catch {
             Haptics.error()
@@ -747,7 +907,7 @@ struct GalleryView: View {
             takenOut.formUnion(chosen.filter { e in e.asset != nil || name.map { e.item?.albums?.contains($0) == true } == true }.map(\.id))
             if removed < chosen.count {
                 alert = GalleryAlert(title: "Removed \(removed.formatted()) from “\(title)”",
-                                     message: "The others are still backing up. Remove them once they're in your Telegram library.")
+                                     message: "The others are still backing up. Remove them once they're in \(StorageWords.current.yourLibrary).")
             }
         } catch is CancellationError {
         } catch {

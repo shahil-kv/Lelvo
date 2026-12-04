@@ -12,9 +12,9 @@ it does, see [FEATURES.md](FEATURES.md).
 
 | Platform | Get it | Requirements |
 |---|---|---|
+| **iPhone** | [Download on the App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023), or [sideload the IPA](#sideloading-on-iphone) | iOS 17 or later |
 | **Mac** | [Download Lelvo.dmg](https://github.com/shahil-kv/Lelvo/releases/latest/download/Lelvo.dmg), open it and drag Lelvo to Applications | macOS 15 or later, Apple silicon or Intel. Signed and notarized by Apple. |
 | **Android** | Download the `.apk` from the [latest release](https://github.com/shahil-kv/Lelvo/releases/latest) and open it on your phone | Android 10 or later (arm64) |
-| **iPhone** <sup>beta</sup> | [Join the TestFlight beta](https://testflight.apple.com/join/N9uhRuEy), or [sideload the IPA](#sideloading-on-iphone) | iOS 17 or later. App Store release in preparation. |
 
 One library works on all three: a photo backed up on one device shows on the others.
 

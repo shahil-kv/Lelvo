@@ -9,26 +9,48 @@ public enum RunStopCause: Equatable, Sendable {
     case channelUnavailable
     /// The device itself is out of space while exporting or encrypting a file.
     case deviceStorageFull
+    /// The cloud the library lives in is full (Google Drive `storageQuotaExceeded`). Every photo stays on the device.
+    case storageFull
 
-    public var message: String {
-        switch self {
-        case .sessionEnded:
+    /// The words for a library in `kind`: each provider gets its own wording, never leaking another provider's name.
+    public func message(for kind: StorageKind?) -> String {
+        let words = StorageWords(kind: kind)
+        switch (self, kind) {
+        case (.sessionEnded, .telegram?):
             return "Telegram signed you out. Open Lelvo and sign in again. Your photos and the waiting list are kept."
-        case .channelUnavailable:
+        case (.sessionEnded, .drive?):
+            return "Lelvo no longer has access to your Google Drive. Sign in to Google again. Your photos and the waiting list are kept."
+        case (.sessionEnded, .lelvoCloud?), (.sessionEnded, nil):
+            return "Lelvo no longer has access to \(words.yourPlace). Sign in again. Your photos and the waiting list are kept."
+        case (.channelUnavailable, .telegram?):
             return "Lelvo can't write to your Telegram library channel. Check that you are still in it and can post, then back up again."
-        case .deviceStorageFull:
+        case (.channelUnavailable, .drive?):
+            return "Lelvo can't add to your Google Drive library. If its folder is in Drive's trash, restore it from there, then back up again."
+        case (.channelUnavailable, .lelvoCloud?), (.channelUnavailable, nil):
+            return "Lelvo can't write to \(words.yourLibrary). Check your library settings, then back up again."
+        case (.deviceStorageFull, _):
             return "This device is out of storage. Free some space, then back up again. Nothing was lost."
+        case (.storageFull, .drive?):
+            return "Your Google Drive is full. Free up space there or get more storage, then back up again. Every photo stays on this device."
+        case (.storageFull, .telegram?), (.storageFull, .lelvoCloud?), (.storageFull, nil):
+            return "\(words.YourLibrary) is full. Free up space there or get more storage, then back up again. Every photo stays on this device."
         }
     }
+
+    public func actionLabel(for kind: StorageKind?) -> String? {
+        switch (self, kind) {
+        case (.sessionEnded, .drive?): return "Sign in to Google again"
+        case (.sessionEnded, _): return "Sign in again"
+        case (.channelUnavailable, .drive?): return nil
+        case (.channelUnavailable, _): return "Open library settings"
+        case (.deviceStorageFull, _), (.storageFull, _): return nil
+        }
+    }
+
+    public var message: String { message(for: .telegram) }
 
     /// Primary follow-up button for the Backup stopped card (I9). Nil when the user acts outside the app.
-    public var actionLabel: String? {
-        switch self {
-        case .sessionEnded: return "Sign in again"
-        case .channelUnavailable: return "Open library settings"
-        case .deviceStorageFull: return nil
-        }
-    }
+    public var actionLabel: String? { actionLabel(for: .telegram) }
 }
 
 public enum RunStopClassifier {

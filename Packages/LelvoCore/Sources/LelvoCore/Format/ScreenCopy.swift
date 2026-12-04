@@ -10,8 +10,8 @@ public enum ScreenCopyPolicy {
     /// Long side of the copy, in pixels: sharp on any iPhone screen and a Mac window.
     public static let maxPixel = 2048
     public static let jpegQuality = 0.82
-    /// Smaller photos open about as fast as their copy would.
-    public static let minimumBytes: Int64 = 3 << 20
+    /// Smaller photos open quickly as full originals; 5 MiB + RAW targets heavy ProRAW DNGs, 48 MP shots, and large PNGs.
+    public static let minimumBytes: Int64 = 5 << 20
     /// A copy is kept only when it's at most this fraction of the original.
     public static let maximumSizeRatio = 0.5
     static let rawExtensions: Set<String> = ["dng", "arw", "cr2", "cr3", "nef", "nrw", "raf", "orf", "rw2", "pef", "srw", "x3f", "3fr", "iiq"]
@@ -30,6 +30,17 @@ public enum ScreenCopyPolicy {
         guard item.kind == .photo || item.kind == .livePhoto, item.screenCopySkipped != true, !item.hasScreenCopy else { return false }
         let shown = shown(item)
         return shown.size >= minimumBytes || isRAW(shown.name)
+    }
+
+    /// True when a backed-up photo holds a `d` screen copy it no longer needs (under `minimumBytes` and not RAW),
+    /// while its original (`o`) is intact in the cloud so removing `d` can never lose the photo.
+    public static func hasRedundantCopy(_ item: MediaItem) -> Bool {
+        guard item.status == .backedUp,
+              item.kind == .photo || item.kind == .livePhoto,
+              !item.parts("d").isEmpty,
+              !item.parts("o").isEmpty else { return false }
+        let shown = shown(item)
+        return shown.size < minimumBytes && !isRAW(shown.name)
     }
 
     public static func isWorthKeeping(copyBytes: Int64, originalBytes: Int64) -> Bool {

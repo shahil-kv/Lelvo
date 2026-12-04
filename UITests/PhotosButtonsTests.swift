@@ -10,6 +10,9 @@ final class PhotosButtonsTests: XCTestCase {
         continueAfterFailure = true
         app = XCUIApplication()
         app.launchArguments = ["-UITestReset"]
+        // `-UITestReset` wipes the app's data but not the simulator's Photos permission. Once an earlier test allowed it,
+        // the simulator's own photos (phone-only, with places) joined this all-cloud demo grid and the taps hit them.
+        app.resetAuthorizationStatus(for: .photos)
         app.launch()
     }
 
@@ -28,6 +31,7 @@ final class PhotosButtonsTests: XCTestCase {
         let phone = app.textFields["Phone number"]
         XCTAssertTrue(phone.waitForExistence(timeout: 15))
         let dial = app.textFields["Country code"]
+        dial.waitUntilHittable()
         dial.tap()
         // The first tap can land before the field takes focus on a cold simulator.
         if !app.keyboards.firstMatch.waitForExistence(timeout: 3) { dial.tap() }

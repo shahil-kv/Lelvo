@@ -82,7 +82,7 @@ fun RemovedScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Modifi
                 Messages.show(Messages.Style.Failure, "Couldn't recover", e.message ?: "Try again.", seconds = 5.0)
                 -1
             }
-            if (recovered > 0) Messages.show(Messages.Style.Success, if (recovered == 1) "Recovered 1 item" else "Recovered $recovered items", "It's back in your Telegram library.")
+            if (recovered > 0) Messages.show(Messages.Style.Success, if (recovered == 1) "Recovered 1 item" else "Recovered $recovered items", "It's back in ${app.library.words.yourLibrary}.")
             else if (recovered == 0) Messages.show(Messages.Style.Info, "Already backed up")
         }
         reload++

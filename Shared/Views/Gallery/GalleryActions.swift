@@ -28,12 +28,23 @@ enum GalleryActions {
         return try env.media.shareableCopy(of: cached, filename: CloudMediaService.displayedFilename(item))
     }
 
+    /// Distinguishes Photos refusing a file from network/storage/permission failures during bulk restore.
+    enum SaveToPhotosError: LocalizedError {
+        case photosRejected(Error)
+        var errorDescription: String? {
+            switch self {
+            case .photosRejected(let err): return err.localizedDescription
+            }
+        }
+    }
+
     /// Puts a cloud item back into Photos as it was (`RestorePlan`): the untouched original with its edit shown and
     /// revertible, the RAW of a RAW + JPEG pair, the Live Photo's video, favourite, hidden, date, place and albums. Then
     /// links it so it isn't uploaded again. `progress` (0…1) follows the download of the original, the slow part.
+    /// `bulk`: evict TDLib's cached copy and skip the viewing cache so large restores don't fill the device.
     /// Returns the new asset's local identifier.
     @discardableResult
-    static func saveToPhotos(_ item: MediaItem, progress: (@Sendable (Double) -> Void)? = nil) async throws -> String? {
+    static func saveToPhotos(_ item: MediaItem, bulk: Bool = false, progress: (@Sendable (Double) -> Void)? = nil) async throws -> String? {
         let env = AppEnvironment.shared
         let started = Date()
         let status = PhotoLibraryService.authorizationStatus
@@ -44,9 +55,17 @@ enum GalleryActions {
         for role in plan.downloads {
             try Task.checkCancellation()
             do {
-                files[role] = try await env.media.restoreFile(for: item, role: role, progress: role == "o" ? progress : nil)
+                files[role] = try await env.media.restoreFile(for: item, role: role, evict: bulk, progress: role == "o" ? progress : nil)
             } catch where role != "o" && role != "pv" {
-                // An extra that can't be read only makes the restore less complete; the photo itself still comes back.
+                // Never swallow cancellation, rate limits, network loss, or disk-full errors on extra roles.
+                if error is CancellationError { throw error }
+                if case .floodWait = error.backupKind { throw error }
+                if case .transient = error.backupKind { throw error }
+                if case .auth = error.backupKind { throw error }
+                let ns = error as NSError
+                if RunStopClassifier.isDiskFull(domain: ns.domain, code: ns.code) { throw error }
+                if ns.domain == NSURLErrorDomain { throw error }
+                // A missing or unreadable extra only makes the restore less complete; the photo itself still comes back.
                 AppLog.shared.warn("Restoring \(item.filename) without its \(role): \(error.localizedDescription)")
             }
         }
@@ -57,14 +76,23 @@ enum GalleryActions {
             var copy = item
             copy.albums = all
             let latest = MetaLog.latest((try? env.store.metaNotes()) ?? [])
-            let waiting = env.library.chatId.flatMap { try? env.store.queuedMetaChanges(chatId: $0)[item.id] }
+            let waiting = env.library.location.flatMap { try? env.store.queuedMetaChanges(libraryKey: $0.key)[item.id] }
             MetaLog.apply(MetaLog.values(for: item.id, latest: latest, waiting: waiting), to: &copy)
             albums = copy.albums ?? []
         }
         let took = Date().timeIntervalSince(started)
         appLog(String(format: "Downloaded %@ to save: %@ in %.0f s (%@/s)", item.filename, Format.bytes(item.fileSize), took,
                       Format.bytes(Int64(Double(item.fileSize) / max(took, 0.1)))))
-        let newId = try await env.photos.restore(item, plan: plan, files: files, albums: albums)
+        let newId: String?
+        do {
+            newId = try await env.photos.restore(item, plan: plan, files: files, albums: albums)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let err as PhotoLibraryError {
+            throw err
+        } catch {
+            throw SaveToPhotosError.photosRejected(error)
+        }
         if let newId { try env.store.update(id: item.id) { $0.localIdentifier = newId } }
         return newId
     }
@@ -153,12 +181,12 @@ enum GalleryActions {
     /// messages stay in the channel for `CloudTrash.retention`, so a mistaken delete can be undone.
     static func deleteFromCloud(_ items: [MediaItem]) async throws {
         let env = AppEnvironment.shared
-        let telegram = await env.td.telegramTime()
+        let telegram = await env.storage?.serverTime(timeout: 0)
         logClockGap(telegram)
         let deletedAt = CloudTrash.deletedAt(device: Date(), telegram: telegram)
         var moved = 0
         for item in items {
-            guard try env.store.changeTrashState(id: item.id, op: .delete, chatId: TrashSync.shared.noteChatId, { CloudTrash.trash(&$0, now: deletedAt) })?.status == .trashed else { continue }
+            guard try env.store.changeTrashState(id: item.id, op: .delete, libraryKey: TrashSync.shared.noteLibraryKey, { CloudTrash.trash(&$0, now: deletedAt) })?.status == .trashed else { continue }
             moved += 1
             appLog("Moved \(item.filename) to Recently Deleted")
         }
@@ -166,9 +194,10 @@ enum GalleryActions {
     }
 
     /// How far this device's clock is from Telegram's: explains a wrong "days left", and shows the clock check works.
-    private static func logClockGap(_ telegram: Date?) {
-        guard let telegram else { appLog("Telegram's time isn't known yet"); return }
-        appLog("Telegram's time differs from this device by \(Int(Date().timeIntervalSince(telegram))) s")
+    private static func logClockGap(_ server: Date?) {
+        let name = StorageWords.current.name
+        guard let server else { appLog("\(name)'s time isn't known yet"); return }
+        appLog("\(name)'s time differs from this device by \(Int(Date().timeIntervalSince(server))) s")
     }
 
     /// Recovers the items, except ones whose messages are being deleted right now or are already gone. Needs a connection:
@@ -177,7 +206,7 @@ enum GalleryActions {
     static func recover(_ items: [MediaItem]) async throws -> Int {
         let env = AppEnvironment.shared
         if !DemoMode.isActive {
-            guard await env.td.telegramTime(timeout: 10) != nil else { throw TrashError.needsConnection }
+            guard await env.storage?.serverTime(timeout: 10) != nil else { throw TrashError.needsConnection }
             // A connection lost from here on could wait for ever, with the screen busy.
             do { try await withDeadline(seconds: 120) { try await env.library.catchUp() } } catch { throw TrashError.needsConnection }
         }
@@ -188,24 +217,28 @@ enum GalleryActions {
         // Recovered on another device in the meantime.
         recovered += current.filter { $0.status != .trashed }.count
         let trashed = current.filter { $0.status == .trashed }
-        var inChannel = Set<Int64>()
+        var inChannel = Set<ObjectRef>()
         if !DemoMode.isActive {
             // Without a library nothing is known about these messages, which mustn't read as "they're gone".
-            guard let chatId = env.library.chatId else { throw TrashError.needsConnection }
-            let ids = trashed.flatMap(\.allMessageIds)
-            do { inChannel = try await withDeadline(seconds: 120) { try await env.td.existingMessages(chatId: chatId, ids: ids) } }
+            guard let storage = env.storage else { throw TrashError.needsConnection }
+            // Each object where it is stored. An object of another storage than the library's can't be checked here,
+            // so it counts as still there: never "gone" for want of asking.
+            let refs = trashed.flatMap(\.allRefs)
+            let foreign = Set(refs.filter { $0.provider != storage.kind })
+            let mine = refs.filter { $0.provider == storage.kind }
+            do { inChannel = foreign.union(try await withDeadline(seconds: 120) { try await storage.exists(mine) }) }
             catch { throw TrashError.needsConnection }
         }
-        let noteChat = TrashSync.shared.noteChatId
+        let noteKey = TrashSync.shared.noteLibraryKey
         for item in trashed {
-            if !DemoMode.isActive, TrashLog.allMessagesGone(item, existing: inChannel) {
+            if !DemoMode.isActive, TrashLog.allObjectsGone(item, existing: inChannel) {
                 try env.store.forgetDeletedItem(item)
                 gone += 1
                 continue
             }
             // Holding the gate means a deletion can't start on this item while it's recovered, and vice versa.
             let done = try TrashGate.shared.ifNotDeleting(item.id) {
-                try env.store.changeTrashState(id: item.id, op: .recover, chatId: noteChat) { CloudTrash.recover(&$0) }
+                try env.store.changeTrashState(id: item.id, op: .recover, libraryKey: noteKey) { CloudTrash.recover(&$0) }
             }
             if done {
                 back += 1
@@ -227,7 +260,7 @@ enum GalleryActions {
     static func deletePermanently(_ items: [MediaItem], expiredBy: Date? = nil) async throws {
         let env = AppEnvironment.shared
         guard !items.isEmpty else { return }
-        if !DemoMode.isActive { try await env.td.waitUntilReady(timeout: 20) }
+        if !DemoMode.isActive { try await env.waitForStorage(timeout: 20) }
         for (index, batch) in CloudTrash.deleteBatches(items).enumerated() {
             if index > 0, !DemoMode.isActive { try await Task.sleep(nanoseconds: UInt64(BackupEngine.uploadSpacing * 1_000_000_000)) }
             while true {
@@ -236,7 +269,7 @@ enum GalleryActions {
                     break
                 } catch {
                     // The gate is released while waiting, so Recover still works, and the batch is checked again afterwards.
-                    guard case .floodWait(let seconds)? = (error as? TDServiceError)?.kind else { throw error }
+                    guard case .floodWait(let seconds)? = error.backupKind else { throw error }
                     env.engine.holdForFlood(seconds)
                     try await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000)
                 }
@@ -261,8 +294,9 @@ enum GalleryActions {
         defer { claimed.forEach { TrashGate.shared.release($0.id) } }
         guard !claimed.isEmpty else { return }
         if !DemoMode.isActive {
-            guard let chatId = env.library.chatId else { throw LibraryError.noLibrary }
-            try await env.td.deleteMessages(chatId: chatId, ids: claimed.flatMap(\.allMessageIds))
+            guard let storage = env.storage else { throw LibraryError.noLibrary }
+            // Each object where it is stored; the provider leaves alone any ref that isn't its own.
+            try await storage.delete(claimed.flatMap(\.allRefs))
         }
         for item in claimed {
             try env.store.forgetDeletedItem(item)
@@ -290,19 +324,19 @@ enum GalleryActions {
         guard env.isConfigured, env.library.isUnlocked else { return }
         // Nothing due by this device's clock means nothing is due at all: the earlier clock decides.
         guard trashedItems().contains(where: { CloudTrash.isExpired($0) }) else { return }
-        let telegram = await env.td.telegramTime(timeout: 30)
+        let telegram = await env.storage?.serverTime(timeout: 30)
         logClockGap(telegram)
         guard let now = CloudTrash.expiryClock(device: Date(), telegram: telegram) else {
-            appLog("Kept Recently Deleted as it is: Telegram's time isn't known yet")
+            appLog("Kept Recently Deleted as it is: \(StorageWords.current.name)'s time isn't known yet")
             return
         }
         do {
             // A recover on another device must be seen before anything goes. Items no note keeps here anymore follow Telegram.
             try await env.library.catchUp()
-            guard !env.library.needsRepairScan, let chatId = env.library.chatId else { return }
+            guard !env.library.needsRepairScan, let location = env.library.location else { return }
             try await TrashSync.shared.followTelegram()
             let newest = TrashLog.latest(try env.store.trashNotes())
-            let waiting = Set(try env.store.queuedTrashChanges(chatId: chatId).values.flatMap { $0 })
+            let waiting = Set(try env.store.queuedTrashChanges(libraryKey: location.key).values.flatMap { $0 })
             let due = trashedItems().filter { CloudTrash.isExpired($0, now: now) && (!TrashSync.sendsNotes || TrashLog.mayPurge($0, latest: newest[$0.id], waiting: waiting)) }
             try await deletePermanently(due, expiredBy: now)
         } catch {
@@ -317,10 +351,10 @@ enum TrashError: LocalizedError {
     case needsConnection
     var errorDescription: String? {
         switch self {
-        case .alreadyDeleting: return "Some items were already being removed from your Telegram library and couldn't be recovered."
-        case .alreadyGone(let count): return count == 1 ? "This photo was already deleted from your Telegram library on another device, so it can't be recovered."
-            : "\(count) photos were already deleted from your Telegram library on another device, so they can't be recovered."
-        case .needsConnection: return "Couldn't reach Telegram. Check your connection and try again."
+        case .alreadyDeleting: return "Some items were already being removed from \(StorageWords.current.yourLibrary) and couldn't be recovered."
+        case .alreadyGone(let count): return count == 1 ? "This photo was already deleted from \(StorageWords.current.yourLibrary) on another device, so it can't be recovered."
+            : "\(count) photos were already deleted from \(StorageWords.current.yourLibrary) on another device, so they can't be recovered."
+        case .needsConnection: return "Couldn't reach \(StorageWords.current.name). Check your connection and try again."
         }
     }
 }
@@ -356,4 +390,7 @@ final class TrashGate: @unchecked Sendable {
 extension Notification.Name {
     /// An album was made or items were added to one: album lists read Photos again.
     static let albumsChanged = Notification.Name("LelvoAlbumsChanged")
+    /// Photos told us its library changed (a photo taken, an album another app made). Album lists read it again then,
+    /// rather than on every visit.
+    static let photoLibraryChanged = Notification.Name("LelvoPhotoLibraryChanged")
 }

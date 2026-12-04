@@ -1,3 +1,4 @@
+import LelvoCore
 import SwiftUI
 
 /// Gate for Locked folder: Pro paywall, Google Photos–style first-time setup, then Face ID / passcode, then content.
@@ -70,7 +71,7 @@ struct LockedFolderGate<Content: View>: View {
         ContentUnavailableView {
             Label("Locked folder", systemImage: "lock.fill")
         } description: {
-            Text("Photos you move here stay hidden in Lelvo on every device signed into this library. Unlock with \(BiometricGate.biometryTitle). Your Telegram library still holds the files.")
+            Text("Photos you move here stay hidden in Lelvo on every device signed into this library. Unlock with \(BiometricGate.biometryTitle). \(StorageWords.current.YourLibrary) still holds the files.")
         } actions: {
             Button {
                 Task { await setup() }
@@ -180,7 +181,10 @@ struct LockedFolderSettingsView: View {
             Section {
                 LabeledContent("Unlock with", value: BiometricGate.biometryTitle)
             } footer: {
-                Text("Locked membership syncs through your Telegram library as a small note (like favorites), so every Lelvo device agrees. Photo files are never moved or deleted. Sharing and deleting are blocked inside Locked Folder. Opening the channel in Telegram can still list files unless the library is end-to-end encrypted.")
+                Text(AppEnvironment.shared.usesTelegram
+                     ? "Locked membership syncs through \(StorageWords.current.yourLibrary) as a small note (like favorites), so every Lelvo device agrees. Photo files are never moved or deleted. Sharing and deleting are blocked inside Locked Folder. Opening the channel in Telegram can still list files unless the library is end-to-end encrypted."
+                     // Notes don't sync through Drive yet (phase-3-drive.md, stage 2): say only what works (D-009).
+                     : "Locked membership is kept on this \(Device.name). Photo files are never moved or deleted. Sharing and deleting are blocked inside Locked Folder.")
             }
         }
         .navigationTitle("Locked Folder")

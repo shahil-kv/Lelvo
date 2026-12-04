@@ -103,9 +103,10 @@ internal fun BackupOptionsScreen(prefs: Prefs, onAlbums: () -> Unit, onRulesChan
         ToggleRow("Make fast versions of videos", null, fast) { fast = it; prefs.streamingCopies = it }
         SettingRow("Play cloud videos", quality.label) { picking = "quality" }
         ToggleRow("Loop videos", null, loop) { loop = it; prefs.loopVideos = it }
+        val words = (androidx.compose.ui.platform.LocalContext.current.applicationContext as app.lelvo.android.LelvoApp).library.words
         Footnote(
             "A fast version is a small copy (about a tenth of the size) made while a video is backed up, so it plays at once " +
-                "from your Telegram library. The original is always kept. Automatic plays the fast version when the " +
+                "from ${words.yourLibrary}. The original is always kept. Automatic plays the fast version when the " +
                 "connection is too slow for the original; you can switch in the video at any time.",
         )
     }

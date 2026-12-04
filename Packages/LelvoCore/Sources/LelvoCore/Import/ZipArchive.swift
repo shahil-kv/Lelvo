@@ -73,10 +73,13 @@ public final class ZipArchive: @unchecked Sendable {
         if eocd >= 20, tail.u32(eocd - 20) == 0x07064b50 {
             try handle.seek(toOffset: tail.u64(eocd - 20 + 8))
             let record = try handle.read(upToCount: 56) ?? Data()
-            guard record.count == 56, record.u32(0) == 0x06064b50 else { throw ZipError.truncated }
-            count = Int64(record.u64(32))
-            centralSize = Int64(record.u64(40))
-            centralOffset = Int64(record.u64(48))
+            guard record.count == 56, record.u32(0) == 0x06064b50,
+                  let c = Int64(exactly: record.u64(32)),
+                  let cs = Int64(exactly: record.u64(40)),
+                  let co = Int64(exactly: record.u64(48)) else { throw ZipError.truncated }
+            count = c
+            centralSize = cs
+            centralOffset = co
         }
         guard centralOffset >= 0, centralSize >= 0, centralOffset + centralSize <= fileSize else { throw ZipError.truncated }
 
@@ -112,10 +115,19 @@ public final class ZipArchive: @unchecked Sendable {
                 let fieldEnd = min(field + length, extraEnd)
                 if id == 0x0001 {
                     // ZIP64: only the fields whose 32-bit value is 0xFFFFFFFF, in this order.
-                    if size == 0xFFFF_FFFF, field + 8 <= fieldEnd { size = Int64(central.u64(field)); field += 8 }
-                    if compressed == 0xFFFF_FFFF, field + 8 <= fieldEnd { compressed = Int64(central.u64(field)); field += 8 }
-                    if offset == 0xFFFF_FFFF, field + 8 <= fieldEnd { offset = Int64(central.u64(field)) }
-                } else if id == 0x5455, length >= 5, central[central.startIndex + field] & 1 != 0 {
+                    if size == 0xFFFF_FFFF, field + 8 <= fieldEnd {
+                        guard let v = Int64(exactly: central.u64(field)) else { throw ZipError.truncated }
+                        size = v; field += 8
+                    }
+                    if compressed == 0xFFFF_FFFF, field + 8 <= fieldEnd {
+                        guard let v = Int64(exactly: central.u64(field)) else { throw ZipError.truncated }
+                        compressed = v; field += 8
+                    }
+                    if offset == 0xFFFF_FFFF, field + 8 <= fieldEnd {
+                        guard let v = Int64(exactly: central.u64(field)) else { throw ZipError.truncated }
+                        offset = v
+                    }
+                } else if id == 0x5455, field + 5 <= fieldEnd, central[central.startIndex + field] & 1 != 0 {
                     // Extended timestamp: the modification time in UTC, better than the zone-less MS-DOS time.
                     modified = Date(timeIntervalSince1970: TimeInterval(central.u32(field + 1)))
                 }

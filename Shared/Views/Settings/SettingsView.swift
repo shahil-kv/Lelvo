@@ -18,6 +18,8 @@ struct SettingsView: View {
     @State private var alert: GalleryAlert?
     @State private var busy = false
     @State private var confirmReset = false
+    @State private var confirmSwitch = false
+    @State private var deleting = false
 
     private var env: AppEnvironment { AppEnvironment.shared }
     @Environment(\.dismiss) private var dismiss
@@ -25,91 +27,161 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    LabeledContent("Signed in as", value: accountName)
-                    NavigationLink { LibrarySettingsView() } label: {
-                        LabeledContent("Library", value: libraryName)
+                if !app.onboardingComplete {
+                    // No storage yet: one row that says so, and the way to start. Library and account rows come once
+                    // a storage kind is chosen.
+                    Section {
+                        LabeledContent("Storage", value: "Not connected")
+                        Button(OnboardingCopy.current.backupCardButton) {
+                            dismiss()
+                            // After the sheet has gone: one sheet at a time.
+                            Task { try? await Task.sleep(for: .milliseconds(450)); app.showStorageChooser = true }
+                        }
+                    } header: { Text("Backup") } footer: { Text(OnboardingCopy.current.noStorageBackupBody) }
+                } else {
+                    Section {
+                        NavigationLink { LibrarySettingsView() } label: {
+                            AccountCard(name: accountName, storage: StorageWords.current.name, library: libraryName,
+                                        isDrive: StorageWords.current.kind == .drive)
+                        }
+                        .onAppear { Task { libraryName = await env.library.title() } }
+                        // Only when Telegram would delete the account sooner than the maximum: a fix, not a status.
+                        if let days = accountTtl, days < 730 {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Label("Telegram deletes your account after \(days >= 365 ? "\(days / 365) year" : "\(days / 30) months") of inactivity, and your library with it.",
+                                      systemImage: "exclamationmark.triangle.fill")
+                                    .font(.footnote).foregroundStyle(.orange)
+                                Button("Change to 2 years (the maximum)") {
+                                    run("Set to 2 years") {
+                                        try await env.td.setAccountTtl(days: 730)
+                                        accountTtl = 730
+                                    }
+                                }
+                                .font(.subheadline.weight(.semibold))
+                            }
+                            .padding(.vertical, 4)
+                        }
                     }
-                    .onAppear { Task { libraryName = await env.library.title() } }
-                    LabeledContent("Encryption", value: env.library.isEncrypted ? "End-to-end" : "Standard")
-                    if let days = accountTtl, days >= 730 {
-                        Label("Account kept for 2 years without use", systemImage: "checkmark.shield.fill")
-                            .foregroundStyle(.green)
-                            .font(.subheadline)
+                }
+
+                if ProStore.offered {
+                    Section {
+                        NavigationLink { ProPaywallView() } label: {
+                            ToolLabel("Lelvo Pro", pro.isPro ? "On" : "More tools for your library", symbol: "sparkles",
+                                      tint: DS.ColorToken.brand)
+                        }
                     }
-                    if let days = accountTtl, days < 730 {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Label("Telegram deletes your account after \(days >= 365 ? "\(days / 365) year" : "\(days / 30) months") of inactivity, and your library with it.",
-                                  systemImage: "exclamationmark.triangle.fill")
-                                .font(.footnote).foregroundStyle(.orange)
-                            Button("Change to 2 years (the maximum)") {
-                                run("Set to 2 years") {
-                                    try await env.td.setAccountTtl(days: 730)
-                                    accountTtl = 730
+                }
+
+                // Backup rules and export do nothing without storage, so they come with it, as on Android.
+                if app.onboardingComplete {
+                    Section {
+                        Toggle(isOn: $autoBackup) {
+                            ToolLabel("Automatic backup", symbol: "icloud.and.arrow.up.fill", tint: .accentColor)
+                        }
+                        NavigationLink { BackupOptionsView() } label: {
+                            ToolLabel("Backup options", backupSummary, symbol: "slider.horizontal.3", tint: .gray)
+                        }
+                    } header: { Text("Backup") } footer: {
+                        Text(autoBackup
+                             ? "Lelvo backs up when you open it, in short background moments and overnight."
+                             : "Nothing uploads on its own. Use Back up now on the Backup tab.")
+                    }
+
+                    Section("Privacy") {
+                        if env.library.isEncrypted {
+                            NavigationLink { EncryptionSettingsView() } label: {
+                                LabeledContent {
+                                    Text(env.library.needsHeaderUpgrade ? "Add key" : "End-to-end")
+                                        .foregroundStyle(env.library.needsHeaderUpgrade ? DS.ColorToken.attention : .secondary)
+                                } label: {
+                                    ToolLabel("Encryption", symbol: "lock.fill", tint: DS.ColorToken.verified)
                                 }
                             }
-                            .font(.subheadline.weight(.semibold))
+                        } else {
+                            LabeledContent { Text("Standard") } label: {
+                                ToolLabel("Encryption", symbol: "lock.open.fill", tint: .gray)
+                            }
                         }
-                        .padding(.vertical, 4)
+                        if ProStore.offered && pro.isPro {
+                            NavigationLink { LockedFolderSettingsView() } label: {
+                                ToolLabel("Locked Folder", symbol: "lock.rectangle.stack.fill", tint: .indigo)
+                            }
+                        }
                     }
-                } header: { Text("Telegram") }
-
-                Section {
-                    Toggle("Back up new photos automatically", isOn: $autoBackup)
-                    NavigationLink { BackupOptionsView() } label: {
-                        LabeledContent("Backup options", value: backupSummary)
-                    }
-                } header: { Text("Backup") } footer: {
-                    Text(autoBackup
-                         ? "Lelvo backs up when you open it, in short background moments and overnight."
-                         : "Nothing uploads on its own: use Back up now on the Backup tab, or Back up on the photos you choose.")
                 }
 
-                Section {
-                    NavigationLink("Memories") { MemoriesSettingsView() }
-                    if ProStore.offered { proRows }
-                }
-
-                Section {
+                Section("Photos") {
+                    NavigationLink { MemoriesSettingsView() } label: {
+                        ToolLabel("Memories", symbol: "sparkles.rectangle.stack.fill", tint: .orange)
+                    }
                     NavigationLink { StorageSettingsView() } label: {
-                        LabeledContent("Storage", value: usage.map { Format.bytes($0.thumbnails + $0.originals + $0.telegram) } ?? "…")
+                        LabeledContent { Text(usage.map { Format.bytes($0.thumbnails + $0.originals + $0.telegram) } ?? "…") } label: {
+                            ToolLabel("Storage on this \(Device.name)", symbol: "internaldrive.fill", tint: .gray)
+                        }
                     }
-                } footer: {
-                    Text("Space used on this \(Device.name) by cloud previews you've viewed. Your photos aren't affected.")
                 }
 
-                Section {
-                    NavigationLink { ExportLibraryView() } label: {
-                        Label("Download a copy of your library", systemImage: "square.and.arrow.down.on.square")
+                if app.onboardingComplete {
+                    Section {
+                        NavigationLink { SaveAllToPhotosView() } label: {
+                            ToolLabel("Save all to Photos", symbol: "photo.on.rectangle.angled", tint: .blue)
+                        }
+                        NavigationLink { ExportLibraryView() } label: {
+                            ToolLabel("Download a copy", "To Files or an external drive", symbol: "square.and.arrow.down.fill", tint: .blue)
+                        }
+                    } header: { Text("Your data") } footer: {
+                        Text("Your library is never locked in.")
                     }
-                } header: { Text("Your data") } footer: {
-                    Text("Everything you've backed up, saved to Files or an external drive. Your library is never locked in.")
                 }
 
                 Section("Help") {
-                    Link(destination: AppLinks.community) {
-                        Label {
-                            Text("Lelvo group on Telegram")
-                            Text("Bugs, ideas and help. \(AppLinks.developerName) reads every message.")
-                        } icon: { Image(systemName: "bubble.left.and.bubble.right") }
+                    Link(destination: AppLinks.faq) {
+                        ToolLabel("Questions and answers", symbol: "questionmark", tint: .blue)
                     }
-                    NavigationLink { FeedbackView(kind: .bug) } label: { Label("Report a problem", systemImage: "ladybug") }
-                    NavigationLink { FeedbackView(kind: .idea) } label: { Label("Suggest a feature", systemImage: "lightbulb") }
-                    NavigationLink { LogsView() } label: { Label("Logs", systemImage: "doc.text.magnifyingglass") }
-                    NavigationLink { AboutView() } label: { Label("About & licenses", systemImage: "info.circle") }
+                    Link(destination: AppLinks.community) {
+                        ToolLabel("Lelvo group on Telegram", "\(AppLinks.developerName) reads every message", symbol: "bubble.left.and.bubble.right.fill", tint: .blue)
+                    }
+                    NavigationLink { FeedbackView(kind: .bug) } label: { ToolLabel("Report a problem", symbol: "ladybug.fill", tint: .orange) }
+                    NavigationLink { FeedbackView(kind: .idea) } label: { ToolLabel("Suggest a feature", symbol: "lightbulb.fill", tint: .orange) }
+                    NavigationLink { AboutView() } label: { ToolLabel("About", "Version, licenses and logs", symbol: "info", tint: .gray) }
+                }
+                .foregroundStyle(.primary)
+
+                if app.onboardingComplete {
+                    Section("Account") {
+                        // Only when there's another kind to move to in this build (D-009: no rows that lead nowhere).
+                        if OnboardingCopy.current.kinds.count > 1 {
+                            Button { confirmSwitch = true } label: {
+                                ToolLabel("Change storage", "Sign out, then choose where to back up", symbol: "arrow.left.arrow.right", tint: .gray)
+                            }
+                        }
+                        Button { confirmReset = true } label: {
+                            ToolLabel("Sign out", symbol: "rectangle.portrait.and.arrow.right", tint: .gray)
+                        }
+                    }
+                    .foregroundStyle(.primary)
+
+                    Section {
+                        Button(role: .destructive) { deleting = true } label: {
+                            ToolLabel("Delete library", symbol: "trash.fill", tint: .red)
+                        }
+                        .foregroundStyle(.red)
+                    } header: {
+                        Text("Danger zone").foregroundStyle(.red)
+                    } footer: {
+                        Text(StorageWords.current.deleteSummary(libraryName: libraryName, deviceName: Device.name))
+                    }
                 }
 
-                Section {
-                    Button("Sign out and reset this \(Device.name)", role: .destructive) { confirmReset = true }
-                } footer: {
-                    Text("Signs out of Telegram on this \(Device.name) and removes local data. Your Telegram library is not touched; sign in again to restore it.")
-                }
+                Section {} footer: { SettingsFooter() }
             }
             .navigationTitle("Settings")
             // Opened as a sheet from the gear in Photos.
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .disabled(busy)
             .overlay { if busy { ProgressView().padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)) } }
+            .onAppear { refreshUsage() }
             .task {
                 refreshUsage()
                 if DemoMode.isActive {
@@ -117,40 +189,49 @@ struct SettingsView: View {
                     libraryName = "Demo library"
                     return
                 }
-                accountName = await env.td.displayName() ?? (env.td.isReady ? "—" : "Not connected")
+                guard app.onboardingComplete else { return }
+                if env.usesTelegram {
+                    accountName = await env.td.displayName() ?? (env.td.isReady ? "—" : "Not connected")
+                } else {
+                    // The Google account's name, from Drive; never Telegram's state for a Drive library.
+                    accountName = (try? await env.storage?.account().displayName).flatMap { $0.isEmpty ? nil : $0 } ?? "Not connected"
+                }
                 libraryName = await env.library.title()
-                accountTtl = await env.td.accountTtlDays()
+                // Telegram deletes inactive accounts; Drive doesn't, so there's nothing to warn about there.
+                if env.usesTelegram { accountTtl = await env.td.accountTtlDays() }
             }
             .alert("Sign out of Lelvo?", isPresented: $confirmReset) {
                 Button("Cancel", role: .cancel) {}
                 Button("Sign Out", role: .destructive) { app.reset() }
             } message: {
-                Text("This \(Device.name) is signed out of Telegram and Lelvo's local data is removed. Your backup in Telegram isn't touched; sign in again to get it back.")
+                Text("This \(Device.name) is signed out of \(StorageWords.current.name) and Lelvo's local data is removed. Your backup in \(StorageWords.current.name) isn't touched; sign in again to get it back.")
+            }
+            .alert("Sign out of \(StorageWords.current.name)?", isPresented: $confirmSwitch) {
+                Button("Cancel", role: .cancel) {}
+                Button("Sign Out and Choose", role: .destructive) { leave(chooseStorage: true) }
+            } message: {
+                Text("\(StorageWords.current.YourLibrary) stays as it is. Next, choose where to back up.")
+            }
+            .sheet(isPresented: $deleting) {
+                DeleteLibraryView { chooseStorage in
+                    deleting = false
+                    leave(chooseStorage: chooseStorage)
+                }
             }
             .alert(item: $alert) { a in Alert(title: Text(a.title), message: Text(a.message)) }
         }
     }
 
-    @ViewBuilder private var proRows: some View {
-        NavigationLink {
-            ProPaywallView()
-        } label: {
-            HStack {
-                Text("Lelvo Pro")
-                ProBadge()
-                Spacer()
-                Text(pro.isPro ? "On" : "Off").foregroundStyle(.secondary)
-            }
-        }
-        if pro.isPro {
-            NavigationLink {
-                LockedFolderSettingsView()
-            } label: {
-                HStack {
-                    Text("Locked Folder")
-                    ProBadge()
-                }
-            }
+    /// Closes Settings, signs this device out and, when asked, opens the storage chooser once the reset is done.
+    private func leave(chooseStorage: Bool) {
+        dismiss()
+        app.reset()
+        guard chooseStorage else { return }
+        Task {
+            await app.waitForReset()
+            // After Settings has gone: one sheet at a time.
+            try? await Task.sleep(for: .milliseconds(450))
+            app.showStorageChooser = true
         }
     }
 
@@ -187,10 +268,14 @@ struct AlbumPickerView: View {
 
     var body: some View {
         List {
-            Picker("Back up", selection: $mode) {
-                ForEach(Prefs.AlbumMode.allCases) { Text($0.title).tag($0.rawValue) }
+            Section {
+                Picker("Back up", selection: $mode) {
+                    ForEach(Prefs.AlbumMode.allCases) { Text($0.title).tag($0.rawValue) }
+                }
+                .pickerStyle(.inline)
+            } footer: {
+                Text("Shared albums aren't backed up: they hold smaller copies. To back up a photo from one, save it to your library in Photos first.")
             }
-            .pickerStyle(.inline)
             if mode != Prefs.AlbumMode.all.rawValue {
                 Section(mode == Prefs.AlbumMode.include.rawValue ? "Include" : "Exclude") {
                     ForEach(albums) { album in
@@ -269,7 +354,7 @@ struct AboutView: View {
         List {
             Section {
                 LabeledContent("Version", value: Bundle.main.displayVersion)
-                Text("Lelvo backs up your photos to a private channel in your own Telegram account. No servers, no analytics, no ads.")
+                Text(StorageWords.current.aboutStorage)
             }
             #if DEBUG
             // Developer builds only, kept out of the main Settings list.
@@ -281,12 +366,21 @@ struct AboutView: View {
             }
             #endif
             Section {
+                #if os(macOS)
                 Link(destination: AppLinks.faq) { Label("Questions and answers", systemImage: "questionmark.circle") }
                 Link(destination: AppLinks.community) { Label("Lelvo group on Telegram", systemImage: "bubble.left.and.bubble.right") }
                 NavigationLink { FeedbackView(kind: .bug) } label: { Label("Report a problem", systemImage: "ladybug") }
                 NavigationLink { FeedbackView(kind: .idea) } label: { Label("Suggest a feature", systemImage: "lightbulb") }
+                #endif
                 Link(destination: AppLinks.privacyPolicy) { Label("Privacy policy", systemImage: "hand.raised") }
-            } header: { Text("Help") }
+                NavigationLink { LogsView() } label: { Label("Logs", systemImage: "doc.text.magnifyingglass") }
+            } header: {
+                #if os(macOS)
+                Text("Help")
+                #else
+                Text("Legal and diagnostics")
+                #endif
+            }
             Section {
                 Text("Lelvo is free software: you can redistribute it and modify it under the terms of the GNU General Public License, version 3. It comes with no warranty.")
                 Link(destination: AppLinks.repository) { Label("Source code", systemImage: "chevron.left.forwardslash.chevron.right") }
@@ -360,7 +454,16 @@ struct LibrarySettingsView: View {
     private var env: AppEnvironment { AppEnvironment.shared }
 
     private var libraries: [LibraryService.ChannelChoice] {
-        channels.filter(\.isLibrary).sorted { a, b in (a.id == env.library.chatId ? 0 : 1, a.title) < (b.id == env.library.chatId ? 0 : 1, b.title) }
+        channels.filter(\.isLibrary).sorted { a, b in (isCurrent(a) ? 0 : 1, a.title) < (isCurrent(b) ? 0 : 1, b.title) }
+    }
+
+    /// The open library: a Drive library by its tag (its folder may have moved), a channel by its id.
+    private func isCurrent(_ c: LibraryService.ChannelChoice) -> Bool {
+        if let drive = c.drive {
+            if case .drive(_, let id)? = env.library.location { return id == drive.libraryId }
+            return false
+        }
+        return c.id == env.library.chatId
     }
 
     var body: some View {
@@ -373,7 +476,7 @@ struct LibrarySettingsView: View {
                         .padding(.vertical, 20)
                 }
                 ForEach(libraries) { c in
-                    let current = c.id == env.library.chatId
+                    let current = isCurrent(c)
                     LibraryCard(title: c.title, encrypted: c.encrypted, selected: current, badge: current ? "CURRENT" : nil,
                                 onRename: { renameText = c.title; renaming = c })
                         .onTapGesture {
@@ -390,7 +493,7 @@ struct LibrarySettingsView: View {
                         }
                 }
                 Button { rescan() } label: {
-                    Label("Re-scan the current library from Telegram", systemImage: "arrow.triangle.2.circlepath")
+                    Label("Re-scan the current library from \(StorageWords.current.name)", systemImage: "arrow.triangle.2.circlepath")
                         .font(.subheadline)
                 }
                 .padding(.top, 4)
@@ -439,7 +542,7 @@ struct LibrarySettingsView: View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 16) {
                 LibraryCard(title: c.title, encrypted: c.encrypted, selected: true)
-                Text("Lelvo loads this library from Telegram and links your \(Device.name) photos to it. Backups then go here.")
+                Text("Lelvo loads this library from \(StorageWords.current.name) and links your \(Device.name) photos to it. Backups then go here.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 if c.encrypted {
                     OnboardingField(placeholder: "Passphrase", text: $switchPassphrase, secure: true, content: .password, autofocus: true)
@@ -462,7 +565,7 @@ struct LibrarySettingsView: View {
         return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("A new, empty, end-to-end encrypted library in your Telegram. Your current library stays as it is.")
+                    Text("A new, empty, end-to-end encrypted library in \(StorageWords.current.name). Your current library stays as it is.")
                         .font(.subheadline).foregroundStyle(.secondary)
                     // No keyboard until a field is tapped: it would cover the warning about the passphrase before it's read.
                     OnboardingField(placeholder: "Library name", text: $newName)
@@ -483,7 +586,8 @@ struct LibrarySettingsView: View {
 
     private func load() async {
         loading = true
-        channels = (try? await env.library.candidateChannels()) ?? channels
+        // The libraries where this one lives: channels in Telegram, or Lelvo's libraries in Google Drive.
+        channels = (try? await (env.usesTelegram ? env.library.candidateChannels() : env.library.driveChoices())) ?? channels
         loading = false
     }
 
@@ -511,7 +615,11 @@ struct LibrarySettingsView: View {
             busy = "Renaming…"
             defer { busy = nil }
             do {
-                try await env.library.rename(chatId: c.id, to: title)
+                if let drive = c.drive {
+                    try await env.library.rename(drive: drive, to: title)
+                } else {
+                    try await env.library.rename(chatId: c.id, to: title)
+                }
                 Haptics.success()
                 await load()
             } catch { alert = GalleryAlert(title: "Couldn't rename", message: error.localizedDescription) }
@@ -524,7 +632,11 @@ struct LibrarySettingsView: View {
             busy = "Switching to \(c.title)…"
             defer { busy = nil }
             do {
-                try await env.switchLibrary(to: c.id, passphrase: passphrase)
+                if let drive = c.drive {
+                    try await env.switchLibrary(toDrive: drive, passphrase: passphrase)
+                } else {
+                    try await env.switchLibrary(to: c.id, passphrase: passphrase)
+                }
                 Haptics.success()
                 await load()
             } catch {
@@ -558,6 +670,9 @@ struct LibrarySettingsView: View {
 /// (iPhone, iCloud Drive, or an external drive), as Year/Month/filename. Encrypted items are decrypted.
 /// Resumable: files already there with the right size are skipped.
 struct ExportLibraryView: View {
+    /// Only these items (Save all to Photos hands over the ones Photos wouldn't take); nil for the whole library.
+    private let onlyIds: Set<String>?
+    init(onlyIds: Set<String>? = nil) { self.onlyIds = onlyIds }
     @State private var picking = false
     @State private var running: Task<Void, Never>?
     @State private var done = 0
@@ -565,13 +680,17 @@ struct ExportLibraryView: View {
     @State private var failed: [String] = []
     @State private var total = 0
     @State private var current = ""
+    @State private var currentProgress = 0.0
+    @State private var waitMessage: String?
+    @State private var stopReason: String?
+    @State private var stopped = false
     @State private var finished = false
     private var env: AppEnvironment { AppEnvironment.shared }
 
     var body: some View {
         Form {
             Section {
-                Label("Originals with their real names, plus edited versions and Live Photo videos.", systemImage: "doc.on.doc")
+                Label("Originals with their real names, plus edited versions, RAW files and Live Photo videos.", systemImage: "doc.on.doc")
                 Label("Encrypted items are decrypted, so the copy opens anywhere.", systemImage: "lock.open")
                 Label("Pick a folder on this \(Device.name), iCloud Drive, or a USB drive or SSD.", systemImage: "externaldrive")
                 Label("Interrupted? Run it again: finished files are skipped.", systemImage: "arrow.clockwise")
@@ -583,23 +702,44 @@ struct ExportLibraryView: View {
             Section {
                 if running != nil {
                     VStack(alignment: .leading, spacing: 8) {
-                        ProgressView(value: Double(done + skipped + failed.count), total: Double(max(total, 1)))
+                        ProgressView(value: min(Double(done + skipped + failed.count) + currentProgress, Double(max(total, 1))),
+                                     total: Double(max(total, 1)))
                         Text("\(done + skipped + failed.count) of \(total)").font(.subheadline.monospacedDigit())
-                        Text(current).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        if let waitMessage {
+                            Text(waitMessage).font(.caption).foregroundStyle(.orange)
+                        } else if !current.isEmpty {
+                            let pct = Int((currentProgress * 100).rounded())
+                            Text(pct > 0 && pct < 100 ? "\(current) · \(pct)%" : current)
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        }
                     }
                     Button("Stop", role: .destructive) { running?.cancel() }
                 } else {
                     Button { picking = true } label: { Label("Choose a folder and download", systemImage: "square.and.arrow.down.on.square") }
                 }
                 if finished {
-                    Label("\(done) downloaded, \(skipped) already there\(failed.isEmpty ? "" : ", \(failed.count) failed")",
-                          systemImage: failed.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(failed.isEmpty ? .green : .orange)
+                    if let stopReason {
+                        Label("Paused: \(stopReason) (\(done) downloaded, \(skipped) already there)",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    } else if stopped {
+                        Label("Stopped: \(done) downloaded, \(skipped) already there\(failed.isEmpty ? "" : ", \(failed.count) failed")",
+                              systemImage: "pause.circle.fill")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Label("\(done) downloaded, \(skipped) already there\(failed.isEmpty ? "" : ", \(failed.count) failed")",
+                              systemImage: failed.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(failed.isEmpty ? .green : .orange)
+                    }
                     ForEach(failed.prefix(20), id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
+                    if failed.count > 20 {
+                        Text("…and \((failed.count - 20).formatted()) more").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
         }
-        .navigationTitle("Download a copy")
+        .navigationTitle(onlyIds == nil ? "Download a copy" : "Save to Files")
+        .interactiveDismissDisabled(running != nil)
         #if os(iOS)
         .sheet(isPresented: $picking) {
             FolderPicker { url in start(url) }.ignoresSafeArea()
@@ -614,18 +754,29 @@ struct ExportLibraryView: View {
 
     private func start(_ folder: URL) {
         finished = false
+        stopped = false
+        stopReason = nil
+        waitMessage = nil
+        currentProgress = 0
         done = 0; skipped = 0; failed = []
         running = Task {
+            if !env.library.isUnlocked {
+                stopReason = LibraryError.locked.localizedDescription
+                finished = true
+                running = nil
+                return
+            }
             // Reading every backed-up item is slow on a big library: off the main actor, so the screen stays responsive.
             // Locked Folder items stay out of plaintext exports so Face ID isn't bypassed.
+            let only = onlyIds
             let items = await Task.detached(priority: .userInitiated) {
                 ((try? AppEnvironment.shared.store.items(status: .backedUp)) ?? [])
-                    .filter { $0.isViewableFromCloud && $0.locked != true }
+                    .filter { $0.isViewableFromCloud && $0.locked != true && (only?.contains($0.id) ?? true) }
             }.value
             total = items.count
             #if os(iOS)
-            UIApplication.shared.isIdleTimerDisabled = true
-            defer { UIApplication.shared.isIdleTimerDisabled = false }
+            IdleTimerHold.set("libraryExport", true)
+            defer { IdleTimerHold.set("libraryExport", false) }
             #else
             let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Downloading a copy of the library")
             defer { ProcessInfo.processInfo.endActivity(activity) }
@@ -635,42 +786,99 @@ struct ExportLibraryView: View {
             let fm = FileManager.default
             let calendar = Calendar(identifier: .gregorian)
             for item in items {
-                if Task.isCancelled { break }
+                if Task.isCancelled { stopped = true; break }
                 let date = item.creationDate ?? Date(timeIntervalSince1970: 0)
                 let c = calendar.dateComponents([.year, .month], from: date)
                 let dir = folder.appendingPathComponent(String(format: "%04d/%02d", c.year ?? 1970, c.month ?? 1), isDirectory: true)
                 current = item.filename
-                do {
-                    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                    var roles: [(String, String, Int64)] = [("o", item.filename, item.fileSize)]
-                    if item.kind == .livePhoto, !item.parts("pv").isEmpty {
-                        roles.append(("pv", item.pairedVideoFilename ?? "\((item.filename as NSString).deletingPathExtension).MOV", item.pairedVideoSize ?? 0))
+                currentProgress = 0
+                waitMessage = nil
+                var floodWaits = 0
+                itemLoop: while true {
+                    if Task.isCancelled { stopped = true; break itemLoop }
+                    do {
+                        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                        var roles: [(String, String, Int64)] = [("o", item.filename, item.fileSize)]
+                        if item.kind == .livePhoto, !item.parts("pv").isEmpty {
+                            let pvSize = item.pairedVideoSize ?? item.parts("pv").reduce(0) { $0 + $1.size }
+                            roles.append(("pv", item.pairedVideoFilename ?? "\((item.filename as NSString).deletingPathExtension).MOV", pvSize))
+                        }
+                        if item.kind != .video, !item.parts("ra").isEmpty {
+                            let raSize = item.parts("ra").reduce(0) { $0 + $1.size }
+                            roles.append(("ra", item.roleNames?["ra"] ?? "\((item.filename as NSString).deletingPathExtension).DNG", raSize))
+                        }
+                        if item.hasEdit == true, !item.parts("e").isEmpty {
+                            let base = (item.filename as NSString).deletingPathExtension
+                            let ext = ((item.editedFilename ?? item.filename) as NSString).pathExtension
+                            let editedName = ext.isEmpty ? "\(base) (edited)" : "\(base) (edited).\(ext)"
+                            let eSize = item.editedSize ?? item.parts("e").reduce(0) { $0 + $1.size }
+                            roles.append(("e", editedName, eSize))
+                            if item.kind == .livePhoto, !item.parts("epv").isEmpty {
+                                let epvSize = item.parts("epv").reduce(0) { $0 + $1.size }
+                                roles.append(("epv", "\(base) (edited).MOV", epvSize))
+                            }
+                        }
+                        var wroteAny = false
+                        for (role, name, size) in roles {
+                            let dest = Self.uniqueURL(dir.appendingPathComponent(name.sanitizedFilename), itemId: item.id, expectedSize: size)
+                            if let existing = try? fm.attributesOfItem(atPath: dest.path)[.size] as? NSNumber, size > 0, existing.int64Value == size { continue }
+                            let tmp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                            defer { try? fm.removeItem(at: tmp) }
+                            try await env.reader.download(item, role: role, to: tmp, evict: true, priority: 32) { frac in
+                                if role == "o" { Task { @MainActor in currentProgress = frac } }
+                            }
+                            try? fm.removeItem(at: dest)
+                            try fm.moveItem(at: tmp, to: dest)
+                            if let realDate = item.creationDate {
+                                try? fm.setAttributes([.creationDate: realDate, .modificationDate: realDate], ofItemAtPath: dest.path)
+                            }
+                            wroteAny = true
+                        }
+                        if wroteAny { done += 1 } else { skipped += 1 }
+                        break itemLoop
+                    } catch is CancellationError {
+                        stopped = true
+                        break itemLoop
+                    } catch {
+                        if Task.isCancelled { stopped = true; break itemLoop }
+                        if case .floodWait(let seconds)? = error.backupKind, floodWaits < 3 {
+                            floodWaits += 1
+                            let wait = max(1, seconds)
+                            env.engine.holdForFlood(wait)
+                            waitMessage = "Waiting \(wait) s for \(StorageWords.current.name)…"
+                            do {
+                                try await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000_000)
+                            } catch {
+                                stopped = true
+                                break itemLoop
+                            }
+                            waitMessage = nil
+                            continue itemLoop
+                        }
+                        let ns = error as NSError
+                        if ns.domain == NSCocoaErrorDomain && ns.code == NSFileWriteOutOfSpaceError
+                            || ns.domain == NSPOSIXErrorDomain && ns.code == Int(ENOSPC) {
+                            stopReason = "Not enough free space in the destination folder."
+                            break itemLoop
+                        }
+                        if let urlErr = error as? URLError,
+                           [.notConnectedToInternet, .networkConnectionLost, .dataNotAllowed].contains(urlErr.code) {
+                            stopReason = "Lost connection to \(StorageWords.current.name)."
+                            break itemLoop
+                        }
+                        if let se = error as? StorageError, case .networkUnavailable = se {
+                            stopReason = "Lost connection to \(StorageWords.current.name)."
+                            break itemLoop
+                        }
+                        failed.append("\(item.filename): \(error.localizedDescription)")
+                        break itemLoop
                     }
-                    if item.hasEdit == true, !item.parts("e").isEmpty {
-                        let base = (item.filename as NSString).deletingPathExtension
-                        let ext = ((item.editedFilename ?? item.filename) as NSString).pathExtension
-                        roles.append(("e", "\(base) (edited).\(ext)", item.editedSize ?? 0))
-                    }
-                    var wroteAny = false
-                    for (role, name, size) in roles {
-                        let dest = Self.uniqueURL(dir.appendingPathComponent(name.sanitizedFilename), itemId: item.id, expectedSize: size)
-                        if let existing = try? fm.attributesOfItem(atPath: dest.path)[.size] as? NSNumber, size > 0, existing.int64Value == size { continue }
-                        let tmp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-                        defer { try? fm.removeItem(at: tmp) }
-                        try await env.reader.download(item, role: role, to: tmp, evict: true)
-                        try? fm.removeItem(at: dest)
-                        try fm.moveItem(at: tmp, to: dest)
-                        try? fm.setAttributes([.creationDate: date, .modificationDate: date], ofItemAtPath: dest.path)
-                        wroteAny = true
-                    }
-                    if wroteAny { done += 1 } else { skipped += 1 }
-                } catch is CancellationError {
-                    break
-                } catch {
-                    failed.append("\(item.filename): \(error.localizedDescription)")
                 }
+                if stopped || stopReason != nil { break }
             }
-            appLog("Export finished: \(done) downloaded, \(skipped) skipped, \(failed.count) failed")
+            appLog("Export finished: \(done) downloaded, \(skipped) skipped, \(failed.count) failed\(stopped ? ", stopped" : "")")
+            waitMessage = nil
+            currentProgress = 0
             finished = true
             running = nil
         }
@@ -798,6 +1006,12 @@ struct MoreBackupOptionsView: View {
             Section {
                 Toggle("Hidden photos", isOn: $includeHidden)
                 Toggle("Only photos taken after a date", isOn: $dateFromEnabled)
+                    .onChange(of: dateFromEnabled) { _, enabled in
+                        // @AppStorage doesn't write its default until changed; persist the shown date so Prefs.dateFrom sees it.
+                        if enabled, UserDefaults.standard.double(forKey: Prefs.Key.dateFrom) <= 0 {
+                            UserDefaults.standard.set(dateFrom, forKey: Prefs.Key.dateFrom)
+                        }
+                    }
                 if dateFromEnabled {
                     DatePicker("From", selection: Binding(get: { Date(timeIntervalSince1970: dateFrom) },
                                                           set: { dateFrom = $0.timeIntervalSince1970 }),
@@ -815,7 +1029,7 @@ struct MoreBackupOptionsView: View {
                 }
                 Toggle("Loop videos", isOn: $loopVideos)
             } header: { Text("Videos") } footer: {
-                Text("A fast version is a small copy made while a video is backed up, so it plays at once from your Telegram library. The original is always kept. Automatic plays the fast version when the connection is slow.")
+                Text("A fast version is a small copy made while a video is backed up, so it plays at once from \(StorageWords.current.yourLibrary). The original is always kept. Automatic plays the fast version when the connection is slow.")
             }
         }
         .navigationTitle("More options")
@@ -834,7 +1048,7 @@ struct StorageSettingsView: View {
             Section {
                 LabeledContent("Thumbnails", value: usage.map { Format.bytes($0.thumbnails) } ?? "…")
                 LabeledContent("Viewed photos", value: usage.map { Format.bytes($0.originals) } ?? "…")
-                LabeledContent("Videos & Telegram files", value: usage.map { Format.bytes($0.telegram) } ?? "…")
+                LabeledContent(StorageWords.current.cachedFilesLabel, value: usage.map { Format.bytes($0.telegram) } ?? "…")
                 Button("Clear", role: .destructive) {
                     Task {
                         await env.media.clearCaches()
@@ -864,5 +1078,135 @@ struct StorageSettingsView: View {
 
     private func refresh() {
         Task.detached { let u = AppEnvironment.shared.media.cacheUsage; await MainActor.run { usage = u } }
+    }
+}
+
+/// One-tap maintenance screen: creates missing `d` screen copies for large/RAW photos (>= 5 MiB or RAW)
+/// and removes redundant `d` copies on smaller photos (< 5 MiB non-RAW), without touching originals.
+struct OptimizePhotosView: View {
+    @State private var scanning = true
+    @State private var needCopyCount = 0
+    @State private var needVideoCount = 0
+    @State private var redundantCount = 0
+    @State private var running: Task<Void, Never>?
+    @State private var progress: BackupEngine.LargePhotoOptimizationProgress?
+    @State private var result: BackupEngine.LargePhotoOptimizationResult?
+    private var env: AppEnvironment { AppEnvironment.shared }
+
+    private var totalWork: Int { needCopyCount + needVideoCount + redundantCount }
+
+    var body: some View {
+        Form {
+            Section {
+                Label("Large and RAW photos (5 MB or larger) and large videos get a small copy so they open and play right away from \(StorageWords.current.yourLibrary).", systemImage: "bolt.fill")
+                Label("Your original files are never changed or deleted.", systemImage: "checkmark.shield")
+                Label("Needs Wi-Fi and keeps this \(Device.name) awake while running.", systemImage: "wifi")
+            }
+            .font(.subheadline)
+
+            Section {
+                if scanning {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Checking your library…").foregroundStyle(.secondary)
+                    }
+                } else if running != nil {
+                    VStack(alignment: .leading, spacing: 8) {
+                        let done = progress?.done ?? 0
+                        let total = max(progress?.total ?? totalWork, 1)
+                        ProgressView(value: Double(done), total: Double(total))
+                        Text("\(done) of \(total)").font(.subheadline.monospacedDigit())
+                        if let p = progress, !p.phase.isEmpty {
+                            Text(p.currentName.isEmpty ? p.phase : "\(p.phase) \(p.currentName)")
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        }
+                    }
+                    Button("Stop", role: .destructive) { running?.cancel() }
+                } else {
+                    if totalWork == 0 {
+                        Label("Your library is already optimized.", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                    } else {
+                        if needCopyCount > 0 {
+                            LabeledContent("Large photos to optimize", value: "\(needCopyCount)")
+                        }
+                        if needVideoCount > 0 {
+                            LabeledContent("Large videos to optimize", value: "\(needVideoCount)")
+                        }
+                        if redundantCount > 0 {
+                            LabeledContent("Extra copies on small photos", value: "\(redundantCount)")
+                        }
+                        Button { start() } label: {
+                            Label("Optimize now", systemImage: "wand.and.stars")
+                        }
+                    }
+                }
+
+                if let result {
+                    if let stopReason = result.stopReason {
+                        Label(stopReason, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    } else if result.stopped {
+                        Label(summaryText(result, prefix: "Stopped: "), systemImage: "pause.circle.fill")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Label(summaryText(result, prefix: ""), systemImage: result.failed == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(result.failed == 0 ? .green : .orange)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Optimize library")
+        .interactiveDismissDisabled(running != nil)
+        .task { await rescan() }
+        .onDisappear { running?.cancel() }
+    }
+
+    private func rescan() async {
+        scanning = true
+        let scan = await Task.detached(priority: .userInitiated) {
+            AppEnvironment.shared.engine.scanLargePhotosForOptimization()
+        }.value
+        needCopyCount = scan.needCopy.count
+        needVideoCount = scan.needVideoCopy.count
+        redundantCount = scan.redundantCopies.count
+        scanning = false
+    }
+
+    private func start() {
+        result = nil
+        progress = BackupEngine.LargePhotoOptimizationProgress(done: 0, total: totalWork, currentName: "", phase: "Starting…")
+        running = Task {
+            #if os(iOS)
+            IdleTimerHold.set("optimizePhotos", true)
+            defer { IdleTimerHold.set("optimizePhotos", false) }
+            #else
+            let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Optimizing library")
+            defer { ProcessInfo.processInfo.endActivity(activity) }
+            #endif
+            let outcome = await Task.detached(priority: .utility) {
+                await AppEnvironment.shared.engine.optimizeLargePhotos { p in
+                    Task { @MainActor in progress = p }
+                }
+            }.value
+            result = outcome
+            running = nil
+            progress = nil
+            await rescan()
+            if outcome.stopReason == nil && !outcome.stopped && outcome.failed == 0 {
+                Haptics.success()
+            }
+        }
+    }
+
+    private func summaryText(_ r: BackupEngine.LargePhotoOptimizationResult, prefix: String) -> String {
+        var parts: [String] = []
+        if r.created > 0 { parts.append("\(r.created) \(r.created == 1 ? "photo" : "photos") optimized") }
+        if r.videosCreated > 0 { parts.append("\(r.videosCreated) \(r.videosCreated == 1 ? "video" : "videos") optimized") }
+        if r.removed > 0 { parts.append("\(r.removed) extra \(r.removed == 1 ? "copy" : "copies") removed") }
+        if r.skipped > 0 { parts.append("\(r.skipped) skipped") }
+        if r.failed > 0 { parts.append("\(r.failed) failed") }
+        if parts.isEmpty { return "\(prefix)Nothing needed changes." }
+        return "\(prefix)\(parts.joined(separator: ", "))."
     }
 }

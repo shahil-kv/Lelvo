@@ -3,11 +3,19 @@ package app.lelvo.android.search
 import app.lelvo.data.ProStore
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,7 +36,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -87,7 +94,7 @@ private class SearchData(
 
 private fun blankSearch() = SearchData(
     SearchIndex(emptyList()), SearchIndex(emptyList()),
-    SearchCorpus.Suggestions(emptyList(), emptyList()), emptyMap(), ready = false,
+    SearchCorpus.Suggestions(emptyList(), emptyList(), emptyList()), emptyMap(), ready = false,
 )
 
 /** Ids found for [query]; [needsPro] when Free found nothing but Pro things-search would. */
@@ -102,9 +109,6 @@ private class Found(val query: String, val ids: Set<String>, val needsPro: Boole
 /** Sign out and reset: the next library mustn't show this one's index, even for a moment. */
 internal fun forgetSearchIndex() { lastData = null }
 
-/** How many rows a suggestion section shows before Show more, like iOS. */
-private const val SHOWN = 4
-
 /**
  * The Search tab (iOS `SearchView`), laid out the Google Photos way: a rounded search field under the title; under an
  * empty field, places as covers, then recent searches, months and a few things to try; while typing, the matching
@@ -112,7 +116,13 @@ private const val SHOWN = 4
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun SearchScreen(app: LelvoApp, onOpen: (List<GalleryEntry>, Int) -> Unit, onSettings: () -> Unit, modifier: Modifier = Modifier) {
+fun SearchScreen(
+    app: LelvoApp,
+    onOpen: (List<GalleryEntry>, Int) -> Unit,
+    onSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+    onTurnOnBackup: (() -> Unit)? = null,
+) {
     val isDemo by app.demo.active.collectAsState()
     val isPro by app.pro.isPro.collectAsState()
     val data by produceState(lastData?.takeIf { it.first == isDemo }?.second ?: blankSearch(), isDemo) {
@@ -172,6 +182,7 @@ fun SearchScreen(app: LelvoApp, onOpen: (List<GalleryEntry>, Int) -> Unit, onSet
     // Back clears the search first, as in Google Photos.
     BackHandler(enabled = query.isNotEmpty()) { query = "" }
 
+    val matches = remember(query, data) { data.suggestions.matching(query) }
     Scaffold(
         modifier = modifier,
         topBar = {
@@ -201,13 +212,20 @@ fun SearchScreen(app: LelvoApp, onOpen: (List<GalleryEntry>, Int) -> Unit, onSet
             f.needsPro && f.query == query -> NeedsPro(Modifier.padding(padding), query, onOpenPro = onSettings)
             f.ids.isEmpty() && f.query == query -> NoResults(Modifier.padding(padding))
             f.ids.isEmpty() -> Unit
-            else -> TimelineScreen(
-                app.store, app.photos, app.demo, app.prefs,
-                onOpen = { list, index -> remember(f.query); onOpen(list, index) },
-                onSettings = onSettings,
-                modifier = Modifier.padding(top = padding.calculateTopPadding()),
-                collection = GalleryFilter.Matching(f.query.trim(), f.ids), embedded = true,
-            )
+            else -> Column(Modifier.padding(top = padding.calculateTopPadding())) {
+                if (matches.isNotEmpty()) {
+                    matches.forEach { item -> MatchRow(item, d.byId[item.coverId], app) { choose(item.title) } }
+                    HorizontalDivider()
+                }
+                TimelineScreen(
+                    app.store, app.photos, app.demo, app.prefs,
+                    onOpen = { list, index -> remember(f.query); onOpen(list, index) },
+                    onSettings = onSettings,
+                    modifier = Modifier.weight(1f),
+                    collection = GalleryFilter.Matching(f.query.trim(), f.ids), embedded = true,
+                    onTurnOnBackup = onTurnOnBackup,
+                )
+            }
         }
     }
 }
@@ -232,47 +250,60 @@ private fun SearchField(query: String, onChange: (String) -> Unit, onSubmit: () 
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * Under an empty field, the Google Photos way: recent searches as chips, places and months as photo tiles that scroll
+ * sideways, then media types. Everything was worked out off the main thread; this only lays it out.
+ */
 @Composable
 private fun Suggestions(
     d: SearchData, recent: List<String>, app: LelvoApp, isPro: Boolean, padding: PaddingValues,
     onChoose: (String) -> Unit, onClearRecent: () -> Unit, onOpenPro: () -> Unit,
 ) {
-    var expanded by rememberSaveable { mutableStateOf(emptyList<String>()) }
     val status by app.search.status.collectAsState()
+    val s = d.suggestions
     LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
-        val places = d.suggestions.places
-        if (places.isNotEmpty()) item("places") {
+        if (recent.isNotEmpty()) item("recent") {
+            Header("Recent") { TextButton(onClick = onClearRecent) { Text("Clear") } }
+            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(recent, key = { it }) { text ->
+                    AssistChip(
+                        onClick = { onChoose(text) }, label = { Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_schedule), null, Modifier.size(AssistChipDefaults.IconSize)) },
+                    )
+                }
+            }
+        }
+        if (s.places.isNotEmpty()) item("places") {
             Header("Places")
-            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(places, key = { it.name }) { p ->
-                    Column(
-                        Modifier.width(104.dp).clip(RoundedCornerShape(12.dp)).clickable { onChoose(p.name) }
-                            .semantics(mergeDescendants = true) { contentDescription = "${p.name}, ${p.count} ${if (p.count == 1) "item" else "items"}" },
-                    ) {
-                        Cover(d.byId[p.coverId], app, R.drawable.ic_place, Modifier.size(104.dp))
-                        Text(p.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+            val rows = if (s.places.size >= 6) 2 else 1
+            // Starts at the beginning again whenever the places change, instead of keeping a scrolled-away first key.
+            androidx.compose.runtime.key(s.places.map { it.id }) {
+                LazyHorizontalGrid(
+                    GridCells.Fixed(rows), Modifier.height(PLACE * rows + 8.dp * (rows - 1)),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    gridItems(s.places, key = { it.id }) { p -> PhotoTile(p, d.byId[p.coverId], app, Modifier.size(PLACE)) { onChoose(p.title) } }
+                }
+            }
+        }
+        if (s.months.isNotEmpty()) item("months") {
+            Header("Months")
+            androidx.compose.runtime.key(s.months.map { it.id }) {
+                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(s.months, key = { it.id }) { m -> PhotoTile(m, d.byId[m.coverId], app, Modifier.size(176.dp, 116.dp)) { onChoose(m.title) } }
+                }
+            }
+        }
+        if (s.kinds.isNotEmpty()) item("kinds") {
+            Header("Media types")
+            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                s.kinds.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pair.forEach { k -> KindTile(k, Modifier.weight(1f)) { onChoose(k.title) } }
+                        if (pair.size == 1) Box(Modifier.weight(1f))
                     }
                 }
-            }
-        }
-        fun section(title: String, rows: List<String>, icon: Int, trailing: (@Composable () -> Unit)? = null) {
-            if (rows.isEmpty()) return
-            item(title) {
-                val open = title in expanded
-                Header(title, trailing)
-                (if (open) rows else rows.take(SHOWN)).forEach { SuggestionRow(it, icon) { onChoose(it) } }
-                if (rows.size > SHOWN) TextButton(onClick = { expanded = if (open) expanded - title else expanded + title }, modifier = Modifier.padding(start = 4.dp)) {
-                    Text(if (open) "Show less" else "Show more")
-                }
-            }
-        }
-        section("Recent", recent, R.drawable.ic_schedule) { TextButton(onClick = onClearRecent) { Text("Clear") } }
-        section("Months", d.suggestions.months, R.drawable.ic_calendar)
-        item("try") {
-            Header("Try")
-            FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (kind in listOf("Videos", "Favorites", "Screenshots")) SuggestionChip(onClick = { onChoose(kind) }, label = { Text(kind) })
             }
         }
         if (ProStore.OFFERED && !isPro) item("smartSearch") {
@@ -285,7 +316,7 @@ private fun Suggestions(
                 },
                 supportingContent = { Text("Find by things in a photo") },
                 leadingContent = { Icon(painterResource(R.drawable.ic_search), null) },
-                modifier = Modifier.clickable(onClick = onOpenPro),
+                modifier = Modifier.padding(top = 16.dp).clickable(onClick = onOpenPro),
             )
         }
         item("status") {
@@ -304,6 +335,78 @@ private fun Suggestions(
     }
 }
 
+private val PLACE = 112.dp
+
+private fun iconFor(item: SearchCorpus.Item): Int = when (item.category) {
+    SearchCorpus.Category.PLACE -> R.drawable.ic_place
+    SearchCorpus.Category.MONTH -> R.drawable.ic_calendar
+    SearchCorpus.Category.KIND -> when (item.kind) {
+        SearchCorpus.Kind.VIDEOS -> R.drawable.ic_videocam
+        SearchCorpus.Kind.FAVORITES -> R.drawable.ic_favorite_border
+        SearchCorpus.Kind.SCREENSHOTS -> R.drawable.ic_image
+        SearchCorpus.Kind.LIVE_PHOTOS -> R.drawable.ic_motion_photos
+        null -> R.drawable.ic_image
+    }
+}
+
+private fun labelFor(item: SearchCorpus.Item): String = when (item.category) {
+    SearchCorpus.Category.PLACE -> "Place"
+    SearchCorpus.Category.MONTH -> "Month"
+    SearchCorpus.Category.KIND -> "Media type"
+}
+
+/** A place or month: its newest photo with the name on it. Without a photo the name uses the normal text colour. */
+@Composable
+private fun PhotoTile(item: SearchCorpus.Item, cover: GalleryEntry?, app: LelvoApp, modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick)
+            .semantics(mergeDescendants = true) { contentDescription = item.title },
+        contentAlignment = Alignment.BottomStart,
+    ) {
+        Cover(cover, app, iconFor(item), Modifier.fillMaxSize())
+        val hasPhoto = cover != null
+        Text(
+            item.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            color = if (hasPhoto) Color.White else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.fillMaxWidth()
+                .then(if (hasPhoto) Modifier.background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f)))) else Modifier)
+                .padding(start = 9.dp, end = 9.dp, top = 24.dp, bottom = 8.dp),
+        )
+    }
+}
+
+/** A kind of photo: its icon and name, on a tonal card. */
+@Composable
+private fun KindTile(item: SearchCorpus.Item, modifier: Modifier, onClick: () -> Unit) {
+    Row(
+        modifier.clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .clickable(onClick = onClick).heightIn(min = 56.dp).padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(iconFor(item)), null, tint = MaterialTheme.colorScheme.primary)
+        Text(item.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 12.dp))
+    }
+}
+
+/** A suggestion while typing: cover, name and what it is. Choosing it fills in the field. */
+@Composable
+private fun MatchRow(item: SearchCorpus.Item, cover: GalleryEntry?, app: LelvoApp, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        supportingContent = { Text(labelFor(item)) },
+        leadingContent = {
+            if (item.category == SearchCorpus.Category.KIND) {
+                Box(Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
+                    Icon(painterResource(iconFor(item)), null, tint = MaterialTheme.colorScheme.primary)
+                }
+            } else {
+                Cover(cover, app, iconFor(item), Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)))
+            }
+        },
+        modifier = Modifier.clickable(onClick = onClick).semantics(mergeDescendants = true) { contentDescription = "${item.title}, ${labelFor(item)}" },
+    )
+}
+
 private val countFormat: NumberFormat = NumberFormat.getIntegerInstance()
 
 @Composable
@@ -311,17 +414,6 @@ private fun Header(title: String, trailing: (@Composable () -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 16.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).semantics { heading() })
         trailing?.invoke()
-    }
-}
-
-@Composable
-private fun SuggestionRow(text: String, icon: Int, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 56.dp).padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(painterResource(icon), null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(text, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 24.dp))
     }
 }
 

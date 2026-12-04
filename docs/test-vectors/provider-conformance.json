@@ -1,0 +1,68 @@
+{
+  "v": 1,
+  "about": "Shared storage-provider scenarios (D-003). Swift: StorageConformanceTests; Kotlin: StorageConformanceTest. Each runner plays the steps against its fake provider, and in Debug against real providers. Refs are names given by `as`; bytes are lowercase hex.",
+  "scenarios": [
+    {
+      "name": "round trip, delete twice",
+      "steps": [
+        { "op": "put", "as": "a", "hex": "00010203040506070809" },
+        { "op": "confirm", "ref": "a", "expect": true },
+        { "op": "describe", "ref": "a", "expectSize": 10 },
+        { "op": "listAll", "pageSize": 10, "expect": ["a"] },
+        { "op": "read", "ref": "a", "from": 2, "to": 5, "expectHex": "020304" },
+        { "op": "delete", "refs": ["a"] },
+        { "op": "delete", "refs": ["a"] },
+        { "op": "exists", "refs": ["a"], "expect": [] },
+        { "op": "describe", "ref": "a", "expectSize": null },
+        { "op": "read", "ref": "a", "from": 0, "to": 1, "expectError": "notFound" }
+      ]
+    },
+    {
+      "name": "a short store is never backed up",
+      "fakeOnly": true,
+      "steps": [
+        { "op": "truncateNextPut", "bytes": 1 },
+        { "op": "put", "as": "a", "hex": "aabbccdd" },
+        { "op": "confirm", "ref": "a", "expect": false }
+      ]
+    },
+    {
+      "name": "listing pages through every object in order",
+      "steps": [
+        { "op": "put", "as": "a", "hex": "01" },
+        { "op": "put", "as": "b", "hex": "02" },
+        { "op": "put", "as": "c", "hex": "03" },
+        { "op": "put", "as": "d", "hex": "04" },
+        { "op": "put", "as": "e", "hex": "05" },
+        { "op": "listAll", "pageSize": 2, "expect": ["a", "b", "c", "d", "e"] },
+        { "op": "delete", "refs": ["c"] },
+        { "op": "listAll", "pageSize": 2, "expect": ["a", "b", "d", "e"] },
+        { "op": "exists", "refs": ["a", "c", "e"], "expect": ["a", "e"] }
+      ]
+    }
+  ],
+  "confirmation": [
+    { "sentSize": 4, "storedSize": 4, "expect": true },
+    { "sentSize": 4, "storedSize": 3, "expect": false },
+    { "sentSize": 4, "storedSize": 5, "expect": false },
+    { "sentSize": 4, "storedSize": 4, "sentSha": "ABCD", "storedSha": "abcd", "expect": true },
+    { "sentSize": 4, "storedSize": 4, "sentSha": "abcd", "storedSha": "abce", "expect": false },
+    { "sentSize": 4, "storedSize": 4, "sentSha": "abcd", "expect": true },
+    { "sentSize": 4, "storedSize": 4, "storedSha": "abcd", "expect": true }
+  ],
+  "retry": [
+    { "error": "rateLimited", "retryAfter": 30, "attempt": 0, "jitter": 0.5, "expectSeconds": 30 },
+    { "error": "rateLimited", "retryAfter": 300, "attempt": 9, "jitter": 0.9, "expectSeconds": 300 },
+    { "error": "rateLimited", "retryAfter": 0, "attempt": 0, "jitter": 0, "expectSeconds": 1 },
+    { "error": "transientServerError", "attempt": 3, "jitter": 0.25, "expectSeconds": 8.25 },
+    { "error": "networkUnavailable", "attempt": 5, "jitter": 0, "expectSeconds": 32 },
+    { "error": "transientServerError", "attempt": 6, "jitter": 1, "expectSeconds": 64 },
+    { "error": "transientServerError", "attempt": 40, "jitter": 0.3, "expectSeconds": 64 },
+    { "error": "quotaExceeded", "attempt": 0, "jitter": 0, "expectSeconds": null },
+    { "error": "authExpired", "attempt": 0, "jitter": 0, "expectSeconds": null },
+    { "error": "integrityMismatch", "attempt": 0, "jitter": 0, "expectSeconds": null },
+    { "error": "refused", "attempt": 0, "jitter": 0, "expectSeconds": null },
+    { "error": "noLibrary", "attempt": 0, "jitter": 0, "expectSeconds": null },
+    { "error": "libraryUnavailable", "attempt": 0, "jitter": 0, "expectSeconds": null }
+  ]
+}

@@ -72,8 +72,9 @@ your library in Telegram.
 
 - **On your device:** data stays until you sign out and reset, or delete the app.
 - **In Telegram:** your library stays in your channel until you delete it. Telegram keeps it under its own
-  [privacy policy](https://telegram.org/privacy), and we can't see or delete it for you. You can delete the channel in
-  the Telegram app, or your whole account at [my.telegram.org/delete](https://my.telegram.org/delete).
+  [privacy policy](https://telegram.org/privacy), and we can't see or delete it for you. You can delete your library
+  from **Settings → Delete library** in Lelvo, delete the channel in the Telegram app, or delete your whole account at
+  [my.telegram.org/delete](https://my.telegram.org/delete).
 - **To stop sharing:** signing out ends Lelvo's access to your Telegram account. You can also end the session in
   Telegram under Settings → Devices. Turning off Photos access in your phone's or Mac's settings stops new backups.
 

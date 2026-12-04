@@ -184,7 +184,7 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
             if (telegramExtra > 0 || phone.isNotEmpty() || proEstimate > 0) item("estimate") {
                 Header("Space you can free")
                 if (telegramExtra > 0) ListItem(
-                    headlineContent = { Text("Extra copies in Telegram") },
+                    headlineContent = { Text("Extra copies in ${app.library.words.name}") },
                     trailingContent = { Text(Formatter.formatShortFileSize(context, telegramExtra)) },
                 )
                 if (phone.isNotEmpty()) ListItem(
@@ -284,7 +284,7 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
                 }
             }
             if (messages.isNotEmpty() || cloud.isNotEmpty()) {
-                item("cloudHeader") { Header("In your Telegram library") }
+                item("cloudHeader") { Header("In ${app.library.words.yourLibrary}") }
                 if (messages.isNotEmpty()) item("messages") {
                     ListItem(headlineContent = { Text("${messages.size} extra upload${if (messages.size == 1) "" else "s"} of files that are already stored") })
                 }
@@ -299,7 +299,7 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
                         onClick = { confirmCloud = true }, enabled = !busy,
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    ) { Text("Remove extra copies from Telegram") }
+                    ) { Text("Remove extra copies from ${app.library.words.name}") }
                     Note("One copy of each always stays, and photos on this phone stay linked to it.")
                 }
             }
@@ -371,7 +371,7 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
                         }
                     }
                     Note("Photos taken moments apart that look almost the same. The suggested one to keep is marked Best. " +
-                        "Photos on this phone go to the phone's trash; photos only in your Telegram library go to Recently Deleted in Lelvo.")
+                        "Photos on this phone go to the phone's trash; photos only in ${app.library.words.yourLibrary} go to Recently Deleted in Lelvo.")
                 }
             }
         }
@@ -398,7 +398,7 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
             title = { Text("Delete ${chosen.size} similar photo${if (chosen.size == 1) "" else "s"}?") },
             text = {
                 Text(if (unsafe > 0) "$unsafe of these ${if (unsafe == 1) "is" else "are"} not backed up yet and ${if (unsafe == 1) "is" else "are"} lost once the phone's trash is emptied."
-                else "Photos on this phone go to the phone's trash; photos only in your Telegram library go to Recently Deleted in Lelvo.")
+                else "Photos on this phone go to the phone's trash; photos only in ${app.library.words.yourLibrary} go to Recently Deleted in Lelvo.")
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -431,7 +431,7 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
         AlertDialog(
             onDismissRequest = { confirmSmart = null },
             title = { Text("Delete ${items.size} from Photos?") },
-            text = { Text("They move to the phone's trash. Your Telegram library is not changed.") },
+            text = { Text("They move to the phone's trash. ${app.library.words.YourLibrary} is not changed.") },
             confirmButton = {
                 TextButton(onClick = {
                     if (Build.VERSION.SDK_INT < 30) {

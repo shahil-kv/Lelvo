@@ -217,6 +217,18 @@ simulator once, or make the check compare the failed count before and after.
 - **Seen:** test plan 4.18. Android's Info opens a `geo:` link; iPhone and Mac Info only showed a small map.
 - **Fix:** "Open in Maps" under Location in Info (iPhone `ViewerView`, Mac `MacInfoPanel`). Retest: 4.18 on Mac.
 
+### I23 — iOS 27: search field at the bottom (search tab) shows no field
+
+- **Seen:** 2026-12-01, Search redesign, iPhone 18 Pro simulator, iOS 27. With `Tab(value:role: .search)` and
+  `.searchable` on the `TabView` (Apple's documented pattern), the search tab looks like an ordinary fourth tab and no
+  search field exists, even after tapping the tab twice (UI test probe: 0 search fields). Also reported on Apple's
+  forums (thread 834952), with no fix.
+- **Now:** Search keeps its field under the title, always showing (`SearchView`, `navigationBarDrawer(.always)`).
+- **Next:** retry on each iOS 27 point release with a one-screen sample; switch to the bottom field only once a UI
+  test finds the field in the tab bar. File a Feedback with the sample if it still fails on 27.3.
+- **Also seen:** on iOS 27 the global accent from the asset catalog didn't reach the tab bar or `.tint` (system blue).
+  Fixed by `.tint(Color.brandAccent)` on the tab view in `RootView`.
+
 ## Needs a real phone (owner)
 
 | # | Check | How |

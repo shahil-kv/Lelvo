@@ -5,6 +5,7 @@ import app.lelvo.core.crypto.CaptionBox
 import app.lelvo.core.crypto.Hashing
 import app.lelvo.core.index.ItemStatus
 import app.lelvo.core.index.LibraryItem
+import app.lelvo.core.storage.ObjectRef
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -82,8 +83,30 @@ object TrashLog {
     /** The document's content. */
     data class Body(val op: Op, val ids: List<String>, val v: Int = 1)
 
-    /** A note as read from the channel. `date` is the message date Telegram gave it, in Unix seconds. */
-    data class Note(val messageId: Long, val date: Long, val op: Op, val ids: List<String>)
+    /**
+     * A note as read from the library (Telegram message or Drive object).
+     * `date` is Unix seconds; `objectId` is set for Drive notes (format 2, §10.4) and null for Telegram notes;
+     * `dateMs` preserves millisecond `createdTime` precision on Drive.
+     */
+    data class Note(
+        val messageId: Long,
+        val date: Long,
+        val op: Op,
+        val ids: List<String>,
+        val objectId: String? = null,
+        val dateMs: Long = date * 1000L,
+    ) {
+        val storageKey: String get() = objectId ?: messageId.toString()
+        val ref: ObjectRef get() = if (objectId != null) ObjectRef(app.lelvo.core.onboarding.StorageKind.OwnCloud, objectId) else ObjectRef.telegram(messageId)
+
+        /** Whether this note comes after [other]: message id on Telegram, `DriveFormat.OrderKey` (§10.4) on Drive. */
+        fun isNewerThan(other: Note): Boolean {
+            if (objectId == null && other.objectId == null) return messageId > other.messageId
+            val a = DriveFormat.OrderKey(java.time.Instant.ofEpochMilli(other.dateMs), other.objectId ?: other.messageId.toString())
+            val b = DriveFormat.OrderKey(java.time.Instant.ofEpochMilli(dateMs), objectId ?: messageId.toString())
+            return a < b
+        }
+    }
 
     fun encode(body: Body): ByteArray {
         require(body.op != Op.GONE && body.v == 1)
@@ -117,11 +140,14 @@ object TrashLog {
         return decode(data)?.takeIf { it.ids.size == caption.n }
     }
 
-    /** The newest note for each item: the highest message id wins, whichever device sent it. */
+    /** The newest note for each item: highest message id on Telegram, latest object order (§10.4) on Drive. */
     fun latest(notes: List<Note>): Map<String, Note> {
         val result = HashMap<String, Note>()
         for (note in notes) {
-            for (id in note.ids) if ((result[id]?.messageId ?: Long.MIN_VALUE) < note.messageId) result[id] = note
+            for (id in note.ids) {
+                val current = result[id]
+                if (current == null || note.isNewerThan(current)) result[id] = note
+            }
         }
         return result
     }
@@ -178,23 +204,38 @@ object TrashLog {
         return trashed.filter { it.id !in waiting && newest[it.id]?.op != Op.DELETE && newest[it.id]?.op != Op.GONE }
     }
 
-    /** The notes a phone must confirm are still in the channel: those that keep its items in Recently Deleted. */
-    fun notesToConfirm(trashed: List<LibraryItem>, notes: List<Note>, waiting: Set<String>): Set<Long> {
+    /** The notes a phone must confirm are still in storage: those that keep its items in Recently Deleted. */
+    fun notesToConfirmNotes(trashed: List<LibraryItem>, notes: List<Note>, waiting: Set<String>): List<Note> {
         val newest = latest(notes)
-        return trashed.filter { it.id !in waiting }.mapNotNull { newest[it.id]?.messageId }.toSet()
+        val seen = HashSet<String>()
+        val result = ArrayList<Note>()
+        for (item in trashed) {
+            if (item.id in waiting) continue
+            val note = newest[item.id] ?: continue
+            if (seen.add(note.storageKey)) result += note
+        }
+        return result
     }
 
+    /** Telegram-only convenience for [notesToConfirmNotes]. */
+    fun notesToConfirm(trashed: List<LibraryItem>, notes: List<Note>, waiting: Set<String>): Set<Long> =
+        notesToConfirmNotes(trashed, notes, waiting).map { it.messageId }.toSet()
+
     /**
-     * Items in Recently Deleted that no note in the channel keeps there, because another device finished with the note
-     * while this one wasn't listening. Telegram decides what they are: messages gone means deleted for good, messages
+     * Items in Recently Deleted that no note in storage keeps there, because another device finished with the note
+     * while this one wasn't listening. Storage decides what they are: objects gone means deleted for good, objects
      * still there means recovered. They never get a new note: that could delete a photo the user recovered.
      */
-    fun uncovered(trashed: List<LibraryItem>, notes: List<Note>, stillInChannel: Set<Long>, waiting: Set<String>): List<LibraryItem> {
-        val newest = latest(notes.filter { it.messageId in stillInChannel })
+    fun uncoveredByKey(trashed: List<LibraryItem>, notes: List<Note>, stillInStorage: Set<String>, waiting: Set<String>): List<LibraryItem> {
+        val newest = latest(notes.filter { it.storageKey in stillInStorage })
         return trashed.filter { item ->
             item.id !in waiting && (newest[item.id]?.let { it.op != Op.DELETE && it.op != Op.GONE } ?: true)
         }
     }
+
+    /** Telegram-only convenience for [uncoveredByKey]. */
+    fun uncovered(trashed: List<LibraryItem>, notes: List<Note>, stillInChannel: Set<Long>, waiting: Set<String>): List<LibraryItem> =
+        uncoveredByKey(trashed, notes, stillInChannel.map { it.toString() }.toSet(), waiting)
 
     /**
      * Whether Telegram has none of the item's messages left. One message going isn't enough: the rest are still the
@@ -203,6 +244,12 @@ object TrashLog {
     fun allMessagesGone(item: LibraryItem, existing: Set<Long>): Boolean {
         val ids = item.allMessageIds
         return ids.isNotEmpty() && ids.none(existing::contains)
+    }
+
+    /** `allMessagesGone` for any storage: none of the item's objects is left. An item with no known objects isn't gone. */
+    fun allObjectsGone(item: LibraryItem, existing: Set<ObjectRef>): Boolean {
+        val refs = item.allRefs
+        return refs.isNotEmpty() && refs.none(existing::contains)
     }
 
     /**
@@ -220,7 +267,7 @@ object TrashLog {
     fun notesToRemove(notes: List<Note>, known: Set<String>): List<Note> {
         val newest = latest(notes)
         val unfinished = notes.filter { note ->
-            note.op == Op.DELETE && note.ids.any { newest[it]?.messageId == note.messageId && it in known }
+            note.op == Op.DELETE && note.ids.any { newest[it]?.storageKey == note.storageKey && it in known }
         }
         return notes.filter { note ->
             when (note.op) {
@@ -228,7 +275,7 @@ object TrashLog {
                 Op.GONE -> true
                 Op.RECOVER -> {
                     val ids = note.ids.toSet()
-                    unfinished.none { it.messageId < note.messageId && it.ids.any(ids::contains) }
+                    unfinished.none { note.isNewerThan(it) && it.ids.any(ids::contains) }
                 }
             }
         }

@@ -48,8 +48,21 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 postReminder()
                 return Result.success()
             }
-            if (!ready()) {
-                AppLog.info("Background $kind: Telegram or the library isn't ready; trying later")
+            val lib = app.library
+            if (!lib.isConfigured || !lib.isUnlocked || (kind != BackupScheduler.USER && !lib.setupFinished)) {
+                // No library set up yet (or locked): don't spin WorkManager in a retry loop.
+                return Result.success()
+            }
+            // NEW_PHOTOS only inspects MediaStore, queues new items, re-arms the content trigger, and schedules AUTO_RUN.
+            // It must run even when offline so photos taken in airplane mode are still queued and the trigger stays armed.
+            if (kind == BackupScheduler.NEW_PHOTOS) {
+                ran = true
+                app.prefs.markRunStarted(mark(started))
+                newPhotos()
+                return Result.success()
+            }
+            if (!ready(kind)) {
+                AppLog.info("Background $kind: Telegram isn't ready; trying later")
                 result = if (kind == BackupScheduler.USER) Result.success() else Result.retry()
                 return result
             }
@@ -57,7 +70,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             app.prefs.markRunStarted(mark(started))
             when (kind) {
                 BackupScheduler.USER -> summary = userRun()
-                BackupScheduler.NEW_PHOTOS -> newPhotos()
+                BackupScheduler.NEW_PHOTOS -> {}
                 BackupScheduler.AUTO_RUN -> {
                     summary = app.backup.run(userStarted = false, includeNew = false, deadlineMs = deadline)
                     AppLog.info("Automatic backup: ${summary.text}")
@@ -65,14 +78,18 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                     bookNext(summary)
                     handedOff = true
                 }
-                BackupScheduler.SAFETY_NET -> if (app.prefs.autoBackup && !workActive(BackupScheduler.AUTO_RUN) && app.backup.readyCount() > 0) {
-                    summary = app.backup.run(userStarted = false, includeNew = false, deadlineMs = deadline)
-                    AppLog.info("Safety net: ${summary.text}")
-                    noteNight(summary)
-                    bookNext(summary)
-                    handedOff = true
+                BackupScheduler.SAFETY_NET -> if (app.prefs.autoBackup && !workActive(BackupScheduler.AUTO_RUN)) {
+                    // Pick up any photos missed by NEW_PHOTOS (e.g. after force-stop or OEM killing the observer).
+                    app.backup.enqueueNew()
+                    if (app.backup.readyCount() > 0) {
+                        summary = app.backup.run(userStarted = false, includeNew = false, deadlineMs = deadline)
+                        AppLog.info("Safety net: ${summary.text}")
+                        noteNight(summary)
+                        bookNext(summary)
+                        handedOff = true
+                    }
                 }
-                BackupScheduler.OVERNIGHT -> {
+                BackupScheduler.OVERNIGHT -> if (app.prefs.autoBackup || app.backup.readyCount() > 0) {
                     summary = app.backup.run(userStarted = false, includeNew = false, deadlineMs = deadline)
                     AppLog.info("Overnight backup: ${summary.text}")
                     noteNight(summary)
@@ -115,7 +132,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                     if (stopReason == WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT) {
                         BackupNotifications(applicationContext).limited()
                     }
-                    bookNextAfterStop()
+                    bookNextAfterStop(allowOnScreen = stopReason == WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT)
                 }
             }
         }
@@ -182,8 +199,8 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
     }
 
     /** The fallback when Android cancels the worker before the 9-minute return. No network. */
-    private suspend fun bookNextAfterStop() {
-        if (app.isOnScreen || workActive(BackupScheduler.USER, excludingSelf = true) || app.prefs.emptyChainedRuns >= 3) return
+    private suspend fun bookNextAfterStop(allowOnScreen: Boolean = false) {
+        if ((!allowOnScreen && app.isOnScreen) || workActive(BackupScheduler.USER, excludingSelf = true) || app.prefs.emptyChainedRuns >= 3) return
         val waiting = runCatching { app.backup.readyCount() }.getOrDefault(0)
         val now = System.currentTimeMillis()
         val next = BackgroundRuns.nextAutoRun(waiting, stoppedByTime = true, blocked = false, floodUntil = app.prefs.floodUntil, now = now) ?: return
@@ -250,9 +267,12 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
     }
 
     /** Signed in, Telegram connected (up to 25 s after a cold start, like iOS `waitUntilReady`), and a library unlocked. */
-    private suspend fun ready(): Boolean {
+    private suspend fun ready(kind: String): Boolean {
         val lib = app.library
-        if (!lib.isConfigured || !lib.isUnlocked || !lib.setupFinished) return false
+        // USER runs can start from FirstBackupScreen right before setupFinished is flipped on.
+        if (!lib.isConfigured || !lib.isUnlocked) return false
+        if (kind != BackupScheduler.USER && !lib.setupFinished) return false
+        if (!lib.usesTelegram) return true
         return withTimeoutOrNull(25_000) { app.telegram.auth.first { it == AuthStep.Ready } } != null
     }
 

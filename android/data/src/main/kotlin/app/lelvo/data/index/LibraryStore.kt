@@ -4,6 +4,10 @@ import app.lelvo.core.index.ItemExtras
 import app.lelvo.core.index.ItemKind
 import app.lelvo.core.index.ItemStatus
 import app.lelvo.core.index.LibraryItem
+import app.lelvo.core.index.UnknownStorageProviderException
+import app.lelvo.core.onboarding.StorageKind
+import app.lelvo.core.storage.storageKindFromWire
+import app.lelvo.core.storage.wireName
 import androidx.room.withTransaction
 import app.lelvo.core.format.MetaLog
 import app.lelvo.core.format.NoteIds
@@ -38,7 +42,7 @@ class LibraryStore(private val db: IndexDatabase) {
             // A failed read used to kill the app: Android throws from the cursor while a backup is also holding
             // every queued row, and that exception reached the screen. Keep the last good list instead.
             try {
-                val rows = dao.allNow().map(::toItem)
+                val rows = dao.allNow().mapNotNull(::toItem)
                 emit(rows)
                 // A backup changes the index every second or two. Re-reading tens of thousands of rows twice a second
                 // kept the CPU and garbage collector busy and made scrolling stutter; a large library refreshes less often.
@@ -71,12 +75,14 @@ class LibraryStore(private val db: IndexDatabase) {
     suspend fun item(id: String): LibraryItem? = dao.item(id)?.let(::toItem)
     suspend fun upsert(items: List<LibraryItem>) = dao.upsert(items.map(::toRow))
     suspend fun backedUpCount(): Int = dao.backedUpCount()
-    suspend fun allItems(): List<LibraryItem> = dao.allNow().map(::toItem)
+    /** One COUNT query for Drive's empty-listing guard; never loads rows (bug #9). */
+    suspend fun hasBackedUpOrTrashed(): Boolean = dao.backedUpOrTrashedCount() > 0
+    suspend fun allItems(): List<LibraryItem> = dao.allNow().mapNotNull(::toItem)
     suspend fun allIds(): Set<String> = dao.ids().toHashSet()
     suspend fun lockedIds(): Set<String> = dao.lockedIds().toHashSet()
-    suspend fun lockedInCloud(): List<LibraryItem> = dao.lockedInCloud().map(::toItem)
+    suspend fun lockedInCloud(): List<LibraryItem> = dao.lockedInCloud().mapNotNull(::toItem)
     suspend fun lockedLocalIds(): Set<String> = dao.lockedLocalIds().toHashSet()
-    suspend fun unlinkedBackedUp(): List<LibraryItem> = dao.unlinkedBackedUp().map(::toItem)
+    suspend fun unlinkedBackedUp(): List<LibraryItem> = dao.unlinkedBackedUp().mapNotNull(::toItem)
     suspend fun linkedLocalIds(): Set<String> = dao.linkedLocalIds().toHashSet()
     suspend fun favoriteRefs(): List<FavoriteRef> = dao.favoriteRefs()
     suspend fun hasCloudParts(): Boolean = dao.withPartsCount() > 0
@@ -89,21 +95,21 @@ class LibraryStore(private val db: IndexDatabase) {
         var after = ""
         while (true) {
             val page = dao.backedUpOnPhonePage(after, pageSize)
-            if (page.isEmpty() || !block(page.map(::toItem))) return
+            if (page.isEmpty() || !block(page.mapNotNull(::toItem))) return
             after = page.last().id
         }
     }
 
     /** Chunked: Android 10's SQLite allows 999 values in one query. */
-    suspend fun items(ids: Collection<String>): List<LibraryItem> = ids.chunked(500).flatMap { dao.items(it) }.map(::toItem)
+    suspend fun items(ids: Collection<String>): List<LibraryItem> = ids.chunked(500).flatMap { dao.items(it) }.mapNotNull(::toItem)
 
     /** Items whose photo is one of these MediaStore ids. `items` looks up the row id, not the phone id. */
     suspend fun itemsForPhone(localIds: Collection<String>): List<LibraryItem> =
-        localIds.distinct().chunked(500).flatMap { dao.withLocalIds(it) }.map(::toItem)
+        localIds.distinct().chunked(500).flatMap { dao.withLocalIds(it) }.mapNotNull(::toItem)
 
     suspend fun delete(id: String) = dao.delete(id)
 
-    suspend fun items(status: ItemStatus): List<LibraryItem> = dao.withStatus(status.code).map(::toItem)
+    suspend fun items(status: ItemStatus): List<LibraryItem> = dao.withStatus(status.code).mapNotNull(::toItem)
 
     /** What the Backup tab counts, without loading the queue. */
     data class QueueTotals(
@@ -120,7 +126,7 @@ class LibraryStore(private val db: IndexDatabase) {
 
     suspend fun queuedOnPhone(): List<Pair<String, String>> = dao.queuedLocalIds().map { it.id to it.localId }
 
-    suspend fun queuedWithoutPhone(): List<LibraryItem> = dao.queuedWithoutPhone().map(::toItem)
+    suspend fun queuedWithoutPhone(): List<LibraryItem> = dao.queuedWithoutPhone().mapNotNull(::toItem)
 
     suspend fun remainingQueued(onlyChosen: Boolean): Int = if (onlyChosen) dao.chosenQueuedCount() else dao.queuedWithPhoneCount()
 
@@ -129,7 +135,7 @@ class LibraryStore(private val db: IndexDatabase) {
     suspend fun backedUpRefs(): List<BackedUpRef> = dao.backedUpRefs()
 
     suspend fun coordinates(): List<LatLon> = dao.coordinates()
-    suspend fun items(sha256: String): List<LibraryItem> = if (sha256.isEmpty()) emptyList() else dao.withHash(sha256).map(::toItem)
+    suspend fun items(sha256: String): List<LibraryItem> = if (sha256.isEmpty()) emptyList() else dao.withHash(sha256).mapNotNull(::toItem)
     suspend fun itemForPhone(localId: String): LibraryItem? = dao.withLocalId(localId)?.let(::toItem)
 
     /** Deletes the row only while it is still queued: an upload may have started since it was read. */
@@ -221,47 +227,60 @@ class LibraryStore(private val db: IndexDatabase) {
     suspend fun restoreNoBackupKeys(keys: Collection<String>) = keys.chunked(500).forEach { c -> notes.addNoBackup(c.map(::NoBackupRow)) }
 
     /** Puts waiting changes back after a library switch (iOS `queueMetaChanges`): sent like any other. */
-    suspend fun queueMetaChanges(changes: Map<String, Map<MetaLog.Key, Boolean>>, chatId: Long) = db.withTransaction {
-        changes.flatMap { (id, keys) -> keys.map { (k, v) -> MetaOutboxRow(id, k.stored, chatId, v) } }.chunked(500).forEach { notes.queueMeta(it) }
+    suspend fun queueMetaChanges(changes: Map<String, Map<MetaLog.Key, Boolean>>, libraryKey: String) = db.withTransaction {
+        val chatId = libraryKey.toLongOrNull() ?: 0L
+        changes.flatMap { (id, keys) -> keys.map { (k, v) -> MetaOutboxRow(id, k.stored, chatId, libraryKey, v) } }.chunked(500).forEach { notes.queueMeta(it) }
     }
+    suspend fun queueMetaChanges(changes: Map<String, Map<MetaLog.Key, Boolean>>, chatId: Long) = queueMetaChanges(changes, chatId.toString())
 
     suspend fun trashNotes(): List<TrashLog.Note> = notes.trashNotes().mapNotNull { r ->
-        TrashLog.Note(r.messageId, r.date, TrashLog.Op.of(r.op) ?: return@mapNotNull null, decodeIds(r.ids))
+        TrashLog.Note(r.messageId, r.date, TrashLog.Op.of(r.op) ?: return@mapNotNull null, decodeIds(r.ids), r.objectId, if (r.dateMs > 0L) r.dateMs else r.date * 1000L)
     }
-    suspend fun addTrashNote(n: TrashLog.Note) = notes.addTrashNote(TrashNoteRow(n.messageId, n.date, n.op.wire, encodeIds(n.ids)))
-    suspend fun removeTrashNotes(ids: Collection<Long>) = ids.chunked(500).forEach { notes.removeTrashNotes(it) }
+    suspend fun addTrashNote(n: TrashLog.Note) =
+        notes.addTrashNote(TrashNoteRow(n.storageKey, n.messageId, n.date, n.dateMs, n.op.wire, encodeIds(n.ids), n.objectId))
+    suspend fun removeTrashNoteKeys(keys: Collection<String>) = keys.chunked(500).forEach { notes.removeTrashNotes(it) }
+    suspend fun removeTrashNotes(ids: Collection<Long>) = removeTrashNoteKeys(ids.map { it.toString() })
 
     suspend fun metaNotes(): List<MetaLog.Note> = notes.metaNotes().mapNotNull { r ->
-        MetaLog.Note(r.messageId, r.date, MetaLog.Op.of(r.op) ?: return@mapNotNull null, decodeIds(r.ids), r.album)
+        MetaLog.Note(r.messageId, r.date, MetaLog.Op.of(r.op) ?: return@mapNotNull null, decodeIds(r.ids), r.album, r.objectId, if (r.dateMs > 0L) r.dateMs else r.date * 1000L)
     }
-    suspend fun addMetaNote(n: MetaLog.Note) = notes.addMetaNote(MetaNoteRow(n.messageId, n.date, n.op.wire, encodeIds(n.ids), n.album))
-    suspend fun removeMetaNotes(ids: Collection<Long>) = ids.chunked(500).forEach { notes.removeMetaNotes(it) }
+    suspend fun addMetaNote(n: MetaLog.Note) =
+        notes.addMetaNote(MetaNoteRow(n.storageKey, n.messageId, n.date, n.dateMs, n.op.wire, encodeIds(n.ids), n.album, n.objectId))
+    suspend fun removeMetaNoteKeys(keys: Collection<String>) = keys.chunked(500).forEach { notes.removeMetaNotes(it) }
+    suspend fun removeMetaNotes(ids: Collection<Long>) = removeMetaNoteKeys(ids.map { it.toString() })
 
     // Changes waiting to be sent (iOS `trash_outbox`, `meta_outbox`)
 
     /**
      * Changes an item's Recently Deleted state and queues its note in one transaction (iOS `changeTrashState`).
-     * Written apart, a scan between the two sees a change with no note waiting and follows the channel, which undid
-     * the user's delete or recover. [chatId] null: no note (the demo). A change that didn't take queues nothing.
+     * Written apart, a scan between the two sees a change with no note waiting and follows the library, which undid
+     * the user's delete or recover. [libraryKey] null: no note (the demo). A change that didn't take queues nothing.
      */
-    suspend fun changeTrashState(id: String, op: TrashLog.Op, chatId: Long?, change: (LibraryItem) -> LibraryItem): LibraryItem? =
+    suspend fun changeTrashState(id: String, op: TrashLog.Op, libraryKey: String?, change: (LibraryItem) -> LibraryItem): LibraryItem? =
         db.withTransaction {
             val item = dao.item(id)?.let(::toItem) ?: return@withTransaction null
             val updated = change(item)
             dao.upsert(listOf(toRow(updated)))
-            if (chatId != null && (item.status == ItemStatus.Trashed) != (updated.status == ItemStatus.Trashed)) {
-                notes.queueTrash(listOf(TrashOutboxRow(id, chatId, op.wire)))
+            if (libraryKey != null && (item.status == ItemStatus.Trashed) != (updated.status == ItemStatus.Trashed)) {
+                notes.queueTrash(listOf(TrashOutboxRow(id, libraryKey.toLongOrNull() ?: 0L, libraryKey, op.wire)))
             }
             updated
         }
+    suspend fun changeTrashState(id: String, op: TrashLog.Op, chatId: Long?, change: (LibraryItem) -> LibraryItem): LibraryItem? =
+        changeTrashState(id, op, chatId?.toString(), change)
 
     /** Queues a change to send. One row per item: only its latest change matters. */
-    suspend fun queueTrashChange(op: TrashLog.Op, ids: Collection<String>, chatId: Long) =
-        db.withTransaction { ids.chunked(500).forEach { c -> notes.queueTrash(c.map { TrashOutboxRow(it, chatId, op.wire) }) } }
+    suspend fun queueTrashChange(op: TrashLog.Op, ids: Collection<String>, libraryKey: String) =
+        db.withTransaction {
+            val chatId = libraryKey.toLongOrNull() ?: 0L
+            ids.chunked(500).forEach { c -> notes.queueTrash(c.map { TrashOutboxRow(it, chatId, libraryKey, op.wire) }) }
+        }
+    suspend fun queueTrashChange(op: TrashLog.Op, ids: Collection<String>, chatId: Long) = queueTrashChange(op, ids, chatId.toString())
 
     /** Changes waiting to be sent to this library, by action. */
-    suspend fun queuedTrashChanges(chatId: Long): Map<TrashLog.Op, List<String>> =
-        notes.trashOutbox(chatId).mapNotNull { r -> TrashLog.Op.of(r.op)?.let { it to r.itemId } }.groupBy({ it.first }, { it.second })
+    suspend fun queuedTrashChanges(libraryKey: String): Map<TrashLog.Op, List<String>> =
+        notes.trashOutbox(libraryKey).mapNotNull { r -> TrashLog.Op.of(r.op)?.let { it to r.itemId } }.groupBy({ it.first }, { it.second })
+    suspend fun queuedTrashChanges(chatId: Long): Map<TrashLog.Op, List<String>> = queuedTrashChanges(chatId.toString())
 
     /** Clears sent changes. Only rows still holding [op]: the user may have changed their mind during the send. */
     suspend fun clearTrashChanges(op: TrashLog.Op, ids: Collection<String>) = ids.chunked(500).forEach { notes.clearTrash(it, op.wire) }
@@ -271,9 +290,9 @@ class LibraryStore(private val db: IndexDatabase) {
 
     /**
      * Sets [key] to [value] on the items and queues the change in one transaction (iOS `changeMeta`). Queued even when
-     * the index already agrees: another device may still have the old value. [chatId] null: this phone only.
+     * the index already agrees: another device may still have the old value. [libraryKey] null: this phone only.
      */
-    suspend fun changeMeta(ids: Collection<String>, key: MetaLog.Key, value: Boolean, chatId: Long?): List<LibraryItem> =
+    suspend fun changeMeta(ids: Collection<String>, key: MetaLog.Key, value: Boolean, libraryKey: String?): List<LibraryItem> =
         db.withTransaction {
             val changed = ArrayList<LibraryItem>()
             for (item in items(ids)) {
@@ -288,19 +307,25 @@ class LibraryStore(private val db: IndexDatabase) {
                     changed += updated
                 }
             }
-            if (chatId != null) ids.chunked(500).forEach { c -> notes.queueMeta(c.map { MetaOutboxRow(it, key.stored, chatId, value) }) }
+            if (libraryKey != null) {
+                val chatId = libraryKey.toLongOrNull() ?: 0L
+                ids.chunked(500).forEach { c -> notes.queueMeta(c.map { MetaOutboxRow(it, key.stored, chatId, libraryKey, value) }) }
+            }
             changed
         }
+    suspend fun changeMeta(ids: Collection<String>, key: MetaLog.Key, value: Boolean, chatId: Long?): List<LibraryItem> =
+        changeMeta(ids, key, value, chatId?.toString())
 
     /** Changes waiting to be sent to this library: item → key → value. */
-    suspend fun queuedMetaChanges(chatId: Long): Map<String, Map<MetaLog.Key, Boolean>> {
+    suspend fun queuedMetaChanges(libraryKey: String): Map<String, Map<MetaLog.Key, Boolean>> {
         val result = HashMap<String, MutableMap<MetaLog.Key, Boolean>>()
-        for (r in notes.metaOutbox(chatId)) {
+        for (r in notes.metaOutbox(libraryKey)) {
             val key = MetaLog.Key.ofStored(r.key) ?: continue
             result.getOrPut(r.itemId) { HashMap() }[key] = r.value
         }
         return result
     }
+    suspend fun queuedMetaChanges(chatId: Long): Map<String, Map<MetaLog.Key, Boolean>> = queuedMetaChanges(chatId.toString())
 
     /** Clears a sent change. Only rows still holding [value]: the user may have changed their mind during the send. */
     suspend fun clearMetaChange(ids: Collection<String>, key: MetaLog.Key, value: Boolean) =
@@ -318,6 +343,9 @@ class LibraryStore(private val db: IndexDatabase) {
     suspend fun meta(key: String): String? = notes.meta(key)
     suspend fun setMeta(key: String, value: String?) = if (value == null) notes.removeMeta(key) else notes.setMeta(MetaRow(key, value))
 
+    /** Closes the underlying Room database (used by migration tests). */
+    fun close() = db.close()
+
     private companion object {
         const val ALIAS = "alias:"
         const val LARGE_LIBRARY = 10_000
@@ -333,17 +361,26 @@ class LibraryStore(private val db: IndexDatabase) {
         id = i.id, localId = i.localId, sha256 = i.sha256, status = i.status.code, createdAt = i.createdAt, kind = i.kind.code,
         filename = i.filename, width = i.width, height = i.height, duration = i.duration, fileSize = i.fileSize,
         favorite = i.favorite, locked = i.locked, hidden = i.hidden, latitude = i.latitude, longitude = i.longitude,
-        uploadedAt = i.uploadedAt, verifiedAt = i.verifiedAt, extras = ItemExtras.encode(i),
+        uploadedAt = i.uploadedAt, verifiedAt = i.verifiedAt,
+        provider = i.parts.values.flatten().firstOrNull()?.provider?.wireName ?: StorageKind.Telegram.wireName,
+        objectId = i.parts["o"]?.firstOrNull()?.objectId ?: "",
+        extras = ItemExtras.encode(i),
     )
 
-    private fun toItem(r: ItemRow): LibraryItem {
+    private fun toItem(r: ItemRow): LibraryItem? {
+        if (storageKindFromWire(r.provider) == null) return null
+        val extras = try {
+            ItemExtras.decode(r.extras)
+        } catch (_: UnknownStorageProviderException) {
+            return null
+        }
         val item = LibraryItem(
             id = r.id, localId = r.localId, sha256 = r.sha256, filename = r.filename, kind = ItemKind.of(r.kind),
             createdAt = r.createdAt, latitude = r.latitude, longitude = r.longitude, width = r.width, height = r.height,
             duration = r.duration, fileSize = r.fileSize, status = ItemStatus.of(r.status), favorite = r.favorite,
             locked = r.locked, hidden = r.hidden, uploadedAt = r.uploadedAt, verifiedAt = r.verifiedAt,
         )
-        return ItemExtras.apply(item, ItemExtras.decode(r.extras))
+        return ItemExtras.apply(item, extras)
     }
 }
 

@@ -50,12 +50,12 @@ object JobMachine {
                 if (event.sizeMatches) job.copy(state = JobState.Verified, lastError = null, notBefore = null)
                 else job.copy(
                     state = JobState.Failed, attempts = job.attempts + 1,
-                    lastError = "Telegram stored a file with a different size than was uploaded.", transientFailure = false,
+                    lastError = "The cloud stored a file with a different size than was uploaded.", transientFailure = false,
                 )
-            // Telegram's instruction, not our failure: wait exactly that long and try again without counting an attempt.
+            // Rate limit from the storage provider, not our failure: wait exactly that long and try again without counting an attempt.
             job.state == JobState.Uploading && event is JobEvent.FloodWait -> job.copy(
                 state = JobState.Pending, notBefore = now + maxOf(1, event.seconds) * 1000L,
-                lastError = "Telegram asked to wait ${event.seconds} s (FLOOD_WAIT).",
+                lastError = "Storage asked to wait ${event.seconds} s before trying again.",
             )
             job.state == JobState.Uploading && event is JobEvent.Error -> {
                 val attempts = job.attempts + 1

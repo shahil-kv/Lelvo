@@ -20,7 +20,9 @@ final class LockedFolderStore: ObservableObject {
     /// Synced locked cloud item ids (from the index). Refreshed when the library or meta changes.
     @Published private(set) var syncedLockedIds: Set<String> = []
 
-    private var backgroundedAt: Date?
+    /// Seconds since the device started (`systemUptime`): setting the clock back can't stretch the auto-lock grace.
+    /// Nothing about being unlocked is saved, so every new launch of the app, in the background or not, starts locked.
+    private var backgroundedAt: TimeInterval?
     private var chatKey: String = "none"
 
     private init() {
@@ -144,7 +146,7 @@ final class LockedFolderStore: ObservableObject {
     }
 
     func noteEnteredBackground() {
-        backgroundedAt = Date()
+        backgroundedAt = ProcessInfo.processInfo.systemUptime
         if Prefs.lockedFolderAutoLockMs == 0 {
             lockSession()
         }
@@ -154,8 +156,8 @@ final class LockedFolderStore: ObservableObject {
         defer { backgroundedAt = nil }
         guard unlockedThisSession, let at = backgroundedAt else { return }
         let graceMs = Prefs.lockedFolderAutoLockMs
-        let elapsedMs = Date().timeIntervalSince(at) * 1000
-        if elapsedMs >= Double(graceMs) {
+        let elapsedMs = (ProcessInfo.processInfo.systemUptime - at) * 1000
+        if elapsedMs >= Double(graceMs) || elapsedMs < 0 {
             lockSession()
         }
     }

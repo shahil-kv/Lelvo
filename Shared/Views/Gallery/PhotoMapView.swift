@@ -9,6 +9,9 @@ import LelvoCore
 struct PhotoMapView<Destination: View>: View {
     @EnvironmentObject private var gallery: GalleryModel
     let destination: (GalleryFilter) -> Destination
+    /// Only these items (an album's Map button); every photo when nil.
+    var only: Set<String>? = nil
+    var title = "Map"
 
     @State private var pins: [PhotoPin] = []
     @State private var pinIds: Set<String> = []
@@ -33,14 +36,17 @@ struct PhotoMapView<Destination: View>: View {
                     ProgressView()
                 }
             }
-            .navigationTitle("Map")
+            .navigationTitle(title)
             .navigationDestination(item: $chosen) { c in
                 destination(.matching(title: "\(c.ids.count) Item\(c.ids.count == 1 ? "" : "s")", ids: Set(c.ids)))
             }
             .task(id: gallery.revision) {
                 let entries = gallery.entries
                 let previous = pinIds
-                let updated = await Task.detached(priority: .userInitiated) { PhotoPin.pinsIfChanged(entries, previousIds: previous) }.value
+                let only = self.only
+                let updated = await Task.detached(priority: .userInitiated) {
+                    PhotoPin.pinsIfChanged(only.map { o in entries.filter { o.contains($0.id) } } ?? entries, previousIds: previous)
+                }.value
                 if let updated {
                     pins = updated.pins
                     pinIds = updated.ids

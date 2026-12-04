@@ -44,7 +44,7 @@ final class PhotosFavoriteSync: @unchecked Sendable {
         let items = try store.items(status: .backedUp).filter { $0.localIdentifier != nil }
         let lastSeen = try store.photosFavorites()
         let latest = MetaLog.latest(try store.metaNotes())
-        let waiting = try env.library.chatId.map { try store.queuedMetaChanges(chatId: $0) } ?? [:]
+        let waiting = try env.library.location.map { try store.queuedMetaChanges(libraryKey: $0.key) } ?? [:]
         // One query for every favorite in Photos, however big the library: a set lookup per item after that.
         let favorites = Self.favoriteIdentifiers()
 

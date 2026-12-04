@@ -211,4 +211,19 @@ import LelvoCore
         #expect(Memories.needsRebuild(previous: nil, next: photos, forced: false))
         #expect(Memories.needsRebuild(previous: photos, next: photos, forced: true))
     }
+
+    /// An album's Play: its photos picked like a memory's, oldest first, with every photo kept for Show All.
+    @Test func albumPlaysASpreadOfItsPhotos() {
+        let photos = (0..<60).map { i in at("p\(i)", day(2025, 3, 1, hour: 8).addingTimeInterval(Double(i) * 3600), i < 30 ? home : nil) }
+        let album = Memories.album(photos.reversed())
+        #expect(album?.kind == .album)
+        #expect(album?.ids.count == Memories.storyLength)
+        #expect(album?.allIds == photos.map(\.id))
+        #expect(album?.ids == album?.ids.sorted { Int($0.dropFirst())! < Int($1.dropFirst())! })
+        #expect(album.map { $0.allIds.contains($0.cover) } == true)
+        #expect(album?.placeCell == SearchMatcher.placeCell(latitude: home.0, longitude: home.1))
+        #expect(Memories.album([]) == nil)
+        // Never one of the memories the app finds on its own.
+        #expect(!Memories.all(photos, today: day(2025, 3, 5)).contains { $0.kind == .album })
+    }
 }

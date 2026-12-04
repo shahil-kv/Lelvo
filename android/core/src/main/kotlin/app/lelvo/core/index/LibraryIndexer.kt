@@ -42,7 +42,20 @@ object LibraryIndexer {
             for ((role, byPart) in roles) {
                 val ordered = byPart.toSortedMap().values.toList()
                 val count = ordered.first().meta.part?.count ?: 1
-                parts[role] = ordered.map { RemoteFile(it.messageId, it.fileId, it.uniqueId, it.size) }
+                parts[role] = ordered.map {
+                    if (it.objectRef != null) {
+                        RemoteFile(
+                            messageId = 0L,
+                            fileId = it.fileId,
+                            uniqueId = it.uniqueId,
+                            size = it.size,
+                            provider = it.objectRef.provider,
+                            objectId = it.objectRef.id,
+                        )
+                    } else {
+                        RemoteFile(it.messageId, it.fileId, it.uniqueId, it.size, it.provider, it.objectId)
+                    }
+                }
                 // Gaps in the part sequence mean an incomplete upload.
                 val contiguous = byPart.keys.sorted() == (0 until byPart.size).toList()
                 expected[role] = if (contiguous) count else count + 1
@@ -78,7 +91,10 @@ object LibraryIndexer {
      * item's newer messages (iOS `knownMessages`). Each role's caption comes from the item itself, never from whichever
      * message happened to be new: a fast version uploaded later must not become the original.
      */
-    fun knownMessages(item: LibraryItem, scanned: Set<Long>): List<CloudMessage> {
+    fun knownMessages(item: LibraryItem, scanned: Set<Long>): List<CloudMessage> =
+        knownMessages(item) { it.messageId in scanned }
+
+    internal fun knownMessages(item: LibraryItem, gone: (RemoteFile) -> Boolean): List<CloudMessage> {
         val kind = when (item.kind) { ItemKind.LivePhoto -> Kind.LIVE; ItemKind.Video -> Kind.VIDEO; ItemKind.Photo -> Kind.PHOTO }
         val out = ArrayList<CloudMessage>()
         for ((role, files) in item.parts) {
@@ -102,9 +118,18 @@ object LibraryIndexer {
             )
             val count = item.expectedParts[role] ?: files.size
             files.forEachIndexed { i, f ->
-                if (f.messageId in scanned) return@forEachIndexed
+                if (gone(f)) return@forEachIndexed
                 val m = meta.copy(p = if (count > 1) listOf(i.toLong(), count.toLong(), files.first().size) else null)
-                out += CloudMessage(f.messageId, m, f.fileId, f.uniqueId, f.size)
+                out += CloudMessage(
+                    messageId = f.messageId,
+                    meta = m,
+                    fileId = f.fileId,
+                    uniqueId = f.uniqueId,
+                    size = f.size,
+                    provider = f.provider,
+                    objectId = f.objectId,
+                    objectRef = if (f.provider == app.lelvo.core.onboarding.StorageKind.Telegram) null else f.ref,
+                )
             }
         }
         return out
@@ -116,18 +141,28 @@ object LibraryIndexer {
         object Remove : DeleteOutcome()
     }
 
-    const val NOT_FOUND = "Not found in the Telegram channel any more. Tap Retry to upload it again."
+    const val NOT_FOUND = "Not found in the cloud library any more. Tap Retry to upload it again."
+    const val LEGACY_NOT_FOUND = "Not found in the Telegram channel any more. Tap Retry to upload it again."
 
     /**
      * What a full scan would make of [item] once the messages [deleted] are gone from the channel (another device
      * deleted them): rebuilt from the messages left, or handled like an item that vanished. Items linked to a photo on
      * this phone are never removed; they become "not found" so they upload again (iOS `afterDeleting`).
      */
-    fun afterDeleting(deleted: Set<Long>, item: LibraryItem): DeleteOutcome {
-        if (item.parts.values.none { files -> files.any { it.messageId in deleted } }) return DeleteOutcome.Unchanged
+    fun afterDeleting(deleted: Set<Long>, item: LibraryItem): DeleteOutcome = afterDeleting(item) { it.messageId in deleted }
+
+    /**
+     * The same for a library without message ids (Drive): the objects with these ids are gone, deleted or trashed
+     * outside Lelvo (EDGE_CASES F9). Object ids, never ranks: a rank from one listing means nothing in the next.
+     */
+    fun afterDeletingObjects(deleted: Set<String>, item: LibraryItem): DeleteOutcome =
+        afterDeleting(item) { it.provider != app.lelvo.core.onboarding.StorageKind.Telegram && it.objectId in deleted }
+
+    private fun afterDeleting(item: LibraryItem, gone: (RemoteFile) -> Boolean): DeleteOutcome {
+        if (item.parts.values.none { files -> files.any(gone) }) return DeleteOutcome.Unchanged
         // Being uploaded by this phone: the upload path owns its parts and checks them itself.
         if (item.status == ItemStatus.Uploading || item.status == ItemStatus.Queued) return DeleteOutcome.Unchanged
-        build(knownMessages(item, deleted)).items.firstOrNull { it.id == item.id }?.let { found ->
+        build(knownMessages(item, gone)).items.firstOrNull { it.id == item.id }?.let { found ->
             var rebuilt = found.keepingLocalState(item)
             // Incomplete ones too: part of the item going doesn't take it out of Recently Deleted.
             if (item.status == ItemStatus.Trashed) rebuilt = rebuilt.copy(status = ItemStatus.Trashed, trashedAt = item.trashedAt)
