@@ -4,6 +4,26 @@ What's new in Lelvo for iPhone, Mac and Android, newest first. Get Lelvo on the
 [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone, or download Mac and Android builds
 from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
+## 1.2.0, 2026-12-03
+
+- **Faster photo and video viewer (iPhone & Mac):** interruptible Apple-Photos-style open and swipe-down dismiss, RAM
+  pre-decoding for adjacent photos so swiping lands without black frames, and smoother zoom and pan handling.
+- **New video scrubber (iPhone):** direct drag and tap seeking with a buffer progress bar, accurate remaining-time
+  clock, automatic fallback if a cloud video fails to play, and clean pause on calls or screen lock.
+- **Optimize library:** new one-tap maintenance tool in Settings that builds missing screen copies for large/RAW photos
+  (5 MB or larger) and fast versions for large videos, and cleans up redundant copies on smaller photos without
+  touching originals.
+- **iCloud Keychain recovery (iPhone & Mac):** optional Face ID / Touch ID-protected recovery key backup in iCloud
+  Keychain, and passphrase reset directly from sign-in.
+- **Timeline filters & Collections status:** filter the timeline by All Photos, In the cloud, Only in the cloud, or Not
+  backed up; Collections now shows cloud backup status at the top.
+- **Better Save All to Photos:** checks free disk space before saving, handles Photos permission states clearly, offers
+  a Save to Files fallback for files Photos refuses, and evicts temporary downloads during bulk restores.
+- **Backup & Android fixes:** manually chosen items now jump to the front of an active backup queue; ignores brief iOS
+  Wi-Fi Assist flickers on normal Wi-Fi; verifies trashed items before recovery; drops queued items outside tightened
+  filters; and on Android improves WorkManager constraint updates, offline queuing, single-slot MediaCodec transcoding,
+  and temp-folder cleanup.
+
 ## 1.1.0 (iOS), 2026-12-03
 
 - **Now on the App Store:** Lelvo for iPhone is available on the [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023).
