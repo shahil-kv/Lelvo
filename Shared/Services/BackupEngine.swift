@@ -253,7 +253,6 @@ final class BackupEngine: @unchecked Sendable {
             if wait <= 0 { break }
             try await Task.sleep(nanoseconds: UInt64(min(wait, 1) * 1_000_000_000))
         }
-        await paceUploadStart()
         do {
             return try await UploadSlotLease.$held.withValue(true) { try await body() }
         } catch {
@@ -274,7 +273,6 @@ final class BackupEngine: @unchecked Sendable {
 
     func acquireProviderSlot() async throws {
         guard await acquireLaneSlot(isCancelled: { Task.isCancelled }) else { throw CancellationError() }
-        await paceUploadStart()
     }
 
     func releaseProviderSlot() {
