@@ -250,7 +250,10 @@ struct MacGalleryView: View {
                      menu: { contextMenu(for: $0) },
                      onToggleSection: { toggleSection($0) },
                      onMagnify: { amount in tileSize = min(Self.tileRange.upperBound, max(Self.tileRange.lowerBound, tileSize * (1 + amount))) },
-                     dragEntries: { entry in selecting && selection.contains(entry.id) ? selectedEntries : [entry] },
+                     dragEntries: { entry in
+                         guard item != .locked, !LockedFolderStore.shared.hidesFromTimeline(entry) else { return [] }
+                         return selecting && selection.contains(entry.id) ? selectedEntries : [entry]
+                     },
                      onColumns: { columns = $0 },
                      onBackgroundClick: { if !selecting { cursorId = nil } },
                      onMarquee: { selecting = true; selection = $0 })
@@ -434,26 +437,29 @@ struct MacGalleryView: View {
             }
             backupButton
             let actions = targetActions
-            Button { Task { await MacActions.share(targets, toast: toast) } } label: { Label("Share", systemImage: "square.and.arrow.up") }
-                .disabled(targets.isEmpty)
-                .help("Share")
-            Button { Task { await MacActions.download(targets, toast: toast) } } label: { Label("Download", systemImage: "arrow.down.circle") }
-                .disabled(targets.isEmpty)
-                .help(targets.count > 1 ? "Download \(targets.count) items to your Downloads folder" : "Download to your Downloads folder")
-            if viewerId != nil {
-                if !actions.downloadable.isEmpty {
-                    Button { Task { await MacActions.saveToPhotos(actions.downloadable, toast: toast) } } label: {
-                        Label("Save to Photos", systemImage: "photo.badge.plus")
+            let isLockedView = item == .locked || targets.contains { LockedFolderStore.shared.hidesFromTimeline($0) }
+            if !isLockedView {
+                Button { Task { await MacActions.share(targets, toast: toast) } } label: { Label("Share", systemImage: "square.and.arrow.up") }
+                    .disabled(targets.isEmpty)
+                    .help("Share")
+                Button { Task { await MacActions.download(targets, toast: toast) } } label: { Label("Download", systemImage: "arrow.down.circle") }
+                    .disabled(targets.isEmpty)
+                    .help(targets.count > 1 ? "Download \(targets.count) items to your Downloads folder" : "Download to your Downloads folder")
+                if viewerId != nil {
+                    if !actions.downloadable.isEmpty {
+                        Button { Task { await MacActions.saveToPhotos(actions.downloadable, toast: toast) } } label: {
+                            Label("Save to Photos", systemImage: "photo.badge.plus")
+                        }
+                        .help("Save to Photos on this Mac")
                     }
-                    .help("Save to Photos on this Mac")
+                    Menu {
+                        Button("Export…", systemImage: "square.and.arrow.down.on.square") { Task { await MacActions.export(targets, toast: toast) } }
+                        Button("Export Unmodified Original…", systemImage: "doc.on.doc") { Task { await MacActions.export(targets, toast: toast, originals: true) } }
+                        Divider()
+                        deleteButtons(actions)
+                    } label: { Label("More", systemImage: "ellipsis.circle") }
+                    .menuIndicator(.hidden)
                 }
-                Menu {
-                    Button("Export…", systemImage: "square.and.arrow.down.on.square") { Task { await MacActions.export(targets, toast: toast) } }
-                    Button("Export Unmodified Original…", systemImage: "doc.on.doc") { Task { await MacActions.export(targets, toast: toast, originals: true) } }
-                    Divider()
-                    deleteButtons(actions)
-                } label: { Label("More", systemImage: "ellipsis.circle") }
-                .menuIndicator(.hidden)
             }
             Button { showInfo.toggle() } label: { Label("Info", systemImage: "info.circle") }
                 .help("Show Info (⌘I)")
@@ -714,10 +720,13 @@ struct MacGalleryView: View {
             }
         case .escape: selecting ? endSelecting() : clearSelection()
         case .delete:
+            guard item != .locked, !targets.contains(where: { LockedFolderStore.shared.hidesFromTimeline($0) }) else { return }
             let actions = EntryActions(entries: targets)
             if !actions.inCloud.isEmpty || !actions.onMac.isEmpty { confirmDelete = targets }
         case .selectAll: selectAll()
-        case .copy: if !targets.isEmpty { Task { await MacActions.copy(targets, toast: toast) } }
+        case .copy:
+            guard item != .locked, !targets.contains(where: { LockedFolderStore.shared.hidesFromTimeline($0) }) else { return }
+            if !targets.isEmpty { Task { await MacActions.copy(targets, toast: toast) } }
         }
     }
 

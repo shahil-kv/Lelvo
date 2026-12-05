@@ -133,8 +133,8 @@ final class CloudMediaService: @unchecked Sendable {
         default:
             try await env.waitForStorage(timeout: 30)
             let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try await env.reader.download(item, role: role, to: tmp, evict: true)
             defer { try? FileManager.default.removeItem(at: tmp) }
+            try await env.reader.download(item, role: role, to: tmp, evict: true)
             return try shareableCopy(of: tmp, filename: name)
         }
         return try shareableCopy(of: cached, filename: name)
@@ -147,6 +147,7 @@ final class CloudMediaService: @unchecked Sendable {
             if let cached = env.originalsCache.url(for: key) { return cached }
             try await env.waitForStorage(timeout: 30)
             let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: tmp) }
             try await env.reader.download(item, role: "d", to: tmp, priority: priority)
             return try env.originalsCache.store(file: tmp, for: key, ext: "jpg")
         }

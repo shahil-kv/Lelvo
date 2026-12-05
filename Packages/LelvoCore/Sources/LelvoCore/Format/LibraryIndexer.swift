@@ -135,8 +135,15 @@ public enum LibraryIndexer {
         var grouped: [String: [String: [Int: CloudMessage]]] = [:]
         for m in messages.sorted(by: { $0.messageId < $1.messageId }) {
             let part = m.meta.part?.index ?? 0
-            if grouped[m.meta.id]?[m.meta.r.rawValue]?[part] != nil {
-                orphans.append(m.messageId)
+            if let existing = grouped[m.meta.id]?[m.meta.r.rawValue]?[part] {
+                // Never let a 0-byte or undersized tampered message beat a valid copy and mark the real photo as an orphan.
+                let minExpected: Int64 = m.meta.part == nil ? max(1, m.meta.s) : 1
+                if existing.size < minExpected && m.size >= minExpected {
+                    orphans.append(existing.messageId)
+                    grouped[m.meta.id, default: [:]][m.meta.r.rawValue, default: [:]][part] = m
+                } else {
+                    orphans.append(m.messageId)
+                }
                 continue
             }
             grouped[m.meta.id, default: [:]][m.meta.r.rawValue, default: [:]][part] = m

@@ -1437,9 +1437,13 @@ final class LibraryService: @unchecked Sendable {
 
     /// Downloads and checks a snapshot; nil (and a full scan instead) when anything about it is off.
     private func readSnapshot(caption: String, fileId: Int) async -> IndexSnapshot.Body? {
-        guard let info = IndexSnapshot.parseCaption(caption, captionKey: captionKey) else { return nil }
+        guard isEncrypted == caption.hasPrefix(IndexSnapshot.encryptedPrefix),
+              let info = IndexSnapshot.parseCaption(caption, captionKey: captionKey) else { return nil }
         do {
             let path = try await td.download(fileId: fileId, priority: 32)
+            defer { Task { await self.td.deleteLocalCopy(fileId: fileId) } }
+            let size = ((try? FileManager.default.attributesOfItem(atPath: path.path)[.size]) as? NSNumber)?.int64Value ?? 0
+            guard size > 0, size <= 64 << 20 else { return nil }
             var data = try Data(contentsOf: path)
             if isEncrypted {
                 guard let master = keys?.master else { return nil }
@@ -1450,7 +1454,10 @@ final class LibraryService: @unchecked Sendable {
                 return nil
             }
             let body = try IndexSnapshot.decode(data)
-            guard body.upto == info.upto, body.messages.count == info.n else { return nil }
+            guard body.upto == info.upto, body.messages.count == info.n,
+                  body.messages.allSatisfy({ $0.m <= body.upto && $0.c.v == 1 && UUID(uuidString: $0.c.id) != nil && $0.c.h.count == 64 && (!isEncrypted || $0.c.isEncrypted) }) else {
+                return nil
+            }
             return body
         } catch {
             AppLog.shared.warn("Couldn't read the index snapshot (\(error.localizedDescription)); reading the whole channel instead")

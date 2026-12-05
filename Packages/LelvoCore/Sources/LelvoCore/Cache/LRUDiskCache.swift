@@ -89,6 +89,7 @@ public final class LRUDiskCache: @unchecked Sendable {
     @discardableResult
     public func store(data: Data, for key: String, ext: String? = nil) throws -> URL {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: tmp) }
         try data.write(to: tmp)
         return try store(file: tmp, for: key, ext: ext)
     }

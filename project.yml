@@ -28,7 +28,8 @@ packages:
     path: Packages/LelvoCore
   TDLibKit:
     url: https://github.com/Swiftgram/TDLibKit
-    exactVersion: 1.5.2-tdlib-1.8.68-18c8f7a0
+    # 1.5.2-tdlib-1.8.68-18c8f7a0 pinned by immutable commit SHA
+    revision: 18ac6a675b55b01e127212c8b4ff9ee04ffe3cbe
 
 targets:
   Lelvo:

@@ -258,15 +258,17 @@ struct ResetPassphraseSheet: View {
     private func loadFromCloudKeychain() {
         error = nil
         Task {
-            if BiometricGate.canEvaluate {
-                do {
-                    try await BiometricGate.unlock(reason: "Use your iCloud Keychain recovery key")
-                } catch BiometricGate.Failure.cancelled {
-                    return
-                } catch {
-                    self.error = error.localizedDescription
-                    return
-                }
+            guard BiometricGate.canEvaluate else {
+                self.error = "Set a device passcode or Touch ID in Settings before using your iCloud Keychain recovery key."
+                return
+            }
+            do {
+                try await BiometricGate.unlock(reason: "Use your iCloud Keychain recovery key")
+            } catch BiometricGate.Failure.cancelled {
+                return
+            } catch {
+                self.error = error.localizedDescription
+                return
             }
             if let key = library.cloudRecoveryKey() {
                 cloudRecoveryKey = key
@@ -398,15 +400,17 @@ struct EncryptionSettingsView: View {
 
     private func viewCloudRecoveryKey() {
         Task {
-            if BiometricGate.canEvaluate {
-                do {
-                    try await BiometricGate.unlock(reason: "View your saved recovery key")
-                } catch BiometricGate.Failure.cancelled {
-                    return
-                } catch {
-                    ToastCenter.shared.show(.failure, "Couldn't verify", detail: error.localizedDescription)
-                    return
-                }
+            guard BiometricGate.canEvaluate else {
+                ToastCenter.shared.show(.failure, "Passcode required", detail: "Set a device passcode or biometric lock in Settings to view your saved recovery key.")
+                return
+            }
+            do {
+                try await BiometricGate.unlock(reason: "View your saved recovery key")
+            } catch BiometricGate.Failure.cancelled {
+                return
+            } catch {
+                ToastCenter.shared.show(.failure, "Couldn't verify", detail: error.localizedDescription)
+                return
             }
             if let key = library.cloudRecoveryKey() {
                 sheet = .show(key, savedToCloud: true)
@@ -469,15 +473,17 @@ struct EncryptionSettingsView: View {
                         Button("Forgot current passphrase? Use iCloud Keychain") {
                             Task {
                                 error = nil
-                                if BiometricGate.canEvaluate {
-                                    do {
-                                        try await BiometricGate.unlock(reason: "Use your iCloud Keychain recovery key")
-                                    } catch BiometricGate.Failure.cancelled {
-                                        return
-                                    } catch {
-                                        self.error = error.localizedDescription
-                                        return
-                                    }
+                                guard BiometricGate.canEvaluate else {
+                                    self.error = "Set a device passcode or Touch ID in Settings before using your iCloud Keychain recovery key."
+                                    return
+                                }
+                                do {
+                                    try await BiometricGate.unlock(reason: "Use your iCloud Keychain recovery key")
+                                } catch BiometricGate.Failure.cancelled {
+                                    return
+                                } catch {
+                                    self.error = error.localizedDescription
+                                    return
                                 }
                                 if let key = library.cloudRecoveryKey() {
                                     cloudRecoveryKey = key

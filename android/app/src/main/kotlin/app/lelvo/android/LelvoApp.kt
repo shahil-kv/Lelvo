@@ -285,6 +285,11 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             app.lelvo.android.search.forgetSearchIndex()
             app.lelvo.android.collections.forgetCollectionsCache()
             positions.clear()
+            // Remove any leftover plaintext share/copy/staging files, Locked Folder prefs, and Drive upload sessions.
+            listOf("Share", "Copy", "backup", "Downloading").forEach { java.io.File(cacheDir, it).deleteRecursively() }
+            getSharedPreferences("locked_folder", MODE_PRIVATE).edit().clear().apply()
+            lockedFolder.reloadForLibrary(null)
+            java.io.File(noBackupFilesDir, "drive-upload-sessions.json").delete()
         }
         AppLog.info("Reset finished")
     }

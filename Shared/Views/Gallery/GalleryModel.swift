@@ -332,8 +332,6 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     nonisolated private static func filterVisible(_ merged: [GalleryEntry], syncedLocked: Set<String>, pendingLocked: Set<String>) -> [GalleryEntry] {
-        let anyLocked = !syncedLocked.isEmpty || !pendingLocked.isEmpty
-        guard anyLocked else { return merged }
         return merged.filter { entry in
             if entry.item?.locked == true { return false }
             if let id = entry.item?.id, syncedLocked.contains(id) { return false }
@@ -535,7 +533,7 @@ extension LibraryStore {
     func cloudOnlyItems(present: Set<String>) -> [MediaItem] {
         let linked = Set(((try? aliases()) ?? []).filter { present.contains($0.localIdentifier) }.map(\.itemId))
         return ((try? items(status: .backedUp)) ?? []).filter { item in
-            item.hidden != true && !linked.contains(item.id) && (item.localIdentifier.map { !present.contains($0) } ?? true)
+            item.hidden != true && item.locked != true && !linked.contains(item.id) && (item.localIdentifier.map { !present.contains($0) } ?? true)
         }
     }
 }

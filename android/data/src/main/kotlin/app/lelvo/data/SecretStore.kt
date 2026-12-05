@@ -27,8 +27,13 @@ class SecretStore(context: Context) {
         data object Failed : Read
     }
 
+    private fun secretFile(name: String, ext: String = "bin"): File {
+        require(SAFE_NAME.matches(name)) { "Invalid secret name" }
+        return File(dir, "$name.$ext")
+    }
+
     fun read(name: String): Read {
-        val file = File(dir, "$name.bin")
+        val file = secretFile(name)
         if (!file.exists()) return Read.Missing
         return try {
             val blob = file.readBytes()
@@ -46,13 +51,13 @@ class SecretStore(context: Context) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, wrapKey(create = true))
         val blob = cipher.iv + cipher.doFinal(value)
-        val tmp = File(dir, "$name.tmp")
+        val tmp = secretFile(name, "tmp")
         tmp.writeBytes(blob)
         // Rename is atomic: a crash mid-write never leaves half a secret behind.
-        check(tmp.renameTo(File(dir, "$name.bin"))) { "Couldn't save a secret" }
+        check(tmp.renameTo(secretFile(name))) { "Couldn't save a secret" }
     }
 
-    fun delete(name: String) { File(dir, "$name.bin").delete() }
+    fun delete(name: String) { secretFile(name).delete() }
 
     private fun wrapKey(create: Boolean): SecretKey? {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -84,5 +89,6 @@ class SecretStore(context: Context) {
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val IV = 12
         const val TD_DATABASE_KEY = "td-database-key"
+        val SAFE_NAME = Regex("^[A-Za-z0-9._-]+$")
     }
 }

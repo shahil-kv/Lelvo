@@ -267,25 +267,81 @@ public enum FileCrypto {
         }
     }
 
-    public static func encrypt(data: Data, masterKey: SymmetricKey) throws -> Data {
-        try roundTripViaFiles(data) { try encrypt(input: $0, output: $1, masterKey: masterKey) }
+    /// Encrypts `data` completely in memory (never writes plaintext to temporary files).
+    public static func encrypt(data: Data, masterKey: SymmetricKey, chunkSize: Int = defaultChunkSize) throws -> Data {
+        try encryptInMemory(data: data, masterKey: masterKey, chunkSize: chunkSize, fileSalt: KeyDerivation.randomSalt(), nonces: nil)
     }
 
     /// Deterministic encryption for cross-platform test vectors only.
     public static func encryptForTesting(data: Data, masterKey: SymmetricKey, chunkSize: Int, fileSalt: Data, nonces: [Data]) throws -> Data {
-        try roundTripViaFiles(data) { try encrypt(input: $0, output: $1, masterKey: masterKey, chunkSize: chunkSize, fileSalt: fileSalt, nonces: nonces) }
+        try encryptInMemory(data: data, masterKey: masterKey, chunkSize: chunkSize, fileSalt: fileSalt, nonces: nonces)
     }
 
+    private static func encryptInMemory(data: Data, masterKey: SymmetricKey, chunkSize: Int, fileSalt: Data, nonces: [Data]?) throws -> Data {
+        guard chunkSize >= 1, chunkSize <= 64 << 20, fileSalt.count == 16 else { throw CryptoError.badFormat }
+        var header = magic
+        header.append(version)
+        header.append(contentsOf: withUnsafeBytes(of: UInt32(chunkSize).bigEndian) { Array($0) })
+        header.append(fileSalt)
+        let key = fileKey(master: masterKey, salt: fileSalt)
+        var out = Data()
+        out.reserveCapacity(Int(encryptedSize(plaintextSize: Int64(data.count), chunkSize: chunkSize)))
+        out.append(header)
+        var index: UInt64 = 0
+        var offset = 0
+        while true {
+            let end = min(offset + chunkSize, data.count)
+            let chunk = data[offset..<end]
+            let isFinal = end >= data.count
+            let nonce: AES.GCM.Nonce
+            if let nonces {
+                guard Int(index) < nonces.count else { throw CryptoError.badFormat }
+                nonce = try AES.GCM.Nonce(data: nonces[Int(index)])
+            } else {
+                nonce = AES.GCM.Nonce()
+            }
+            let box = try AES.GCM.seal(chunk, using: key, nonce: nonce, authenticating: aad(header: header, index: index, final: isFinal))
+            guard let combined = box.combined else { throw CryptoError.badFormat }
+            out.append(combined)
+            if isFinal { break }
+            offset = end
+            index += 1
+        }
+        return out
+    }
+
+    /// Decrypts CGFE `data` completely in memory (never writes plaintext to temporary files).
     public static func decrypt(data: Data, masterKey: SymmetricKey) throws -> Data {
-        try roundTripViaFiles(data) { try decrypt(input: $0, output: $1, masterKey: masterKey) }
-    }
+        guard data.count >= headerLength else { throw CryptoError.truncated }
+        let header = Data(data.prefix(headerLength))
+        let h = [UInt8](header)
+        guard Data(h[0..<4]) == magic else { throw CryptoError.badFormat }
+        guard h[4] == version else { throw CryptoError.unsupportedVersion(h[4]) }
+        let chunkSize = Int(h[5..<9].reduce(UInt32(0)) { $0 << 8 | UInt32($1) })
+        guard chunkSize >= 1, chunkSize <= 64 << 20 else { throw CryptoError.badFormat }
+        let key = fileKey(master: masterKey, salt: Data(h[9..<headerLength]))
+        let sealedChunk = chunkSize + overheadPerChunk
 
-    private static func roundTripViaFiles(_ data: Data, _ body: (URL, URL) throws -> Void) throws -> Data {
-        let dir = FileManager.default.temporaryDirectory
-        let a = dir.appendingPathComponent(UUID().uuidString), b = dir.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: a); try? FileManager.default.removeItem(at: b) }
-        try data.write(to: a)
-        try body(a, b)
-        return try Data(contentsOf: b)
+        var out = Data()
+        var index: UInt64 = 0
+        var offset = headerLength
+        while true {
+            let remaining = data.count - offset
+            guard remaining >= overheadPerChunk else { throw CryptoError.truncated }
+            let take = min(sealedChunk, remaining)
+            let chunk = data[offset..<(offset + take)]
+            let isFinal = (offset + take) >= data.count
+            do {
+                let box = try AES.GCM.SealedBox(combined: chunk)
+                let plain = try AES.GCM.open(box, using: key, authenticating: aad(header: header, index: index, final: isFinal))
+                out.append(plain)
+            } catch {
+                throw CryptoError.wrongPassphraseOrCorrupt
+            }
+            if isFinal { break }
+            offset += take
+            index += 1
+        }
+        return out
     }
 }

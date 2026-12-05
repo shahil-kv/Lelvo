@@ -37,7 +37,8 @@ internal class PrefixedCaption(name: String) {
 
     /** Null when it isn't this kind of caption, or the key doesn't open it. */
     fun open(text: String, captionKey: ByteArray?): JsonObject? = when {
-        text.startsWith(plainPrefix) -> JsonIO.parseObject(text.substring(plainPrefix.length))
+        text.startsWith(plainPrefix) ->
+            if (captionKey != null) null else JsonIO.parseObject(text.substring(plainPrefix.length))
         text.startsWith(encryptedPrefix) && captionKey != null ->
             Bytes.base64OrNull(text.substring(encryptedPrefix.length))
                 ?.let { CaptionBox.openOrNull(it, captionKey, aad) }

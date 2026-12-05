@@ -145,12 +145,16 @@ final class SearchService: @unchecked Sendable {
         guard PhotoLibraryService.hasAccess || !((try? store.items(status: .backedUp)) ?? []).isEmpty else { return }
         let started = Date()
 
-        // What the timeline shows: phone photos, and cloud items not on this device.
+        // What the timeline shows: phone photos, and cloud items not on this device. Locked Folder items are never
+        // indexed or cached for search.
+        let lockedLocal = await MainActor.run { LockedFolderStore.shared.pendingLocalIds }
+            .union(((try? store.items(status: .backedUp)) ?? []).filter { $0.locked == true }.compactMap(\.localIdentifier))
         var work: [(key: String, stamp: String, asset: PHAsset?, item: MediaItem?)] = []
         var present = Set<String>()
         if PhotoLibraryService.hasAccess {
             photos.fetchAllAssets().enumerateObjects { a, _, _ in
                 present.insert(a.localIdentifier)
+                guard !lockedLocal.contains(a.localIdentifier) else { return }
                 work.append((a.localIdentifier, "p\(Int64(a.modificationDate?.timeIntervalSince1970 ?? 0))", a, nil))
             }
         }

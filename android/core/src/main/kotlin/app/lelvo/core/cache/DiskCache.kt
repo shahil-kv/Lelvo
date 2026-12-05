@@ -11,7 +11,11 @@ class DiskCache(private val dir: File, private val capacity: () -> Long) {
     init { dir.mkdirs() }
 
     /** File names are the key made safe; keys are ids and roles, never names a person chose. */
-    private fun file(key: String, ext: String): File = File(dir, key.replace(Regex("[^A-Za-z0-9._-]"), "_") + "." + ext)
+    private fun file(key: String, ext: String): File {
+        val safeKey = key.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val safeExt = ext.replace(Regex("[^A-Za-z0-9]"), "").take(16).ifEmpty { "bin" }
+        return File(dir, "$safeKey.$safeExt")
+    }
 
     /** The cached file, marked as just used; null when it isn't cached. */
     @Synchronized

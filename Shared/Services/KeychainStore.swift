@@ -39,7 +39,9 @@ enum KeychainStore {
         attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let added = SecItemAdd(attrs as CFDictionary, nil)
         if added == errSecDuplicateItem {
-            let updated = SecItemUpdate(query(key) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+            let updated = SecItemUpdate(query(key) as CFDictionary,
+                                        [kSecValueData as String: data,
+                                         kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly] as CFDictionary)
             if updated != errSecSuccess { AppLog.shared.warn("Keychain: couldn't replace \(key.rawValue) (status \(updated))") }
             return updated == errSecSuccess
         }
