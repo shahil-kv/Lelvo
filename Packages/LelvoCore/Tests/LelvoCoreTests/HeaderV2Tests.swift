@@ -98,8 +98,36 @@ import Testing
         let (header, _, _) = try LibraryHeader.newLibrary(passphrase: "pw", argon: cheap)
         let weak = header.line.replacingOccurrences(of: "a2:1,\(cheap.memoryKiB),1", with: "a2:1,1024,1")
         #expect(LibraryHeader.parse(weak) == nil)
+        #expect(LibraryHeader.parseResult(weak) == .damaged)
         let cut = String(header.line.dropLast(10))
         #expect(LibraryHeader.parse(cut) == nil)
+        #expect(LibraryHeader.parseResult(cut) == .damaged)
+    }
+
+    @Test func malformedHeadersMatchKotlinParserRules() throws {
+        let (v2, _, _) = try LibraryHeader.newLibrary(passphrase: "pw", argon: cheap)
+        // Missing vs damaged
+        #expect(LibraryHeader.parseResult("hello world") == .missing)
+        #expect(LibraryHeader.parseResult("cg:not-a-number") == .missing)
+        #expect(LibraryHeader.parseResult("#cloudgallery-library cg:not-a-number") == .damaged)
+        // Version 0 and negative versions are damaged, never plain.
+        #expect(LibraryHeader.parseResult("cg:0") == .damaged)
+        #expect(LibraryHeader.parseResult("cg:-1") == .missing)
+        #expect(LibraryHeader.parseResult("#cloudgallery-library cg:-1") == .damaged)
+        // Unknown e2e flag is damaged, never plain.
+        #expect(LibraryHeader.parseResult("cg:1;e2e:0") == .damaged)
+        #expect(LibraryHeader.parseResult("cg:1;e2e:2") == .damaged)
+        #expect(LibraryHeader.parseResult("cg:1;e2e:yes") == .damaged)
+        // Extra or non-numeric Argon2 parameters are rejected.
+        let extraCost = v2.line.replacingOccurrences(of: "a2:1,\(cheap.memoryKiB),1", with: "a2:1,\(cheap.memoryKiB),1,extra")
+        #expect(LibraryHeader.parseResult(extraCost) == .damaged)
+        // Overflowing version number is newer, never ignored.
+        #expect(LibraryHeader.parseResult("cg:99999999999999999999") == .newer(Int.max))
+        // Damaged v2 line next to its v1 decoy must be damaged, not fall back to the decoy.
+        let damagedV2WithDecoy = String(v2.line.dropLast(10)) + "\n" + v2.messageText.components(separatedBy: "\n")[1]
+        #expect(LibraryHeader.parseResult(damagedV2WithDecoy) == .damaged)
+        // Damaged encrypted v1 line next to a plain v1 line must be damaged, not plain.
+        #expect(LibraryHeader.parseResult("cg:1;e2e:1;it:50\ncg:1") == .damaged)
     }
 
     @Test func recoveryKeyTextRoundTripsAndForgivesTypos() throws {

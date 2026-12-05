@@ -15,8 +15,9 @@ class UploadSlots(val limit: Int) {
     private var used = 0
     private var noteWaiting = false
 
-    fun acquireForLane(): Boolean {
-        if (used >= limit || noteWaiting) return false
+    fun acquireForLane(activeLimit: Int = limit): Boolean {
+        val cap = minOf(limit, maxOf(1, activeLimit))
+        if (used >= cap || noteWaiting) return false
         used++
         return true
     }
@@ -33,6 +34,62 @@ class UploadSlots(val limit: Int) {
     fun stopWaitingForNote() { noteWaiting = false }
 
     fun release() { used = maxOf(0, used - 1) }
+}
+
+/**
+ * Adaptive upload pacing for Telegram (#153, iOS `UploadPacing`): keeps healthy accounts at full speed (2 lanes,
+ * 1.5 s per message), warms up a brand-new login session gently for the first 8 sends, and backs off temporarily
+ * after a `FLOOD_WAIT` before recovering back to full speed after sustained clean sends. Not thread-safe: caller
+ * holds a lock.
+ */
+class UploadPacing(private val baseSpacingMs: Long = BASE_SPACING_MS) {
+    var floodLevel: Int = 0
+        private set
+    var cleanSends: Int = 0
+        private set
+    var warmupDone: Int = 0
+        private set
+
+    fun isWarmingUp(freshSession: Boolean): Boolean = freshSession && warmupDone < WARMUP_SENDS
+
+    fun spacingMs(freshSession: Boolean): Long {
+        val flood = if (floodLevel == 0) baseSpacingMs else FLOOD_SPACINGS_MS[minOf(floodLevel, FLOOD_SPACINGS_MS.lastIndex)]
+        return if (isWarmingUp(freshSession)) maxOf(flood, WARMUP_SPACING_MS) else flood
+    }
+
+    fun maxConcurrent(freshSession: Boolean, normalLimit: Int = 2): Int =
+        if (floodLevel > 0 || isWarmingUp(freshSession)) 1 else maxOf(1, normalLimit)
+
+    fun recordFloodWait() {
+        floodLevel = minOf(floodLevel + 1, FLOOD_SPACINGS_MS.lastIndex)
+        cleanSends = 0
+    }
+
+    fun recordSendSuccess(freshSession: Boolean) {
+        if (freshSession && warmupDone < WARMUP_SENDS) warmupDone++
+        if (floodLevel == 0) return
+        cleanSends++
+        if (cleanSends >= RECOVERY_SENDS) {
+            floodLevel--
+            cleanSends = 0
+        }
+    }
+
+    companion object {
+        const val BASE_SPACING_MS = 1_500L
+        const val WARMUP_SPACING_MS = 2_500L
+        const val WARMUP_SENDS = 8
+        const val RECOVERY_SENDS = 10
+        val FLOOD_SPACINGS_MS = longArrayOf(1_500L, 3_000L, 5_000L, 8_000L)
+
+        /** Plain-language wait duration so long `FLOOD_WAIT` pauses read naturally ("in 37 min" instead of "in 2213 s"). */
+        fun formatWait(seconds: Long): String {
+            val clamped = maxOf(1L, seconds)
+            if (clamped < 60L) return "in $clamped s"
+            val minutes = (clamped + 59L) / 60L
+            return "in $minutes min"
+        }
+    }
 }
 
 /**

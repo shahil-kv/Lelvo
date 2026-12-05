@@ -15,7 +15,7 @@ android {
         targetSdk = 36
         // The release workflow passes the build number and the beta suffix; local builds stay 1 / 1.2.0.
         versionCode = (findProperty("lelvo.versionCode") as String?)?.toInt() ?: 1
-        versionName = (findProperty("lelvo.versionName") as String?) ?: "1.2.0"
+        versionName = (findProperty("lelvo.versionName") as String?) ?: "1.2.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // Telegram app keys come from local.properties (ignored by git), never from the repository.

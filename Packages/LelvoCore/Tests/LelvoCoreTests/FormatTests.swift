@@ -123,6 +123,9 @@ func sampleMeta() -> CaptionMeta {
         #expect(enc.hasPrefix("CG1E:"))
         #expect(throws: CaptionError.encryptedNeedsKey) { try CaptionCodec.decode(enc) }
         #expect(throws: CaptionError.malformed) { try CaptionCodec.decode(enc, captionKey: SymmetricKey(size: .bits256)) }
+        // Encrypted libraries (non-nil captionKey) must reject plaintext captions.
+        let plain = try CaptionCodec.encode(sampleMeta())
+        #expect(throws: CaptionError.malformed) { try CaptionCodec.decode(plain, captionKey: keys.captionKey) }
     }
 
     @Test func unknownFieldsAreIgnored() throws {

@@ -144,6 +144,8 @@ public enum CaptionCodec {
     public static func decode(_ caption: String, captionKey: SymmetricKey? = nil) throws -> CaptionMeta {
         let data: Data
         if caption.hasPrefix(plainPrefix) {
+            // An encrypted library (captionKey != nil) never accepts plaintext items.
+            guard captionKey == nil else { throw CaptionError.malformed }
             data = Data(caption.dropFirst(plainPrefix.count).utf8)
         } else if caption.hasPrefix(encryptedPrefix) {
             guard let key = captionKey else { throw CaptionError.encryptedNeedsKey }

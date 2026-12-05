@@ -5,7 +5,7 @@
 # (both ignored by git). Needs php, perl, gperf and the Android SDK with NDK 27 and CMake 3.22.1.
 set -euo pipefail
 
-TD_COMMIT=18c8f7a0
+TD_COMMIT=18c8f7a0b7bc7f4bf7be1c91b0744f474123ba9a
 NDK_VERSION=27.1.12297006
 MIN_API=29
 ABIS="${ABIS:-arm64-v8a armeabi-v7a x86_64}"

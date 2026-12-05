@@ -48,6 +48,9 @@ final class CloudUploader: @unchecked Sendable {
                 progress: @escaping (Int64, Int64) -> Void) async throws -> [LelvoCore.RemoteFile] {
         // Inside a backup run, the run's library: after a switch this refuses instead of uploading into the new channel.
         guard let location = BackupRun.location ?? library.location, let provider = storage?(location) else { throw LibraryError.noLibrary }
+        // Never upload plaintext into an encrypted library, even if a stale item or caller passed encrypted == false.
+        guard let header = library.header else { throw LibraryError.noLibrary }
+        if header.encrypted && !encrypted { throw LibraryError.locked }
         let workDir = staging.appendingPathComponent("up-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workDir) }

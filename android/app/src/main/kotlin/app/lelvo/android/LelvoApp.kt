@@ -128,7 +128,10 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         lockedFolder = app.lelvo.data.LockedFolderStore(this).also { it.reloadForLibrary(library.chatId) }
         files = TdFiles(telegram)
         uploads = app.lelvo.telegram.TdUploads(telegram, files)
-        val pacer = app.lelvo.data.storage.TelegramUploadPacer(beforeSend = { backup.waitForFlood() })
+        val pacer = app.lelvo.data.storage.TelegramUploadPacer(
+            beforeSend = { backup.waitForFlood() },
+            isFreshSession = { telegram.isFreshLoginSession },
+        )
         storage = app.lelvo.data.storage.ActiveStorage(
             td = telegram,
             files = files,

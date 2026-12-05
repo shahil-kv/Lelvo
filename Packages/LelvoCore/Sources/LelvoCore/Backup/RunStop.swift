@@ -17,7 +17,7 @@ public enum RunStopCause: Equatable, Sendable {
         let words = StorageWords(kind: kind)
         switch (self, kind) {
         case (.sessionEnded, .telegram?):
-            return "Telegram signed you out. Open Lelvo and sign in again. Your photos and the waiting list are kept."
+            return "Telegram ended this session. Wait a few minutes before signing in again, avoid switching VPNs while signing in, and turn on Two-Step Verification in Telegram. Your backed-up photos stay safe in your Telegram library."
         case (.sessionEnded, .drive?):
             return "Lelvo no longer has access to your Google Drive. Sign in to Google again. Your photos and the waiting list are kept."
         case (.sessionEnded, .lelvoCloud?), (.sessionEnded, nil):

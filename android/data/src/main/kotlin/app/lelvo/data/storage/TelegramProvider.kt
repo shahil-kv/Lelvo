@@ -3,6 +3,7 @@ package app.lelvo.data.storage
 import app.lelvo.core.backup.RunStopCause
 import app.lelvo.core.backup.RunStopClassifier
 import app.lelvo.core.backup.TelegramErrorClassifier
+import app.lelvo.core.backup.UploadPacing
 import app.lelvo.core.backup.UploadSlots
 import app.lelvo.core.format.HeaderResult
 import app.lelvo.core.format.LibraryNames
@@ -346,19 +347,26 @@ private class PacerSlotHeld(val pacer: TelegramUploadPacer) : AbstractCoroutineC
  */
 class TelegramUploadPacer(
     private val beforeSend: (suspend () -> Unit)? = null,
-    maxConcurrent: Int = BackupEngine.MAX_CONCURRENT_UPLOADS,
-    private val spacingMs: Long = BackupEngine.UPLOAD_SPACING_MS,
+    private val maxConcurrent: Int = BackupEngine.MAX_CONCURRENT_UPLOADS,
+    spacingMs: Long = BackupEngine.UPLOAD_SPACING_MS,
+    private val isFreshSession: () -> Boolean = { false },
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val sleep: suspend (Long) -> Unit = { delay(it) },
 ) {
     private val gate = Any()
     private val slots = UploadSlots(maxConcurrent)
+    private val pacing = UploadPacing(baseSpacingMs = spacingMs)
     private var nextStartMs = 0L
+
+    /** Widens spacing and temporarily drops to 1 lane after Telegram returns FLOOD_WAIT (#153). */
+    fun recordFloodWait() {
+        synchronized(gate) { pacing.recordFloodWait() }
+    }
 
     /** Runs a backup lane item inside one of the shared upload slots. */
     suspend fun <T> withLaneSlot(block: suspend () -> T): T {
         if (coroutineContext[PacerSlotHeld]?.pacer === this) return block()
-        while (!synchronized(gate) { slots.acquireForLane() }) sleep(POLL_MS)
+        while (!synchronized(gate) { slots.acquireForLane(pacing.maxConcurrent(isFreshSession(), maxConcurrent)) }) sleep(POLL_MS)
         return try {
             withContext(PacerSlotHeld(this)) { block() }
         } finally {
@@ -385,19 +393,19 @@ class TelegramUploadPacer(
         }
     }
 
-    /** Enforces the shared slot limit, 1.5 s start spacing, and FLOOD_WAIT hold around a single upload send. */
+    /** Enforces the shared slot limit, adaptive start spacing, and FLOOD_WAIT hold around a single upload send. */
     suspend fun <T> withSlot(block: suspend () -> T): T {
         if (coroutineContext[PacerSlotHeld]?.pacer === this) {
             paceStart()
             beforeSend?.invoke()
-            return block()
+            return block().also { synchronized(gate) { pacing.recordSendSuccess(isFreshSession()) } }
         }
-        while (!synchronized(gate) { slots.acquireForLane() }) sleep(POLL_MS)
+        while (!synchronized(gate) { slots.acquireForLane(pacing.maxConcurrent(isFreshSession(), maxConcurrent)) }) sleep(POLL_MS)
         return try {
             withContext(PacerSlotHeld(this)) {
                 paceStart()
                 beforeSend?.invoke()
-                block()
+                block().also { synchronized(gate) { pacing.recordSendSuccess(isFreshSession()) } }
             }
         } finally {
             synchronized(gate) { slots.release() }
@@ -408,7 +416,7 @@ class TelegramUploadPacer(
         val waitMs = synchronized(gate) {
             val now = nowMs()
             val start = maxOf(now, nextStartMs)
-            nextStartMs = start + spacingMs
+            nextStartMs = start + pacing.spacingMs(isFreshSession())
             start - now
         }
         if (waitMs > 0L) sleep(waitMs)

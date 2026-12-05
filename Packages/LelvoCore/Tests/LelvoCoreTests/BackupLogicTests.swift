@@ -948,6 +948,45 @@ import LelvoCore
         slots.release()
         #expect(slots.acquireForLane() == true)
     }
+
+    @Test func activeLimitCapsLanesDuringWarmupOrBackoff() {
+        var slots = UploadSlots(limit: 2)
+        #expect(slots.acquireForLane(activeLimit: 1) == true)
+        #expect(slots.acquireForLane(activeLimit: 1) == false)
+        slots.release()
+        #expect(slots.acquireForLane(activeLimit: 2) == true)
+        #expect(slots.acquireForLane(activeLimit: 2) == true)
+    }
+
+    @Test func adaptivePacingWarmsUpAndRecoversFromFloodWait() {
+        var pacing = UploadPacing()
+        // Healthy established session stays at full speed (2 lanes, 1.5 s).
+        #expect(pacing.spacing(freshSession: false) == 1.5)
+        #expect(pacing.maxConcurrent(freshSession: false) == 2)
+
+        // Fresh login session starts gently (1 lane, 2.5 s) for the first 8 sends, then ramps to full speed.
+        #expect(pacing.spacing(freshSession: true) == 2.5)
+        #expect(pacing.maxConcurrent(freshSession: true) == 1)
+        for _ in 0..<UploadPacing.warmupSends { pacing.recordSendSuccess(freshSession: true) }
+        #expect(pacing.spacing(freshSession: true) == 1.5)
+        #expect(pacing.maxConcurrent(freshSession: true) == 2)
+
+        // FLOOD_WAIT steps spacing up and drops to 1 lane; 10 clean sends step it back down.
+        pacing.recordFloodWait()
+        #expect(pacing.spacing(freshSession: false) == 3.0)
+        #expect(pacing.maxConcurrent(freshSession: false) == 1)
+        pacing.recordFloodWait()
+        #expect(pacing.spacing(freshSession: false) == 5.0)
+        for _ in 0..<UploadPacing.recoverySends { pacing.recordSendSuccess(freshSession: false) }
+        #expect(pacing.spacing(freshSession: false) == 3.0)
+        for _ in 0..<UploadPacing.recoverySends { pacing.recordSendSuccess(freshSession: false) }
+        #expect(pacing.spacing(freshSession: false) == 1.5)
+        #expect(pacing.maxConcurrent(freshSession: false) == 2)
+
+        #expect(UploadPacing.formatWait(seconds: 45) == "in 45 s")
+        #expect(UploadPacing.formatWait(seconds: 60) == "in 1 min")
+        #expect(UploadPacing.formatWait(seconds: 2213) == "in 37 min")
+    }
 }
 
 @Suite struct RunStopTests {

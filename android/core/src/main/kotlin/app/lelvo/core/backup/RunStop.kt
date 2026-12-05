@@ -10,7 +10,10 @@ import app.lelvo.core.support.StorageWords
  */
 enum class RunStopCause(val message: String, val actionLabel: String?) {
     /** Storage provider ended the session (signed out on another device, revoked, account deactivated). */
-    SessionEnded("Telegram signed you out. Open Lelvo and sign in again. Your photos and the waiting list are kept.", "Sign in again"),
+    SessionEnded(
+        "Telegram ended this session. Wait a few minutes before signing in again, avoid switching VPNs while signing in, and turn on Two-Step Verification in Telegram. Your backed-up photos stay safe in your Telegram library.",
+        "Sign in again",
+    ),
 
     /** The library destination can't be written to (deleted, left, no rights, banned). */
     ChannelUnavailable("Lelvo can't write to your Telegram library channel. Check that you are still in it and can post, then back up again.", "Open library settings"),
