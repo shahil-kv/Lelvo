@@ -12,8 +12,10 @@ public enum Redactor {
         (#"\d{5,}:[A-Za-z0-9_-]{30,}"#, "<bot-token>"),
         // Channel / supergroup ids.
         (#"-100\d{6,}"#, "<chat-id>"),
-        // Phone numbers in international format.
-        (#"\+\d[\d ]{6,}\d"#, "<phone>"),
+        // Recovery keys (13 groups of 4 base32 chars separated by hyphens or spaces).
+        (#"\b(?:[A-Za-z0-9]{4}[- ]){12}[A-Za-z0-9]{4}\b"#, "<recovery-key>"),
+        // Phone numbers in international format (spaces, hyphens, parentheses).
+        (#"\+\d[\d \-\(\)]{6,}\d"#, "<phone>"),
         // api_hash (32 hex characters).
         (#"\b[0-9a-fA-F]{32}\b"#, "<api-hash>"),
         // file_id values (long base64url strings).

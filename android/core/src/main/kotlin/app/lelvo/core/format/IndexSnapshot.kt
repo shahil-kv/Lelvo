@@ -77,12 +77,17 @@ object IndexSnapshot {
         return try {
             val f = JsonFields(JsonIO.parseObject(json) ?: return null)
             if (f.int("v") != 1) return null
-            // One unreadable record refuses the whole snapshot: its count and checksum were made for all of them.
+            val upto = f.long("upto")
+            // One unreadable or invalid record refuses the whole snapshot: its count and checksum were made for all of them.
+            val uuidPattern = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
             val messages = f.objects("messages").map { record ->
                 val r = JsonFields(record)
-                CloudMessage(messageId = r.long("m"), meta = CaptionCodec.fromJson(r.obj("c")), fileId = r.string("f"), uniqueId = r.string("u"), size = r.long("s"))
+                val mid = r.long("m")
+                val meta = CaptionCodec.fromJson(r.obj("c"))
+                if (mid > upto || meta.v != 1 || !uuidPattern.matches(meta.id) || meta.h.length != 64) return null
+                CloudMessage(messageId = mid, meta = meta, fileId = r.string("f"), uniqueId = r.string("u"), size = r.long("s"))
             }
-            Body(upto = f.long("upto"), messages = messages)
+            Body(upto = upto, messages = messages)
         } catch (_: FieldException) {
             null
         }

@@ -82,7 +82,9 @@ final class DriveConformanceModel: ObservableObject {
         // Off the main actor: 16 MB to fill, write and hash.
         let (bytes, sha) = try await Task.detached(priority: .userInitiated) { () throws -> (Data, String) in
             var bytes = Data(count: size)
-            bytes.withUnsafeMutableBytes { p in for i in 0..<size { p[i] = UInt8(truncatingIfNeeded: i &* 31 &+ 7) } }
+            bytes.withUnsafeMutableBytes { (p: UnsafeMutableRawBufferPointer) in
+                for i in 0..<size { p[i] = UInt8(truncatingIfNeeded: i &* 31 &+ 7) }
+            }
             try bytes.write(to: file)
             return (bytes, IndexCodec.sha256Hex(bytes))
         }.value

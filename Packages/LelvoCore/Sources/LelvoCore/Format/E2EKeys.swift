@@ -291,7 +291,14 @@ public struct LibraryHeader: Equatable, Sendable {
         }
         guard iterations <= E2EKeys.maximumIterations else { throw CryptoError.derivationFailed }
         let keys = try E2EKeys.derive(passphrase: passphrase, salt: salt, iterations: iterations)
-        return keys.keyCheck == keyCheck ? keys : nil
+        return Self.constantTimeEquals(keys.keyCheck, keyCheck) ? keys : nil
+    }
+
+    private static func constantTimeEquals(_ a: Data, _ b: Data) -> Bool {
+        guard a.count == b.count else { return false }
+        var diff: UInt8 = 0
+        for (x, y) in zip(a, b) { diff |= x ^ y }
+        return diff == 0
     }
 
     /// The keys for this recovery key, or nil when it doesn't belong to this library (format 2 only).

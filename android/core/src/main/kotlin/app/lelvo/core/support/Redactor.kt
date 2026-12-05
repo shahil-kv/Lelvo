@@ -7,8 +7,10 @@ object Redactor {
         Regex("""\d{5,}:[A-Za-z0-9_-]{30,}""") to "<bot-token>",
         // Channel / supergroup ids.
         Regex("""-100\d{6,}""") to "<chat-id>",
-        // Phone numbers in international format.
-        Regex("""\+\d[\d ]{6,}\d""") to "<phone>",
+        // Recovery keys (13 groups of 4 base32 chars separated by hyphens or spaces).
+        Regex("""\b(?:[A-Za-z0-9]{4}[- ]){12}[A-Za-z0-9]{4}\b""") to "<recovery-key>",
+        // Phone numbers in international format (spaces, hyphens, parentheses).
+        Regex("""\+\d[\d \-()]{6,}\d""") to "<phone>",
         // api_hash (32 hex characters).
         Regex("""\b[0-9a-fA-F]{32}\b""") to "<api-hash>",
         // Google OAuth access tokens (ya29....), refresh tokens (1//...), auth codes (4/...), and Drive upload_id session URIs.
