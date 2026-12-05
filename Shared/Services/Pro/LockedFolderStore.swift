@@ -87,6 +87,16 @@ final class LockedFolderStore: ObservableObject {
         if !toBackUp.isEmpty {
             _ = AppEnvironment.shared.engine.enqueue(localIdentifiers: toBackUp)
         }
+        // Evict any plaintext cached thumbnails/originals and search index rows for newly locked entries.
+        let searchKeys = entries.compactMap { $0.asset?.localIdentifier } + cloud.map { "cloud-\($0.id)" }
+        if !searchKeys.isEmpty { try? AppEnvironment.shared.store.deleteSearch(keys: searchKeys) }
+        for item in cloud {
+            AppEnvironment.shared.thumbnailCache.remove(CloudMediaService.thumbnailKey(item))
+            for role in ["o", "d", "e", "pv", "sp"] {
+                AppEnvironment.shared.originalsCache.remove(CloudMediaService.originalKey(item, role: role))
+            }
+        }
+        if !cloud.isEmpty { AppEnvironment.shared.reader.forgetCaches() }
         if !isSetUp { markSetUp() }
         if changed > 0 { NotificationCenter.default.post(name: Self.didChange, object: nil) }
         return changed

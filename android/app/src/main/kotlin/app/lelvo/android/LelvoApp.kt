@@ -128,7 +128,10 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         lockedFolder = app.lelvo.data.LockedFolderStore(this).also { it.reloadForLibrary(library.chatId) }
         files = TdFiles(telegram)
         uploads = app.lelvo.telegram.TdUploads(telegram, files)
-        val pacer = app.lelvo.data.storage.TelegramUploadPacer(beforeSend = { backup.waitForFlood() })
+        val pacer = app.lelvo.data.storage.TelegramUploadPacer(
+            beforeSend = { backup.waitForFlood() },
+            isFreshSession = { telegram.isFreshLoginSession },
+        )
         storage = app.lelvo.data.storage.ActiveStorage(
             td = telegram,
             files = files,
@@ -282,6 +285,11 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             app.lelvo.android.search.forgetSearchIndex()
             app.lelvo.android.collections.forgetCollectionsCache()
             positions.clear()
+            // Remove any leftover plaintext share/copy/staging files, Locked Folder prefs, and Drive upload sessions.
+            listOf("Share", "Copy", "backup", "Downloading").forEach { java.io.File(cacheDir, it).deleteRecursively() }
+            getSharedPreferences("locked_folder", MODE_PRIVATE).edit().clear().apply()
+            lockedFolder.reloadForLibrary(null)
+            java.io.File(noBackupFilesDir, "drive-upload-sessions.json").delete()
         }
         AppLog.info("Reset finished")
     }

@@ -109,7 +109,8 @@ final class AppEnvironment: @unchecked Sendable {
         engine = BackupEngine(environment: self)
         uploadPacer = TelegramUploadPacer(acquire: { [engine = engine!] in try await engine.acquireProviderSlot() },
                                           release: { [engine = engine!] in engine.releaseProviderSlot() },
-                                          beforeSend: { [engine = engine!] in try await engine.waitBeforeSending() })
+                                          beforeSend: { [engine = engine!] in try await engine.waitBeforeSending() },
+                                          onSuccess: { [engine = engine!] in engine.recordSendSuccess() })
         media = CloudMediaService(environment: self)
         freeUpSpace = FreeUpSpaceService(environment: self)
         similar = SimilarPhotosService(photos: photos, store: store, media: { [unowned self] in self.media })

@@ -103,6 +103,7 @@ actor TelegramProvider: StorageProvider {
         // TDLib keeps the upload's temporary file as this file's local copy, and the caller deletes that file next, so
         // the first read when playing from the cloud would fail and retry. Forget it now: reads go to Telegram directly.
         await td.deleteLocalCopy(fileId: doc.document.document.id)
+        pacer.onSuccess()
         return stored
     }
 
@@ -238,8 +239,10 @@ struct TelegramUploadPacer: Sendable {
     /// Takes one of the engine's slots and waits for its start time; throws if cancelled.
     let acquire: @Sendable () async throws -> Void
     let release: @Sendable () -> Void
-    /// Waits out a FLOOD_WAIT; runs right before every send.
+    /// Waits out a FLOOD_WAIT and spaces each send; runs right before every send.
     let beforeSend: @Sendable () async throws -> Void
+    /// Called after a confirmed send so adaptive pacing can warm up and recover from FLOOD_WAIT backoff.
+    let onSuccess: @Sendable () -> Void
 
     /// True when this call took a slot that `releaseSlot` must give back.
     func takeSlot() async throws -> Bool {

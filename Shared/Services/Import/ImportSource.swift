@@ -176,10 +176,16 @@ final class FolderImportSource: ImportSource, @unchecked Sendable {
 
     private func file(_ path: String) -> URL? {
         guard let child = ImportPaths.child(url, path: path) else { return nil }
-        let root = url.standardizedFileURL.path
-        let target = child.standardizedFileURL.path
-        guard target == root || target.hasPrefix(root.hasSuffix("/") ? root : root + "/") else { return nil }
-        if (try? child.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true { return nil }
+        let root = url.resolvingSymlinksInPath().standardizedFileURL.path
+        let rootPrefix = root.hasSuffix("/") ? root : root + "/"
+        let resolved = child.resolvingSymlinksInPath().standardizedFileURL.path
+        guard resolved == root || resolved.hasPrefix(rootPrefix) else { return nil }
+        // Walk every component from root to leaf so no intermediate symlink can escape the chosen folder.
+        var cursor = url.standardizedFileURL
+        for part in path.split(separator: "/").map(String.init) {
+            cursor.appendPathComponent(part)
+            if (try? cursor.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true { return nil }
+        }
         return child
     }
 

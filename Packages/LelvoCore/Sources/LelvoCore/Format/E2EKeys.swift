@@ -45,6 +45,18 @@ public struct E2EKeys: Sendable {
     }
 }
 
+/// What reading a pinned message or a channel description found.
+public enum HeaderParseResult: Equatable, Sendable {
+    /// No header line at all: not a Lelvo library (yet).
+    case missing
+    case found(LibraryHeader)
+    /// Set up by a newer Lelvo: don't read, write or "repair" the channel; ask the user to update.
+    case newer(Int)
+    /// A header line is present but can't be read (cut short, cost below minimum, unknown flag).
+    /// Never treat it as a channel without a header and write a plain header over it.
+    case damaged
+}
+
 /// The library header (docs/CLOUD_FORMAT.md §1, §6.1).
 ///
 /// Format 1 derives the master key straight from the passphrase (PBKDF2), so the passphrase can never change. Format 2
@@ -93,7 +105,7 @@ public struct LibraryHeader: Equatable, Sendable {
         self.lockedByRecoveryKey = lockedByRecoveryKey
     }
 
-    static func newer(version: Int) -> LibraryHeader {
+    public static func newer(version: Int) -> LibraryHeader {
         var h = LibraryHeader.plain
         h.version = version
         h.isNewerVersion = true
@@ -119,42 +131,94 @@ public struct LibraryHeader: Equatable, Sendable {
         return Self.messagePrefix + line + "\n" + Self.messagePrefix + decoy.line
     }
 
-    /// Parses a header from a pinned message text or a channel description. Of several header lines the newest
-    /// supported one wins; any line from a newer format makes the header `isNewerVersion`.
-    public static func parse(_ text: String) -> LibraryHeader? {
+    /// Parses a header from a pinned message text or a channel description, distinguishing a missing header from a
+    /// damaged one (matching Android's `LibraryHeader.parse`). Of several header lines the newest readable one wins;
+    /// any line from a newer format returns `.newer`.
+    public static func parseResult(_ text: String) -> HeaderParseResult {
         let tag = messagePrefix.trimmingCharacters(in: .whitespaces)
-        let lines = text.components(separatedBy: .newlines)
-            .map { line -> String in
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                return trimmed.hasPrefix(tag) ? String(trimmed.dropFirst(tag.count)).trimmingCharacters(in: .whitespaces) : trimmed
-            }
-            .filter { $0.hasPrefix("cg:") }
         var best: LibraryHeader?
-        for line in lines {
+        // The highest format among header lines that couldn't be read; 0 when there is none.
+        var damaged = 0
+        for raw in text.components(separatedBy: .newlines) {
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            let tagged = line.hasPrefix(tag)
+            if tagged { line = String(line.dropFirst(tag.count)).trimmingCharacters(in: .whitespaces) }
+            guard line.hasPrefix("cg:") else { continue }
             var fields: [String: String] = [:]
             for pair in line.split(separator: ";") {
                 let kv = pair.split(separator: ":", maxSplits: 1).map(String.init)
-                if kv.count == 2 { fields[kv[0]] = kv[1] }
+                if kv.count == 2, !kv[0].isEmpty, !kv[1].isEmpty { fields[kv[0]] = kv[1] }
             }
-            guard let version = fields["cg"].flatMap(Int.init) else { continue }
-            if version > supportedVersion { return .newer(version: version) }
-            guard let header = version == 2 ? parseVersion2(fields) : parseVersion1(fields) else { continue }
-            if (best?.version ?? 0) < header.version { best = header }
+            guard let rawVersion = fields["cg"] else {
+                if tagged { damaged = max(damaged, 1) }
+                continue
+            }
+            let number: UInt64?
+            if rawVersion.count <= 18 {
+                number = parseUnsigned(rawVersion)
+            } else if !rawVersion.isEmpty, rawVersion.allSatisfy({ $0 >= "0" && $0 <= "9" }) {
+                number = UInt64(Int.max)
+            } else {
+                number = nil
+            }
+            guard let number else {
+                // "cg:" starting a line of an ordinary channel's description is just text. Under the tag it was
+                // meant as a header.
+                if tagged { damaged = max(damaged, 1) }
+                continue
+            }
+            if number > UInt64(supportedVersion) {
+                return .newer(Int(min(number, UInt64(Int.max))))
+            }
+            let header: LibraryHeader?
+            switch number {
+            case 1: header = parseVersion1(fields)
+            case 2: header = parseVersion2(fields)
+            default: header = nil
+            }
+            if let header {
+                if (best?.version ?? 0) < header.version { best = header }
+            } else {
+                damaged = max(damaged, max(Int(number), 1))
+            }
         }
-        return best
+        guard let best else { return damaged > 0 ? .damaged : .missing }
+        // A damaged format 2 line next to its format 1 decoy must not turn into "wrong passphrase" for ever, and a
+        // damaged encrypted line next to a plain one must not turn into a plain library.
+        if damaged > best.version || (damaged == best.version && !best.encrypted) { return .damaged }
+        return .found(best)
+    }
+
+    /// Parses a header from a pinned message text or a channel description. Of several header lines the newest
+    /// supported one wins; any line from a newer format makes the header `isNewerVersion`.
+    public static func parse(_ text: String) -> LibraryHeader? {
+        switch parseResult(text) {
+        case .found(let header): return header
+        case .newer(let version): return .newer(version: version)
+        case .missing, .damaged: return nil
+        }
+    }
+
+    private static func parseUnsigned(_ text: String) -> UInt64? {
+        guard !text.isEmpty, text.allSatisfy({ $0 >= "0" && $0 <= "9" }) else { return nil }
+        return UInt64(text)
     }
 
     private static func parseVersion1(_ fields: [String: String]) -> LibraryHeader? {
-        guard fields["e2e"] == "1" else { return .plain }
-        guard let it = fields["it"].flatMap(UInt32.init), it >= E2EKeys.minimumIterations,
+        guard let e2e = fields["e2e"] else { return .plain }
+        guard e2e == "1" else { return nil }
+        guard let itRaw = fields["it"].flatMap(parseUnsigned),
+              itRaw >= UInt64(E2EKeys.minimumIterations), itRaw <= UInt64(UInt32.max),
               let salt = fields["s"].flatMap({ Data(base64Encoded: $0) }), salt.count == 16,
               let kc = fields["kc"].flatMap({ Data(base64Encoded: $0) }), kc.count == 16 else { return nil }
-        return LibraryHeader(encrypted: true, iterations: it, salt: salt, keyCheck: kc)
+        return LibraryHeader(encrypted: true, iterations: UInt32(itRaw), salt: salt, keyCheck: kc)
     }
 
     private static func parseVersion2(_ fields: [String: String]) -> LibraryHeader? {
-        guard fields["e2e"] == "1" else { return nil }
-        let cost = (fields["a2"] ?? "").split(separator: ",").compactMap { UInt32($0) }
+        guard fields["e2e"] == "1", let a2 = fields["a2"] else { return nil }
+        let parts = a2.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 3 else { return nil }
+        let cost = parts.compactMap { parseUnsigned($0).flatMap { $0 <= UInt64(UInt32.max) ? UInt32($0) : nil } }
         guard cost.count == 3, cost[0] >= 1, cost[1] >= Argon2id.Parameters.minimumMemoryKiB, (1...16).contains(cost[2]),
               let salt = fields["s"].flatMap({ Data(base64Encoded: $0) }), salt.count == 16,
               let wk = fields["wk"].flatMap({ Data(base64Encoded: $0) }), wk.count == MasterKeyLock.sealedLength,
@@ -227,7 +291,14 @@ public struct LibraryHeader: Equatable, Sendable {
         }
         guard iterations <= E2EKeys.maximumIterations else { throw CryptoError.derivationFailed }
         let keys = try E2EKeys.derive(passphrase: passphrase, salt: salt, iterations: iterations)
-        return keys.keyCheck == keyCheck ? keys : nil
+        return Self.constantTimeEquals(keys.keyCheck, keyCheck) ? keys : nil
+    }
+
+    private static func constantTimeEquals(_ a: Data, _ b: Data) -> Bool {
+        guard a.count == b.count else { return false }
+        var diff: UInt8 = 0
+        for (x, y) in zip(a, b) { diff |= x ^ y }
+        return diff == 0
     }
 
     /// The keys for this recovery key, or nil when it doesn't belong to this library (format 2 only).

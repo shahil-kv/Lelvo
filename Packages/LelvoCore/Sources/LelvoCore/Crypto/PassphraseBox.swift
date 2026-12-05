@@ -42,7 +42,7 @@ public enum PassphraseBox {
         guard Data(bytes[0..<4]) == magic else { throw CryptoError.badFormat }
         guard bytes[4] == version else { throw CryptoError.unsupportedVersion(bytes[4]) }
         let iterations = bytes[5..<9].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
-        guard iterations >= 1_000 else { throw CryptoError.badFormat }
+        guard iterations >= 1_000, iterations <= E2EKeys.maximumIterations else { throw CryptoError.badFormat }
         return Header(version: bytes[4], iterations: iterations, salt: Data(bytes[9..<headerLength]))
     }
 

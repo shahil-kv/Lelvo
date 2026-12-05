@@ -467,6 +467,7 @@ class LibraryService(
                 }
             }
         }
+        if (!current.encrypted) throw LibraryException.notEncrypted
         if (current != header) prefs.edit().putString(HEADER, current.line).apply()
         return current
     }

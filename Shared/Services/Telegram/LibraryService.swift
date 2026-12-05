@@ -11,6 +11,7 @@ enum LibraryError: LocalizedError {
     case wrongRecoveryKey
     case noRecoveryKey
     case newerVersion
+    case damagedHeader
     case headerNotSaved
     case samePassphrase
 
@@ -23,6 +24,7 @@ enum LibraryError: LocalizedError {
         case .wrongRecoveryKey: return "That recovery key doesn't open this library. Check each group of four characters and try again."
         case .noRecoveryKey: return "This older library doesn't have a recovery key yet. Open it on a device where it's already unlocked and add one in Settings."
         case .newerVersion: return "This library was set up by a newer version of Lelvo. Update Lelvo to open it."
+        case .damagedHeader: return "This library's header can't be read. Check the pinned message in your Telegram channel, or pick another library."
         case .headerNotSaved: return "\(StorageWords.current.name) didn't save the change. Check your connection and try again; your library still opens as before."
         case .samePassphrase: return "Choose a different passphrase from your current one."
         }
@@ -289,20 +291,31 @@ final class LibraryService: @unchecked Sendable {
         try? await readHeaderChecked(chatId: chatId, waitOutFlood: false)
     }
 
-    /// nil only when Telegram answered and the channel has no header. A failed read (FLOOD_WAIT, no network) throws:
-    /// treated as "no header", it made `useExisting` write a second header into a library that already had one.
+    /// nil only when Telegram answered and the channel has no header. A failed read (FLOOD_WAIT, no network) throws,
+    /// and a damaged header throws `LibraryError.damagedHeader` so nothing ever treats it as headerless and writes a
+    /// plain header over an encrypted library.
     func readHeaderChecked(chatId: Int64, waitOutFlood: Bool = true) async throws -> LibraryHeader? {
+        switch try await readHeaderResult(chatId: chatId, waitOutFlood: waitOutFlood) {
+        case .missing: return nil
+        case .found(let header): return header
+        case .newer(let version): return .newer(version: version)
+        case .damaged: throw LibraryError.damagedHeader
+        }
+    }
+
+    private func readHeaderResult(chatId: Int64, waitOutFlood: Bool = true) async throws -> HeaderParseResult {
         let api = try td.api()
         await td.ensureChat(chatId)
         let waits = waitOutFlood ? 3 : 0
         if let pinned = try await Self.unlessNotFound(waits: waits, { try await api.getChatPinnedMessage(chatId: chatId) }),
-           case .messageText(let t) = pinned.content, let h = LibraryHeader.parse(t.text.text) {
-            return h
+           case .messageText(let t) = pinned.content {
+            let parsed = LibraryHeader.parseResult(t.text.text)
+            if parsed != .missing { return parsed }
         }
         let chat = try await Self.waitingOutFlood(waits: waits) { try await self.td.chat(chatId) }
-        guard case .chatTypeSupergroup(let sg) = chat.type else { return nil }
+        guard case .chatTypeSupergroup(let sg) = chat.type else { return .missing }
         let info = try await Self.waitingOutFlood(waits: waits) { try await api.getSupergroupFullInfo(supergroupId: sg.supergroupId) }
-        return LibraryHeader.parse(info.description)
+        return LibraryHeader.parseResult(info.description)
     }
 
     /// The pinned message, or nil when there is none (TDLib answers 404). Other errors throw.
@@ -408,8 +421,13 @@ final class LibraryService: @unchecked Sendable {
     func readDriveHeader(_ library: DriveProvider.Library) async throws -> LibraryHeader? {
         guard let provider = AppEnvironment.shared.driveProvider(folderId: library.folderId) else { throw StorageError.authExpired }
         guard let record = try await provider.readHeader() else { return nil }
-        guard let header = LibraryHeader.parse(record.lines.joined(separator: "\n")) else { throw LibraryError.newerVersion }
-        guard header.encrypted else { throw LibraryError.newerVersion }
+        let header: LibraryHeader
+        switch LibraryHeader.parseResult(record.lines.joined(separator: "\n")) {
+        case .found(let h): header = h
+        case .newer: throw LibraryError.newerVersion
+        case .damaged, .missing: throw LibraryError.damagedHeader
+        }
+        guard header.encrypted else { throw LibraryError.damagedHeader }
         return header
     }
 
@@ -499,11 +517,17 @@ final class LibraryService: @unchecked Sendable {
             current = found
         case .drive(let folderId, _):
             guard let provider = AppEnvironment.shared.driveProvider(folderId: folderId),
-                  let record = try await provider.readHeader(),
-                  let found = LibraryHeader.parse(record.lines.joined(separator: "\n")) else { throw LibraryError.notALibrary }
-            current = found
+                  let record = try await provider.readHeader() else { throw LibraryError.notALibrary }
+            switch LibraryHeader.parseResult(record.lines.joined(separator: "\n")) {
+            case .found(let found): current = found
+            case .newer: throw LibraryError.newerVersion
+            case .damaged: throw LibraryError.damagedHeader
+            case .missing: throw LibraryError.notALibrary
+            }
         }
         if current.isNewerVersion { throw LibraryError.newerVersion }
+        // Never allow an encrypted library to silently downgrade to unencrypted if the channel header was replaced.
+        if isEncrypted && !current.encrypted { throw LibraryError.damagedHeader }
         if current != header { save(location: location, header: current) }
         return current
     }
@@ -630,7 +654,7 @@ final class LibraryService: @unchecked Sendable {
                     clearDraft: false, linkPreviewOptions: nil, text: FormattedText(entities: [], text: new.messageText)))
                 // A failed read must not look like "no pinned header": that sent a second header and left the old one readable.
                 if let pinned = try await Self.unlessNotFound({ try await api.getChatPinnedMessage(chatId: chatId) }),
-                   case .messageText(let t) = pinned.content, LibraryHeader.parse(t.text.text) != nil {
+                   case .messageText(let t) = pinned.content, LibraryHeader.parseResult(t.text.text) != .missing {
                     _ = try await Self.waitingOutFlood { try await api.editMessageText(chatId: chatId, inputMessageContent: text, messageId: pinned.id, replyMarkup: nil) }
                 } else {
                     let message = try await Self.waitingOutFlood { try await self.td.sendText(chatId: chatId, text: new.messageText) }
@@ -1413,9 +1437,13 @@ final class LibraryService: @unchecked Sendable {
 
     /// Downloads and checks a snapshot; nil (and a full scan instead) when anything about it is off.
     private func readSnapshot(caption: String, fileId: Int) async -> IndexSnapshot.Body? {
-        guard let info = IndexSnapshot.parseCaption(caption, captionKey: captionKey) else { return nil }
+        guard isEncrypted == caption.hasPrefix(IndexSnapshot.encryptedPrefix),
+              let info = IndexSnapshot.parseCaption(caption, captionKey: captionKey) else { return nil }
         do {
             let path = try await td.download(fileId: fileId, priority: 32)
+            defer { Task { await self.td.deleteLocalCopy(fileId: fileId) } }
+            let size = ((try? FileManager.default.attributesOfItem(atPath: path.path)[.size]) as? NSNumber)?.int64Value ?? 0
+            guard size > 0, size <= 64 << 20 else { return nil }
             var data = try Data(contentsOf: path)
             if isEncrypted {
                 guard let master = keys?.master else { return nil }
@@ -1426,7 +1454,10 @@ final class LibraryService: @unchecked Sendable {
                 return nil
             }
             let body = try IndexSnapshot.decode(data)
-            guard body.upto == info.upto, body.messages.count == info.n else { return nil }
+            guard body.upto == info.upto, body.messages.count == info.n,
+                  body.messages.allSatisfy({ $0.m <= body.upto && $0.c.v == 1 && UUID(uuidString: $0.c.id) != nil && $0.c.h.count == 64 && (!isEncrypted || $0.c.isEncrypted) }) else {
+                return nil
+            }
             return body
         } catch {
             AppLog.shared.warn("Couldn't read the index snapshot (\(error.localizedDescription)); reading the whole channel instead")

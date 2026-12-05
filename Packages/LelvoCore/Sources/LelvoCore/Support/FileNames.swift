@@ -8,8 +8,9 @@ public enum FileNames {
     /// `name` with path and shell characters replaced, cut to `maxBytes` UTF-8 bytes with its extension kept. The full
     /// name stays in the caption: only the file on disk is shorter (I13, a 228-character name failed to export).
     public static func safe(_ name: String, maxBytes: Int = maxBytes) -> String {
-        let cleaned = name.components(separatedBy: CharacterSet(charactersIn: "/\\:?%*|\"<>\n\r")).joined(separator: "_")
-        guard !cleaned.isEmpty else { return "file" }
+        let forbidden = CharacterSet(charactersIn: "/\\:?%*|\"<>\n\r").union(.controlCharacters)
+        let cleaned = name.components(separatedBy: forbidden).joined(separator: "_")
+        guard !cleaned.isEmpty, cleaned != ".", cleaned != ".." else { return "file" }
         guard cleaned.utf8.count > maxBytes else { return cleaned }
         let ns = cleaned as NSString
         var ext = ns.pathExtension

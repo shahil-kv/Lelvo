@@ -574,12 +574,25 @@ class DriveHttp(
                 "X-Upload-Content-Length" to totalSize.toString(),
             ),
         )
-        val location = resp.locationHeader?.takeIf { it.isNotBlank() }
+        val location = resp.locationHeader?.takeIf { it.isNotBlank() && isAllowedSessionUri(it) }
             ?: throw StorageError.TransientServerError
         return location
     }
 
+    /** Only sends the live OAuth bearer token to a session URI whose scheme and host match [uploadBaseUrl]. */
+    private fun isAllowedSessionUri(raw: String): Boolean {
+        val candidate = runCatching { java.net.URI(raw) }.getOrNull() ?: return false
+        val base = runCatching { java.net.URI(uploadBaseUrl) }.getOrNull() ?: return false
+        val scheme = candidate.scheme?.lowercase() ?: return false
+        val host = candidate.host?.lowercase() ?: return false
+        val baseScheme = base.scheme?.lowercase() ?: return false
+        val baseHost = base.host?.lowercase() ?: return false
+        if (baseScheme == "https") return scheme == "https" && host == baseHost
+        return scheme == baseScheme && host == baseHost
+    }
+
     private suspend fun probeResumableSession(sessionUri: String, totalSize: Long): ProbeResult {
+        if (!isAllowedSessionUri(sessionUri)) return ProbeResult.Expired
         var attempt = 0
         var refreshedAuth = false
         while (true) {
@@ -655,6 +668,7 @@ class DriveHttp(
             val contentRange = "bytes $offset-$endByte/$totalSize"
 
             val resp = try {
+                if (!isAllowedSessionUri(sessionUri)) throw SessionRestartRequired()
                 val token = auth.accessToken(forceRefresh = refreshedAuth)
                 executeRaw(
                     method = "PUT",

@@ -44,7 +44,7 @@ public enum IndexCodec {
         guard let tag = data.first else { throw CryptoError.badFormat }
         let json: Data
         do {
-            json = try (Data(data.dropFirst()) as NSData).decompressed(using: .lzfse) as Data
+            json = try IndexSnapshot.boundedDecompress(Data(data.dropFirst()), using: .lzfse, limit: IndexSnapshot.maximumInflatedBytes)
         } catch {
             throw CryptoError.badFormat
         }

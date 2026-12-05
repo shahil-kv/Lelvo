@@ -196,11 +196,15 @@ final class BackupEngine: @unchecked Sendable {
     private var nextUploadStart = Date.distantPast
 
     private var uploadSlots = UploadSlots(limit: BackupEngine.maxConcurrentUploads)
+    private var uploadPacing = UploadPacing()
 
     /// False if the run was paused or cancelled first. A cancelled task's sleep returns at once, so without the check this
     /// would spin for as long as a note holds the slot.
     private func acquireLaneSlot(isCancelled: () -> Bool) async -> Bool {
-        while !gate.withLock({ uploadSlots.acquireForLane() }) {
+        while !gate.withLock({
+            let cap = uploadPacing.maxConcurrent(freshSession: env.td.isFreshLoginSession, normalLimit: BackupEngine.maxConcurrentUploads)
+            return uploadSlots.acquireForLane(activeLimit: cap)
+        }) {
             if isCancelled() || Task.isCancelled { return false }
             try? await Task.sleep(nanoseconds: 200_000_000)
         }
@@ -249,7 +253,6 @@ final class BackupEngine: @unchecked Sendable {
             if wait <= 0 { break }
             try await Task.sleep(nanoseconds: UInt64(min(wait, 1) * 1_000_000_000))
         }
-        await paceUploadStart()
         do {
             return try await UploadSlotLease.$held.withValue(true) { try await body() }
         } catch {
@@ -270,7 +273,6 @@ final class BackupEngine: @unchecked Sendable {
 
     func acquireProviderSlot() async throws {
         guard await acquireLaneSlot(isCancelled: { Task.isCancelled }) else { throw CancellationError() }
-        await paceUploadStart()
     }
 
     func releaseProviderSlot() {
@@ -279,11 +281,16 @@ final class BackupEngine: @unchecked Sendable {
 
     private func paceUploadStart() async {
         let wait: TimeInterval = gate.withLock {
+            let spacing = uploadPacing.spacing(freshSession: env.td.isFreshLoginSession)
             let slot = max(Date(), nextUploadStart)
-            nextUploadStart = slot.addingTimeInterval(Self.uploadSpacing)
+            nextUploadStart = slot.addingTimeInterval(spacing)
             return slot.timeIntervalSinceNow
         }
         if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+    }
+
+    func recordSendSuccess() {
+        gate.withLock { uploadPacing.recordSendSuccess(freshSession: env.td.isFreshLoginSession) }
     }
 
     static let maxConcurrentUploads = 2
@@ -299,6 +306,7 @@ final class BackupEngine: @unchecked Sendable {
     func holdForFlood(_ s: Int) {
         let until = gate.withLock { () -> Date in
             pausedUntil = max(pausedUntil, Date().addingTimeInterval(TimeInterval(s)))
+            uploadPacing.recordFloodWait()
             return pausedUntil
         }
         appLog("FLOOD_WAIT \(s) s: uploads paused until \(ISO8601DateFormatter().string(from: until))")
@@ -1172,10 +1180,12 @@ final class BackupEngine: @unchecked Sendable {
         return false
     }
 
-    /// Holds a send until any `FLOOD_WAIT` is over. Other uploads wait for the same pause, so keeping the upload slot
-    /// meanwhile doesn't hold anything back.
+    /// Holds a send until any `FLOOD_WAIT` is over, then spaces every Telegram message send (original, thumbnail,
+    /// screen copy, fast version) so fast connections never burst past Telegram's pacing limits (#153).
     func waitBeforeSending() async throws {
         await waitForFloodPause(isCancelled: { Task.isCancelled || isPauseRequested })
+        if Task.isCancelled || isPauseRequested { throw CancellationError() }
+        await paceUploadStart()
         if Task.isCancelled || isPauseRequested { throw CancellationError() }
     }
 
@@ -1204,7 +1214,7 @@ final class BackupEngine: @unchecked Sendable {
                 gate.withLock { pauseRequested = true }
                 break
             }
-            let note = "\(StorageWords.current.name) asked to slow down: resuming in \(seconds) s."
+            let note = "\(StorageWords.current.name) asked to pause: resuming \(UploadPacing.formatWait(seconds: seconds)). Your photos are safe and backup continues on its own."
             await publish { $0.notice = note }
             try? await Task.sleep(nanoseconds: UInt64(min(wait, 1) * 1_000_000_000))
         }

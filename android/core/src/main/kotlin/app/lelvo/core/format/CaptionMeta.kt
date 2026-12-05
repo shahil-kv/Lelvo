@@ -184,7 +184,11 @@ object CaptionCodec {
     /** Reads a caption of any library, plain or encrypted. Throws [CaptionException]; the caller skips the message. */
     fun decode(caption: String, captionKey: ByteArray? = null): CaptionMeta {
         val obj = when {
-            caption.startsWith(PLAIN_PREFIX) -> JsonIO.parseObject(caption.substring(PLAIN_PREFIX.length))
+            caption.startsWith(PLAIN_PREFIX) -> {
+                // An encrypted library (captionKey != null) never accepts plaintext items.
+                if (captionKey != null) throw CaptionException.Malformed()
+                JsonIO.parseObject(caption.substring(PLAIN_PREFIX.length))
+            }
             caption.startsWith(ENCRYPTED_PREFIX) -> {
                 val key = captionKey ?: throw CaptionException.EncryptedNeedsKey()
                 val blob = Bytes.base64OrNull(caption.substring(ENCRYPTED_PREFIX.length)) ?: throw CaptionException.Malformed()

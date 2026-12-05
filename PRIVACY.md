@@ -37,6 +37,9 @@ applies to the Sheet. The apps never collect your email.
 - **Your phone number, login code and two-step password** go only to Telegram, to sign you in.
 - **End-to-end encryption:** every new library is encrypted on your device before upload, files and their details. Your
   passphrase and the key derived from it never leave your device, and nobody, including us, can recover them.
+  Even with encryption on, Telegram can still see each file's approximate size (encrypted files aren't padded), when
+  it was uploaded, and its role in the Telegram file name (for example, whether an item has a video, Live Photo or
+  edited copy).
 - **Links you open** from the app (this policy, the FAQ, GitHub) open in your browser, under that site's own policy.
 
 ## Places, maps and things in photos

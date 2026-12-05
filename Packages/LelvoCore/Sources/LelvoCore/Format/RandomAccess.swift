@@ -21,6 +21,13 @@ public struct CGFELayout: Equatable, Sendable {
         return max(1, (body + sealedChunk - 1) / sealedChunk)
     }
 
+    /// True when `cipherSize` holds the header and at least one whole sealed chunk (matching Android `CgfeLayout.isWholeFile`).
+    public var isWholeFile: Bool {
+        guard cipherSize >= Int64(Self.headerLength + Self.overhead) else { return false }
+        let lastChunkBytes = cipherSize - Int64(Self.headerLength) - (chunkCount - 1) * sealedChunk
+        return lastChunkBytes >= Int64(Self.overhead)
+    }
+
     public var plaintextSize: Int64 { cipherSize - Int64(Self.headerLength) - chunkCount * Int64(Self.overhead) }
 
     /// Byte range of sealed chunk `i` inside the ciphertext.
@@ -55,8 +62,10 @@ public struct CGFERandomReader: Sendable {
 
     public init(header: Data, cipherSize: Int64, master: SymmetricKey) throws {
         let parsed = try CGFELayout.parseHeader(header)
+        let layout = CGFELayout(chunkSize: parsed.chunkSize, cipherSize: cipherSize)
+        guard layout.isWholeFile else { throw CryptoError.truncated }
         self.header = Data(header.prefix(CGFELayout.headerLength))
-        self.layout = CGFELayout(chunkSize: parsed.chunkSize, cipherSize: cipherSize)
+        self.layout = layout
         self.key = FileCrypto.fileKey(master: master, salt: parsed.salt)
     }
 

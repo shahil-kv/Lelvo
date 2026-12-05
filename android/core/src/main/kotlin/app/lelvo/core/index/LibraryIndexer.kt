@@ -19,7 +19,18 @@ object LibraryIndexer {
             val part = m.meta.part?.index ?: 0
             val roles = grouped.getOrPut(m.meta.id) { LinkedHashMap() }
             val parts = roles.getOrPut(m.meta.r.wire) { HashMap() }
-            if (parts.containsKey(part)) { orphans += m.messageId; continue }
+            val existing = parts[part]
+            if (existing != null) {
+                // Never let a 0-byte or undersized tampered message beat a valid copy and mark the real photo as an orphan.
+                val minExpected = if (m.meta.part == null) maxOf(1L, m.meta.s) else 1L
+                if (existing.size < minExpected && m.size >= minExpected) {
+                    orphans += existing.messageId
+                    parts[part] = m
+                } else {
+                    orphans += m.messageId
+                }
+                continue
+            }
             parts[part] = m
         }
 

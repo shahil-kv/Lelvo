@@ -164,6 +164,45 @@ class UploadSlotsTest {
         s.stopWaitingForNote()
         assertTrue(s.acquireForLane())
     }
+
+    @Test fun activeLimitCapsLanesDuringWarmupOrBackoff() {
+        val s = UploadSlots(2)
+        assertTrue(s.acquireForLane(activeLimit = 1))
+        assertFalse(s.acquireForLane(activeLimit = 1))
+        s.release()
+        assertTrue(s.acquireForLane(activeLimit = 2))
+        assertTrue(s.acquireForLane(activeLimit = 2))
+    }
+
+    @Test fun adaptivePacingWarmsUpAndRecoversFromFloodWait() {
+        val pacing = UploadPacing()
+        // Healthy established session stays at full speed (2 lanes, 1.5 s).
+        assertEquals(1_500L, pacing.spacingMs(freshSession = false))
+        assertEquals(2, pacing.maxConcurrent(freshSession = false))
+
+        // Fresh login session starts gently (1 lane, 2.5 s) for the first 8 sends, then ramps to full speed.
+        assertEquals(2_500L, pacing.spacingMs(freshSession = true))
+        assertEquals(1, pacing.maxConcurrent(freshSession = true))
+        repeat(UploadPacing.WARMUP_SENDS) { pacing.recordSendSuccess(freshSession = true) }
+        assertEquals(1_500L, pacing.spacingMs(freshSession = true))
+        assertEquals(2, pacing.maxConcurrent(freshSession = true))
+
+        // FLOOD_WAIT steps spacing up and drops to 1 lane; 10 clean sends step it back down.
+        pacing.recordFloodWait()
+        assertEquals(3_000L, pacing.spacingMs(freshSession = false))
+        assertEquals(1, pacing.maxConcurrent(freshSession = false))
+        pacing.recordFloodWait()
+        assertEquals(5_000L, pacing.spacingMs(freshSession = false))
+        repeat(UploadPacing.RECOVERY_SENDS) { pacing.recordSendSuccess(freshSession = false) }
+        assertEquals(3_000L, pacing.spacingMs(freshSession = false))
+        repeat(UploadPacing.RECOVERY_SENDS) { pacing.recordSendSuccess(freshSession = false) }
+        assertEquals(1_500L, pacing.spacingMs(freshSession = false))
+        assertEquals(2, pacing.maxConcurrent(freshSession = false))
+
+        assertEquals("in 45 s", UploadPacing.formatWait(45))
+        assertEquals("in 1 min", UploadPacing.formatWait(60))
+        assertEquals("in 37 min", UploadPacing.formatWait(2213))
+    }
 }
 
 /** iOS `UploadOrderTests`. */

@@ -123,6 +123,20 @@ func sampleMeta() -> CaptionMeta {
         #expect(enc.hasPrefix("CG1E:"))
         #expect(throws: CaptionError.encryptedNeedsKey) { try CaptionCodec.decode(enc) }
         #expect(throws: CaptionError.malformed) { try CaptionCodec.decode(enc, captionKey: SymmetricKey(size: .bits256)) }
+        // Encrypted libraries (non-nil captionKey) must reject plaintext captions.
+        let plain = try CaptionCodec.encode(sampleMeta())
+        #expect(throws: CaptionError.malformed) { try CaptionCodec.decode(plain, captionKey: keys.captionKey) }
+        #expect(IndexSnapshot.parseCaption("CGX1:{\"v\":1,\"n\":1,\"upto\":1,\"h\":\"a\"}", captionKey: keys.captionKey) == nil)
+        #expect(TrashLog.parseCaption("CGT1:{\"v\":1,\"n\":1,\"h\":\"a\"}", captionKey: keys.captionKey) == nil)
+        #expect(MetaLog.parseCaption("CGM1:{\"v\":1,\"n\":1,\"h\":\"a\"}", captionKey: keys.captionKey) == nil)
+        // Truncated CGFE ciphertext must throw instead of trapping.
+        let sampleCipher = try FileCrypto.encrypt(data: Data("hi".utf8), masterKey: keys.master)
+        #expect(throws: CryptoError.truncated) {
+            _ = try CGFERandomReader(header: Data(sampleCipher.prefix(CGFELayout.headerLength)), cipherSize: 40, master: keys.master)
+        }
+        // FileNames.safe must never return "." or "..".
+        #expect(FileNames.safe("..") == "file")
+        #expect(FileNames.safe(".") == "file")
     }
 
     @Test func unknownFieldsAreIgnored() throws {

@@ -148,6 +148,7 @@ public enum MetaLog {
     public static func parseCaption(_ text: String, captionKey: SymmetricKey?) -> Caption? {
         let json: Data
         if text.hasPrefix(plainPrefix) {
+            guard captionKey == nil else { return nil }
             json = Data(text.dropFirst(plainPrefix.count).utf8)
         } else if text.hasPrefix(encryptedPrefix), let key = captionKey,
                   let blob = Data(base64Encoded: String(text.dropFirst(encryptedPrefix.count))),

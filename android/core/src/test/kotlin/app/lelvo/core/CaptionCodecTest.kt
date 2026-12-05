@@ -45,6 +45,8 @@ class CaptionCodecTest {
         assertFailsWith<CaptionException.Malformed> { CaptionCodec.decode(sealed, E2EKeys.random().captionKey) }
         assertFailsWith<CaptionException.Malformed> { CaptionCodec.decode("CG1E:not base64!", keys.captionKey) }
         assertFailsWith<CaptionException.Malformed> { CaptionCodec.decode("CG1E:AAAA", keys.captionKey) }
+        // Encrypted libraries (non-null captionKey) must reject plaintext captions.
+        assertFailsWith<CaptionException.Malformed> { CaptionCodec.decode(plain(""), keys.captionKey) }
         // Notes and snapshots are never item captions.
         assertFalse(CaptionCodec.isLelvo("CGT1:{}") || CaptionCodec.isLelvo("CGM1E:xx") || CaptionCodec.isLelvo("CGX1:{}"))
     }

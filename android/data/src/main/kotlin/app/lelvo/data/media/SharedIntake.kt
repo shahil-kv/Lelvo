@@ -1,5 +1,6 @@
 package app.lelvo.data.media
 
+import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
@@ -43,10 +44,15 @@ class SharedIntake(context: Context) {
         Result(ids.toList(), copied, skipped)
     }
 
-    fun isMedia(uri: Uri): Boolean = mimeOf(uri)?.let { it.startsWith("image/") || it.startsWith("video/") } ?: false
+    fun isMedia(uri: Uri): Boolean =
+        isAllowedUri(uri) && (mimeOf(uri)?.let { it.startsWith("image/") || it.startsWith("video/") } ?: false)
+
+    fun isAllowedUri(uri: Uri): Boolean =
+        isAllowedUri(uri.scheme, uri.authority, uri.userInfo, app.packageName)
 
     /** The MediaStore id when the phone's photos already hold this file. */
     private fun existingId(uri: Uri): String? {
+        if (!isAllowedUri(uri)) return null
         if (uri.authority == MediaStore.AUTHORITY) {
             return runCatching { ContentUris.parseId(uri) }.getOrNull()?.takeIf { it > 0 }?.toString()
         }
@@ -62,6 +68,7 @@ class SharedIntake(context: Context) {
     }
 
     private fun copy(uri: Uri): String? {
+        if (!isAllowedUri(uri)) return null
         val mime = mimeOf(uri) ?: return null
         val video = mime.startsWith("video/")
         if (!video && !mime.startsWith("image/")) return null
@@ -72,7 +79,7 @@ class SharedIntake(context: Context) {
             AppLog.warn("A shared file wasn't saved: not enough space on the phone")
             return null
         }
-        val name = nameAndSize(uri)?.first?.takeIf { it.isNotBlank() }
+        val name = sanitizeDisplayName(nameAndSize(uri)?.first)
             ?: "Shared_${System.currentTimeMillis()}.${MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: if (video) "mp4" else "jpg"}"
         val collection = if (video) MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         else MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -111,5 +118,32 @@ class SharedIntake(context: Context) {
         }
     }.getOrNull()
 
-    private companion object { const val MARGIN = 500L shl 20 }
+    internal companion object {
+        private const val MARGIN = 500L shl 20
+
+        /**
+         * Only `content://` URIs from other apps are accepted. Rejects `file://` (which could read Lelvo's own
+         * private files when opened via ContentResolver), Lelvo's own providers, and `user@authority` URIs.
+         */
+        internal fun isAllowedUri(scheme: String?, authority: String?, userInfo: String?, ownPackage: String): Boolean {
+            if (!scheme.equals(ContentResolver.SCHEME_CONTENT, ignoreCase = true)) return false
+            if (userInfo != null) return false
+            val auth = authority?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return false
+            val own = ownPackage.trim().lowercase()
+            if (own.isNotEmpty() && (auth == own || auth.startsWith("$own."))) return false
+            return true
+        }
+
+        /** Drops path separators and control characters from an untrusted provider's DISPLAY_NAME. */
+        internal fun sanitizeDisplayName(raw: String?): String? {
+            val cleaned = raw
+                ?.substringAfterLast('/')
+                ?.substringAfterLast('\\')
+                ?.filter { it >= ' ' && it != '\u007F' }
+                ?.trim()
+                ?: return null
+            if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") return null
+            return cleaned
+        }
+    }
 }

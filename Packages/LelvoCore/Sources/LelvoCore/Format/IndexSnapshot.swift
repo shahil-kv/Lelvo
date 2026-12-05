@@ -1,4 +1,5 @@
 import Foundation
+import Compression
 import CryptoKit
 
 /// A snapshot of the library index (docs/CLOUD_FORMAT.md §7.1): every Lelvo message up to `upto`, as a scan would read
@@ -69,11 +70,31 @@ public enum IndexSnapshot {
         return try (e.encode(body) as NSData).compressed(using: .zlib) as Data
     }
 
+    /// Maximum inflated snapshot size (256 MiB), matching Android `IndexSnapshot.MAXIMUM_INFLATED_BYTES`.
+    public static let maximumInflatedBytes = 256 << 20
+
     public static func decode(_ data: Data) throws -> Body {
-        let json = try (data as NSData).decompressed(using: .zlib) as Data
+        let json = try boundedDecompress(data, using: .zlib, limit: maximumInflatedBytes)
         let body = try JSONDecoder().decode(Body.self, from: json)
         guard body.v == 1 else { throw CaptionError.unsupportedVersion(body.v) }
         return body
+    }
+
+    static func boundedDecompress(_ data: Data, using algorithm: Algorithm, limit: Int) throws -> Data {
+        var out = Data()
+        let filter = try OutputFilter(.decompress, using: algorithm, bufferCapacity: 64 << 10) { chunk in
+            guard let chunk else { return }
+            guard out.count + chunk.count <= limit else { throw CryptoError.badFormat }
+            out.append(chunk)
+        }
+        var offset = 0
+        while offset < data.count {
+            let end = min(offset + (64 << 10), data.count)
+            try filter.write(data[offset..<end])
+            offset = end
+        }
+        try filter.finalize()
+        return out
     }
 
     public static func caption(_ caption: Caption, captionKey: SymmetricKey?) throws -> String {
@@ -92,6 +113,7 @@ public enum IndexSnapshot {
     public static func parseCaption(_ text: String, captionKey: SymmetricKey?) -> Caption? {
         let json: Data
         if text.hasPrefix(plainPrefix) {
+            guard captionKey == nil else { return nil }
             json = Data(text.dropFirst(plainPrefix.count).utf8)
         } else if text.hasPrefix(encryptedPrefix), let key = captionKey,
                   let blob = Data(base64Encoded: String(text.dropFirst(encryptedPrefix.count))),

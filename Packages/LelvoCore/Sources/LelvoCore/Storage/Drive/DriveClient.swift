@@ -391,8 +391,22 @@ public struct DriveClient: Sendable {
                                contentType: "application/json; charset=UTF-8",
                                headers: ["X-Upload-Content-Type": "application/octet-stream",
                                          "X-Upload-Content-Length": String(size)])
-        guard let location = r.headers["location"], !location.isEmpty else { throw StorageError.transientServerError }
+        guard let location = r.headers["location"], !location.isEmpty,
+              isAllowedSessionURL(location) else { throw StorageError.transientServerError }
         return location
+    }
+
+    /// Only sends the live OAuth bearer token to a session URI whose scheme and host match the configured Drive base URL.
+    private func isAllowedSessionURL(_ raw: String) -> Bool {
+        guard let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased(),
+              let baseHost = base.host?.lowercased(),
+              let baseScheme = base.scheme?.lowercased() else { return false }
+        if baseScheme == "https" {
+            return scheme == "https" && host == baseHost
+        }
+        return scheme == baseScheme && host == baseHost
     }
 
     /// Asks a session how much arrived: `308` + `Range`, `200`/`201` finished, `404`/`410` gone.
@@ -461,7 +475,7 @@ public struct DriveClient: Sendable {
     /// One call to a session URI, with the same backoff as other calls. A passing failure mid-upload asks the session
     /// where it got to before going on (Drive "resume an interrupted upload"). Other 4xx start the upload over.
     private func sessionCall(_ session: String, body: Data?, headers: [String: String], allow308: Bool) async throws -> DriveHTTPResponse {
-        guard let url = URL(string: session) else { throw DriveUploadRestart.restart }
+        guard isAllowedSessionURL(session), let url = URL(string: session) else { throw DriveUploadRestart.restart }
         var attempt = 0
         var refreshed = false
         while true {

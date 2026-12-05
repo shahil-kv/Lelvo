@@ -4,6 +4,22 @@ What's new in Lelvo for iPhone, Mac and Android, newest first. Get Lelvo on the
 [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone, or download Mac and Android builds
 from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
+## 1.2.1, 2026-12-05
+
+- **Encryption & header hardening (iPhone, Mac & Android):** an encrypted library can no longer silently downgrade to
+  unencrypted if its channel header is replaced or damaged, Swift and Kotlin header parsers now agree on malformed
+  headers, and encrypted libraries refuse plaintext items during scans.
+- **Adaptive upload pacing & clearer status (iPhone, Mac & Android):** keeps healthy accounts at full speed while
+  gently warming up brand-new Telegram sessions, spaces every message send (including thumbnails and screen copies),
+  backs off automatically after a `FLOOD_WAIT` and recovers once sends succeed, shows clear minute-based wait notices,
+  and gives plain next steps if Telegram ends a session externally.
+- **Android share & video fixes:** validates incoming share URIs to `content://` from external apps only, and backs up
+  videos with unsupported codecs (such as `.avi`) even when Android can't generate a thumbnail instead of retrying
+  them endlessly.
+- **Build & privacy transparency:** pinned Android TDLib to its full 40-character commit hash, added the Gradle
+  wrapper SHA-256 checksum, and documented what metadata Telegram can still see (approximate file size, upload time,
+  and file role) in [PRIVACY.md](../PRIVACY.md).
+
 ## 1.2.0, 2026-12-03
 
 - **Faster photo and video viewer (iPhone & Mac):** interruptible Apple-Photos-style open and swipe-down dismiss, RAM

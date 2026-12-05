@@ -31,7 +31,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   plan:
@@ -56,6 +56,8 @@ jobs:
 
   ios:
     needs: plan
+    permissions:
+      contents: write
     if: inputs.app == 'ios' || inputs.app == 'both'
     runs-on: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
     timeout-minutes: 60
@@ -140,6 +142,8 @@ jobs:
 
   macos:
     needs: plan
+    permissions:
+      contents: write
     if: inputs.app == 'macos' || inputs.app == 'both'
     runs-on: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
     timeout-minutes: 120
@@ -256,6 +260,8 @@ jobs:
   # A newer build of the same version updates that page. The ios-v and macos-v tags are git tags only.
   showcase:
     needs: [plan, ios, macos]
+    permissions:
+      contents: write
     if: >-
       always() && needs.plan.result == 'success' &&
       (needs.ios.result == 'success' || needs.macos.result == 'success')

@@ -20,6 +20,7 @@ import app.lelvo.core.format.ThumbHash
 import app.lelvo.core.backup.TransferRate
 import app.lelvo.core.backup.UploadNames
 import app.lelvo.core.backup.UploadOrder
+import app.lelvo.core.backup.UploadPacing
 import app.lelvo.core.backup.job
 import app.lelvo.core.backup.reduced
 import app.lelvo.core.backup.withJob
@@ -690,7 +691,7 @@ class BackupEngine(
                 val notice = if (waitSec >= DAILY_CAP_SECONDS && !library.usesTelegram) {
                     "Google Drive has reached its upload limit for today. Backup continues in 24 hours."
                 } else {
-                    "${library.words.name} asked to slow down: resuming in $waitSec s."
+                    "${library.words.name} asked to pause: resuming ${UploadPacing.formatWait(waitSec)}. Your photos are safe and backup continues on its own."
                 }
                 _activity.update { it.copy(notice = notice) }
             },
@@ -735,6 +736,7 @@ class BackupEngine(
 
     private fun holdFor(seconds: Int) {
         val until = floodGate.holdFor(seconds)
+        storage.pacer.recordFloodWait()
         // Scripts/check-log.py checks that no send starts before this time.
         AppLog.info("FLOOD_WAIT $seconds s: uploads paused until ${java.time.Instant.ofEpochMilli(until)}")
     }
@@ -867,17 +869,26 @@ class BackupEngine(
             store.upsert(listOf(item))
 
             // E2E: the thumbnail is its own encrypted message (role `t`); Telegram never sees a picture.
-            val thumb = phone.thumbnail(file) ?: throw IOException("Couldn't make a thumbnail of this photo")
-            thumbFile.parentFile?.mkdirs()
-            thumbFile.writeBytes(thumb.first)
-            val thumbHash = PhoneFiles.hex(java.security.MessageDigest.getInstance("SHA-256").digest(thumb.first))
-            // The placeholder other devices show before this thumbnail downloads; nothing happens while the switch is off.
-            val placeholder = if (ThumbHash.WRITES_TO_CAPTIONS) ThumbHashMaker.fromJpeg(thumb.first) else null
-            val resources = listOf(
-                Resource("o", size, captionMeta(item, Role.ORIGINAL, hash, item.filename, size).copy(th = placeholder)) { phone.openOriginal(file) },
-                Resource("t", thumb.first.size.toLong(), captionMeta(item, Role.THUMBNAIL, thumbHash, "thumb.jpg", thumb.first.size.toLong())
-                    .copy(wh = listOf(thumb.second, thumb.third), m = "image/jpeg")) { thumbFile.inputStream() },
-            )
+            // If Android can't decode a thumbnail (e.g. .avi or an unsupported codec), still back up the original
+            // cleanly instead of failing and re-queuing the file forever (#153).
+            val thumb = phone.thumbnail(file)
+            var thumbHash: String? = null
+            var placeholder: String? = null
+            val resources = mutableListOf<Resource>()
+            if (thumb != null) {
+                thumbFile.parentFile?.mkdirs()
+                thumbFile.writeBytes(thumb.first)
+                thumbHash = PhoneFiles.hex(java.security.MessageDigest.getInstance("SHA-256").digest(thumb.first))
+                // The placeholder other devices show before this thumbnail downloads; nothing happens while the switch is off.
+                placeholder = if (ThumbHash.WRITES_TO_CAPTIONS) ThumbHashMaker.fromJpeg(thumb.first) else null
+            } else {
+                AppLog.warn("No thumbnail for ${item.kind.code} (unsupported codec); backing up original only")
+            }
+            resources += Resource("o", size, captionMeta(item, Role.ORIGINAL, hash, item.filename, size).copy(th = placeholder)) { phone.openOriginal(file) }
+            if (thumb != null && thumbHash != null) {
+                resources += Resource("t", thumb.first.size.toLong(), captionMeta(item, Role.THUMBNAIL, thumbHash, "thumb.jpg", thumb.first.size.toLong())
+                    .copy(wh = listOf(thumb.second, thumb.third), m = "image/jpeg")) { thumbFile.inputStream() }
+            }
             val streamTotal = resources.sumOf { it.size }
             var before = 0L
             val itemId = item.id
@@ -895,7 +906,8 @@ class BackupEngine(
                 item = (store.item(itemId) ?: item).withParts(r.role, parts, parts.size)
                 before += r.size
             }
-            item = item.copy(roleHashes = item.roleHashes + mapOf("o" to hash, "t" to thumbHash), thumbHash = placeholder ?: item.thumbHash)
+            val updatedHashes = if (thumbHash != null) item.roleHashes + mapOf("o" to hash, "t" to thumbHash) else item.roleHashes + ("o" to hash)
+            item = item.copy(roleHashes = updatedHashes, thumbHash = placeholder ?: item.thumbHash)
                 .reduced(JobEvent.Sent(sizeMatches = item.isCompleteInCloud)).copy(uploadedAt = System.currentTimeMillis())
             store.upsert(listOf(item))
             if (item.status != ItemStatus.BackedUp) return Outcome.Failed

@@ -32,6 +32,7 @@ public enum Argon2id {
         public var isWithinLimits: Bool {
             iterations >= 1 && iterations <= Self.maximumIterations
                 && memoryKiB >= Self.minimumMemoryKiB && memoryKiB <= Self.maximumMemoryKiB
+                && parallelism >= 1 && parallelism <= 16
         }
     }
 

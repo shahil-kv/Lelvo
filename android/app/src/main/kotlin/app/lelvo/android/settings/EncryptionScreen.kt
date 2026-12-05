@@ -67,9 +67,21 @@ internal fun EncryptionScreen(app: LelvoApp, onBack: () -> Unit) {
     var hasSavedKey by remember { mutableStateOf(library.hasSavedRecoveryKey) }
     var change by rememberSaveable { mutableStateOf<Change?>(null) }
     var confirmRemoveSaved by rememberSaveable { mutableStateOf(false) }
-    // Keep the newly generated recovery key across rotation/config changes so it is never lost before the user saves it.
-    var shownKeyText by rememberSaveable { mutableStateOf<String?>(null) }
-    var shownKeyAlreadySaved by rememberSaveable { mutableStateOf(false) }
+    // Keep the recovery key in memory only (never rememberSaveable / savedInstanceState Bundle).
+    var shownKeyText by remember { mutableStateOf<String?>(null) }
+    var shownKeyAlreadySaved by remember { mutableStateOf(false) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(lifecycle, shownKeyAlreadySaved) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            // Re-lock a revealed saved recovery key when the app goes to background.
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP && shownKeyAlreadySaved) {
+                shownKeyText = null
+                shownKeyAlreadySaved = false
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     // What storage has now, not a copy saved earlier: decides between "Add" and "New recovery key".
     LaunchedEffect(Unit) {
         if (runCatching { library.refreshHeader() }.isSuccess) needsUpgrade = library.needsHeaderUpgrade
@@ -266,10 +278,10 @@ private fun SecretDialog(
     )
 }
 
-/** Confirms screen lock (fingerprint, face or PIN) before showing the saved recovery key. */
+/** Confirms screen lock (fingerprint, face or PIN) before showing the saved recovery key. Fails closed if no lock is set. */
 private suspend fun confirmRecoveryView(context: Context): Boolean {
     val keyguard = context.getSystemService(KeyguardManager::class.java)
-    if (keyguard?.isDeviceSecure != true) return true
+    if (keyguard?.isDeviceSecure != true) return false
     return suspendCancellableCoroutine { cont ->
         val builder = BiometricPrompt.Builder(context)
             .setTitle("View recovery key")

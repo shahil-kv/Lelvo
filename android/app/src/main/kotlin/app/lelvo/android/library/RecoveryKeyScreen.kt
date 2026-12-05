@@ -75,6 +75,12 @@ fun RecoveryKeyScreen(
 ) {
     BackHandler(enabled = !initiallySaved) {}
     val context = LocalContext.current
+    // Prevent screenshots and Recents snapshots while the recovery key is on screen.
+    androidx.compose.runtime.DisposableEffect(context) {
+        val window = (context as? android.app.Activity)?.window
+        window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) }
+    }
     val haptics = LocalHapticFeedback.current
     var copied by rememberSaveable { mutableStateOf(false) }
     var savedOnDevice by rememberSaveable { mutableStateOf(initiallySaved) }

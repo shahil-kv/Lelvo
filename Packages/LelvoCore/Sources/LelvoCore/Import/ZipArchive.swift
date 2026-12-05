@@ -81,7 +81,10 @@ public final class ZipArchive: @unchecked Sendable {
             centralSize = cs
             centralOffset = co
         }
-        guard centralOffset >= 0, centralSize >= 0, centralOffset + centralSize <= fileSize else { throw ZipError.truncated }
+        let maxCentralBytes: Int64 = 128 << 20
+        let (centralEnd, centralOverflow) = centralOffset.addingReportingOverflow(centralSize)
+        guard centralOffset >= 0, centralSize >= 0, centralSize <= maxCentralBytes,
+              !centralOverflow, centralEnd <= fileSize else { throw ZipError.truncated }
 
         try handle.seek(toOffset: UInt64(centralOffset))
         let central = try handle.read(upToCount: Int(centralSize)) ?? Data()
@@ -192,8 +195,10 @@ public final class ZipArchive: @unchecked Sendable {
         try handle.seek(toOffset: UInt64(entry.localHeaderOffset))
         let header = try handle.read(upToCount: 30) ?? Data()
         guard header.count == 30, header.u32(0) == 0x04034b50 else { throw ZipError.truncated }
-        let start = entry.localHeaderOffset + 30 + Int64(header.u16(26)) + Int64(header.u16(28))
-        guard start + entry.compressedSize <= fileSize else { throw ZipError.truncated }
+        let (headerEnd, ov1) = entry.localHeaderOffset.addingReportingOverflow(30 + Int64(header.u16(26)) + Int64(header.u16(28)))
+        let (dataEnd, ov2) = headerEnd.addingReportingOverflow(entry.compressedSize)
+        guard !ov1, !ov2, headerEnd >= 0, entry.compressedSize >= 0, dataEnd <= fileSize else { throw ZipError.truncated }
+        let start = headerEnd
         try handle.seek(toOffset: UInt64(start))
 
         var crc = CRC32()

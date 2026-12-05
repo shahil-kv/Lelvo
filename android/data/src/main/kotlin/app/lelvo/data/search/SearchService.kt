@@ -95,10 +95,11 @@ class SearchService(context: Context, private val store: LibraryStore, private v
      */
     suspend fun preview(): SearchCorpus.Suggestions = withContext(Dispatchers.IO) {
         val names = loadPlaces()
+        val lockedIds = runCatching { store.lockedLocalIds() }.getOrDefault(emptySet())
         val counts = HashMap<String, Int>()
         val covers = HashMap<String, String>()
         for ((id, loc) in loadLocations()) {
-            if (loc.lat.isNaN()) continue
+            if (id in lockedIds || loc.lat.isNaN()) continue
             val name = names[SearchMatcher.placeCell(loc.lat, loc.lon)]?.substringBefore(',')?.trim()?.takeIf { it.isNotEmpty() } ?: continue
             counts.merge(name, 1, Int::plus)
             covers.putIfAbsent(name, id)
