@@ -160,3 +160,67 @@ public enum BackgroundRuns {
         return true
     }
 }
+
+/// Computes `BGContinuedProcessingTask.progress` counts so iOS doesn't mistake a large video upload or
+/// file preparation (PhotoKit export, hashing, encryption) for a stalled task.
+///
+/// Uses 10,000 units per item (0.01% resolution) so even a 2 GB video at 1 MB/s advances every second.
+/// While a lane is actively preparing a file with 0 bytes sent yet, creeps by 1 unit per tick within a
+/// small 5% budget (500 units) so progress stays monotonic without falsely claiming completion.
+public struct ContinuedTaskProgress: Equatable, Sendable {
+    public static let unitsPerItem: Int64 = 10_000
+    public static let maxPrepCreep: Int64 = 500
+
+    public private(set) var completed: Int64 = 0
+
+    public init() {}
+
+    public mutating func advance(done: Int, total: Int, inFlightFraction: Double, active: Bool) -> (completed: Int64, total: Int64) {
+        let safeTotal = Int64(max(total, 1))
+        let totalUnits = safeTotal * Self.unitsPerItem
+        let clampedDone = Int64(max(done, 0))
+        let remaining = Double(max(safeTotal - clampedDone, 1))
+        let clampedFraction = min(max(inFlightFraction, 0), remaining)
+        let raw = clampedDone * Self.unitsPerItem + Int64(clampedFraction * Double(Self.unitsPerItem))
+
+        var next = max(completed, raw)
+        if active && raw <= completed {
+            let creepCeiling = min(totalUnits - 1, raw + Self.maxPrepCreep)
+            if next < creepCeiling { next += 1 }
+        }
+        next = min(totalUnits - 1, max(0, next))
+        completed = next
+        return (completed: next, total: totalUnits)
+    }
+
+    /// Subtitle for the Dynamic Island / Lock Screen Live Activity while a backup is running.
+    /// Prioritises active pauses (e.g. Telegram rate limit), then failures, then ETA.
+    public static func runningSubtitle(done: Int, total: Int, failed: Int, shortTimeLeft: String?, notice: String?) -> String {
+        if let notice, !notice.isEmpty {
+            return notice
+        }
+        let counts = "\(done) of \(total)"
+        if failed > 0 {
+            return "\(counts) · \(failed) failed"
+        }
+        if let shortTimeLeft, !shortTimeLeft.isEmpty {
+            return "\(counts) · \(shortTimeLeft)"
+        }
+        return "\(counts) \(total == 1 ? "item" : "items")"
+    }
+
+    /// Title and subtitle when the continued-processing backup ends.
+    public static func finishedBanner(uploaded: Int, failed: Int, cancelled: Bool, fallbackSummary: String) -> (title: String, subtitle: String) {
+        if cancelled {
+            return ("Backup paused", "Open Lelvo to continue")
+        }
+        if failed > 0 {
+            let title = uploaded > 0 ? "Backup finished with issues" : "Backup couldn't finish"
+            let subtitle = uploaded > 0
+                ? "\(uploaded) backed up · \(failed) failed"
+                : "\(failed) failed · Open Lelvo to retry"
+            return (title, subtitle)
+        }
+        return ("Backup finished", fallbackSummary)
+    }
+}

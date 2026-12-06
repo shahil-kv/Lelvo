@@ -1213,9 +1213,11 @@ final class PhotoCell: UICollectionViewCell {
                         continue
                     }
                     self.imageView.image = img
-                    if first {
+                    if first && !ThumbnailPipeline.shared.isDeferring {
                         self.imageView.alpha = 0
                         UIView.animate(withDuration: 0.15) { self.imageView.alpha = 1 }
+                    } else {
+                        self.imageView.alpha = 1
                     }
                 }
                 guard let self, self.entryId == entry.id else { return }

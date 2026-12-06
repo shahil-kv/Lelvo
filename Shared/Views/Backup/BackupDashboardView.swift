@@ -242,10 +242,26 @@ struct BackupDashboardView: View {
                     }
                     if activity.isRunning && activity.total > 0 {
                         ProgressView(value: Double(activity.done), total: Double(max(activity.total, 1))) {
-                            Text("\(activity.done) of \(activity.total) done · \(activity.remaining) left")
-                                .font(.subheadline.monospacedDigit())
-                                .contentTransition(.numericText())
-                                .motion(Motion.standard, value: activity.done)
+                            HStack(spacing: 8) {
+                                Text("\(activity.done) of \(activity.total) done")
+                                    .font(.subheadline.monospacedDigit())
+                                    .contentTransition(.numericText())
+                                    .motion(Motion.standard, value: activity.done)
+                                Spacer(minLength: 4)
+                                if let shortEta = activity.shortOverallTimeLeft {
+                                    Text(shortEta)
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                } else if activity.isEstimatingTime {
+                                    Text("Estimating…")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Text("\(activity.remaining) left")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                         }
                         if activity.videosWaitingForWiFi > 0 {
                             Label("\(activity.videosWaitingForWiFi) video\(activity.videosWaitingForWiFi == 1 ? "" : "s") waiting for Wi-Fi", systemImage: "wifi")
@@ -264,8 +280,12 @@ struct BackupDashboardView: View {
                                     Text(lane.name).lineLimit(1)
                                     Spacer()
                                     if lane.total > 0 {
-                                        Text("\(Format.bytes(lane.sent)) of \(Format.bytes(lane.total))")
-                                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                        if lane.sent >= lane.total {
+                                            Text("Finishing…").font(.caption).foregroundStyle(.secondary)
+                                        } else {
+                                            Text("\(Format.bytes(lane.sent)) of \(Format.bytes(lane.total))")
+                                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                        }
                                     } else {
                                         Text("Preparing…").font(.caption).foregroundStyle(.secondary)
                                     }

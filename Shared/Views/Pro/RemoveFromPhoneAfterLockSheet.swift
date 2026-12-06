@@ -61,8 +61,8 @@ struct RemoveFromPhoneAfterLockSheet: View {
                 .padding(.bottom, 20)
         }
         #if os(iOS)
-        .presentationDetents([.medium])
-        .presentationDragIndicator(.hidden)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
         #endif
     }
 

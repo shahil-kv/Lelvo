@@ -199,3 +199,46 @@ struct ErrorBanner: View {
             .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
     }
 }
+
+/// Compact non-blocking banner shown at the top of the gallery while older channel pages finish restoring in the background.
+struct RestoreLibraryBanner: View {
+    @ObservedObject private var restore = RestoreActivity.shared
+
+    var body: some View {
+        if restore.isRestoring {
+            HStack(spacing: 10) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Restoring your library")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 8)
+                Text("\(restore.found.formatted()) found")
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .contentTransition(.numericText(value: Double(restore.found)))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Restoring your library, \(restore.found) files found")
+        } else if restore.error != nil, AppEnvironment.shared.library.hasPendingRestore {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.clockwise.icloud")
+                    .foregroundStyle(.orange)
+                Text("Library restore paused")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 8)
+                Button("Resume") {
+                    AppEnvironment.shared.library.resumeRestoreInBackground()
+                }
+                .font(.footnote.weight(.semibold))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+}

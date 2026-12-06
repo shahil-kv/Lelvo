@@ -456,21 +456,37 @@ enum ContinuedBackup {
             AppEnvironment.shared.engine.cancelCurrentRun()
             task.updateTitle("Backup paused", subtitle: "Open Lelvo to continue")
         }
-        task.progress.totalUnitCount = 1
-        // iOS ends a continued-processing task whose progress stops moving. Counting only finished items left it still
-        // for the whole upload of a big video, and iOS stopped the backup after a few items; report the bytes of the
-        // uploads in flight every second instead.
+        task.progress.totalUnitCount = ContinuedTaskProgress.unitsPerItem
+        // iOS ends a continued-processing task whose progress stops moving. Report sub-percent upload bytes
+        // (10,000 units per item) and creep slowly during file prep (export, hashing, encryption) so progress
+        // stays monotonic on every tick instead of freezing during big videos or preparation.
         let ticker = Task { @MainActor in
+            var tracker = ContinuedTaskProgress()
+            var lastSubtitle = ""
             while !Task.isCancelled {
                 let a = BackupActivity.shared
                 let inFlight = a.lanes.values.reduce(0.0) { $0 + ($1.total > 0 ? Double($1.sent) / Double($1.total) : 0) }
-                task.progress.totalUnitCount = Int64(max(a.total, 1)) * 100
-                task.progress.completedUnitCount = min(task.progress.totalUnitCount - 1, Int64(a.done) * 100 + Int64(inFlight * 100))
+                let step = tracker.advance(done: a.done, total: a.total, inFlightFraction: inFlight,
+                                           active: a.isRunning || a.isStarting || !a.lanes.isEmpty)
+                if task.progress.totalUnitCount != step.total { task.progress.totalUnitCount = step.total }
+                if task.progress.completedUnitCount != step.completed { task.progress.completedUnitCount = step.completed }
                 // A lane at 0 bytes is still exporting, hashing or encrypting its file; nothing is sent until that ends.
                 let doing = a.lanes.isEmpty ? (a.message ?? "no upload running")
                     : a.lanes.values.map { $0.sent > 0 ? "uploading" : "preparing a file" }.sorted().joined(separator: " + ")
-                note.report(task.progress.completedUnitCount, doing: doing)
-                if a.total > 0 { task.updateTitle("Backing up to \(StorageWords.current.name)", subtitle: "\(a.done) of \(a.total) \(a.total == 1 ? "item" : "items")") }
+                note.report(step.completed, doing: doing)
+                if a.total > 0 {
+                    let subtitle = ContinuedTaskProgress.runningSubtitle(
+                        done: a.done,
+                        total: a.total,
+                        failed: a.failed,
+                        shortTimeLeft: a.shortOverallTimeLeft,
+                        notice: a.notice
+                    )
+                    if subtitle != lastSubtitle {
+                        lastSubtitle = subtitle
+                        task.updateTitle("Backing up to \(StorageWords.current.name)", subtitle: subtitle)
+                    }
+                }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
@@ -479,8 +495,13 @@ enum ContinuedBackup {
             let summary = await AppEnvironment.shared.engine.run(userStarted: true, includeNew: includeNew, isCancelled: { flag.isCancelled })
             recordRun(.continued, started: started, summary: summary)
             ticker.cancel()
-            task.updateTitle(flag.isCancelled ? "Backup paused" : "Backup finished",
-                             subtitle: flag.isCancelled ? "Open Lelvo to continue" : summary.text)
+            let banner = ContinuedTaskProgress.finishedBanner(
+                uploaded: summary.uploaded,
+                failed: summary.failed,
+                cancelled: flag.isCancelled,
+                fallbackSummary: summary.text
+            )
+            task.updateTitle(banner.title, subtitle: banner.subtitle)
             // Paused by iOS isn't a failure (it resumes when Lelvo opens), and iOS shows "failed" for success: false.
             task.setTaskCompleted(success: summary.error == nil || flag.isCancelled)
             // Ended by iOS half-way: resume as a new system task (with its indicator) as soon as Lelvo is open, which

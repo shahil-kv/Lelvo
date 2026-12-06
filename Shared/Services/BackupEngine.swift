@@ -9,7 +9,9 @@ import LelvoCore
 @MainActor
 final class BackupActivity: ObservableObject {
     static let shared = BackupActivity()
-    @Published var isRunning = false
+    @Published var isRunning = false {
+        didSet { if !isRunning { resetEstimate() } }
+    }
     /// A backup was asked for and `isRunning` isn't true yet. iOS can take seconds to start the system task, and with nothing
     /// changing on screen people tapped again.
     @Published var isStarting = false
@@ -21,7 +23,44 @@ final class BackupActivity: ObservableObject {
     }
     /// Per upload lane: about how many seconds its file still needs at the recent speed.
     @Published private(set) var secondsLeft: [String: Int] = [:]
+    /// Estimated seconds remaining for the whole active backup run (nil while warming up or idle).
+    @Published private(set) var overallSecondsLeft: Int?
     private var rates: [String: (name: String, rate: TransferRate)] = [:]
+    private var estimator: BackupTimeEstimator?
+
+    /// Coarse human-readable estimate for the whole run (e.g. "About 15 min left"), nil while warming up or paused.
+    var overallTimeLeft: String? {
+        guard isRunning, total > 0, notice == nil, let seconds = overallSecondsLeft else { return nil }
+        return BackupTimeEstimator.format(seconds)
+    }
+
+    /// Compact estimate for tight rows and Dynamic Island (e.g. "~15m left", "~3h 45m left").
+    var shortOverallTimeLeft: String? {
+        guard isRunning, total > 0, notice == nil, let seconds = overallSecondsLeft else { return nil }
+        return BackupTimeEstimator.formatShort(seconds)
+    }
+
+    /// True while a backup run is active and still gathering enough throughput data to show an overall ETA.
+    var isEstimatingTime: Bool {
+        isRunning && total > 0 && remaining > 0 && notice == nil && overallSecondsLeft == nil
+    }
+
+    func beginEstimate(photos: Int, videos: Int, videoSeconds: Double) {
+        estimator = (photos + videos > 0)
+            ? BackupTimeEstimator(photos: photos, videos: videos, videoSeconds: videoSeconds)
+            : nil
+        overallSecondsLeft = nil
+    }
+
+    func recordEstimateCompletion(isVideo: Bool, videoDuration: Double?, uploaded: Bool) {
+        estimator?.recordCompletion(isVideo: isVideo, videoDuration: videoDuration, uploaded: uploaded)
+        refreshOverallTimeLeft()
+    }
+
+    func resetEstimate() {
+        estimator = nil
+        overallSecondsLeft = nil
+    }
 
     private func updateTimeLeft() {
         let now = Date()
@@ -34,6 +73,17 @@ final class BackupActivity: ObservableObject {
         }
         rates = rates.filter { lanes[$0.key]?.total ?? 0 > 0 }
         if left != secondsLeft { secondsLeft = left }
+        refreshOverallTimeLeft(at: now)
+    }
+
+    private func refreshOverallTimeLeft(at now: Date = Date()) {
+        guard isRunning, remaining > 0 else {
+            if overallSecondsLeft != nil { overallSecondsLeft = nil }
+            return
+        }
+        let inFlight = secondsLeft.values.max() ?? 0
+        let next = estimator?.estimatedSecondsLeft(at: now, inFlightSecondsLeft: inFlight)
+        if next != overallSecondsLeft { overallSecondsLeft = next }
     }
     @Published var uploaded = 0
     @Published var failed = 0
@@ -849,6 +899,12 @@ final class BackupEngine: @unchecked Sendable {
             return summary
         }
         // Reconcile anything sent before an interruption so it isn't uploaded twice.
+        if env.library.hasPendingRestore {
+            env.library.resumeRestoreInBackground()
+            let note = "Finishing library restore before backing up."
+            await publish { $0.isRunning = false; $0.message = note }
+            return summary
+        }
         await publish { $0.message = "Checking \(libraryWords)…" }
         _ = try? await env.library.scan(full: false)
         if isCancelled() {
@@ -894,6 +950,9 @@ final class BackupEngine: @unchecked Sendable {
         let queue = JobQueue(ids: selected.map(\.id), photosOnly: photosOnly)
         gate.withLock { activeQueue = queue }
         let total = await queue.count
+        let photoCount = selected.filter { $0.kind != .video }.count
+        let videoItems = selected.filter { $0.kind == .video }
+        let videoSeconds = videoItems.reduce(0.0) { $0 + max($1.duration ?? BackupTimeEstimator.fallbackVideoDuration, 1) }
         await publish { a in
             a.done = 0
             a.total = total
@@ -904,6 +963,7 @@ final class BackupEngine: @unchecked Sendable {
             a.lanes = [:]
             a.uploaded = 0
             a.failed = 0
+            a.beginEstimate(photos: photoCount, videos: videoItems.count, videoSeconds: videoSeconds)
         }
         appLog("Backup run: \(total) items queued\(initialDeferredVideos > 0 ? " (\(initialDeferredVideos) videos waiting for Wi-Fi)" : "")")
         debugLog({
@@ -984,8 +1044,12 @@ final class BackupEngine: @unchecked Sendable {
                         let snap = await counter.snapshot()
                         progress?(done, total)
                         let landed = outcome == .uploaded ? item.localIdentifier : nil
+                        let isVideo = item.kind == .video
+                        let videoDuration = item.duration
+                        let wasUploaded = outcome == .uploaded
                         await publish { a in
                             a.done = done; a.uploaded = snap.uploaded + snap.duplicate; a.failed = snap.failed
+                            a.recordEstimateCompletion(isVideo: isVideo, videoDuration: videoDuration, uploaded: wasUploaded)
                             if let landed { a.landed = BackupActivity.Landed(localIdentifier: landed, sequence: done) }
                         }
                     }

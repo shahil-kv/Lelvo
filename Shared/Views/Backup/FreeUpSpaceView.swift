@@ -10,6 +10,7 @@ struct FreeUpSpaceView: View {
     @State private var checked = 0
     @State private var cancelFlag = CancelFlag()
     @State private var deleting = false
+    @State private var deleteStatus: String?
     @State private var result: GalleryAlert?
     /// What the last removal freed, shown in place (rolling up) instead of in an alert.
     @State private var freed: (count: Int, bytes: Int64)?
@@ -82,6 +83,13 @@ struct FreeUpSpaceView: View {
                             .monospacedDigit()
                     }
                     .tint(DS.ColorToken.brand)
+                } else if deleting {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text(deleteStatus ?? "Preparing removal…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 actions
             } footer: {
@@ -207,12 +215,29 @@ struct FreeUpSpaceView: View {
 
     private func delete() async {
         deleting = true
-        defer { deleting = false }
+        deleteStatus = "Checking \(StorageWords.current.yourLibrary)…"
+        defer {
+            deleting = false
+            deleteStatus = nil
+        }
         let toRemove = verified
         // Thumbnails first: once iOS has deleted the photos, they can't be drawn for the animation any more.
         let preview = await previewImages(toRemove)
         do {
-            let deleted = try await service.delete(toRemove)
+            let deleted = try await Task.detached(priority: .userInitiated) {
+                try await AppEnvironment.shared.freeUpSpace.delete(toRemove) { progress in
+                    Task { @MainActor in
+                        switch progress {
+                        case .catchingUp:
+                            deleteStatus = "Checking \(StorageWords.current.yourLibrary)…"
+                        case .confirming(let done, let total):
+                            deleteStatus = "Confirming \(done.formatted()) of \(total.formatted()) in \(StorageWords.current.name)…"
+                        case .waitingForSystem:
+                            deleteStatus = "Waiting for \(Device.name == "Mac" ? "macOS" : "iOS") confirmation…"
+                        }
+                    }
+                }
+            }.value
             guard !deleted.isEmpty else {
                 result = GalleryAlert(title: "Nothing was removed", message: "These items changed since the check. Check again and try once more.")
                 verified = []

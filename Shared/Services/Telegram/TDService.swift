@@ -478,8 +478,8 @@ final class TDService: @unchecked Sendable {
         }
     }
 
-    /// Shown in Telegram → Settings → Devices. Uses the real hardware identifier so two devices on the same account
-    /// report distinct device metadata to Telegram.
+    /// Shown in Telegram's login alert and Settings → Devices. Reports the clean device family ("iPhone", "iPad",
+    /// "Mac") so users never see raw hardware identifiers like `iPhone18,1`.
     private static var deviceModel: String {
         #if os(macOS)
         let key = "hw.model"
@@ -487,13 +487,15 @@ final class TDService: @unchecked Sendable {
         #else
         let key = "hw.machine"
         let fallback = "iPhone"
+        if let simulated = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] {
+            return DeviceModelNames.displayName(for: simulated, fallback: fallback)
+        }
         #endif
         var size = 0
         guard sysctlbyname(key, nil, &size, nil, 0) == 0, size > 1 else { return fallback }
         var buf = [CChar](repeating: 0, count: size)
         guard sysctlbyname(key, &buf, &size, nil, 0) == 0 else { return fallback }
-        let model = String(cString: buf)
-        return model.isEmpty ? fallback : model
+        return DeviceModelNames.displayName(for: String(cString: buf), fallback: fallback)
     }
 
     private static var systemVersion: String {

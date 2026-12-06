@@ -31,6 +31,25 @@ enum LibraryError: LocalizedError {
     }
 }
 
+/// Live state for a progressive background library restore so the gallery can show a non-blocking banner.
+@MainActor
+final class RestoreActivity: ObservableObject {
+    static let shared = RestoreActivity()
+    @Published var isRestoring = false
+    @Published var found = 0
+    @Published var error: String?
+
+    var showsBanner: Bool {
+        isRestoring || (error != nil && AppEnvironment.shared.library.hasPendingRestore)
+    }
+
+    func reset() {
+        isRestoring = false
+        found = 0
+        error = nil
+    }
+}
+
 /// The user's library channel: creating or choosing it, its header and E2E keys, and rebuilding the
 /// local index by scanning channel history (the channel is the source of truth).
 final class LibraryService: @unchecked Sendable {
@@ -43,6 +62,9 @@ final class LibraryService: @unchecked Sendable {
     private static let lastScanKey = "libraryLastScannedMessageId"
     private static let duplicatesKey = "libraryDuplicateMessageIds"
     private static let repairedKey = "fastVersionScanRepaired"
+    /// Message id cursor and count saved between pages during an initial restore so closing the app resumes instead of starting over.
+    private static let restoreCursorKey = "libraryRestoreCursor"
+    private static let restoreCountKey = "libraryRestoreCount"
     /// The library the stored E2E key was saved for in this install. A key in the Keychain counts only for that library:
     /// one left by an earlier install (which a reset can't always delete on a Mac) must not unlock silently.
     private static let keysChatKey = "libraryKeysChatId"
@@ -151,6 +173,13 @@ final class LibraryService: @unchecked Sendable {
     }
 
     func forget() {
+        lock.withLock {
+            backgroundRestoreTask?.cancel()
+            backgroundRestoreTask = nil
+        }
+        store.setMeta(Self.restoreCursorKey, nil)
+        store.setMeta(Self.restoreCountKey, nil)
+        Task { @MainActor in RestoreActivity.shared.reset() }
         UserDefaults.standard.removeObject(forKey: Self.locationKey)
         UserDefaults.standard.removeObject(forKey: Self.keysLocationKey)
         UserDefaults.standard.removeObject(forKey: Self.chatIdKey)
@@ -690,7 +719,99 @@ final class LibraryService: @unchecked Sendable {
 
     /// Reads every Lelvo document in the channel and rebuilds the local index.
     /// The one-time full scan that repairs items from test builds hasn't run yet (see `scan`).
-    var needsRepairScan: Bool { isConfigured && store.meta(Self.repairedKey) == nil }
+    var needsRepairScan: Bool { isConfigured && store.meta(Self.repairedKey) == nil && !hasPendingRestore }
+
+    /// True while a progressive initial restore still has older channel pages left to read.
+    var hasPendingRestore: Bool { isConfigured && store.meta(Self.restoreCursorKey) != nil }
+
+    /// Cumulative messages found so far by an in-progress progressive restore.
+    var pendingRestoreCount: Int { Int(store.meta(Self.restoreCountKey) ?? "") ?? 0 }
+
+    struct InitialScanResult {
+        var summary: ScanSummary
+        var continuingInBackground: Bool
+    }
+
+    /// Reads the newest pages of the library so onboarding can open the gallery within seconds, then continues
+    /// restoring older pages in the background while persisting each batch to SQLite.
+    func scanInitial(initialPages: Int = 2, progress: ((Int) -> Void)? = nil) async throws -> InitialScanResult {
+        if case .drive? = location {
+            let summary = try await scan(full: true, progress: progress)
+            return InitialScanResult(summary: summary, continuingInBackground: false)
+        }
+        await scanGate.acquire()
+        let result: InitialScanResult
+        do {
+            result = try await scanChannelProgressive(maxPages: initialPages, progress: progress)
+        } catch {
+            await scanGate.release()
+            throw error
+        }
+        await scanGate.release()
+        if result.continuingInBackground {
+            resumeRestoreInBackground()
+        }
+        return result
+    }
+
+    /// Resumes an interrupted or ongoing progressive restore in the background without blocking the UI.
+    func resumeRestoreInBackground() {
+        guard hasPendingRestore, isUnlocked, location?.telegramChatId != nil else { return }
+        let alreadyRunning = lock.withLock { backgroundRestoreTask != nil }
+        guard !alreadyRunning else { return }
+        let initialFound = pendingRestoreCount
+        Task { @MainActor in
+            RestoreActivity.shared.isRestoring = true
+            RestoreActivity.shared.found = initialFound
+            RestoreActivity.shared.error = nil
+        }
+        let task = Task.detached(priority: .utility) { [self] in
+            defer {
+                lock.withLock { backgroundRestoreTask = nil }
+            }
+            do {
+                try await AppEnvironment.shared.waitForStorage(timeout: 30)
+                await scanGate.acquire()
+                let result: InitialScanResult
+                do {
+                    result = try await scanChannelProgressive(maxPages: nil) { n in
+                        Task { @MainActor in RestoreActivity.shared.found = n }
+                    }
+                } catch {
+                    await scanGate.release()
+                    throw error
+                }
+                await scanGate.release()
+                if !result.continuingInBackground {
+                    AppEnvironment.shared.engine.relinkRestoredItems()
+                    await MainActor.run {
+                        RestoreActivity.shared.isRestoring = false
+                        RestoreActivity.shared.error = nil
+                        guard AppModel.shared.onboardingComplete, !DemoMode.isActive, !UITestSupport.isDemo else { return }
+                        guard Prefs.autoBackup, !Prefs.backupPaused else { return }
+                        #if os(iOS)
+                        AutoStart.onOpen()
+                        #else
+                        if !BackupActivity.shared.isRunning, !BackupActivity.shared.isStarting {
+                            ContinuedBackup.start(everything: true)
+                        }
+                        #endif
+                    }
+                } else {
+                    await MainActor.run {
+                        RestoreActivity.shared.isRestoring = false
+                    }
+                }
+            } catch {
+                AppLog.shared.warn("Background library restore paused: \(error.localizedDescription)")
+                await MainActor.run {
+                    RestoreActivity.shared.isRestoring = false
+                    RestoreActivity.shared.error = error.localizedDescription
+                }
+            }
+        }
+        lock.withLock { backgroundRestoreTask = task }
+    }
 
     /// `full == false` only reads messages newer than the last scan (cheap; used before resuming uploads).
     @discardableResult
@@ -718,6 +839,7 @@ final class LibraryService: @unchecked Sendable {
     }
 
     private let scanGate = AsyncGate()
+    private var backgroundRestoreTask: Task<Void, Never>?
     /// The last full scan: which library (`LibraryLocation.key`), when it finished, and what it found.
     private var lastFullScan: (library: String, finished: Foundation.Date, summary: ScanSummary)?
     /// The last scan of any kind, so tapping Back up right after login/app-open doesn't immediately re-scan.
@@ -858,12 +980,178 @@ final class LibraryService: @unchecked Sendable {
         if covered { UserDefaults.standard.set(summary.orphans.map { NSNumber(value: $0) }, forKey: Self.duplicatesKey) }
         if newest > 0 { UserDefaults.standard.set(Int(newest), forKey: Self.lastScanKey) }
         if covered {
+            store.setMeta(Self.restoreCursorKey, nil)
+            store.setMeta(Self.restoreCountKey, nil)
             store.setMeta(Self.repairedKey, "1")
             let found = summary
             lock.withLock { lastFullScan = (String(chatId), Foundation.Date(), found) }
         }
         appLog("Library scan (\(full ? "full" : "recent")): \(summary.messages) messages, \(summary.items) items, \(summary.incomplete) incomplete, \(summary.orphans.count) duplicates")
         return summary
+    }
+
+    /// Streams Telegram channel history into SQLite one page at a time, saving the paging cursor after every page
+    /// so an interrupted restore resumes instead of restarting at 0, and so onboarding can open the gallery after
+    /// the first couple of pages (~200 items).
+    private func scanChannelProgressive(maxPages: Int?, progress: ((Int) -> Void)?) async throws -> InitialScanResult {
+        guard let chatId else { throw LibraryError.noLibrary }
+        let startedLocation = self.location
+        guard isUnlocked else { throw LibraryError.locked }
+        guard let provider = AppEnvironment.shared.storage(for: chatId) as? TelegramProvider else { throw LibraryError.noLibrary }
+
+        let resumeFrom = Int64(store.meta(Self.restoreCursorKey) ?? "") ?? 0
+        let resumeCount = Int(store.meta(Self.restoreCountKey) ?? "") ?? 0
+        let allowSnapshot = resumeFrom == 0 && !((try? store.allItems()) ?? []).contains { $0.cloudParts != nil }
+
+        var summary = ScanSummary()
+        summary.messages = resumeCount
+        var from: Int64 = resumeFrom
+        var newest: Int64 = Int64(UserDefaults.standard.integer(forKey: Self.lastScanKey))
+        var paging = ScanPaging()
+        var reachedEnd = false
+        var pagesFetched = 0
+        var accumulatedForSnapshot: [CloudMessage] = []
+
+        scanLoop: while true {
+            try Task.checkCancellation()
+            guard self.location == startedLocation, self.chatId == chatId else {
+                appLog("Progressive library restore aborted: library changed")
+                return InitialScanResult(summary: summary, continuingInBackground: false)
+            }
+            if pagesFetched > 0 {
+                let paceNs: UInt64 = td.isFreshLoginSession ? 600_000_000 : 250_000_000
+                try? await Task.sleep(nanoseconds: paceNs)
+            }
+            let page: ObjectPage
+            do {
+                page = try await provider.list(after: from == 0 ? nil : ListCursor(String(from)), pageSize: 100)
+            } catch {
+                if case .floodWait(let s)? = error.backupKind {
+                    AppEnvironment.shared.engine.holdForFlood(s)
+                    try await Task.sleep(nanoseconds: UInt64(s) * 1_000_000_000)
+                    continue
+                }
+                throw error
+            }
+            pagesFetched += 1
+
+            var pageCloud: [CloudMessage] = []
+            var pageNotes: [FoundNote] = []
+            var pageMetaNotes: [FoundNote] = []
+            var pageThumbs: [Int64: String] = [:]
+            var fromSnapshot: IndexSnapshot.Body?
+
+            for object in page.objects {
+                guard let messageId = Int64(object.ref.id) else { throw StorageError.integrityMismatch }
+                newest = max(newest, messageId)
+                summary.messages += 1
+                let caption = object.meta.caption
+                let date = Int(object.date.timeIntervalSince1970)
+                if allowSnapshot, IndexSnapshot.isSnapshot(caption),
+                   let snapshot = await readSnapshot(caption: caption, fileId: try await provider.tdFileId(object.ref)) {
+                    fromSnapshot = snapshot
+                    break
+                }
+                if TrashLog.isNote(caption) {
+                    pageNotes.append(FoundNote(messageId: messageId, date: date, caption: caption, fileId: try await provider.tdFileId(object.ref)))
+                    continue
+                }
+                if MetaLog.isNote(caption) {
+                    pageMetaNotes.append(FoundNote(messageId: messageId, date: date, caption: caption, fileId: try await provider.tdFileId(object.ref)))
+                    continue
+                }
+                guard CaptionCodec.isLelvo(caption) else { continue }
+                do {
+                    let meta = try CaptionCodec.decode(caption, captionKey: captionKey)
+                    if let thumb = object.previewHandle { pageThumbs[messageId] = thumb }
+                    pageCloud.append(CloudMessage(messageId: messageId, meta: meta, fileId: object.readHandle ?? "",
+                                                  uniqueId: object.contentId ?? "", size: object.size))
+                } catch {
+                    summary.unreadable += 1
+                }
+            }
+
+            guard self.location == startedLocation, self.chatId == chatId else {
+                appLog("Progressive library restore discarded: library changed")
+                return InitialScanResult(summary: summary, continuingInBackground: false)
+            }
+
+            if !pageThumbs.isEmpty { thumbnails.record(pageThumbs, chatId: chatId) }
+            if !pageNotes.isEmpty { try await readNotes(pageNotes) }
+            let newMetaIds = pageMetaNotes.isEmpty ? Set<String>() : try await readMetaNotes(pageMetaNotes)
+
+            if let fromSnapshot {
+                var mergedCloud = accumulatedForSnapshot + pageCloud
+                let read = Set(mergedCloud.map(\.messageId))
+                mergedCloud += fromSnapshot.messages.map(\.message).filter { !read.contains($0.messageId) }
+                try merge(cloud: mergedCloud, full: false, summary: &summary)
+                try applyTrashNotes(messagesSeen: false)
+                try applyMetaNotes(only: nil)
+                store.setMeta(Self.restoreCursorKey, nil)
+                store.setMeta(Self.restoreCountKey, nil)
+                if newest > 0 { UserDefaults.standard.set(Int(newest), forKey: Self.lastScanKey) }
+                progress?(summary.messages)
+                appLog("Library restored from the index snapshot up to message \(fromSnapshot.upto): \(summary.items) items, \(summary.messages) newer messages read; checking the whole channel next")
+                let delayFresh = td.isFreshLoginSession
+                Task.detached(priority: .utility) { [self] in
+                    if delayFresh { try? await Task.sleep(nanoseconds: 60_000_000_000) }
+                    _ = try? await self.scan(full: true)
+                }
+                return InitialScanResult(summary: summary, continuingInBackground: false)
+            }
+
+            if allowSnapshot { accumulatedForSnapshot += pageCloud }
+            if !pageCloud.isEmpty {
+                var pageSummary = ScanSummary()
+                try merge(cloud: pageCloud, full: false, summary: &pageSummary)
+                // Link each restored batch to matching photos on this device right away so phone photos
+                // never flash as duplicate cloud-only tiles while older pages are still restoring.
+                AppEnvironment.shared.engine.relinkRestoredItems()
+                summary.items += pageSummary.items
+                summary.incomplete += pageSummary.incomplete
+            }
+            if !pageNotes.isEmpty { try applyTrashNotes(messagesSeen: false) }
+            if !newMetaIds.isEmpty || !pageCloud.isEmpty {
+                try applyMetaNotes(only: newMetaIds.union(pageCloud.map(\.meta.id)))
+            }
+            if newest > 0 { UserDefaults.standard.set(Int(newest), forKey: Self.lastScanKey) }
+
+            let nextFrom = ScanPaging.nextFromMessageId(page.next, from: from)
+            switch paging.step(from: from, nextFromMessageId: nextFrom, pageWasEmpty: page.objects.isEmpty) {
+            case .next(let id):
+                from = id
+                store.setMeta(Self.restoreCursorKey, String(from))
+                store.setMeta(Self.restoreCountKey, String(summary.messages))
+            case .finished:
+                reachedEnd = true
+                break scanLoop
+            case .gaveUp:
+                break scanLoop
+            }
+
+            progress?(summary.messages)
+            if let maxPages, pagesFetched >= maxPages {
+                appLog("Initial restore batch ready after \(pagesFetched) pages (\(summary.messages) files found); continuing in background")
+                return InitialScanResult(summary: summary, continuingInBackground: true)
+            }
+        }
+
+        if reachedEnd {
+            store.setMeta(Self.restoreCursorKey, nil)
+            store.setMeta(Self.restoreCountKey, nil)
+            store.setMeta(Self.lastFullScanAtKey, String(Foundation.Date().timeIntervalSince1970))
+            store.setMeta(Self.repairedKey, "1")
+            try applyTrashNotes(messagesSeen: false)
+            try applyMetaNotes(only: nil)
+            let found = summary
+            lock.withLock {
+                lastFullScan = (String(chatId), Foundation.Date(), found)
+                lastRecentScan = (String(chatId), Foundation.Date(), found)
+            }
+            progress?(summary.messages)
+            appLog("Progressive library restore finished: \(summary.messages) messages scanned")
+        }
+        return InitialScanResult(summary: summary, continuingInBackground: !reachedEnd && hasPendingRestore)
     }
 
     /// Newest `createdTime` a Drive listing has seen in this library (seconds since 1970), for quick scans.

@@ -136,6 +136,9 @@ struct LelvoMacApp: App {
                 await MetaSync.shared.send()
             }
             TrashSync.shared.startForegroundPolling()
+            if env.library.hasPendingRestore {
+                env.library.resumeRestoreInBackground()
+            }
             Task.detached(priority: .utility) {
                 guard env.library.needsRepairScan, (try? await env.waitForStorage(timeout: 30)) != nil else { return }
                 _ = try? await env.library.scan(full: true)

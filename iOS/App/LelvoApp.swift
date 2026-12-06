@@ -83,6 +83,9 @@ struct LelvoApp: App {
                     await MetaSync.shared.send()
                 }
                 TrashSync.shared.startForegroundPolling()
+                if env.library.hasPendingRestore {
+                    env.library.resumeRestoreInBackground()
+                }
                 Task.detached(priority: .utility) {
                     guard env.library.needsRepairScan, (try? await env.waitForStorage(timeout: 30)) != nil else { return }
                     _ = try? await env.library.scan(full: true)
@@ -99,9 +102,11 @@ struct LelvoApp: App {
                 }
                 #endif
                 // A backup iOS paused in the background goes on now that Lelvo is open again.
-                ContinuedBackup.resumeIfPending()
-                // Automatic backup: start on open so new photos go up without a tap.
-                if Prefs.autoBackup, !Prefs.backupPaused { AutoStart.onOpen() }
+                if !env.library.hasPendingRestore {
+                    ContinuedBackup.resumeIfPending()
+                    // Automatic backup: start on open so new photos go up without a tap.
+                    if Prefs.autoBackup, !Prefs.backupPaused { AutoStart.onOpen() }
+                }
                 // Cheap no-op unless restored items are still unlinked (e.g. right after a reinstall).
                 Task.detached(priority: .userInitiated) { env.engine.relinkRestoredItems() }
             case .inactive:

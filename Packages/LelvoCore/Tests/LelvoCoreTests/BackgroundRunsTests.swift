@@ -157,4 +157,63 @@ import Testing
         // Automatic backup off: nothing would run in the background anyway.
         #expect(BackgroundRuns.backgroundRefreshNotice(autoBackup: false, refresh: .denied) == nil)
     }
+
+    @Test func continuedProgressAdvancesDuringSlowVideoAndPrep() {
+        var tracker = ContinuedTaskProgress()
+        // Preparing before items are counted: creeps forward every tick so iOS doesn't treat it as stalled.
+        let t1 = tracker.advance(done: 0, total: 0, inFlightFraction: 0, active: true)
+        let t2 = tracker.advance(done: 0, total: 0, inFlightFraction: 0, active: true)
+        #expect(t1.total == 10_000)
+        #expect(t2.completed > t1.completed)
+
+        // Large 2 GB video uploading at 1 MB/s (~0.0005 per second): moves every second at 10,000 units/item.
+        let v1 = tracker.advance(done: 0, total: 5, inFlightFraction: 0.0010, active: true)
+        let v2 = tracker.advance(done: 0, total: 5, inFlightFraction: 0.0015, active: true)
+        #expect(v1.total == 50_000)
+        #expect(v1.completed == 10)
+        #expect(v2.completed == 15)
+
+        // Prep creep stops at the 5% budget (500 units above raw) and never reaches total before completion.
+        for _ in 0..<1_000 { _ = tracker.advance(done: 0, total: 5, inFlightFraction: 0.0015, active: true) }
+        #expect(tracker.completed == 15 + ContinuedTaskProgress.maxPrepCreep)
+
+        // Finishing all items caps at total - 1 until setTaskCompleted runs.
+        let end = tracker.advance(done: 5, total: 5, inFlightFraction: 0, active: true)
+        #expect(end.completed == end.total - 1)
+    }
+
+    @Test func continuedProgressDoesNotCreepWhenInactive() {
+        var tracker = ContinuedTaskProgress()
+        let a = tracker.advance(done: 1, total: 4, inFlightFraction: 0, active: false)
+        let b = tracker.advance(done: 1, total: 4, inFlightFraction: 0, active: false)
+        #expect(a.completed == 10_000)
+        #expect(b.completed == 10_000)
+    }
+
+    @Test func continuedSubtitlePrioritisesNoticeThenFailuresThenEta() {
+        #expect(ContinuedTaskProgress.runningSubtitle(done: 9, total: 320, failed: 0, shortTimeLeft: nil, notice: nil)
+                == "9 of 320 items")
+        #expect(ContinuedTaskProgress.runningSubtitle(done: 1, total: 1, failed: 0, shortTimeLeft: nil, notice: nil)
+                == "1 of 1 item")
+        #expect(ContinuedTaskProgress.runningSubtitle(done: 9, total: 320, failed: 0, shortTimeLeft: "~3h 45m left", notice: nil)
+                == "9 of 320 · ~3h 45m left")
+        #expect(ContinuedTaskProgress.runningSubtitle(done: 9, total: 320, failed: 3, shortTimeLeft: "~3h 45m left", notice: nil)
+                == "9 of 320 · 3 failed")
+        #expect(ContinuedTaskProgress.runningSubtitle(done: 9, total: 320, failed: 3, shortTimeLeft: "~3h 45m left", notice: "Waiting for Telegram · 30 s")
+                == "Waiting for Telegram · 30 s")
+    }
+
+    @Test func continuedFinishedBannerSurfacesFailures() {
+        let ok = ContinuedTaskProgress.finishedBanner(uploaded: 10, failed: 0, cancelled: false, fallbackSummary: "10 items backed up.")
+        #expect(ok.title == "Backup finished" && ok.subtitle == "10 items backed up.")
+
+        let partial = ContinuedTaskProgress.finishedBanner(uploaded: 8, failed: 2, cancelled: false, fallbackSummary: "8 backed up, 2 failed")
+        #expect(partial.title == "Backup finished with issues" && partial.subtitle == "8 backed up · 2 failed")
+
+        let allFailed = ContinuedTaskProgress.finishedBanner(uploaded: 0, failed: 3, cancelled: false, fallbackSummary: "3 failed")
+        #expect(allFailed.title == "Backup couldn't finish" && allFailed.subtitle == "3 failed · Open Lelvo to retry")
+
+        let paused = ContinuedTaskProgress.finishedBanner(uploaded: 4, failed: 1, cancelled: true, fallbackSummary: "")
+        #expect(paused.title == "Backup paused" && paused.subtitle == "Open Lelvo to continue")
+    }
 }

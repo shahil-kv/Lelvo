@@ -17,6 +17,7 @@ struct MacGalleryView: View {
     @EnvironmentObject private var index: MacLibraryIndex
     @AppStorage(MacPrefs.tileSize) private var tileSize: Double = 150
     @ObservedObject private var toast = ToastCenter.shared
+    @ObservedObject private var restore = RestoreActivity.shared
 
     @State private var flat: [GalleryEntry] = []
     @State private var sections: [GallerySection] = []
@@ -96,6 +97,13 @@ struct MacGalleryView: View {
             if let id { scroll(to: id) }
         }
         .overlay(alignment: .bottom) { bottomOverlay }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if filter == nil && restore.showsBanner {
+                RestoreLibraryBanner()
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+            }
+        }
         .navigationTitle(viewerEntry.map { Format.date($0.date, style: .long, time: .none) } ?? item.title)
         .navigationSubtitle(subtitle)
         .toolbar { toolbar }

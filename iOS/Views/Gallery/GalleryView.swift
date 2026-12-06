@@ -12,6 +12,7 @@ struct GalleryView: View {
 
     @EnvironmentObject private var model: GalleryModel
     @EnvironmentObject private var app: AppModel
+    @ObservedObject private var restore = RestoreActivity.shared
     @AppStorage(Prefs.Key.gridColumns) private var columns = 4
     @State private var selecting = false
     @State private var selection = Set<String>()
@@ -343,7 +344,16 @@ struct GalleryView: View {
         }
         .onAppear { NotificationCenter.default.post(name: .galleryDidAppear, object: nil) }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if model.authorization == .limited && filter == nil { limitedBanner.padding(.horizontal).padding(.vertical, 6).background(.bar) }
+            if filter == nil && (restore.showsBanner || model.authorization == .limited) {
+                VStack(spacing: 6) {
+                    if restore.showsBanner { RestoreLibraryBanner() }
+                    if model.authorization == .limited { limitedBanner }
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 6)
+                .background(.bar)
+                .animation(Motion.standard, value: restore.showsBanner)
+            }
         }
     }
 
