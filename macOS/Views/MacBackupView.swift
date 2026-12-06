@@ -147,7 +147,13 @@ struct MacBackupView: View {
                                     .foregroundStyle(DS.ColorToken.destructive)
                             }
                             Spacer()
-                            Text("\(activity.remaining.formatted()) left")
+                            if let eta = activity.overallTimeLeft {
+                                Text("\(activity.remaining.formatted()) left · \(eta)")
+                            } else if activity.isEstimatingTime {
+                                Text("\(activity.remaining.formatted()) left · Estimating time…")
+                            } else {
+                                Text("\(activity.remaining.formatted()) left")
+                            }
                         }
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)

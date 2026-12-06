@@ -168,6 +168,34 @@ final class PhotoLibraryService: @unchecked Sendable {
         }
     }
 
+    /// Single-shot local-only fast thumbnail for fast flings: reads directly from Photos' local thumbnail table with no
+    /// network access so locally available photos render immediately while scrolling fast.
+    func fastLocalThumbnail(for asset: PHAsset, pixels: CGFloat) async -> PlatformImage? {
+        let manager = gridImages
+        let requestBox = PhotoRequestBox<PHImageRequestID> { manager.cancelImageRequest($0) }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                let options = PHImageRequestOptions()
+                options.deliveryMode = .fastFormat
+                options.resizeMode = .fast
+                options.isNetworkAccessAllowed = false
+                var resumed = false
+                let lock = NSLock()
+                let id = manager.requestImage(for: asset, targetSize: CGSize(width: pixels, height: pixels),
+                                              contentMode: .aspectFill, options: options) { image, _ in
+                    lock.lock()
+                    let shouldResume = !resumed
+                    resumed = true
+                    lock.unlock()
+                    if shouldResume { cont.resume(returning: image) }
+                }
+                requestBox.set(id)
+            }
+        } onCancel: {
+            requestBox.cancel()
+        }
+    }
+
     static var authorizationStatus: PHAuthorizationStatus { PHPhotoLibrary.authorizationStatus(for: .readWrite) }
 
     /// Permission granted and the library actually answers (see `PhotoAvailability`).

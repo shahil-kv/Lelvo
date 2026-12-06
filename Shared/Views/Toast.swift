@@ -155,6 +155,7 @@ enum LibraryRescan {
         }
         let before = await Task.detached { (try? env.store.itemCount()) ?? 0 }.value
         do {
+            try await env.waitForStorage(timeout: 20)
             let summary = try await env.library.scan(full: true) { read in
                 // A late hop must not replace the result.
                 Task { @MainActor in

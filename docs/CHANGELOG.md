@@ -4,6 +4,22 @@ What's new in Lelvo for iPhone, Mac and Android, newest first. Get Lelvo on the
 [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone, or download Mac and Android builds
 from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
+## 1.2.2, 2026-12-06
+
+- **Faster, resumable library restore (iPhone & Mac):** after signing in, Lelvo loads your newest items first so your
+  gallery opens in seconds, then restores older cloud items in the background with a compact top banner. Closing the
+  app resumes where it left off instead of starting over, and photos already on your device relink per batch without
+  duplicate tiles.
+- **Clearer Backup progress & Dynamic Island (iPhone & Mac):** shows an overall remaining-time estimate right on the
+  progress row, displays "Finishing…" while Telegram confirms completed uploads, keeps iOS continued-processing
+  progress advancing smoothly during large videos and file preparation, and surfaces failure counts and wait notices
+  directly in the Dynamic Island.
+- **Faster Free Up Space & smoother thumbnails (iPhone & Mac):** skips redundant verification round-trips for items
+  verified moments earlier, batches PhotoKit lookups, reports confirmation progress, and improves thumbnail pipeline
+  handling.
+- **Passphrase setup & device polish (iPhone, Mac & Android):** clearer passphrase validation and encryption settings,
+  readable device model names in Telegram sessions, and safer Android app startup.
+
 ## 1.2.1, 2026-12-05
 
 - **Encryption & header hardening (iPhone, Mac & Android):** an encrypted library can no longer silently downgrade to

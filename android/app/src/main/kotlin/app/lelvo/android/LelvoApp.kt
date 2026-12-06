@@ -104,9 +104,8 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
                 useTestDc = BuildConfig.TELEGRAM_TEST_DC,
                 dataDir = noBackupFilesDir,
                 cacheDir = cacheDir,
-                // Shown in Telegram → Settings → Devices. Real model + OS version keep multi-device sessions distinct.
-                deviceModel = listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL)
-                    .filter { it.isNotBlank() }.joinToString(" ").ifBlank { "Android" },
+                // Shown in Telegram → Settings → Devices. Keep a clean generic name across all devices.
+                deviceModel = "Android",
                 systemVersion = "Android ${android.os.Build.VERSION.RELEASE}",
                 appVersion = BuildConfig.VERSION_NAME,
                 languageCode = Locale.getDefault().language.ifBlank { "en" },

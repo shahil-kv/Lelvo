@@ -8,6 +8,15 @@ final class FreeUpSpaceService: @unchecked Sendable {
     private unowned let env: AppEnvironment
     /// A verification older than this is redone before deletion.
     static let verificationLifetime: TimeInterval = 24 * 60 * 60
+    /// Items verified within this window (e.g. right before tapping Remove) don't need a second item-by-item Telegram
+    /// round-trip after `catchUp()` confirms the channel is current.
+    static let recentVerificationGrace: TimeInterval = 10 * 60
+
+    enum DeleteProgress: Sendable, Equatable {
+        case catchingUp
+        case confirming(done: Int, total: Int)
+        case waitingForSystem
+    }
 
     init(environment: AppEnvironment) { self.env = environment }
 
@@ -36,6 +45,11 @@ final class FreeUpSpaceService: @unchecked Sendable {
     func isFreshlyVerified(_ item: MediaItem) -> Bool {
         guard let at = item.verifiedAt else { return false }
         return Date().timeIntervalSince(at) < Self.verificationLifetime
+    }
+
+    func isJustVerified(_ item: MediaItem) -> Bool {
+        guard let at = item.verifiedAt else { return false }
+        return Date().timeIntervalSince(at) < Self.recentVerificationGrace
     }
 
     /// Every part `verify` must find, or nil when the item can't pass (a part never uploaded).
@@ -99,32 +113,46 @@ final class FreeUpSpaceService: @unchecked Sendable {
 
     /// Deletes verified items from the photo library. Their records stay, so they remain in the gallery as cloud items.
     /// Returns the local identifiers that are really gone from the photo library.
-    func delete(_ items: [MediaItem], requireFreshVerification: Bool = true) async throws -> Set<String> {
+    func delete(_ items: [MediaItem], requireFreshVerification: Bool = true,
+                onProgress: (@Sendable (DeleteProgress) -> Void)? = nil) async throws -> Set<String> {
         // A photo may have been deleted from the backup on another device since this list was made. If that can't be
         // checked, nothing goes, and the current state of each item decides, not the state when it was listed.
+        onProgress?(.catchingUp)
         do { try await env.library.catchUp() } catch { throw TrashError.needsConnection }
         guard !env.library.needsRepairScan else { throw TrashError.needsConnection }
         let current = (try? env.store.items(ids: items.map(\.id))) ?? []
-        // Asked again right now, all at once where the storage can (a check from earlier isn't enough to delete on).
+        let needsRecheck = current.filter { !isJustVerified($0) }
+        // Asked again right now, all at once where the storage can (for items not just verified moments ago).
         let known: [ObjectRef: ObjectInfo]?
-        do { known = try await describeParts(of: current, skippingFresh: false) } catch {
-            AppLog.shared.warn("Free up space: couldn't check \(StorageWords.current.yourLibrary) just now: \(error.localizedDescription)")
-            throw TrashError.needsConnection
+        if needsRecheck.isEmpty {
+            known = nil
+        } else {
+            do { known = try await describeParts(of: needsRecheck, skippingFresh: false) } catch {
+                AppLog.shared.warn("Free up space: couldn't check \(StorageWords.current.yourLibrary) just now: \(error.localizedDescription)")
+                throw TrashError.needsConnection
+            }
         }
+        // Single batch PhotoKit lookup instead of fetching each asset one by one.
+        let assetsById = env.photos.assets(localIdentifiers: current.compactMap(\.localIdentifier))
         var safe: [MediaItem] = []
+        var confirmedCount = 0
         for item in current {
             guard (!requireFreshVerification || isFreshlyVerified(item)), item.sizeClass == .normal, item.status == .backedUp else { continue }
-            guard let id = item.localIdentifier, let asset = env.photos.asset(localIdentifier: id),
+            guard let id = item.localIdentifier, let asset = assetsById[id],
                   !hasUnbackedChanges(item, asset: asset) else { continue }
-            // Checked in Telegram again right now: a check from earlier (up to a day old) isn't enough to delete on.
-            guard await verify(item, known: known) else {
-                AppLog.shared.warn("Free up space: kept \(item.filename), it couldn't be confirmed in Telegram just now")
-                continue
+            if !isJustVerified(item) {
+                confirmedCount += 1
+                onProgress?(.confirming(done: confirmedCount, total: needsRecheck.count))
+                guard await verify(item, known: known) else {
+                    AppLog.shared.warn("Free up space: kept \(item.filename), it couldn't be confirmed in \(StorageWords.current.name) just now")
+                    continue
+                }
             }
             safe.append(item)
         }
         let ids = safe.compactMap(\.localIdentifier)
         guard !ids.isEmpty else { return [] }
+        onProgress?(.waitingForSystem)
         try await env.photos.deleteAssets(ids)
         let stillThere = env.photos.existingIdentifiers(ids)
         let deleted = Set(ids.filter { !stillThere.contains($0) })

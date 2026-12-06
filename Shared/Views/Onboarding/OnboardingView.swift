@@ -312,7 +312,7 @@ final class OnboardingModel: ObservableObject {
         case .otherDevice: useDifferentAccount(keepNumber: true, inBackground: true)
         case .unlock:
             env.library.forget()
-            passphrase = ""
+            clearPassphraseDraft()
             goToLibrary()
         default: break
         }
@@ -350,7 +350,14 @@ final class OnboardingModel: ObservableObject {
     }
     func submitPassword() { run { try await self.env.td.submitPassword(self.password) } }
 
+    func clearPassphraseDraft() {
+        passphrase = ""
+        passphraseConfirm = ""
+        acknowledgedRisk = false
+    }
+
     func goToLibrary() {
+        clearPassphraseDraft()
         if env.library.isConfigured {
             step = env.library.isUnlocked ? .scanning : .unlock
             if step == .scanning { scan() }
@@ -426,6 +433,7 @@ final class OnboardingModel: ObservableObject {
     }
 
     func choose(_ channel: LibraryService.ChannelChoice) {
+        clearPassphraseDraft()
         run {
             if let drive = channel.drive {
                 // Drive libraries are always end-to-end encrypted: the passphrase comes next.
@@ -459,17 +467,22 @@ final class OnboardingModel: ObservableObject {
     }
 
     func scan() {
-        scanned = 0
+        scanned = env.library.pendingRestoreCount
         run {
-            let summary = try await self.env.library.scan(full: true) { n in
+            let result = try await self.env.library.scanInitial { n in
                 Task { @MainActor in self.scanned = n }
             }
             // Link the restored items to the photos already on this device before the grid shows, so those
             // photos never appear as "not backed up" (it otherwise waited for the next app activation).
             let env = self.env
             _ = await Task.detached(priority: .userInitiated) { env.engine.relinkRestoredItems() }.value
-            self.info = summary.items == 0 ? "Your library is empty: a fresh start." : "Found \(summary.items.formatted()) \(summary.items == 1 ? "item" : "items") in your library."
-            self.restoredItems = summary.items
+            if result.continuingInBackground {
+                self.info = "Found \(result.summary.messages.formatted()) files so far. The rest of your library will finish restoring while you browse."
+                self.restoredItems = max(result.summary.items, result.summary.messages)
+            } else {
+                self.info = result.summary.items == 0 ? "Your library is empty: a fresh start." : "Found \(result.summary.items.formatted()) \(result.summary.items == 1 ? "item" : "items") in your library."
+                self.restoredItems = result.summary.items
+            }
             self.step = .photos
         }
     }
@@ -823,7 +836,9 @@ private struct LibraryScreen: View {
             Button("Cancel", role: .cancel) { renaming = nil }
             Button("Save") { if let c = renaming { m.renameLibrary(c, to: renameText) }; renaming = nil }
         } message: { Text("Only the name changes. Your photos stay where they are.") }
-        .sheet(isPresented: $creating) {
+        .sheet(isPresented: $creating, onDismiss: {
+            if !m.busy && m.step == .library { m.clearPassphraseDraft() }
+        }) {
             NavigationStack {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
@@ -959,38 +974,12 @@ struct PassphraseSetup: View {
 
     /// Why the passphrase isn't ready yet (nil = ready).
     static func problem(passphrase: String, confirm: String, acknowledged: Bool) -> String? {
-        // Compared as they'll be used: Smart Punctuation (Show on in one field, off in the other) isn't a mismatch.
-        let passphrase = Passphrase.normalized(passphrase), confirm = Passphrase.normalized(confirm)
-        if passphrase.trimmingCharacters(in: .whitespacesAndNewlines) != passphrase {
-            return "Remove spaces at the start or end so typing it later always matches."
-        }
-        if passphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || passphrase.count < 10 {
-            return "Use at least 10 characters. A few random words work well."
-        }
-        if passphrase != confirm { return "The passphrases don't match." }
-        if !acknowledged { return "Confirm you understand that losing both the passphrase and the recovery key means losing your photos." }
-        return nil
+        PassphraseValidation.evaluate(passphrase: passphrase, confirm: confirm).problem(acknowledged: acknowledged)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 10) {
-                OnboardingField(placeholder: "Passphrase (10+ characters)", text: $passphrase, secure: true, content: .newPassword)
-                    .background {
-                        // iOS offers to save a password in the Passwords app only with a user name next to it. The
-                        // library's name is that user name; kept in background so it adds no extra VStack spacing.
-                        TextField("Library", text: .constant(account))
-                            .textContentType(.username)
-                            .frame(width: 1, height: 1)
-                            .opacity(0.01)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-                OnboardingField(placeholder: "Repeat passphrase", text: $confirm, secure: true, content: .newPassword)
-                if let p = Self.problem(passphrase: passphrase, confirm: confirm, acknowledged: true), !passphrase.isEmpty {
-                    Text(p).font(.footnote).foregroundStyle(.secondary)
-                }
-            }
+            PassphraseFields(account: account, passphrase: $passphrase, confirm: $confirm)
             warning
         }
     }
@@ -1186,6 +1175,170 @@ struct PressScaleStyle: ButtonStyle {
     }
 }
 
+enum FieldValidation: Equatable {
+    case neutral
+    case valid
+    case invalid
+}
+
+/// Passphrase + confirmation fields with live strength, red/green inline validation, and clipped iOS Passwords AutoFill.
+struct PassphraseFields: View {
+    let account: String
+    var passphrasePlaceholder = "Passphrase"
+    var confirmPlaceholder = "Confirm passphrase"
+    var customError: String? = nil
+    @Binding var passphrase: String
+    @Binding var confirm: String
+
+    @State private var passphraseEdited = false
+    @State private var confirmEdited = false
+
+    private var state: PassphraseValidation {
+        PassphraseValidation.evaluate(passphrase: passphrase, confirm: confirm)
+    }
+
+    private var showPassphraseError: Bool {
+        if customError != nil { return true }
+        if state.hasEdgeWhitespace { return true }
+        return !state.isEmpty && !state.meetsLength && (passphraseEdited || !state.isConfirmEmpty)
+    }
+
+    private var passphraseValidation: FieldValidation {
+        if showPassphraseError { return .invalid }
+        if state.isPassphraseValid { return .valid }
+        return .neutral
+    }
+
+    private var showConfirmError: Bool {
+        guard !state.isConfirmEmpty else { return false }
+        if state.matches { return false }
+        return state.confirmDiverges || confirmEdited
+    }
+
+    private var confirmValidation: FieldValidation {
+        if state.matches && customError == nil { return .valid }
+        if showConfirmError { return .invalid }
+        return .neutral
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            OnboardingField(
+                placeholder: passphrasePlaceholder,
+                text: $passphrase,
+                secure: true,
+                content: .newPassword,
+                validation: passphraseValidation,
+                onFocusChange: { isFocused in
+                    if !isFocused && !passphrase.isEmpty { passphraseEdited = true }
+                }
+            )
+            .background {
+                // iOS offers to save a password in the Passwords app only with a user name next to it. Clipped so the
+                // account text never bleeds into the passphrase field on dark backgrounds.
+                TextField("Library", text: .constant(account))
+                    .textContentType(.username)
+                    .frame(width: 1, height: 1)
+                    .clipped()
+                    .opacity(0.001)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+
+            if !state.isEmpty {
+                strengthBar
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                requirementRow(
+                    text: "At least \(PassphraseValidation.minimumLength) characters",
+                    met: state.meetsLength,
+                    failed: !state.isEmpty && !state.meetsLength && (passphraseEdited || !state.isConfirmEmpty)
+                )
+                if state.hasEdgeWhitespace {
+                    requirementRow(text: "Remove spaces at the start or end", met: false, failed: true)
+                }
+                if let customError {
+                    requirementRow(text: customError, met: false, failed: true)
+                }
+            }
+            .padding(.horizontal, 4)
+
+            OnboardingField(
+                placeholder: confirmPlaceholder,
+                text: $confirm,
+                secure: true,
+                content: .newPassword,
+                validation: confirmValidation,
+                onFocusChange: { isFocused in
+                    if !isFocused && !confirm.isEmpty { confirmEdited = true }
+                }
+            )
+
+            if state.matches && customError == nil {
+                requirementRow(text: "Passphrases match", met: true, failed: false)
+                    .padding(.horizontal, 4)
+            } else if showConfirmError {
+                requirementRow(text: "Passphrases don't match", met: false, failed: true)
+                    .padding(.horizontal, 4)
+            }
+        }
+        .animation(Motion.tap, value: passphraseValidation)
+        .animation(Motion.tap, value: confirmValidation)
+        .animation(Motion.tap, value: state.strength)
+        .animation(Motion.tap, value: state.hasEdgeWhitespace)
+    }
+
+    private var strengthColor: Color {
+        switch state.strength {
+        case .tooShort: .red
+        case .fair: .orange
+        case .good: .yellow
+        case .strong: DS.ColorToken.verified
+        }
+    }
+
+    private var filledSegments: Int {
+        switch state.strength {
+        case .tooShort: 1
+        case .fair: 1
+        case .good: 2
+        case .strong: 3
+        }
+    }
+
+    private var strengthBar: some View {
+        HStack(spacing: 6) {
+            ForEach(0..<3, id: \.self) { index in
+                Capsule()
+                    .fill(index < filledSegments ? strengthColor : Color.primary.opacity(0.12))
+                    .frame(height: 4)
+            }
+            Text(state.strength.label)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(strengthColor)
+                .frame(minWidth: 56, alignment: .trailing)
+        }
+        .padding(.horizontal, 4)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Passphrase strength: \(state.strength.label)")
+    }
+
+    private func requirementRow(text: String, met: Bool, failed: Bool) -> some View {
+        let icon = met ? "checkmark.circle.fill" : (failed ? "xmark.circle.fill" : "circle")
+        let color: Color = met ? DS.ColorToken.verified : (failed ? .red : .secondary)
+        return HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.caption)
+                .foregroundStyle(color)
+            Text(text)
+                .font(.footnote)
+                .foregroundStyle(met || failed ? color : .secondary)
+        }
+    }
+}
+
 struct OnboardingField: View {
     let placeholder: String
     @Binding var text: String
@@ -1193,7 +1346,9 @@ struct OnboardingField: View {
     var secure = false
     var content: UITextContentType? = nil
     var autofocus = false
+    var validation: FieldValidation = .neutral
     var onSubmit: () -> Void = {}
+    var onFocusChange: ((Bool) -> Void)? = nil
     @State private var revealed = false
     @FocusState private var focused: Bool
 
@@ -1206,12 +1361,29 @@ struct OnboardingField: View {
         return content
     }
 
+    private var borderColor: Color {
+        switch validation {
+        case .invalid: .red
+        case .valid: DS.ColorToken.verified
+        case .neutral: focused ? Color.accentColor : Color.primary.opacity(0.14)
+        }
+    }
+
+    private var borderWidth: CGFloat {
+        (validation != .neutral || focused) ? 1.5 : 1
+    }
+
     var body: some View {
-        HStack {
+        HStack(spacing: 10) {
             Group {
-                if secure && !revealed { SecureField(placeholder, text: $text) }
-                else { TextField(placeholder, text: $text).platformKeyboard(keyboard) }
+                if secure && !revealed {
+                    SecureField("", text: $text, prompt: Text(placeholder).foregroundStyle(.secondary))
+                } else {
+                    TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(.secondary))
+                        .platformKeyboard(keyboard)
+                }
             }
+            .foregroundStyle(.primary)
             .textContentType(contentType)
             .textFieldStyle(.plain)
             .focusEffectDisabled()
@@ -1220,6 +1392,23 @@ struct OnboardingField: View {
             .focused($focused)
             .onSubmit(onSubmit)
             .accessibilityLabel(placeholder)
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear")
+            }
+            if validation == .valid {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(DS.ColorToken.verified)
+                    .accessibilityHidden(true)
+            } else if validation == .invalid {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .foregroundStyle(.red)
+                    .accessibilityHidden(true)
+            }
             if secure {
                 Button { revealed.toggle() } label: { Image(systemName: revealed ? "eye.slash" : "eye").foregroundStyle(.secondary) }
                     .buttonStyle(.plain)
@@ -1231,8 +1420,13 @@ struct OnboardingField: View {
         .padding(.vertical, 12)
         .frame(minHeight: 54)
         .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(focused ? Color.accentColor : .clear, lineWidth: 1.5))
-        .onAppear { if autofocus { focused = true } }
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(borderColor, lineWidth: borderWidth))
+        .onChange(of: focused) { _, newValue in onFocusChange?(newValue) }
+        .task {
+            guard autofocus else { return }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            if !Task.isCancelled { focused = true }
+        }
     }
 }
 

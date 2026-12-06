@@ -79,6 +79,11 @@ struct SettingsView: View {
                         Toggle(isOn: $autoBackup) {
                             ToolLabel("Automatic backup", symbol: "icloud.and.arrow.up.fill", tint: .accentColor)
                         }
+                        #if os(iOS)
+                        .onChange(of: autoBackup) { _, on in
+                            if on { BackgroundTasks.scheduleAll() }
+                        }
+                        #endif
                         NavigationLink { BackupOptionsView() } label: {
                             ToolLabel("Backup options", backupSummary, symbol: "slider.horizontal.3", tint: .gray)
                         }
@@ -535,7 +540,11 @@ struct LibrarySettingsView: View {
             Button("Save") { if let c = renaming { rename(c, to: renameText) }; renaming = nil }
         } message: { Text("Only the name changes. Your photos stay where they are.") }
         .sheet(item: $switching) { c in switchSheet(c) }
-        .sheet(isPresented: $creating) { createSheet }
+        .sheet(isPresented: $creating, onDismiss: {
+            newPassphrase = ""
+            newConfirm = ""
+            newAcknowledged = false
+        }) { createSheet }
     }
 
     private func switchSheet(_ c: LibraryService.ChannelChoice) -> some View {
@@ -593,10 +602,17 @@ struct LibrarySettingsView: View {
 
     private func rescan() {
         Task {
-            busy = "Re-scanning…"
+            busy = "Connecting to \(StorageWords.current.name)…"
             defer { busy = nil }
             do {
-                let s = try await env.library.scan(full: true)
+                try await env.waitForStorage(timeout: 20)
+                busy = "Re-scanning…"
+                let s = try await env.library.scan(full: true) { read in
+                    Task { @MainActor in
+                        if busy != nil { busy = "Re-scanning… (\(read.formatted()) files read)" }
+                    }
+                }
+                busy = "Updating library…"
                 _ = await Task.detached {
                     AppEnvironment.shared.engine.relinkRestoredItems()
                     return await TrashSync.shared.afterCatchUp()
@@ -1041,6 +1057,7 @@ struct StorageSettingsView: View {
     @AppStorage(Prefs.Key.cacheCapMB) private var cacheCapMB = 1000
     @AppStorage(Prefs.Key.thumbnailCacheMB) private var thumbnailCacheMB = 300
     @State private var usage: CloudMediaService.CacheUsage?
+    @State private var clearing = false
     private var env: AppEnvironment { AppEnvironment.shared }
 
     var body: some View {
@@ -1049,13 +1066,17 @@ struct StorageSettingsView: View {
                 LabeledContent("Thumbnails", value: usage.map { Format.bytes($0.thumbnails) } ?? "…")
                 LabeledContent("Viewed photos", value: usage.map { Format.bytes($0.originals) } ?? "…")
                 LabeledContent(StorageWords.current.cachedFilesLabel, value: usage.map { Format.bytes($0.telegram) } ?? "…")
-                Button("Clear", role: .destructive) {
+                Button(clearing ? "Clearing…" : "Clear", role: .destructive) {
+                    clearing = true
                     Task {
                         await env.media.clearCaches()
                         refresh()
+                        clearing = false
                         Haptics.success()
+                        ToastCenter.shared.show(.success, "Cleared cached previews")
                     }
                 }
+                .disabled(clearing)
             } header: { Text("Used on this \(Device.name)") } footer: {
                 Text("Previews of cloud items you've viewed, kept so they open instantly next time. Clearing never touches your photos or your backup.")
             }

@@ -101,6 +101,11 @@ final class AppModel: ObservableObject {
         }
         TrashSync.shared.startForegroundPolling()
         env.search.indexInForeground()
+        if env.library.hasPendingRestore {
+            // Let the background restore finish indexing the channel before auto-backup queues uploads.
+            env.library.resumeRestoreInBackground()
+            return
+        }
         #if os(iOS)
         if Prefs.autoBackup, !Prefs.backupPaused { AutoStart.onOpen() }
         #else

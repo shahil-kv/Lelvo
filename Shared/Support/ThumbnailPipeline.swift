@@ -146,9 +146,18 @@ final class ThumbnailPipeline: @unchecked Sendable {
             }
             let env = AppEnvironment.shared
             let task = Task.detached(priority: .userInitiated) { [self] in
-                await waitWhileDeferring()
-                if Task.isCancelled { cont.finish(); return }
                 if let asset = entry.asset {
+                    // Local photos render immediately even during a fast fling using Photos' local-only fast table,
+                    // then upgrade to the full sharp thumbnail once the scroll slows down.
+                    if isDeferring {
+                        if let fast = await env.photos.fastLocalThumbnail(for: asset, pixels: CGFloat(pixels)), !Task.isCancelled {
+                            let img = await Self.decoded(fast)
+                            store(img, pixels: pixels / 4, for: entry.id)
+                            cont.yield(img)
+                        }
+                        await waitWhileDeferring()
+                        if Task.isCancelled { cont.finish(); return }
+                    }
                     for await raw in env.photos.thumbnails(for: asset, pixels: CGFloat(pixels)) {
                         if Task.isCancelled { break }
                         let img = await Self.decoded(raw)
@@ -158,13 +167,20 @@ final class ThumbnailPipeline: @unchecked Sendable {
                         cont.yield(img)
                     }
                 } else if let item = entry.item {
-                    var img = env.media.cachedThumbnail(for: item)
-                    if img == nil { img = try? await env.media.thumbnail(for: item) }
-                    if let raw = img, !Task.isCancelled {
-                        let img = await Self.decoded(raw)
-                        // Cloud thumbnails come from Telegram at ~320 px; that is the sharpest there is.
+                    // Already cached on local disk: decode and show right away even during fast scroll.
+                    if let cached = env.media.cachedThumbnail(for: item), !Task.isCancelled {
+                        let img = await Self.decoded(cached)
                         store(img, pixels: Int.max, for: entry.id)
                         cont.yield(img)
+                    } else {
+                        await waitWhileDeferring()
+                        if Task.isCancelled { cont.finish(); return }
+                        if let raw = try? await env.media.thumbnail(for: item), !Task.isCancelled {
+                            let img = await Self.decoded(raw)
+                            // Cloud thumbnails come from Telegram at ~320 px; that is the sharpest there is.
+                            store(img, pixels: Int.max, for: entry.id)
+                            cont.yield(img)
+                        }
                     }
                 }
                 cont.finish()

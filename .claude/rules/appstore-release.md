@@ -27,5 +27,6 @@ paths:
        > "build/archive-<version>-<build>.log" 2>&1
      ```
   3. Verify `** ARCHIVE SUCCEEDED **` and confirm `CFBundleShortVersionString` / `CFBundleVersion` in the archive's `Info.plist`.
-- Once archived, the owner only needs to open Xcode Organizer and click **Distribute App → App Store Connect → Upload** (not *TestFlight Internal Only*).
+  4. Run `open "$ARCHIVE_DIR/Lelvo <version> (<build>).xcarchive"` so Xcode Organizer opens straight to the new archive.
+- Once Xcode Organizer opens, the owner only needs to click **Distribute App → App Store Connect → Upload** (not *TestFlight Internal Only*).
 - Keep App Store Connect **Review Notes** under **4,000 characters** and verify every demo step matches the current branch's exact button labels before handing them over.

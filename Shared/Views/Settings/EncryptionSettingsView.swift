@@ -9,8 +9,11 @@ struct RecoveryKeyView: View {
     @State private var copied = false
     @State private var savedToCloud = false
     @State private var cloudSaveFailed = false
+    @State private var cloudBounce = 0
+    @State private var confirmSkipSave = false
 
     private var isSavedToCloud: Bool { initiallySavedToCloud || savedToCloud }
+    private var hasSavedAnywhere: Bool { isSavedToCloud || copied }
 
     private var canSaveToCloud: Bool {
         KeychainStore.isCloudBackupAvailable && AppEnvironment.shared.library.location != nil
@@ -21,24 +24,34 @@ struct RecoveryKeyView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 20) {
+            VStack(spacing: 18) {
                 VStack(spacing: DS.Spacing.sm) {
-                    Image(systemName: "key.horizontal.fill")
+                    Image(systemName: isSavedToCloud ? "checkmark.shield.fill" : "key.horizontal.fill")
                         .font(.system(size: 26, weight: .semibold))
-                        .foregroundStyle(DS.ColorToken.brand)
+                        .foregroundStyle(isSavedToCloud ? DS.ColorToken.verified : DS.ColorToken.brand)
+                        .contentTransition(.symbolEffect(.replace))
                         .frame(width: 60, height: 60)
-                        .background(DS.ColorToken.brandSoft, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
+                        .background(
+                            (isSavedToCloud ? DS.ColorToken.verified.opacity(0.14) : DS.ColorToken.brandSoft),
+                            in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
+                        )
                         .overlay(
                             RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
-                                .strokeBorder(DS.ColorToken.brand.opacity(0.22), lineWidth: 0.75)
+                                .strokeBorder((isSavedToCloud ? DS.ColorToken.verified : DS.ColorToken.brand).opacity(0.25), lineWidth: 0.75)
                         )
                         .accessibilityHidden(true)
                     Text("Your recovery key").font(.title2.weight(.bold))
-                    Text("The only way back into your photos if you forget your passphrase. Keep it in a password manager or on paper.")
+                    Text("If you forget your passphrase or switch devices, this key is the only way back into your photos.")
                         .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.top, DS.Spacing.xs)
+                .animation(Motion.tap, value: isSavedToCloud)
+
+                if canSaveToCloud {
+                    cloudBackupCard
+                }
+
                 SurfaceCard(padding: DS.Spacing.md, radius: DS.Radius.xl) {
                     VStack(spacing: DS.Spacing.sm) {
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
@@ -60,6 +73,7 @@ struct RecoveryKeyView: View {
                         } label: {
                             Label(copied ? "Copied" : "Copy recovery key", systemImage: copied ? "checkmark" : "doc.on.doc")
                                 .font(.subheadline.weight(.semibold))
+                                .contentTransition(.symbolEffect(.replace))
                                 .foregroundStyle(copied ? DS.ColorToken.verified : Color.primary)
                                 .frame(maxWidth: .infinity).padding(.vertical, 11)
                                 .background(
@@ -69,41 +83,13 @@ struct RecoveryKeyView: View {
                         }
                         .buttonStyle(.plain)
                         .motion(Motion.tap, value: copied)
-                        if canSaveToCloud {
-                            Button {
-                                cloudSaveFailed = false
-                                if AppEnvironment.shared.library.saveCloudRecoveryKey(key) {
-                                    savedToCloud = true
-                                    Haptics.success()
-                                } else {
-                                    cloudSaveFailed = true
-                                    Haptics.error()
-                                }
-                            } label: {
-                                Label(isSavedToCloud ? "Saved to iCloud Keychain" : "Save to iCloud Keychain",
-                                      systemImage: isSavedToCloud ? "checkmark.icloud.fill" : "icloud.and.arrow.up")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(isSavedToCloud ? DS.ColorToken.verified : DS.ColorToken.brand)
-                                    .frame(maxWidth: .infinity).padding(.vertical, 11)
-                                    .background(
-                                        (isSavedToCloud ? DS.ColorToken.verified.opacity(0.12) : DS.ColorToken.brandSoft),
-                                        in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(isSavedToCloud)
-                            .motion(Motion.tap, value: isSavedToCloud)
-                            if cloudSaveFailed {
-                                Text("Couldn't save to iCloud Keychain. Make sure iCloud Keychain is on in Settings, or copy the key above.")
-                                    .font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center)
-                            } else {
-                                Text("Optional: stores an Apple-encrypted copy in your iCloud Keychain so you can reset a forgotten passphrase on a new iPhone.")
-                                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
+                        Text(canSaveToCloud
+                             ? "Or paste it into a password manager or write it on paper."
+                             : "Keep it in a password manager or write it on paper.")
+                            .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }
                 }
+
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(DS.ColorToken.attention)
                     (Text("Lose both and your photos are gone. ").foregroundStyle(DS.ColorToken.attention).fontWeight(.semibold)
@@ -120,7 +106,114 @@ struct RecoveryKeyView: View {
             .frame(maxWidth: .infinity)
         }
         .safeAreaInset(edge: .bottom) {
-            PrimaryCapsuleButton(title: initiallySavedToCloud ? "Done" : "I've saved it") { onDone() }.padding(20)
+            PrimaryCapsuleButton(title: initiallySavedToCloud ? "Done" : (hasSavedAnywhere ? "Continue" : "I've saved it")) {
+                if hasSavedAnywhere {
+                    onDone()
+                } else {
+                    confirmSkipSave = true
+                }
+            }
+            .padding(20)
+        }
+        .alert("Save your recovery key?", isPresented: $confirmSkipSave) {
+            if canSaveToCloud {
+                Button("Save to iCloud Keychain") {
+                    if saveToCloud() { onDone() }
+                }
+            }
+            Button("Copy recovery key") {
+                PlatformActions.copySecret(key.text)
+                copied = true
+                Haptics.success()
+            }
+            Button("I wrote it down") { onDone() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(canSaveToCloud
+                 ? "Saving to iCloud Keychain lets you reset a forgotten passphrase in one tap on this or a new iPhone."
+                 : "Make sure you have copied or written down your recovery key before continuing.")
+        }
+    }
+
+    /// Highlighted recommended action: plain explanation of what iCloud Keychain does + smooth saved transition.
+    private var cloudBackupCard: some View {
+        let tint: Color = isSavedToCloud ? DS.ColorToken.verified : DS.ColorToken.brand
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: isSavedToCloud ? "checkmark.icloud.fill" : "icloud.and.arrow.up.fill")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(tint)
+                    .contentTransition(.symbolEffect(.replace))
+                    .symbolEffect(.bounce, value: cloudBounce)
+                    .frame(width: 42, height: 42)
+                    .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(isSavedToCloud ? "Saved to iCloud Keychain" : "Back up to iCloud Keychain")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        if !isSavedToCloud {
+                            Text("Recommended")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(DS.ColorToken.brand)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(DS.ColorToken.brand.opacity(0.16), in: Capsule())
+                        }
+                    }
+                    Text(isSavedToCloud
+                         ? "Encrypted by Apple. If you forget your passphrase or get a new \(Device.name), you can get back in with one tap."
+                         : "Forget your passphrase or get a new \(Device.name)? Recover your photos in one tap. Encrypted by Apple.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+
+            if !isSavedToCloud {
+                Button {
+                    _ = saveToCloud()
+                } label: {
+                    Label("Save to iCloud Keychain", systemImage: "icloud.and.arrow.up")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(DS.ColorToken.brand, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+
+            if cloudSaveFailed {
+                Text("Couldn't save to iCloud Keychain. Make sure iCloud Keychain is on in Settings, or copy the key below.")
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
+        }
+        .padding(14)
+        .background(tint.opacity(isSavedToCloud ? 0.1 : 0.08), in: RoundedRectangle(cornerRadius: DS.Radius.xl, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DS.Radius.xl, style: .continuous)
+                .strokeBorder(tint.opacity(isSavedToCloud ? 0.45 : 0.3), lineWidth: 1)
+        )
+        .animation(Motion.tap, value: isSavedToCloud)
+    }
+
+    @discardableResult
+    private func saveToCloud() -> Bool {
+        cloudSaveFailed = false
+        if AppEnvironment.shared.library.saveCloudRecoveryKey(key) {
+            savedToCloud = true
+            cloudBounce += 1
+            Haptics.success()
+            return true
+        } else {
+            cloudSaveFailed = true
+            Haptics.error()
+            return false
         }
     }
 }
@@ -213,21 +306,13 @@ struct ResetPassphraseSheet: View {
                             OnboardingField(placeholder: "Recovery key (52 characters)", text: $recoveryText, secure: true, autofocus: !hasCloudKey)
                         }
 
-                        OnboardingField(placeholder: "New passphrase (10+ characters)", text: $newPassphrase, secure: true, content: .newPassword)
-                            .background {
-                                // Hidden username field so iOS Passwords offers to save the new passphrase for this library.
-                                TextField("Library", text: .constant("Lelvo Library"))
-                                    .textContentType(.username)
-                                    .frame(width: 1, height: 1)
-                                    .opacity(0.01)
-                                    .allowsHitTesting(false)
-                                    .accessibilityHidden(true)
-                            }
-                        OnboardingField(placeholder: "Repeat new passphrase", text: $confirm, secure: true, content: .newPassword)
-
-                        if let problem = passphraseProblem, !newPassphrase.isEmpty {
-                            Text(problem).font(.footnote).foregroundStyle(.secondary)
-                        }
+                        PassphraseFields(
+                            account: "Lelvo Library",
+                            passphrasePlaceholder: "New passphrase",
+                            confirmPlaceholder: "Confirm new passphrase",
+                            passphrase: $newPassphrase,
+                            confirm: $confirm
+                        )
                         if let error {
                             Text(error).font(.footnote).foregroundStyle(.red)
                         }
@@ -448,13 +533,6 @@ struct EncryptionSettingsView: View {
             form(title: "Change Passphrase",
                  note: needsUpgrade ? "Your library also gets a recovery key." : "Your recovery key keeps working.",
                  ready: !activeCurrent.isEmpty && problem == nil) {
-                // Hidden username field so iOS Passwords can offer to update the saved passphrase.
-                TextField("Library", text: .constant("Lelvo Library"))
-                    .textContentType(.username)
-                    .frame(width: 1, height: 1)
-                    .opacity(0.01)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
                 if cloudRecoveryKey != nil {
                     HStack(spacing: 10) {
                         Image(systemName: "checkmark.icloud.fill").foregroundStyle(DS.ColorToken.verified)
@@ -496,9 +574,14 @@ struct EncryptionSettingsView: View {
                         .font(.footnote.weight(.semibold))
                     }
                 }
-                OnboardingField(placeholder: "New passphrase (10+ characters)", text: $new, secure: true, content: .newPassword)
-                OnboardingField(placeholder: "Repeat new passphrase", text: $confirm, secure: true, content: .newPassword)
-                if let problem, !new.isEmpty { Text(problem).font(.footnote).foregroundStyle(.secondary) }
+                PassphraseFields(
+                    account: "Lelvo Library",
+                    passphrasePlaceholder: "New passphrase",
+                    confirmPlaceholder: "Confirm new passphrase",
+                    customError: sameAsCurrent ? "Choose a different passphrase from your current one." : nil,
+                    passphrase: $new,
+                    confirm: $confirm
+                )
             } action: {
                 let key = try await library.changePassphrase(current: activeCurrent, to: new)
                 Haptics.success()

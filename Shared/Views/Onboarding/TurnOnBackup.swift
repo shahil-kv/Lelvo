@@ -116,7 +116,16 @@ struct StorageChooserSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selected: StorageKind?
     @State private var infoKind: StorageKind?
+    /// Measured heights so the sheet opens tall enough for the whole card + button on compact screens and large fonts.
+    @State private var contentHeight: CGFloat = 0
+    @State private var footerHeight: CGFloat = 0
     private let copy = OnboardingCopy.current
+
+    private var sheetHeight: CGFloat {
+        guard contentHeight > 0 else { return 580 }
+        // 68pt covers the sheet drag indicator and navigation bar above the ScrollView.
+        return ceil(contentHeight + footerHeight + 68)
+    }
     /// Kinds with a working sign-in in this build. Drive needs this build's Google client id (and shows only where
     /// `OnboardingCopy` lists it: Debug with `-storageKinds telegram,drive` until 3.9).
     private static var signInReady: Set<StorageKind> {
@@ -130,7 +139,7 @@ struct StorageChooserSheet: View {
         let activeRow = rows.first { $0.kind == activeKind } ?? rows.first
         NavigationStack {
             ScrollView {
-                VStack(spacing: DS.Spacing.xl) {
+                VStack(spacing: DS.Spacing.lg) {
                     VStack(spacing: DS.Spacing.xs) {
                         Image(systemName: "lock.icloud.fill")
                             .font(.system(size: 26, weight: .semibold))
@@ -141,7 +150,7 @@ struct StorageChooserSheet: View {
                         Text(copy.chooserTitle)
                             .font(.title2.bold())
                             .multilineTextAlignment(.center)
-                            .padding(.top, 8)
+                            .padding(.top, 6)
                         Text(copy.chooserSubtitle)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
@@ -149,7 +158,7 @@ struct StorageChooserSheet: View {
                             .padding(.horizontal, DS.Spacing.sm)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 12)
+                    .padding(.top, 4)
 
                     VStack(spacing: DS.Spacing.sm) {
                         ForEach(rows, id: \.kind) { row in
@@ -230,7 +239,8 @@ struct StorageChooserSheet: View {
                     }
                 }
                 .padding(.horizontal, DS.Spacing.lg)
-                .padding(.bottom, DS.Spacing.lg)
+                .padding(.bottom, DS.Spacing.md)
+                .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { contentHeight = $0 }
             }
             .safeAreaInset(edge: .bottom) {
                 if let activeRow {
@@ -254,6 +264,7 @@ struct StorageChooserSheet: View {
                     #if os(iOS)
                     .background(Color(.systemGroupedBackground))
                     #endif
+                    .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { footerHeight = $0 }
                 }
             }
             #if os(iOS)
@@ -270,7 +281,7 @@ struct StorageChooserSheet: View {
             }
         }
         .tint(Color.brandAccent)
-        .presentationDetents([.fraction(0.68), .large])
+        .presentationDetents([.height(sheetHeight), .large])
         .macSheetSize(width: 480, height: 480)
     }
 }
