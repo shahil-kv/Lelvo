@@ -603,7 +603,11 @@ struct MacViewerPage: View {
                 if let image = await Self.decode(url, maxPixel: max(target.width, target.height)) { content = .image(image) }
                 if let video = try? await env.media.original(for: item, role: .pairedVideo, priority: 32),
                    let live = await Self.livePhoto(urls: [url, video]) {
+                    zoomed = false
                     content = .live(live, still: nil)
+                }
+                if case .loading = content {
+                    content = .unavailable("This file format can't be previewed. Use Export to open it in another app.", thumb)
                 }
             case .photo:
                 let opened = Date(), cached = env.media.hasDisplayed(item) || env.media.hasCachedScreenCopy(item)
@@ -639,9 +643,18 @@ struct MacViewerPage: View {
         options.isNetworkAccessAllowed = true
         options.deliveryMode = .automatic
         let requestBox = PhotoRequestBox<PHImageRequestID> { PHImageManager.default().cancelImageRequest($0) }
+        let resumeLock = NSLock()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { cont in
-                let id = PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { item, _ in cont.resume(returning: item) }
+                var resumed = false
+                let id = PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { item, _ in
+                    let shouldResume = resumeLock.withLock { () -> Bool in
+                        guard !resumed else { return false }
+                        resumed = true
+                        return true
+                    }
+                    if shouldResume { cont.resume(returning: item) }
+                }
                 requestBox.set(id)
             }
         } onCancel: {
@@ -677,15 +690,26 @@ struct MacViewerPage: View {
     }
 
     static func livePhoto(urls: [URL]) async -> PHLivePhoto? {
-        await withCheckedContinuation { cont in
-            var resumed = false
-            PHLivePhoto.request(withResourceFileURLs: urls, placeholderImage: nil, targetSize: .zero, contentMode: .aspectFit) { live, info in
-                let degraded = (info[PHLivePhotoInfoIsDegradedKey] as? Bool) ?? false
-                let failed = info[PHLivePhotoInfoErrorKey] != nil
-                guard !resumed, !degraded || failed else { return }
-                resumed = true
-                cont.resume(returning: failed ? nil : live)
+        let requestBox = PhotoRequestBox<PHLivePhotoRequestID> { PHLivePhoto.cancelRequest(withRequestID: $0) }
+        let resumeLock = NSLock()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                var resumed = false
+                let id = PHLivePhoto.request(withResourceFileURLs: urls, placeholderImage: nil, targetSize: .zero, contentMode: .aspectFit) { live, info in
+                    let degraded = (info[PHLivePhotoInfoIsDegradedKey] as? Bool) ?? false
+                    let failed = info[PHLivePhotoInfoErrorKey] != nil || info[PHLivePhotoInfoCancelledKey] != nil
+                    if degraded && !failed { return }
+                    let shouldResume = resumeLock.withLock { () -> Bool in
+                        guard !resumed else { return false }
+                        resumed = true
+                        return true
+                    }
+                    if shouldResume { cont.resume(returning: failed ? nil : live) }
+                }
+                requestBox.set(id)
             }
+        } onCancel: {
+            requestBox.cancel()
         }
     }
 }

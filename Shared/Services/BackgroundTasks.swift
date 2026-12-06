@@ -350,7 +350,12 @@ enum ContinuedBackup {
     /// A user-started backup that iOS ended before it finished; resumed when Lelvo is next on screen.
     @MainActor private static var resumePending = false
     /// iOS started the task asked for by the last `start`.
-    @MainActor private static var continuedTaskBegan = false
+    private static let continuedLock = NSLock()
+    private static var _continuedTaskBegan = false
+    private static var continuedTaskBegan: Bool {
+        get { continuedLock.withLock { _continuedTaskBegan } }
+        set { continuedLock.withLock { _continuedTaskBegan = newValue } }
+    }
 
     /// Called when Lelvo comes to the front (and after iOS ends a backup): starts the unfinished one again.
     @MainActor
@@ -443,7 +448,7 @@ enum ContinuedBackup {
     #if os(iOS) && !targetEnvironment(macCatalyst)
     @available(iOS 26.0, *)
     static func handle(_ task: BGContinuedProcessingTask) {
-        Task { @MainActor in continuedTaskBegan = true }
+        continuedTaskBegan = true
         let flag = CancelFlag()
         let started = Date()
         let note = ProgressNote()

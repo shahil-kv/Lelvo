@@ -49,6 +49,7 @@ final class SearchModel: ObservableObject {
         h.combine(entries.count)
         for e in entries {
             h.combine(e.id)
+            h.combine(e.date)
             h.combine(e.isFavorite)
             h.combine(e.item?.filename)
             h.combine(e.item?.albums)

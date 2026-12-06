@@ -59,7 +59,7 @@ struct RootView: View {
                 .modifier(DemoBannerAbove(active: model.onboardingComplete && DemoMode.isActive))
                 .toastHost(bottomPadding: 64)
                 .fullScreenCover(isPresented: $model.needsSignIn) {
-                    OnboardingView(signInOnly: true).environmentObject(model)
+                    OnboardingView(signInOnly: true, forcedStorageKind: .telegram).environmentObject(model)
                 }
                 .sheet(isPresented: $model.showStorageChooser, onDismiss: {
                     if signInAfterChooser { signInAfterChooser = false; model.turningOnBackup = true }

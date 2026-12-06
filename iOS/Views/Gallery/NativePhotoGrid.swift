@@ -128,6 +128,8 @@ struct NativePhotoGrid: UIViewRepresentable {
         deinit { observers.forEach { NotificationCenter.default.removeObserver($0) } }
 
         func teardown() {
+            activeOverlay?.finishImmediately()
+            activeOverlay = nil
             swipeLink?.invalidate()
             swipeLink = nil
             swipe = nil
@@ -1160,6 +1162,7 @@ final class PhotoCell: UICollectionViewCell {
         entryId = nil
         loadedPixels = 0
         imageView.image = nil
+        alpha = 1
     }
 
     func configure(_ entry: GalleryEntry, side: CGFloat, pixels: Int, selecting: Bool, selected: Bool) {

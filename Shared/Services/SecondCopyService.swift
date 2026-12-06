@@ -23,6 +23,18 @@ final class SecondCopyActivity: ObservableObject {
     @Published var removedFromLibrary = 0
     /// Why it's paused or what went wrong, in plain words.
     @Published var message: String?
+
+    func reset() {
+        phase = .off
+        folderName = nil
+        files = 0
+        bytes = 0
+        left = 0
+        leftBytes = 0
+        current = nil
+        removedFromLibrary = 0
+        message = nil
+    }
 }
 
 /// Keep a second copy (#71): keeps a folder the user chose, on an external drive, a NAS or this Mac, in step with the
@@ -144,9 +156,13 @@ final class SecondCopyService: @unchecked Sendable {
         let access = folder.startAccessingSecurityScopedResource()
         defer { if access { folder.stopAccessingSecurityScopedResource() } }
         let name = Self.displayName(folder)
+        if !env.library.isUnlocked {
+            await publish { $0.folderName = name; $0.phase = .paused; $0.message = "Unlock your library in Settings to continue copying." }
+            return
+        }
         // Copy after the backup, not alongside it: uploads keep the connection to themselves.
         if env.engine.isRunning {
-            await publish { $0.folderName = name; if $0.phase == .off { $0.phase = .checking } }
+            await publish { $0.folderName = name; $0.phase = .paused; $0.message = "Waiting for backup to finish…" }
             return
         }
         await publish { $0.folderName = name; if $0.phase != .copying { $0.phase = .checking } }
@@ -248,6 +264,8 @@ final class SecondCopyService: @unchecked Sendable {
         let failures = failed
         await publish {
             $0.current = nil
+            // If Second Copy was turned off while this pass was exiting, never overwrite `.off`.
+            guard Prefs.secondCopyBookmark != nil else { $0.phase = .off; $0.message = nil; return }
             $0.left = l; $0.leftBytes = lb
             if let stop {
                 $0.phase = stop; $0.message = stopMsg

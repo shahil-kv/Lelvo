@@ -120,6 +120,7 @@ struct ViewerView: View {
                 prefetchNeighbours(of: currentId)
             }
             .onChange(of: currentId) { _, id in
+                zoomed = false
                 prefetchNeighbours(of: id)
                 if let id { onPageChange(id) }
             }
@@ -130,6 +131,7 @@ struct ViewerView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .viewerCloseCancelled)) { _ in videos.cancelClose() }
         .onDisappear {
+            prefetcher.cancel()
             transferTask?.cancel()
             transferTask = nil
             videos.closeAll()
@@ -791,7 +793,11 @@ struct ViewerPage: View {
                 if let image = await Self.decode(url, maxPixel: max(target.width, target.height)) { content = .image(image) }
                 if let video = try? await env.media.original(for: item, role: .pairedVideo, priority: 32),
                    let live = await Self.livePhoto(urls: [url, video]) {
+                    zoomed = false
                     content = .live(live)
+                }
+                if case .loading = content {
+                    content = .unavailable("This file format can't be previewed. Use Share to open it in another app.", thumb)
                 }
             case .photo:
                 // Progressive: thumbnail → screen copy or screen-size decode → full detail of the original when zooming.
@@ -822,6 +828,14 @@ struct ViewerPage: View {
     /// cloud version first when available, else reopen once; if that fails too, show "Try again" instead of looping.
     private func videoFailed(_ error: NSError?) {
         guard case .video = content, error?.code != -11819 else { return }
+        if entry.asset == nil && !NetworkStatus.shared.isOnline {
+            videos.close(entry.id)
+            session = nil
+            trace = nil
+            videoReady = false
+            content = .unavailable("You're offline. Connect to the internet to play this video.", poster)
+            return
+        }
         if !reopenedAfterFailure, let session, session.fallbackAfterFailure() {
             reopenedAfterFailure = true
             return
@@ -934,9 +948,18 @@ struct ViewerPage: View {
         options.isNetworkAccessAllowed = true
         options.deliveryMode = .automatic
         let requestBox = PhotoRequestBox<PHImageRequestID> { PHImageManager.default().cancelImageRequest($0) }
+        let resumeLock = NSLock()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { cont in
-                let id = PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { item, _ in cont.resume(returning: item) }
+                var resumed = false
+                let id = PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { item, _ in
+                    let shouldResume = resumeLock.withLock { () -> Bool in
+                        guard !resumed else { return false }
+                        resumed = true
+                        return true
+                    }
+                    if shouldResume { cont.resume(returning: item) }
+                }
                 requestBox.set(id)
             }
         } onCancel: {
@@ -972,15 +995,26 @@ struct ViewerPage: View {
     }
 
     static func livePhoto(urls: [URL]) async -> PHLivePhoto? {
-        await withCheckedContinuation { cont in
-            var resumed = false
-            PHLivePhoto.request(withResourceFileURLs: urls, placeholderImage: nil, targetSize: .zero, contentMode: .aspectFit) { live, info in
-                let degraded = (info[PHLivePhotoInfoIsDegradedKey] as? Bool) ?? false
-                let failed = info[PHLivePhotoInfoErrorKey] != nil
-                guard !resumed, !degraded || failed else { return }
-                resumed = true
-                cont.resume(returning: failed ? nil : live)
+        let requestBox = PhotoRequestBox<PHLivePhotoRequestID> { PHLivePhoto.cancelRequest(withRequestID: $0) }
+        let resumeLock = NSLock()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                var resumed = false
+                let id = PHLivePhoto.request(withResourceFileURLs: urls, placeholderImage: nil, targetSize: .zero, contentMode: .aspectFit) { live, info in
+                    let degraded = (info[PHLivePhotoInfoIsDegradedKey] as? Bool) ?? false
+                    let failed = info[PHLivePhotoInfoErrorKey] != nil || info[PHLivePhotoInfoCancelledKey] != nil
+                    if degraded && !failed { return }
+                    let shouldResume = resumeLock.withLock { () -> Bool in
+                        guard !resumed else { return false }
+                        resumed = true
+                        return true
+                    }
+                    if shouldResume { cont.resume(returning: failed ? nil : live) }
+                }
+                requestBox.set(id)
             }
+        } onCancel: {
+            requestBox.cancel()
         }
     }
 }
@@ -1731,9 +1765,9 @@ final class PlaybackState: ObservableObject {
         detach()
         self.player = player
         isMuted = player.isMuted
-        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { [weak self] t in
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { [weak self, weak player] t in
             MainActor.assumeIsolated {
-                guard let self else { return }
+                guard let self, let player else { return }
                 // While waiting for data the player can report an invalid time; keep the last position
                 // instead of snapping the clock and slider back to 0:00.
                 guard t.isValid, t.isNumeric, t.seconds.isFinite, t.seconds >= 0 else { return }
@@ -1953,6 +1987,7 @@ final class VideoTrace {
             guard let self else { return }
             let e = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
             AppLog.shared.error("Video stopped early: \(self.name): \(e?.localizedDescription ?? "unknown") [\(e?.domain ?? "") \(e?.code ?? 0)]")
+            self.onFailure?(e)
         })
     }
 

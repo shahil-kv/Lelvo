@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         let t0 = CFAbsoluteTimeGetCurrent()
+        _ = NetworkStatus.shared
         let env = AppEnvironment.shared
         let tEnv = CFAbsoluteTimeGetCurrent()
         BackgroundTasks.register()

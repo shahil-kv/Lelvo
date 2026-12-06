@@ -84,7 +84,10 @@ struct LockedFolderGate<Content: View>: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(unlocking || !BiometricGate.canEvaluate)
-            if let authError {
+            if !BiometricGate.canEvaluate {
+                Text(BiometricGate.Failure.unavailable.errorDescription ?? "Set a device passcode in Settings to use Locked Folder.")
+                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            } else if let authError {
                 Text(authError).font(.footnote).foregroundStyle(.red)
             }
         }
@@ -109,7 +112,10 @@ struct LockedFolderGate<Content: View>: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(unlocking || !BiometricGate.canEvaluate)
-            if let authError {
+            if !BiometricGate.canEvaluate {
+                Text(BiometricGate.Failure.unavailable.errorDescription ?? "Set a device passcode in Settings to use Locked Folder.")
+                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            } else if let authError {
                 Text(authError).font(.footnote).foregroundStyle(.red)
             }
         }

@@ -604,10 +604,11 @@ private fun FailedScreen(app: LelvoApp, items: List<LibraryItem>, onBack: () -> 
     }
     val stranded = items.filter { it.isStrandedInCloud }
     var confirmStranded by remember { mutableStateOf(false) }
+    val libraryName = app.library.words.yourLibrary
     if (confirmStranded) AlertDialog(
         onDismissRequest = { confirmStranded = false },
-        title = { Text("Move ${stranded.size} incomplete item${if (stranded.size == 1) "" else "s"} to Recently Deleted?") },
-        text = { Text("What's left of them stays there for 30 days, then it's deleted from ${app.library.words.yourLibrary}.") },
+        title = { Text("Clean up ${stranded.size} incomplete ${if (stranded.size == 1) "copy" else "copies"} in $libraryName?") },
+        text = { Text("Moves only the unfinished copies to Recently Deleted in $libraryName for 30 days. Nothing on this phone is deleted.") },
         confirmButton = {
             TextButton(onClick = {
                 confirmStranded = false
@@ -618,10 +619,10 @@ private fun FailedScreen(app: LelvoApp, items: List<LibraryItem>, onBack: () -> 
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        Messages.show(Messages.Style.Failure, "Couldn't delete", e.message ?: "Try again.", seconds = 5.0)
+                        Messages.show(Messages.Style.Failure, "Couldn't clean up", e.message ?: "Try again.", seconds = 5.0)
                     }
                 }
-            }) { Text("Move to Recently Deleted", color = Lelvo.colors.red) }
+            }) { Text("Clean up from $libraryName", color = Lelvo.colors.red) }
         },
         dismissButton = { TextButton(onClick = { confirmStranded = false }) { Text("Cancel") } },
     )
@@ -637,9 +638,9 @@ private fun FailedScreen(app: LelvoApp, items: List<LibraryItem>, onBack: () -> 
                 OutlinedButton(onClick = onRetry, modifier = Modifier.fillMaxWidth().padding(16.dp)) { Text("Retry all failed") }
             }
             if (stranded.isNotEmpty()) item("stranded") {
-                Note("Part of ${if (stranded.size == 1) "this item is" else "these ${stranded.size} items are"} missing from ${app.library.words.yourLibrary}, and ${if (stranded.size == 1) "it isn't" else "they aren't"} on this phone. Back up from the device that has ${if (stranded.size == 1) "it" else "them"}, or move what's left to Recently Deleted.")
+                Note("Only removes unfinished copies from $libraryName. Your photos on this phone aren't touched and will back up again automatically.")
                 TextButton(onClick = { confirmStranded = true }, modifier = Modifier.padding(horizontal = 8.dp)) {
-                    Text("Move ${stranded.size} to Recently Deleted", color = Lelvo.colors.red)
+                    Text("Clean up ${stranded.size} incomplete cloud ${if (stranded.size == 1) "copy" else "copies"}", color = Lelvo.colors.red)
                 }
             }
             if (items.isEmpty()) item("empty") {
@@ -652,10 +653,18 @@ private fun FailedScreen(app: LelvoApp, items: List<LibraryItem>, onBack: () -> 
                 ListItem(
                     headlineContent = { Text(item.filename, maxLines = 1) },
                     supportingContent = {
+                        val date = item.createdAt?.let { format.format(java.util.Date(it)) } ?: "No date"
+                        val meta = when {
+                            item.isStrandedInCloud -> date
+                            item.attempts > 0 -> "$date · ${if (item.attempts == 1) "1 try" else "${item.attempts} tries"}"
+                            else -> date
+                        }
                         Column {
-                            Text(if (item.isStrandedInCloud) "Incomplete in ${app.library.words.yourLibrary}" else item.lastError ?: "Unknown error", color = Lelvo.colors.red)
-                            Text("${item.createdAt?.let { format.format(java.util.Date(it)) } ?: "No date"} · ${item.attempts} attempt(s)",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                if (item.isStrandedInCloud) "Incomplete copy in $libraryName" else item.lastError ?: "Upload failed",
+                                color = if (item.isStrandedInCloud) Lelvo.colors.orange else Lelvo.colors.red,
+                            )
+                            Text(meta, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     },
                     trailingContent = item.localId?.takeIf { android.os.Build.VERSION.SDK_INT >= 30 }?.let { id ->

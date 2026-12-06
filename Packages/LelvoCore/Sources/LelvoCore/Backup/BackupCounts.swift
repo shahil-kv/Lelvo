@@ -41,7 +41,10 @@ public struct BackupCounts: Equatable, Sendable {
         let stranded = queued.filter(\.isStrandedInCloud).count
         counts.failed = failed.count + stranded
         counts.missingFromCloud = failed.filter(\.isMissingFromCloud).count
-        counts.retryable = failed.filter { !$0.isStrandedInCloud && !($0.localIdentifier.map(ignored.contains) ?? false) }.count
+        counts.retryable = failed.filter { item in
+            guard !item.isStrandedInCloud, let id = item.localIdentifier else { return false }
+            return !ignored.contains(id)
+        }.count
         return counts
     }
 

@@ -202,11 +202,22 @@ final class SearchService: @unchecked Sendable {
             // On battery, leave room for everything else the phone is doing.
             if !Device.isCharging { try? await Task.sleep(nanoseconds: 50_000_000) }
         }
+        status = (work.count - todo.count + done, work.count - missing)
         if Task.isCancelled { places.cancel() }
         await places.value
         NotificationCenter.default.post(name: Self.didIndex, object: nil)
         appLog(String(format: "Search index: read %d of %d new photos (%d of %d indexed, %d without an image yet) in %.0f s",
                       done, todo.count, status.indexed, status.total, missing, Date().timeIntervalSince(started)))
+    }
+
+    /// Stops any running search pass and wipes cached status and geocoded places (called on sign-out / reset).
+    func reset() {
+        stopForeground()
+        lock.withLock {
+            _status = (0, 0)
+            places = nil
+        }
+        try? FileManager.default.removeItem(at: AppPaths.support.appendingPathComponent("search-places.json"))
     }
 
     private var foreground: Task<Void, Never>?

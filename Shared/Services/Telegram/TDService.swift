@@ -8,6 +8,7 @@ enum TDServiceError: LocalizedError {
     case missingCredentials
     case telegram(code: Int, message: String)
     case sendFailed(String)
+    case downloadFailed(String)
     case unexpectedContent
     case sizeMismatch(expected: Int64, actual: Int64)
     case cancelled
@@ -19,6 +20,7 @@ enum TDServiceError: LocalizedError {
         case .missingCredentials: return "Enter your api_id and api_hash from my.telegram.org first."
         case .telegram(let code, let message): return TDServiceError.friendly(code: code, message: message)
         case .sendFailed(let m): return "Upload failed: \(m)"
+        case .downloadFailed(let m): return m
         case .unexpectedContent: return "That message isn't a Lelvo file."
         case .sizeMismatch(let e, let a): return "Telegram stored \(a) bytes but \(e) were uploaded."
         case .cancelled: return "Cancelled."
@@ -31,23 +33,43 @@ enum TDServiceError: LocalizedError {
     static func friendly(code: Int, message: String) -> String {
         switch message {
         case let m where m.contains("PHONE_NUMBER_INVALID"): return "That phone number isn't valid. Use international format, e.g. +91 98765 43210."
+        case let m where m.contains("PHONE_NUMBER_FLOOD"): return "Too many sign-in attempts for this number. Wait a while and try again."
+        case let m where m.contains("PHONE_NUMBER_UNOCCUPIED"): return "There is no Telegram account for this phone number. Create one in the official Telegram app first."
+        case let m where m.contains("PHONE_CODE_EMPTY"): return "Enter the login code Telegram sent you."
         case let m where m.contains("PHONE_CODE_INVALID"): return "Wrong login code. Check the code Telegram sent you."
         case let m where m.contains("PHONE_CODE_EXPIRED"): return "The login code expired. Request a new one."
+        case let m where m.contains("SEND_CODE_UNAVAILABLE") || m.contains("SMS_CODE_CREATE_FAILED"):
+            return "Telegram couldn't send a login code right now. Try again in a moment."
         case let m where m.contains("PASSWORD_HASH_INVALID"): return "Wrong two-step verification password."
         case let m where m.contains("API_ID_INVALID"): return "api_id / api_hash are invalid. Copy them again from my.telegram.org."
         case let m where m.contains("API_ID_PUBLISHED_FLOOD"): return "Telegram blocked this api_id. Create your own at my.telegram.org."
+        case let m where m.contains("AUTH_RESTART"): return "Telegram asked to restart sign-in. Try again."
+        case let m where m.contains("SESSION_REVOKED") || m.contains("AUTH_KEY_UNREGISTERED") || m.contains("USER_DEACTIVATED"):
+            return "Your Telegram session ended. Sign in again to continue."
         case let m where m.contains("USER_RESTRICTED"):
             return "Telegram has limited this account, so it can't create channels. In Telegram, message @SpamBot to see why and appeal, or use a different Telegram account."
         case let m where m.contains("CHANNELS_TOO_MUCH"):
             return "This account is in too many channels and groups. Leave some in Telegram, or pick an existing channel below."
+        case let m where m.contains("CHAT_WRITE_FORBIDDEN") || m.contains("CHANNEL_PRIVATE"):
+            return "Lelvo can't access your Telegram library channel. Check that you're still an admin of it."
         case let m where m.contains("PHONE_NUMBER_BANNED"):
             return "Telegram has banned this phone number. Use a different Telegram account."
         case let m where m.contains("FROZEN"):
             return "Telegram has frozen this account: it can still read, but it can't upload. Your library stays where it is. Open the Telegram app to see the notice and appeal."
         case let m where m.contains("FLOOD_WAIT") || code == 429:
             let s = TelegramErrorClassifier.floodWaitSeconds(m) ?? 0
-            return "Telegram asked us to slow down. Waiting \(s) s."
-        default: return "Telegram error \(code): \(message)"
+            return s > 0 ? "Telegram asked us to slow down. Waiting \(s) s." : "Telegram asked us to slow down. Wait a moment and try again."
+        case let m where m.localizedCaseInsensitiveContains("setTdlibParameters"):
+            return "Telegram is still starting up. Wait a moment and try again."
+        case let m where m.localizedCaseInsensitiveContains("Can't lock file"):
+            return "Telegram is still restarting. Wait a moment and try again."
+        case let m where code == 400 && m.localizedCaseInsensitiveContains("unexpected"):
+            return "Telegram wasn't ready for that step. Try again."
+        case let m where m.localizedCaseInsensitiveContains("timeout") || m.localizedCaseInsensitiveContains("Connection closed") || m.localizedCaseInsensitiveContains("Network"):
+            return "Couldn't reach Telegram. Check your internet connection and try again."
+        default:
+            AppLog.shared.warn("Unmapped Telegram error \(code): \(message)")
+            return "Telegram couldn't complete that request. Try again."
         }
     }
 
@@ -63,12 +85,18 @@ enum TDServiceError: LocalizedError {
         return code == 400 && message.localizedCaseInsensitiveContains("unexpected")
     }
 
+    /// TDLib hasn't finished `setTdlibParameters` yet ("Initialization parameters are needed: call setTdlibParameters first").
+    var needsTdlibParameters: Bool {
+        guard case .telegram(let code, let message) = self else { return false }
+        return code == 400 && message.localizedCaseInsensitiveContains("setTdlibParameters")
+    }
+
     /// Classification used by the backup job machine.
     var kind: TelegramErrorKind {
         switch self {
         case .telegram(let code, let message): return TelegramErrorClassifier.classify(code: code, message: message)
         case .sendFailed(let m): return TelegramErrorClassifier.classify(code: 400, message: m)
-        case .notReady, .stalled: return .transient
+        case .notReady, .stalled, .downloadFailed: return .transient
         case .missingCredentials: return .auth
         default: return .permanent
         }
@@ -121,7 +149,9 @@ final class TDService: @unchecked Sendable {
     /// Send results that arrived before anyone awaited them, with when they arrived (see `finishSend`).
     private var finishedSends: [Int64: (result: Result<Message, Swift.Error>, at: Foundation.Date)] = [:]
     private var uploadObservers: [Int: (Int64, Int64) -> Void] = [:]
-    private var readyWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    private var readyWaiters: [UUID: CheckedContinuation<Void, Swift.Error>] = [:]
+    /// Posted when `setTdlibParameters` fails with a user-actionable error (e.g. invalid api_id/api_hash).
+    static let initDidFail = Notification.Name("TDService.initDidFail")
     private var channelObserver: ((ChannelEvent) -> Void)?
 
     /// Changes to a channel's documents made elsewhere (the user's other device), as TDLib pushes them.
@@ -207,31 +237,55 @@ final class TDService: @unchecked Sendable {
         lock.lock(); authObservers[id] = nil; lock.unlock()
     }
 
+    private static func readyWaiterOutcome(for step: AuthStep) -> Result<Void, Swift.Error>? {
+        switch step {
+        case .ready: return .success(())
+        case .needsCredentials: return .failure(TDServiceError.missingCredentials)
+        case .waitPhone, .waitCode, .waitPassword, .waitEmail, .waitOtherDevice, .waitRegistration, .closed:
+            return .failure(TDServiceError.notReady)
+        case .starting, .loggingOut:
+            return nil
+        }
+    }
+
     private func setAuth(_ step: AuthStep) {
         lock.lock()
         _auth = step
         let observers = Array(authObservers.values)
-        let waiters = step == .ready ? Array(readyWaiters.values) : []
-        if step == .ready { readyWaiters.removeAll() }
+        let outcome = Self.readyWaiterOutcome(for: step)
+        let waiters = outcome != nil ? Array(readyWaiters.values) : []
+        if outcome != nil { readyWaiters.removeAll() }
         lock.unlock()
         observers.forEach { $0(step) }
-        waiters.forEach { $0.resume() }
+        if let outcome {
+            waiters.forEach { $0.resume(with: outcome) }
+        }
     }
 
-    /// Waits until authorised (or returns immediately if already ready). Throws after `timeout`.
+    /// Waits until authorised (or returns immediately if already ready). Fails fast if TDLib is already waiting for
+    /// interactive sign-in, or throws after `timeout`.
     func waitUntilReady(timeout: TimeInterval = 30) async throws {
         if isReady { return }
         guard TDCredentials.load() != nil else { throw TDServiceError.missingCredentials }
         start()
+        if let outcome = Self.readyWaiterOutcome(for: auth) {
+            try outcome.get()
+            return
+        }
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
                 let id = UUID()
-                await withTaskCancellationHandler {
-                    await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Swift.Error>) in
                         self.lock.lock()
-                        if self._auth == .ready || Task.isCancelled {
+                        if Task.isCancelled {
                             self.lock.unlock()
-                            c.resume()
+                            c.resume(throwing: CancellationError())
+                            return
+                        }
+                        if let outcome = Self.readyWaiterOutcome(for: self._auth) {
+                            self.lock.unlock()
+                            c.resume(with: outcome)
                             return
                         }
                         self.readyWaiters[id] = c
@@ -239,7 +293,7 @@ final class TDService: @unchecked Sendable {
                     }
                 } onCancel: {
                     let waiter = self.lock.withLock { self.readyWaiters.removeValue(forKey: id) }
-                    waiter?.resume()
+                    waiter?.resume(throwing: CancellationError())
                 }
             }
             group.addTask {
@@ -273,17 +327,34 @@ final class TDService: @unchecked Sendable {
             return
         }
         lock.unlock()
+        // Ensure NWPathMonitor is running before sign-in so Wi-Fi <-> cellular transitions reach TDLib immediately.
+        let initialNetwork = NetworkStatus.shared.kind
         let newClient = manager.createClient { [weak self] data, client in
             self?.handle(data, client: client)
         }
+        // Assign `client` immediately before any synchronous `execute` calls: TDLib's receive thread can fire
+        // `authorizationStateWaitTdlibParameters` right away (especially after a reset when the manager thread is
+        // already running), and `guard isCurrent(client)` would drop it if `client` were still nil.
+        lock.lock()
+        client = newClient
+        connected = false
+        loadedChats.removeAll()
+        let shouldSetStarting = _auth == .needsCredentials || _auth == .closed || _auth == .loggingOut
+        lock.unlock()
+        if shouldSetStarting { setAuth(.starting) }
         #if DEBUG
         let tdLog = AppPaths.support.appendingPathComponent("Logs/tdlib.log").path
         _ = try? newClient.execute(query: DTO(SetLogStream(logStream: .logStreamFile(.init(maxFileSize: 512_000, path: tdLog, redirectStderr: false)))))
         #endif
         _ = try? newClient.execute(query: DTO(SetLogVerbosityLevel(newVerbosityLevel: 1)))
-        // Connected belongs to the client before: until this one connects, its time can rest on an old clock difference.
-        lock.lock(); client = newClient; connected = false; loadedChats.removeAll(); lock.unlock()
-        setAuth(.starting)
+        networkChanged(to: initialNetwork)
+        // Safety net in case `authorizationStateWaitTdlibParameters` arrived during `createClient` before `client = newClient`.
+        Task { [weak self] in
+            guard let self, self.isCurrent(newClient) else { return }
+            if let state = try? await newClient.getAuthorizationState(), self.isCurrent(newClient) {
+                self.handleAuth(state, client: newClient)
+            }
+        }
     }
 
     private func requireClient() throws -> TDLibClient {
@@ -294,6 +365,10 @@ final class TDService: @unchecked Sendable {
 
     /// Clients whose TDLib instance has fully closed (its database lock is released).
     private var closedClients = Set<ObjectIdentifier>()
+    /// Clients currently running `setTdlibParameters`, so concurrent callers don't send it twice.
+    private var initializingClients = Set<ObjectIdentifier>()
+    /// Clients whose last `setTdlibParameters` call failed, so the next sign-in action retries immediately.
+    private var failedParamsClients = Set<ObjectIdentifier>()
 
     private func isCurrent(_ c: TDLibClient) -> Bool { lock.withLock { client === c } }
 
@@ -314,7 +389,12 @@ final class TDService: @unchecked Sendable {
         switch update {
         case .updateAuthorizationState(let u):
             if case .authorizationStateClosed = u.authorizationState {
-                lock.withLock { _ = closedClients.insert(ObjectIdentifier(client)) }
+                let id = ObjectIdentifier(client)
+                lock.withLock {
+                    _ = closedClients.insert(id)
+                    _ = initializingClients.remove(id)
+                    _ = failedParamsClients.remove(id)
+                }
             }
             // A client being replaced (sign out, other account) must not drive the sign-in screens or clear the new one.
             guard isCurrent(client) else { return }
@@ -389,38 +469,9 @@ final class TDService: @unchecked Sendable {
     private func handleAuth(_ state: AuthorizationState, client: TDLibClient) {
         switch state {
         case .authorizationStateWaitTdlibParameters:
-            guard let creds = TDCredentials.load() else { setAuth(.needsCredentials); return }
+            guard TDCredentials.load() != nil else { setAuth(.needsCredentials); return }
             Task { [weak self] in
-                guard let self else { return }
-                // A Keychain that doesn't answer usually does a moment later; until then, wait rather than guess.
-                var databaseKey = TDCredentials.databaseKey()
-                for _ in 0..<40 where databaseKey == nil {
-                    try? await Task.sleep(nanoseconds: 500_000_000)
-                    databaseKey = TDCredentials.databaseKey()
-                }
-                guard let databaseKey else {
-                    AppLog.shared.error("Couldn't read Telegram's database key from the Keychain; not starting Telegram")
-                    return
-                }
-                do {
-                    try? FileManager.default.createDirectory(at: self.databaseDirectory, withIntermediateDirectories: true)
-                    try? FileManager.default.createDirectory(at: self.filesDirectory, withIntermediateDirectories: true)
-                    _ = try await client.setTdlibParameters(
-                        apiHash: creds.apiHash, apiId: creds.apiId,
-                        applicationVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0",
-                        databaseDirectory: self.databaseDirectory.path, databaseEncryptionKey: databaseKey,
-                        deviceModel: Self.deviceModel, filesDirectory: self.filesDirectory.path,
-                        systemLanguageCode: Locale.preferredLanguages.first ?? "en", systemVersion: Self.systemVersion,
-                        useChatInfoDatabase: true, useFileDatabase: true,
-                        // No message database: interrupted sends are reconciled from history instead of auto-resent.
-                        useMessageDatabase: false, useSecretChats: false, useTestDc: Self.usesTestServers)
-                } catch {
-                    let error = error.asTD
-                    AppLog.shared.error("setTdlibParameters failed: \(error.localizedDescription)")
-                    if case TDServiceError.telegram(_, let message) = error, message.localizedCaseInsensitiveContains("database encryption key") {
-                        await self.startOverAfterLostDatabaseKey(client)
-                    }
-                }
+                _ = await self?.sendTdlibParameters(to: client)
             }
         case .authorizationStateWaitPhoneNumber:
             lock.withLock { interactiveLogin = true }
@@ -463,13 +514,21 @@ final class TDService: @unchecked Sendable {
             setAuth(.loggingOut)
         case .authorizationStateClosing: setAuth(.loggingOut)
         case .authorizationStateClosed:
-            let endedElsewhere: Bool = lock.withLock {
+            let (endedElsewhere, pendingSends, pendingFiles): (Bool, [CheckedContinuation<Message, Swift.Error>], [CheckedContinuation<Void, Never>]) = lock.withLock {
+                var sends: [CheckedContinuation<Message, Swift.Error>] = []
+                var files: [CheckedContinuation<Void, Never>] = []
                 if self.client === client {
                     self.client = nil
                     connected = false
+                    sends = Array(sendWaiters.values)
+                    sendWaiters.removeAll()
+                    files = fileWaiters.values.flatMap { $0.values.map(\.continuation) }
+                    fileWaiters.removeAll()
                 }
-                return sessionWatch.closed()
+                return (sessionWatch.closed(), sends, files)
             }
+            pendingSends.forEach { $0.resume(throwing: TDServiceError.notReady) }
+            pendingFiles.forEach { $0.resume() }
             setAuth(.closed)
             if endedElsewhere {
                 appLog("The Telegram session was ended outside this app")
@@ -557,8 +616,103 @@ final class TDService: @unchecked Sendable {
 
     // MARK: - Login
 
+    /// Sends `setTdlibParameters` at most once at a time for `client`.
+    @discardableResult
+    private func sendTdlibParameters(to client: TDLibClient) async -> Bool {
+        guard let creds = TDCredentials.load() else { setAuth(.needsCredentials); return false }
+        let id = ObjectIdentifier(client)
+        let shouldRun: Bool = lock.withLock {
+            guard self.client === client, !initializingClients.contains(id) else { return false }
+            initializingClients.insert(id)
+            failedParamsClients.remove(id)
+            return true
+        }
+        guard shouldRun else { return false }
+        defer { lock.withLock { _ = initializingClients.remove(id) } }
+
+        // A Keychain that doesn't answer usually does a moment later; until then, wait rather than guess.
+        var databaseKey = TDCredentials.databaseKey()
+        for _ in 0..<40 where databaseKey == nil {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            databaseKey = TDCredentials.databaseKey()
+        }
+        guard let databaseKey else {
+            lock.withLock { _ = failedParamsClients.insert(id) }
+            AppLog.shared.error("Couldn't read Telegram's database key from the Keychain; not starting Telegram")
+            return false
+        }
+        do {
+            try? FileManager.default.createDirectory(at: self.databaseDirectory, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: self.filesDirectory, withIntermediateDirectories: true)
+            _ = try await client.setTdlibParameters(
+                apiHash: creds.apiHash, apiId: creds.apiId,
+                applicationVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0",
+                databaseDirectory: self.databaseDirectory.path, databaseEncryptionKey: databaseKey,
+                deviceModel: Self.deviceModel, filesDirectory: self.filesDirectory.path,
+                systemLanguageCode: Locale.preferredLanguages.first ?? "en", systemVersion: Self.systemVersion,
+                useChatInfoDatabase: true, useFileDatabase: true,
+                // No message database: interrupted sends are reconciled from history instead of auto-resent.
+                useMessageDatabase: false, useSecretChats: false, useTestDc: Self.usesTestServers)
+            return true
+        } catch {
+            let error = error.asTD
+            AppLog.shared.error("setTdlibParameters failed: \(error.localizedDescription)")
+            if case TDServiceError.telegram(_, let message) = error, message.localizedCaseInsensitiveContains("database encryption key") {
+                await self.startOverAfterLostDatabaseKey(client)
+            } else {
+                lock.withLock { _ = failedParamsClients.insert(id) }
+                NotificationCenter.default.post(name: Self.initDidFail, object: error)
+            }
+            return false
+        }
+    }
+
+    /// Waits until TDLib has finished `setTdlibParameters` and reached a sign-in state (e.g. `waitPhone`), so
+    /// tapping Continue right after opening the phone screen or restarting TDLib never races with initialization.
+    private func waitForSignInReady(timeout: TimeInterval = 15) async {
+        if lock.withLock({ client == nil }) { start() }
+        let deadline = Foundation.Date().addingTimeInterval(timeout)
+        while Foundation.Date() < deadline {
+            let (step, currentClient, needsRetry): (AuthStep, TDLibClient?, Bool) = lock.withLock {
+                let c = client
+                let retry = c.map { failedParamsClients.contains(ObjectIdentifier($0)) } ?? false
+                return (_auth, c, retry)
+            }
+            switch step {
+            case .starting, .loggingOut, .closed:
+                if step == .closed, currentClient == nil { start() }
+                if step == .starting, needsRetry, let currentClient {
+                    _ = await sendTdlibParameters(to: currentClient)
+                }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            default:
+                return
+            }
+        }
+    }
+
     func submitPhone(_ phone: String) async throws {
-        do { _ = try await requireClient().setAuthenticationPhoneNumber(phoneNumber: phone, settings: nil) } catch { throw error.asTD }
+        await waitForSignInReady()
+        if auth == .needsCredentials { throw TDServiceError.missingCredentials }
+        do {
+            _ = try await requireClient().setAuthenticationPhoneNumber(phoneNumber: phone, settings: nil)
+        } catch {
+            let tdError = error.asTD
+            if let serviceError = tdError as? TDServiceError, serviceError.needsTdlibParameters {
+                AppLog.shared.warn("submitPhone: TDLib still needed parameters; initializing and retrying")
+                if let c = lock.withLock({ client }) {
+                    _ = await sendTdlibParameters(to: c)
+                }
+                await waitForSignInReady()
+                do {
+                    _ = try await requireClient().setAuthenticationPhoneNumber(phoneNumber: phone, settings: nil)
+                    return
+                } catch {
+                    throw error.asTD
+                }
+            }
+            throw tdError
+        }
     }
 
     func submitCode(_ code: String) async throws {
@@ -579,11 +733,29 @@ final class TDService: @unchecked Sendable {
         _ = try? await requireClient().logOut()
     }
 
+    /// Closes `old` and waits for `authorizationStateClosed`. When `logOutFirst` is requested on an authorised
+    /// session, logs out first and falls back to `close()` if `logOut()` fails (e.g. offline or not authorised),
+    /// so `waitUntilClosed` never hangs 15 s on an unclosed client holding `td.binlog`.
+    private func closeClient(_ old: TDLibClient?, logOutFirst: Bool) async {
+        guard let old else { return }
+        if logOutFirst && lock.withLock({ _auth == .ready }) {
+            lock.withLock { sessionWatch.ownSignOut() }
+            do {
+                _ = try await old.logOut()
+            } catch {
+                _ = try? await old.close()
+            }
+        } else {
+            lock.withLock { sessionWatch.ownSignOut() }
+            _ = try? await old.close()
+        }
+        await waitUntilClosed(old)
+    }
+
     /// Closes TDLib and starts it again with the keys saved now (after the built-in ones were refused).
     func restart() async {
         let old = lock.withLock { client }
-        _ = try? await old?.close()
-        await waitUntilClosed(old)
+        await closeClient(old, logOutFirst: false)
         lock.withLock { if client === old { client = nil } }
         start()
     }
@@ -591,8 +763,7 @@ final class TDService: @unchecked Sendable {
     /// Signs out of the current account and starts a fresh login (the api_id/api_hash are kept).
     func switchAccount() async {
         let old = lock.withLock { client }
-        await logOut()
-        await waitUntilClosed(old)
+        await closeClient(old, logOutFirst: true)
         lock.withLock { if client === old { client = nil } }
         start()
     }
@@ -785,9 +956,18 @@ final class TDService: @unchecked Sendable {
         do {
             let pending = try await client.sendMessage(chatId: chatId, inputMessageContent: content, options: nil,
                                                        replyMarkup: nil, replyTo: nil, topicId: nil)
-            return try await withCheckedThrowingContinuation { (c: CheckedContinuation<Message, Swift.Error>) in
-                self.awaitSend(pending.id, c)
+            return try await withDeadline(seconds: 30) { [self] in
+                try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { (c: CheckedContinuation<Message, Swift.Error>) in
+                        self.awaitSend(pending.id, c)
+                    }
+                } onCancel: {
+                    Task { _ = try? await client.deleteMessages(chatId: chatId, messageIds: [pending.id], revoke: true) }
+                    self.finishSend(oldId: pending.id, result: .failure(TDServiceError.cancelled))
+                }
             }
+        } catch is DeadlineExceeded {
+            throw TDServiceError.sendFailed("Telegram didn't confirm the message in time. Check your connection and try again.")
         } catch { throw error.asTD }
     }
 
@@ -868,7 +1048,7 @@ final class TDService: @unchecked Sendable {
             }
         } catch is DeadlineExceeded {
             AppLog.shared.warn("Stream gave up after 30 s: file \(fileId) want \(count) at \(offset)")
-            throw TDServiceError.sendFailed("Telegram didn't deliver this video's data for 30 s")
+            throw TDServiceError.downloadFailed("Telegram didn't deliver this video's data in time. Try again.")
         }
     }
 
@@ -892,7 +1072,7 @@ final class TDService: @unchecked Sendable {
                 AppLog.shared.warn("Stream stuck \(waited) s: file \(fileId) want \(count) at \(offset), have \(have); window \(window.map(String.init) ?? "none"); "
                     + "active \(file.local.isDownloadingActive) downloaded \(file.local.downloadedSize)/\(file.size) canDownload \(file.local.canBeDownloaded) "
                     + "remote \(file.remote.id.isEmpty ? "none" : "known") uploaded \(file.remote.isUploadingCompleted) local copy \(file.local.path.isEmpty ? "none" : "present")")
-                if waited >= 30 { throw TDServiceError.sendFailed("Telegram didn't deliver this video's data for 30 s") }
+                if waited >= 30 { throw TDServiceError.downloadFailed("Telegram didn't deliver this video's data in time. Try again.") }
             }
             if file.local.isDownloadingCompleted || (file.size > 0 && offset + have >= Int64(file.size)) { break }
             let window = lock.withLock { streamWindows[fileId] }
@@ -1112,7 +1292,7 @@ final class TDService: @unchecked Sendable {
             guard let progress else {
                 return try await withTaskCancellationHandler {
                     let file = try await client.downloadFile(fileId: fileId, limit: 0, offset: 0, priority: priority, synchronous: true)
-                    guard file.local.isDownloadingCompleted else { throw TDServiceError.sendFailed("download incomplete") }
+                    guard file.local.isDownloadingCompleted else { throw TDServiceError.downloadFailed("The download didn't finish. Try again.") }
                     return URL(fileURLWithPath: file.local.path)
                 } onCancel: {
                     Task { _ = try? await client.cancelDownloadFile(fileId: fileId, onlyIfPending: false) }
@@ -1135,7 +1315,7 @@ final class TDService: @unchecked Sendable {
                     // so an unavailable file fails cleanly instead of spinning forever.
                     if !file.local.isDownloadingActive && !file.local.isDownloadingCompleted {
                         guard file.local.canBeDownloaded, restarts < 5 else {
-                            throw TDServiceError.sendFailed("download incomplete")
+                            throw TDServiceError.downloadFailed("The download didn't finish. Try again.")
                         }
                         restarts += 1
                         file = try await client.downloadFile(fileId: fileId, limit: 0, offset: 0, priority: priority, synchronous: false)
@@ -1308,6 +1488,22 @@ final class TDService: @unchecked Sendable {
         return total
     }
 
+    /// Replaces the TDLib directories while holding `startLock` so a concurrent `start()` never opens a folder that
+    /// is about to be removed. Synchronous helper so Swift 6 doesn't warn about holding an `NSLock` in an `async` body.
+    private func resetDirectoriesLocked(replacing old: TDLibClient?) {
+        startLock.withLock {
+            lock.withLock { if client === old { client = nil } }
+            try? FileManager.default.removeItem(at: databaseDirectory)
+            try? FileManager.default.removeItem(at: filesDirectory)
+            try? FileManager.default.createDirectory(at: databaseDirectory, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: filesDirectory, withIntermediateDirectories: true)
+            var noBackup = URLResourceValues()
+            noBackup.isExcludedFromBackup = true
+            var db = databaseDirectory
+            try? db.setResourceValues(noBackup)
+        }
+    }
+
     /// TDLib's database doesn't open with the key in the Keychain (an older build replaced the key after a failed read).
     /// The session in it can't be recovered, so start a new database and let the user sign in again, instead of
     /// hanging. Only Telegram's session and cache are removed: the library, its keys, the index and the photos stay.
@@ -1320,19 +1516,8 @@ final class TDService: @unchecked Sendable {
         }
         guard first else { return }
         AppLog.shared.warn("Telegram's data on this device doesn't open with its saved key; starting it again, sign-in needed")
-        _ = try? await failed.close()
-        await waitUntilClosed(failed)
-        startLock.lock()
-        lock.withLock { if client === failed { client = nil } }
-        try? FileManager.default.removeItem(at: databaseDirectory)
-        try? FileManager.default.removeItem(at: filesDirectory)
-        try? FileManager.default.createDirectory(at: databaseDirectory, withIntermediateDirectories: true)
-        try? FileManager.default.createDirectory(at: filesDirectory, withIntermediateDirectories: true)
-        var noBackup = URLResourceValues()
-        noBackup.isExcludedFromBackup = true
-        var db = databaseDirectory
-        try? db.setResourceValues(noBackup)
-        startLock.unlock()
+        await closeClient(failed, logOutFirst: false)
+        resetDirectoriesLocked(replacing: failed)
         lock.withLock { startingOver = false }
         start()
     }
@@ -1346,21 +1531,8 @@ final class TDService: @unchecked Sendable {
             sessionWatch.ownSignOut()
             return client
         }
-        if let old {
-            _ = try? await old.logOut()
-            await waitUntilClosed(old)
-        }
-        startLock.lock()
-        lock.withLock { if client === old { client = nil } }
-        try? FileManager.default.removeItem(at: databaseDirectory)
-        try? FileManager.default.removeItem(at: filesDirectory)
-        try? FileManager.default.createDirectory(at: databaseDirectory, withIntermediateDirectories: true)
-        try? FileManager.default.createDirectory(at: filesDirectory, withIntermediateDirectories: true)
-        var noBackup = URLResourceValues()
-        noBackup.isExcludedFromBackup = true
-        var db = databaseDirectory
-        try? db.setResourceValues(noBackup)
-        startLock.unlock()
+        await closeClient(old, logOutFirst: true)
+        resetDirectoriesLocked(replacing: old)
         setAuth(TDCredentials.load() == nil ? .needsCredentials : .closed)
     }
 }

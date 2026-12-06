@@ -313,6 +313,7 @@ final class AppEnvironment: @unchecked Sendable {
         for _ in 0..<20 where engine.isRunning { try? await Task.sleep(nanoseconds: 250_000_000) }
         // The second copy's folder isn't touched; only the setting goes, with the others below.
         secondCopy.cancelRun()
+        search.reset()
         await TrashSync.shared.sendBeforeLeaving()
         await MetaSync.shared.sendBeforeLeaving()
         TrashSync.shared.resetState()
@@ -321,7 +322,11 @@ final class AppEnvironment: @unchecked Sendable {
         // Clear library location and local index before waiting on TDLib so any in-flight scan or rebuilt UI sees an empty store.
         library.forget()
         try? store.deleteAll()
-        await MainActor.run { LockedFolderStore.shared.reloadForLibrary() }
+        await MainActor.run {
+            LockedFolderStore.shared.reloadForLibrary()
+            BackupActivity.shared.reset()
+            SecondCopyActivity.shared.reset()
+        }
         await td.destroyLocalData()
         thumbnailCache.clear()
         originalsCache.clear()

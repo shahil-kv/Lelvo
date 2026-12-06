@@ -18,6 +18,8 @@ struct FreeUpSpaceView: View {
     @State private var burst: CatchingMark.Burst?
     /// The list takes a while on a big library (each photo is looked up in Photos). The button works during it.
     @State private var loadTask: Task<Void, Never>?
+    @State private var verifyTask: Task<Void, Never>?
+    @State private var isVisible = false
 
     private var service: FreeUpSpaceService { AppEnvironment.shared.freeUpSpace }
 
@@ -107,8 +109,14 @@ struct FreeUpSpaceView: View {
         }
         .platformGroupedForm()
         .navigationTitle("Free Up Space")
-        .onAppear(perform: load)
-        .onDisappear { cancelFlag.cancel() }
+        .interactiveDismissDisabled(deleting)
+        .onAppear { isVisible = true; load() }
+        .onDisappear {
+            isVisible = false
+            cancelFlag.cancel()
+            verifyTask?.cancel()
+            loadTask?.cancel()
+        }
         .alert(item: $result) { a in Alert(title: Text(a.title), message: Text(a.message)) }
     }
 
@@ -118,9 +126,10 @@ struct FreeUpSpaceView: View {
         HStack {
             Spacer()
             if verifying {
-                Button("Stop") { cancelFlag.cancel() }
+                Button("Stop") { cancelFlag.cancel(); verifyTask?.cancel() }
             } else {
-                Button("Check What's Safe to Remove") { Task { await verify() } }
+                Button("Check What's Safe to Remove") { verifyTask = Task { await verify() } }
+                    .disabled(deleting)
             }
             if !verified.isEmpty {
                 Button(removeTitle, role: .destructive) { Task { await delete() } }
@@ -131,11 +140,12 @@ struct FreeUpSpaceView: View {
         }
         #else
         if verifying {
-            Button("Stop", role: .cancel) { cancelFlag.cancel() }
+            Button("Stop", role: .cancel) { cancelFlag.cancel(); verifyTask?.cancel() }
         } else {
             Button {
-                Task { await verify() }
+                verifyTask = Task { await verify() }
             } label: { Label("Check what's safe to remove", systemImage: "checkmark.shield") }
+                .disabled(deleting)
         }
         Button(role: .destructive) { Task { await delete() } } label: { Label(removeTitle, systemImage: "trash") }
             .disabled(verified.isEmpty || verifying || deleting)
@@ -156,12 +166,19 @@ struct FreeUpSpaceView: View {
     }
 
     private func verify() async {
+        guard !deleting else { return }
+        guard AppEnvironment.shared.library.isUnlocked else {
+            result = GalleryAlert(title: "Library is locked", message: "Unlock your library with your passphrase in Settings before removing photos from this \(Device.name).")
+            return
+        }
         cancelFlag = CancelFlag()
         let flag = cancelFlag
+        freed = nil
         verifying = true
         checked = 0
         defer { verifying = false }
         await loadTask?.value
+        if Task.isCancelled || !isVisible { return }
         let toast = ToastCenter.shared
         guard !candidates.isEmpty else {
             verified = []
@@ -171,24 +188,27 @@ struct FreeUpSpaceView: View {
         // Offline, each photo would wait its own 20 seconds, and the bar would look stuck.
         if !DemoMode.isActive {
             do { try await AppEnvironment.shared.waitForStorage(timeout: 20) } catch {
+                guard !Task.isCancelled && isVisible else { return }
                 toast.show(.failure, "Couldn't reach \(StorageWords.current.name)", detail: "Check your connection and try again.", seconds: 5)
                 Haptics.error()
                 return
             }
         }
+        if Task.isCancelled || !isVisible { return }
         // Drive answers for the whole library in a few calls; Telegram is asked item by item below.
         let all = candidates
         let known: [ObjectRef: ObjectInfo]?
         do {
             known = try await Task.detached { try await AppEnvironment.shared.freeUpSpace.describeParts(of: all) }.value
         } catch {
+            guard !Task.isCancelled && isVisible else { return }
             toast.show(.failure, "Couldn't reach \(StorageWords.current.name)", detail: "Check your connection and try again.", seconds: 5)
             Haptics.error()
             return
         }
         var passed: [MediaItem] = []
         for item in candidates {
-            if flag.isCancelled { break }
+            if flag.isCancelled || Task.isCancelled { break }
             let current: MediaItem? = await Task.detached {
                 let service: FreeUpSpaceService = AppEnvironment.shared.freeUpSpace
                 var ok = service.isFreshlyVerified(item)
@@ -199,7 +219,8 @@ struct FreeUpSpaceView: View {
             checked += 1
         }
         verified = passed
-        if flag.isCancelled {
+        guard isVisible else { return }
+        if flag.isCancelled || Task.isCancelled {
             toast.show(.info, "Check stopped", detail: "\(passed.count.formatted()) of \(checked.formatted()) checked are safe to remove.")
             return
         }
@@ -245,9 +266,14 @@ struct FreeUpSpaceView: View {
                 return
             }
             let gone = toRemove.filter { $0.localIdentifier.map(deleted.contains) ?? false }
+            let kept = toRemove.count - gone.count
             Haptics.success()
             showFreed(count: gone.count, bytes: FreeUpSpaceService.bytes(of: gone),
                       images: preview.filter { deleted.contains($0.id) }.map(\.image))
+            if kept > 0 {
+                ToastCenter.shared.show(.info, "\(kept.formatted()) item\(kept == 1 ? "" : "s") kept on this \(Device.name)",
+                                        detail: "They changed or couldn't be confirmed just now, so Lelvo left them alone.", seconds: 5)
+            }
             verified = []
             load()
         } catch let error as NSError where error.domain == PHPhotosErrorDomain && error.code == PHPhotosError.userCancelled.rawValue {

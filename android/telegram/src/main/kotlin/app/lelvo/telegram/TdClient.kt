@@ -57,6 +57,8 @@ class TdClient(private val config: TelegramConfig?, private val keys: DatabaseKe
     private val lock = Any()
     private var client: Client? = null
     private val closedClients = HashSet<Client>()
+    private val initializingClients = HashSet<Client>()
+    private val failedParamsClients = HashSet<Client>()
     private val sessionWatch = SessionWatch()
     private var interactiveLogin = false
     private var freshLoginAtMs = 0L
@@ -96,6 +98,17 @@ class TdClient(private val config: TelegramConfig?, private val keys: DatabaseKe
             lateinit var created: Client
             created = Client.create({ obj -> handle(obj, created) }, { e -> AppLog.warn("update handler failed", e) }, null)
             client = created
+            if (_auth.value == AuthStep.Closed || _auth.value == AuthStep.LoggingOut || _auth.value == AuthStep.NeedsCredentials) {
+                _auth.value = AuthStep.Starting
+            }
+        }
+        // Safety net in case `AuthorizationStateWaitTdlibParameters` arrived during `Client.create`.
+        scope.launch {
+            val current = synchronized(lock) { client } ?: return@launch
+            val state = runCatching { send(TdApi.GetAuthorizationState()) }.getOrNull() ?: return@launch
+            if (isCurrent(current) && state is TdApi.AuthorizationStateWaitTdlibParameters) {
+                setParameters(current)
+            }
         }
     }
 
@@ -111,7 +124,39 @@ class TdClient(private val config: TelegramConfig?, private val keys: DatabaseKe
 
     // MARK: Sign-in
 
-    suspend fun submitPhone(phone: String) { send(TdApi.SetAuthenticationPhoneNumber(phone, null)) }
+    private suspend fun waitForSignInReady(timeoutMs: Long = 15_000) {
+        if (synchronized(lock) { client == null }) start()
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val step = _auth.value
+            val current = synchronized(lock) { client }
+            val needsRetry = current != null && synchronized(lock) { current in failedParamsClients }
+            when (step) {
+                AuthStep.Starting, AuthStep.LoggingOut, AuthStep.Closed -> {
+                    if (step == AuthStep.Closed && current == null) start()
+                    if (step == AuthStep.Starting && needsRetry && current != null) setParameters(current)
+                    delay(100)
+                }
+                else -> return
+            }
+        }
+    }
+
+    suspend fun submitPhone(phone: String) {
+        waitForSignInReady()
+        try {
+            send(TdApi.SetAuthenticationPhoneNumber(phone, null))
+        } catch (e: TelegramException) {
+            if (e.code == 400 && e.message.contains("setTdlibParameters", ignoreCase = true)) {
+                AppLog.warn("submitPhone: TDLib still needed parameters; initializing and retrying")
+                synchronized(lock) { client }?.let { setParameters(it) }
+                waitForSignInReady()
+                send(TdApi.SetAuthenticationPhoneNumber(phone, null))
+            } else {
+                throw e
+            }
+        }
+    }
     suspend fun submitCode(code: String) { send(TdApi.CheckAuthenticationCode(code)) }
 
     /** Asks Telegram for the code the other way it offered; the new state arrives as a fresh [AuthStep.WaitCode]. */
@@ -147,8 +192,19 @@ class TdClient(private val config: TelegramConfig?, private val keys: DatabaseKe
     /** Signs out and starts a fresh login, like "Use a different Telegram account" on iOS. */
     suspend fun switchAccount() {
         val old = synchronized(lock) { client }
-        logOut()
-        waitUntilClosed(old)
+        if (old != null) {
+            synchronized(lock) { sessionWatch.ownSignOut() }
+            if (_auth.value == AuthStep.Ready) {
+                try {
+                    send(TdApi.LogOut())
+                } catch (_: Throwable) {
+                    runCatching { send(TdApi.Close()) }
+                }
+            } else {
+                runCatching { send(TdApi.Close()) }
+            }
+            waitUntilClosed(old)
+        }
         synchronized(lock) { if (client === old) client = null }
         start()
     }
@@ -182,7 +238,8 @@ class TdClient(private val config: TelegramConfig?, private val keys: DatabaseKe
     suspend fun sendText(chatId: Long, text: String): TdApi.Message {
         val content = TdApi.InputMessageText(TdApi.FormattedText(text, emptyArray()), null, false)
         val pending = send(TdApi.SendMessage(chatId, null, null, null, null, content))
-        return awaitSent(pending.id)
+        return withTimeoutOrNull(30_000) { awaitSent(pending.id) }
+            ?: throw TelegramException(408, "Request timeout")
     }
 
     suspend fun awaitSent(pendingId: Long): TdApi.Message {
@@ -208,7 +265,13 @@ class TdClient(private val config: TelegramConfig?, private val keys: DatabaseKe
             else -> Unit
         }
         if (obj is TdApi.UpdateAuthorizationState) {
-            if (obj.authorizationState is TdApi.AuthorizationStateClosed) synchronized(lock) { closedClients.add(from) }
+            if (obj.authorizationState is TdApi.AuthorizationStateClosed) {
+                synchronized(lock) {
+                    closedClients.add(from)
+                    initializingClients.remove(from)
+                    failedParamsClients.remove(from)
+                }
+            }
             // A client being replaced (sign out, other account) must not drive the sign-in screens or clear the new one.
             if (!isCurrent(from)) return
             handleAuth(obj.authorizationState, from)
@@ -263,10 +326,16 @@ class TdClient(private val config: TelegramConfig?, private val keys: DatabaseKe
             }
             is TdApi.AuthorizationStateClosing -> _auth.value = AuthStep.LoggingOut
             is TdApi.AuthorizationStateClosed -> {
+                var pendingSends: List<CompletableDeferred<TdApi.Message>> = emptyList()
                 val endedElsewhere = synchronized(lock) {
-                    if (client === from) client = null
+                    if (client === from) {
+                        client = null
+                        pendingSends = sendWaiters.values.toList()
+                        sendWaiters.clear()
+                    }
                     sessionWatch.closed()
                 }
+                pendingSends.forEach { it.completeExceptionally(TelegramException(0, "Connection closed")) }
                 _auth.value = AuthStep.Closed
                 if (endedElsewhere) {
                     AppLog.info("The Telegram session was ended outside this app")
@@ -280,44 +349,61 @@ class TdClient(private val config: TelegramConfig?, private val keys: DatabaseKe
 
     private suspend fun setParameters(from: Client) {
         val cfg = config ?: return
-        // A key store that doesn't answer usually does a moment later; until then, wait rather than guess.
-        var key: ByteArray? = null
-        for (attempt in 0 until 40) {
-            when (val read = keys.read()) {
-                is StoredKey.Found -> if (read.key.size == 32) { key = read.key; break } else {
-                    key = newKey(); break
-                }
-                StoredKey.Missing -> { key = newKey(); break }
-                StoredKey.Failed -> delay(500)
+        val shouldRun = synchronized(lock) {
+            if (client !== from || from in initializingClients) false
+            else {
+                initializingClients.add(from)
+                failedParamsClients.remove(from)
+                true
             }
         }
-        if (key == null) {
-            AppLog.error("Couldn't read Telegram's database key; not starting Telegram")
-            return
-        }
-        val p = TdApi.SetTdlibParameters().apply {
-            useTestDc = cfg.useTestDc
-            databaseDirectory = databaseDir.path
-            filesDirectory = filesDir.path
-            databaseEncryptionKey = key
-            useFileDatabase = true
-            useChatInfoDatabase = true
-            // No message database: interrupted sends are reconciled from history instead of auto-resent (as on iOS).
-            useMessageDatabase = false
-            useSecretChats = false
-            apiId = cfg.apiId
-            apiHash = cfg.apiHash
-            systemLanguageCode = cfg.languageCode
-            deviceModel = cfg.deviceModel
-            systemVersion = cfg.systemVersion
-            applicationVersion = cfg.appVersion
-        }
+        if (!shouldRun) return
         try {
-            send(p)
-        } catch (e: TelegramException) {
-            AppLog.error("setTdlibParameters failed: ${e.message}")
-            if (e.message.contains("database encryption key", ignoreCase = true)) startOverAfterLostDatabaseKey(from)
-            else if (app.lelvo.core.session.TelegramErrors.keysRejected(e.message)) _auth.value = AuthStep.NeedsCredentials
+            // A key store that doesn't answer usually does a moment later; until then, wait rather than guess.
+            var key: ByteArray? = null
+            for (attempt in 0 until 40) {
+                when (val read = keys.read()) {
+                    is StoredKey.Found -> if (read.key.size == 32) { key = read.key; break } else {
+                        key = newKey(); break
+                    }
+                    StoredKey.Missing -> { key = newKey(); break }
+                    StoredKey.Failed -> delay(500)
+                }
+            }
+            if (key == null) {
+                synchronized(lock) { failedParamsClients.add(from) }
+                AppLog.error("Couldn't read Telegram's database key; not starting Telegram")
+                return
+            }
+            val p = TdApi.SetTdlibParameters().apply {
+                useTestDc = cfg.useTestDc
+                databaseDirectory = databaseDir.path
+                filesDirectory = filesDir.path
+                databaseEncryptionKey = key
+                useFileDatabase = true
+                useChatInfoDatabase = true
+                // No message database: interrupted sends are reconciled from history instead of auto-resent (as on iOS).
+                useMessageDatabase = false
+                useSecretChats = false
+                apiId = cfg.apiId
+                apiHash = cfg.apiHash
+                systemLanguageCode = cfg.languageCode
+                deviceModel = cfg.deviceModel
+                systemVersion = cfg.systemVersion
+                applicationVersion = cfg.appVersion
+            }
+            try {
+                send(p)
+            } catch (e: TelegramException) {
+                AppLog.error("setTdlibParameters failed: ${e.message}")
+                if (e.message.contains("database encryption key", ignoreCase = true)) startOverAfterLostDatabaseKey(from)
+                else {
+                    synchronized(lock) { failedParamsClients.add(from) }
+                    if (app.lelvo.core.session.TelegramErrors.keysRejected(e.message)) _auth.value = AuthStep.NeedsCredentials
+                }
+            }
+        } finally {
+            synchronized(lock) { initializingClients.remove(from) }
         }
     }
 
