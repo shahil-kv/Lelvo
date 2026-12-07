@@ -13,6 +13,7 @@ struct MacBackupView: View {
     @AppStorage(Prefs.Key.backupPaused) private var paused = false
     @AppStorage(Prefs.Key.autoBackup) private var autoBackup = false
     @State private var rescanning = false
+    @State private var pinnedLaneKey: String?
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @State private var debugPage: String?
@@ -153,6 +154,8 @@ struct MacBackupView: View {
                             Spacer()
                             if let eta = activity.overallTimeLeft {
                                 Text("\(activity.remaining.formatted()) left · \(eta)")
+                            } else if activity.isLongRun {
+                                Text("\(activity.remaining.formatted()) left · \(activity.longRunLabel)")
                             } else if activity.isEstimatingTime {
                                 Text("\(activity.remaining.formatted()) left · Estimating time…")
                             } else {
@@ -241,16 +244,32 @@ struct MacBackupView: View {
     // MARK: - Live Upload Lanes
 
     private var uploadingSection: some View {
-        VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-            SectionHeading(title: "Uploading Now", detail: "\(activity.lanes.count) active")
-            SurfaceCard(padding: DS.Spacing.md, radius: DS.Radius.lg) {
-                VStack(spacing: DS.Spacing.sm) {
-                    let sorted = activity.lanes.sorted(by: { $0.key < $1.key })
-                    ForEach(Array(sorted.enumerated()), id: \.element.key) { idx, entry in
-                        laneRow(entry.value)
-                        if idx < sorted.count - 1 { Divider() }
-                    }
+        let now = Date()
+        let pinned: (key: String, value: BackupActivity.LaneProgress)? = pinnedLaneKey.flatMap { key in
+            guard let lane = activity.lanes[key],
+                  lane.total > 0, lane.sent > 0, lane.sent < lane.total,
+                  now.timeIntervalSince(lane.updatedAt) <= 6 else { return nil }
+            return (key, lane)
+        }
+        let lead = pinned ?? activity.lanes.sorted { a, b in
+            let aActive = a.value.total > 0 && a.value.sent < a.value.total
+            let bActive = b.value.total > 0 && b.value.sent < b.value.total
+            if aActive != bActive { return aActive }
+            let aMoving = a.value.sent > 0
+            let bMoving = b.value.sent > 0
+            if aMoving != bMoving { return aMoving }
+            if a.value.updatedAt != b.value.updatedAt { return a.value.updatedAt > b.value.updatedAt }
+            return a.key < b.key
+        }.first
+        let others = max(0, activity.lanes.count - 1)
+        return VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+            SectionHeading(title: "Uploading Now", detail: others > 0 ? "+\(others) more" : nil)
+            if let lead {
+                SurfaceCard(padding: DS.Spacing.md, radius: DS.Radius.lg) {
+                    laneRow(lead.value)
                 }
+                .onChange(of: lead.key) { _, newKey in pinnedLaneKey = newKey }
+                .onAppear { pinnedLaneKey = lead.key }
             }
         }
     }
@@ -270,6 +289,7 @@ struct MacBackupView: View {
             ProgressView(value: lane.total > 0 ? Double(lane.sent) : 0, total: Double(max(lane.total, 1)))
                 .controlSize(.small)
                 .tint(DS.ColorToken.brand)
+                .animation(.linear(duration: 0.25), value: lane.sent)
         }
     }
 

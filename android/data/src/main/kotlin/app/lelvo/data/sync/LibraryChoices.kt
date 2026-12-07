@@ -13,11 +13,13 @@ import java.io.File
  * undo unsent changes.
  */
 class LibraryChoices(private val dir: File) {
-    private fun file(chatId: Long) = File(dir, "choices-$chatId.json")
+    private fun file(libraryKey: String) = File(dir, "choices-${libraryKey.replace(':', '-')}.json")
 
-    suspend fun save(chatId: Long, store: LibraryStore) {
-        val choices = KeptChoices(store.noBackupKeys(), store.queuedTrashChanges(chatId), store.queuedMetaChanges(chatId))
-        val f = file(chatId)
+    suspend fun save(chatId: Long, store: LibraryStore) = save(chatId.toString(), store)
+
+    suspend fun save(libraryKey: String, store: LibraryStore) {
+        val choices = KeptChoices(store.noBackupKeys(), store.queuedTrashChanges(libraryKey), store.queuedMetaChanges(libraryKey))
+        val f = file(libraryKey)
         if (choices.isEmpty) { f.delete(); return }
         runCatching {
             dir.mkdirs()
@@ -29,13 +31,16 @@ class LibraryChoices(private val dir: File) {
     }
 
     /** Puts them back into the (fresh) index; returns whether changes are waiting to be sent. */
-    suspend fun restore(chatId: Long, store: LibraryStore): Boolean {
-        val f = file(chatId)
+    suspend fun restore(chatId: Long, store: LibraryStore): Boolean = restore(chatId.toString(), store)
+
+    /** Puts them back into the (fresh) index; returns whether changes are waiting to be sent. */
+    suspend fun restore(libraryKey: String, store: LibraryStore): Boolean {
+        val f = file(libraryKey)
         if (!f.isFile) return false
         val choices = runCatching { KeptChoices.decode(f.readText()) }.getOrNull() ?: return false
         store.restoreNoBackupKeys(choices.offBackup)
-        choices.waiting.forEach { (op, ids) -> store.queueTrashChange(op, ids, chatId) }
-        if (choices.meta.isNotEmpty()) store.queueMetaChanges(choices.meta, chatId)
+        choices.waiting.forEach { (op, ids) -> store.queueTrashChange(op, ids, libraryKey) }
+        if (choices.meta.isNotEmpty()) store.queueMetaChanges(choices.meta, libraryKey)
         AppLog.info("Restored this library's choices")
         return choices.waiting.isNotEmpty() || choices.meta.isNotEmpty()
     }

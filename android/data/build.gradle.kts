@@ -34,8 +34,8 @@ dependencies {
     implementation(libs.media3.effect)
     implementation(libs.room.runtime)
     ksp(libs.room.compiler)
-    // Issue #148: Google Drive Authorization API (drive.file), Debug only until 3.9.
-    debugImplementation(libs.play.services.auth)
+    // Issue #148: Google Drive Authorization API (drive.file).
+    implementation(libs.play.services.auth)
 
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)

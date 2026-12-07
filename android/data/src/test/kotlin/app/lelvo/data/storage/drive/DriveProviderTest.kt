@@ -228,7 +228,54 @@ class DriveProviderTest {
                 }
 
                 method == "POST" && path == "/upload/drive/v3/files" -> {
-                    val body = Json.parseToJsonElement(ex.requestBody.readBytes().toString(Charsets.UTF_8)).jsonObject
+                    val raw = ex.requestBody.readBytes()
+                    if (query["uploadType"] == "multipart") {
+                        val ct = ex.requestHeaders.getFirst("Content-Type").orEmpty()
+                        val boundary = ct.substringAfter("boundary=", "").trim()
+                        val delim = "--$boundary".toByteArray(Charsets.UTF_8)
+                        val sep = "\r\n\r\n".toByteArray(Charsets.UTF_8)
+                        val parts = ArrayList<ByteArray>()
+                        var pos = indexOfBytes(raw, delim, 0)
+                        while (pos >= 0) {
+                            val after = pos + delim.size
+                            if (after + 1 < raw.size && raw[after] == '-'.code.toByte() && raw[after + 1] == '-'.code.toByte()) break
+                            val next = indexOfBytes(raw, delim, after)
+                            if (next < 0) break
+                            val end = if (next >= 2 && raw[next - 2] == '\r'.code.toByte() && raw[next - 1] == '\n'.code.toByte()) next - 2 else next
+                            val headerEnd = indexOfBytes(raw, sep, after)
+                            if (headerEnd in after until end) {
+                                parts += raw.copyOfRange(headerEnd + sep.size, end)
+                            }
+                            pos = next
+                        }
+                        if (parts.size != 2) { reply(ex, 400); return }
+                        val body = Json.parseToJsonElement(parts[0].toString(Charsets.UTF_8)).jsonObject
+                        val name = (body["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                        val desc = (body["description"] as? JsonPrimitive)?.contentOrNull
+                        val parents = (body["parents"] as? JsonArray)?.firstOrNull()?.let { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+                        val props = parseAppProperties(body["appProperties"] as? JsonObject)
+                        val seq = nextId.getAndIncrement()
+                        val id = "drv-$seq"
+                        val omitUploadOnly = omitSha256OnNextUploadOnly
+                        omitSha256OnNextUploadOnly = false
+                        val omitAlways = omitSha256AlwaysOnNextUpload
+                        omitSha256AlwaysOnNextUpload = false
+                        val stored = Stored(
+                            id = id,
+                            parentId = parents,
+                            name = name,
+                            description = desc,
+                            bytes = parts[1],
+                            createdTime = "2026-11-30T12:00:%02dZ".format(seq % 60),
+                            appProperties = props,
+                            omitSha256OnUploadOnly = omitUploadOnly,
+                            omitSha256Always = omitAlways,
+                        )
+                        synchronized(files) { files[id] = stored; this.created += id }
+                        replyJson(ex, 200, fileJson(stored, forUploadResponse = true).toString())
+                        return
+                    }
+                    val body = Json.parseToJsonElement(raw.toString(Charsets.UTF_8)).jsonObject
                     val name = (body["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                     val desc = (body["description"] as? JsonPrimitive)?.contentOrNull
                     val parents = (body["parents"] as? JsonArray)?.firstOrNull()?.let { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
@@ -1067,4 +1114,16 @@ class DriveProviderTest {
             assertFalse(auth.token != null)
         }
     }
+}
+
+private fun indexOfBytes(haystack: ByteArray, needle: ByteArray, from: Int): Int {
+    if (needle.isEmpty()) return from
+    val limit = haystack.size - needle.size
+    outer@ for (i in from.coerceAtLeast(0)..limit) {
+        for (j in needle.indices) {
+            if (haystack[i + j] != needle[j]) continue@outer
+        }
+        return i
+    }
+    return -1
 }

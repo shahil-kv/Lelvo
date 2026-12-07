@@ -259,9 +259,9 @@ final class LockedFolderStore: ObservableObject {
         await reloadSyncedLockedIds()
         NotificationCenter.default.post(name: Self.didChange, object: nil)
         if syncedLockedIds.isEmpty {
-            appLog("Locked Folder: still empty after sync — no lock note in the Telegram library yet. Lock again on the phone.")
+            appLog("Locked Folder: still empty after sync — no lock note in \(StorageWords.current.yourLibrary) yet. Lock again on the phone.")
         } else {
-            appLog("Locked Folder: \(syncedLockedIds.count) synced item(s) from the Telegram library")
+            appLog("Locked Folder: \(syncedLockedIds.count) synced item(s) from \(StorageWords.current.yourLibrary)")
         }
     }
 
@@ -284,7 +284,7 @@ final class LockedFolderStore: ObservableObject {
     private static func legacyKey(chat: String) -> String { "lockedFolder.ids.\(chat)" }
 
     private static func currentChatKey() -> String {
-        AppEnvironment.shared.library.chatId.map(String.init) ?? "none"
+        AppEnvironment.shared.library.location?.key ?? "none"
     }
 
     /// One-time: Keychain/UserDefaults membership from the device-local build → MetaLog lock notes.

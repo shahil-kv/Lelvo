@@ -500,6 +500,12 @@ class DriveHttp(
         progress: (Long) -> Unit = {},
     ): DriveFileMeta {
         val totalSize = file.length()
+        // Small files (<= 5 MiB, fitting in one chunk) with no saved resumable session use single-request multipart
+        // upload (Google Drive's recommended path for <= 5 MiB): halves HTTP round-trips and API calls.
+        val hasSavedSession = sessionKey != null && sessionStore?.load(sessionKey) != null
+        if (totalSize <= MULTIPART_LIMIT_BYTES && totalSize <= chunkSizeBytes && !hasSavedSession) {
+            return uploadMultipart(folderId, name, description, file, totalSize, appProperties, progress)
+        }
         var restarted = false
 
         while (true) {
@@ -577,6 +583,44 @@ class DriveHttp(
         val location = resp.locationHeader?.takeIf { it.isNotBlank() && isAllowedSessionUri(it) }
             ?: throw StorageError.TransientServerError
         return location
+    }
+
+    private suspend fun uploadMultipart(
+        folderId: String,
+        name: String,
+        description: String?,
+        file: File,
+        totalSize: Long,
+        appProperties: Map<String, String>,
+        progress: (Long) -> Unit,
+    ): DriveFileMeta {
+        val url = "$uploadBaseUrl/upload/drive/v3/files?uploadType=multipart&fields=${enc(FILE_FIELDS)}"
+        val fields = linkedMapOf<String, JsonElement>(
+            "name" to JsonPrimitive(name),
+            "parents" to JsonArray(listOf(JsonPrimitive(folderId))),
+        )
+        if (description != null) fields["description"] = JsonPrimitive(description)
+        if (appProperties.isNotEmpty()) {
+            fields["appProperties"] = JsonObject(appProperties.mapValues { JsonPrimitive(it.value) })
+        }
+        val metaJson = JsonObject(fields).toString().toByteArray(Charsets.UTF_8)
+        val fileBytes = file.readBytes()
+        if (fileBytes.size.toLong() != totalSize) throw StorageError.IntegrityMismatch
+        val boundary = "lelvo-${java.util.UUID.randomUUID().toString().replace("-", "")}"
+        val out = java.io.ByteArrayOutputStream(metaJson.size + fileBytes.size + 256)
+        out.write("--$boundary\r\nContent-Type: $JSON_CONTENT_TYPE\r\n\r\n".toByteArray(Charsets.UTF_8))
+        out.write(metaJson)
+        out.write("\r\n--$boundary\r\nContent-Type: $OCTET_STREAM\r\n\r\n".toByteArray(Charsets.UTF_8))
+        out.write(fileBytes)
+        out.write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
+        val resp = executeWithRetry(
+            method = "POST",
+            url = url,
+            contentType = "multipart/related; boundary=$boundary",
+            body = out.toByteArray(),
+        )
+        progress(totalSize)
+        return parseFileMeta(parseJsonObject(resp.body))
     }
 
     /** Only sends the live OAuth bearer token to a session URI whose scheme and host match [uploadBaseUrl]. */
@@ -670,6 +714,7 @@ class DriveHttp(
             val resp = try {
                 if (!isAllowedSessionUri(sessionUri)) throw SessionRestartRequired()
                 val token = auth.accessToken(forceRefresh = refreshedAuth)
+                val chunkOffset = offset
                 executeRaw(
                     method = "PUT",
                     url = sessionUri,
@@ -677,6 +722,10 @@ class DriveHttp(
                     contentType = OCTET_STREAM,
                     body = chunk,
                     extraHeaders = mapOf("Content-Range" to contentRange),
+                    onSendProgress = { sentInChunk ->
+                        val live = minOf(chunkOffset + sentInChunk, totalSize)
+                        if (live > chunkOffset) progress(live)
+                    },
                 )
             } catch (_: IOException) {
                 attempt = retryOrThrow(StorageError.NetworkUnavailable, attempt)
@@ -831,6 +880,7 @@ class DriveHttp(
         body: ByteArray?,
         extraHeaders: Map<String, String>,
         keeping: LongRange? = null,
+        onSendProgress: ((Long) -> Unit)? = null,
     ): HttpResult = withContext(Dispatchers.IO) {
         val conn = openConnection(method, url, token)
         try {
@@ -840,7 +890,21 @@ class DriveHttp(
                 conn.doOutput = true
                 conn.setFixedLengthStreamingMode(body.size)
                 conn.outputStream.use { out ->
-                    if (body.isNotEmpty()) out.write(body)
+                    if (body.isNotEmpty()) {
+                        if (onSendProgress != null && body.size > 64 * 1024) {
+                            var written = 0
+                            val step = 64 * 1024
+                            while (written < body.size) {
+                                coroutineContext.ensureActive()
+                                val n = minOf(step, body.size - written)
+                                out.write(body, written, n)
+                                written += n
+                                onSendProgress(written.toLong())
+                            }
+                        } else {
+                            out.write(body)
+                        }
+                    }
                 }
             }
             val code = conn.responseCode
@@ -1067,6 +1131,7 @@ class DriveHttp(
     companion object {
         const val DEFAULT_BASE_URL: String = "https://www.googleapis.com"
         const val DEFAULT_CHUNK_SIZE_BYTES: Int = 8 * 1024 * 1024
+        const val MULTIPART_LIMIT_BYTES: Long = 5L * 1024L * 1024L
         const val DEFAULT_MAX_RETRIES: Int = 8
         const val DAILY_CAP_SECONDS: Int = 24 * 60 * 60
         private const val FOLDER_MIME: String = "application/vnd.google-apps.folder"

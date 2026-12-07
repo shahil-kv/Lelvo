@@ -115,17 +115,15 @@ class OnboardingCopyTest {
         assertEquals(8, copy.faqs.size)
     }
 
-    @Test fun releaseNamesOnlyTelegram() {
+    @Test fun releaseIncludesTelegramAndDriveOnly() {
         val copy = OnboardingCopy.release
-        assertEquals(listOf(StorageKind.Telegram), copy.distinctEnabled)
-        assertEquals(1, copy.storageCards.size)
-        assertEquals(StorageKind.Telegram, copy.storageCards.single().kind)
-        assertEquals(1, copy.independenceProviders.size)
+        assertEquals(listOf(StorageKind.Telegram, StorageKind.OwnCloud), copy.distinctEnabled)
+        assertEquals(2, copy.storageCards.size)
+        assertEquals(listOf(StorageKind.Telegram, StorageKind.OwnCloud), copy.storageCards.map { it.kind })
+        assertEquals(2, copy.independenceProviders.size)
         assertTrue(copy.hookFootnoteLead.contains("Telegram API"))
         val all = allText(copy).joinToString("\n").lowercase()
         assertFalse(all.contains("lelvo cloud"), "Release copy must not mention Lelvo Cloud")
-        assertFalse(all.contains("your own cloud"), "Release copy must not mention Your own cloud")
-        assertFalse(all.contains("google"), "Release copy must not mention Google")
     }
 
     @Test fun multiProviderIncludesOwnCloudEverywhere() {

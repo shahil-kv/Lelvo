@@ -1014,7 +1014,12 @@ final class TakeoutImporter: ObservableObject {
 
     nonisolated private func bytesNeeded(_ item: TakeoutPlannedItem) async -> Int64 {
         let sizes = [item.primary.entry.size, item.pairedVideo?.entry.size, item.edited?.entry.size].compactMap { $0 }
-        let limit = env.td.isReady ? await env.td.uploadLimit() : PartLayout.standardLimit
+        let limit: Int64
+        if env.library.location?.kind == .drive {
+            limit = DriveFormat.partLimit
+        } else {
+            limit = env.td.isReady ? await env.td.uploadLimit() : PartLayout.standardLimit
+        }
         return PartLayout.spaceNeeded(exportSizes: sizes, encrypted: env.library.isEncrypted, limit: limit) + CloudUploader.spaceMargin
     }
 

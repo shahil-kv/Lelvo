@@ -15,7 +15,8 @@ public actor DriveProvider: StorageProvider {
     /// Spike 3.1: Drive keeps a 16 KB `description` and refuses 25 KB.
     public static let maxCaptionBytes = DriveFormat.maxCaptionBytes
     /// Two at once until 3.8 measures more, like Telegram (AGENTS.md 3).
-    public static let parallelUploads = 2
+    /// Parallel uploads for Google Drive (stays well under Google's ~10 req/s per-client rate limit; Telegram stays at 2).
+    public static let parallelUploads = 4
     /// Same part size rule as Telegram's standard limit (CLOUD_FORMAT §5): one part on disk at a time next to the export
     /// stays as small as it is today. Drive itself would take up to 5 TB.
     public static let partLimit = DriveFormat.partLimit

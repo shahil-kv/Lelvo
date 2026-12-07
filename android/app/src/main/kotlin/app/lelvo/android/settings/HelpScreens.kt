@@ -279,6 +279,8 @@ internal fun AboutScreen(onFeedback: (Feedback.Kind) -> Unit, onAcknowledgements
         SectionDivider()
         SectionHeader("Telegram")
         Footnote("Lelvo uses the Telegram API. It isn't made, endorsed or supported by Telegram.")
+        SectionHeader("Google Drive")
+        Footnote("Lelvo uses the Google Drive API with access only to files it creates. It isn't made, endorsed or supported by Google.")
     }
 }
 
@@ -295,6 +297,7 @@ private val ACKNOWLEDGEMENTS = listOf(
     Triple("ThumbHash", "Placeholder previews, © 2023 Evan Wallace. MIT License.", "https://github.com/evanw/thumbhash/blob/main/LICENSE.md"),
     Triple("MapLibre Native", "Map view for photo places. BSD 2-Clause License.", "https://github.com/maplibre/maplibre-native/blob/main/LICENSE.md"),
     Triple("Google ML Kit", "On-device image labelling for search and Memories. Google APIs Terms of Service.", "https://developers.google.com/ml-kit/terms"),
+    Triple("Google Play services Auth", "Google Drive sign-in (drive.file scope only). Google APIs Terms of Service.", "https://developers.google.com/terms"),
 )
 
 @Composable

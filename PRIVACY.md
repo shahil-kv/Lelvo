@@ -1,8 +1,8 @@
 # Privacy policy
 
-Effective 28 November 2026. Applies to the Lelvo apps for iPhone, iPad, Mac and Android.
+Effective 7 December 2026. Applies to the Lelvo apps for iPhone, iPad, Mac and Android.
 
-**In one sentence:** Lelvo sends your photos from your device to your own Telegram account and nowhere else;
+**In one sentence:** Lelvo sends your photos from your device to your own Telegram or Google Drive account and nowhere else;
 the people who make it never receive any of your data.
 
 ## Who we are
@@ -31,10 +31,20 @@ applies to the Sheet. The apps never collect your email.
 
 ## Where your data goes
 
-- **Photos and videos you back up** go directly from your device to a private channel in **your own Telegram
-  account**, over Telegram's encrypted connection. Telegram's [privacy policy](https://telegram.org/privacy) applies
-  to what is stored there.
-- **Your phone number, login code and two-step password** go only to Telegram, to sign you in.
+- **Photos and videos you back up** go directly from your device to whichever storage you choose:
+  - **Your own Telegram account** (a private channel), over Telegram's encrypted connection. Telegram's
+    [privacy policy](https://telegram.org/privacy) applies to what is stored there.
+  - **Your own Google Drive** (a visible `Lelvo` folder created by Lelvo), over HTTPS. Google's
+    [privacy policy](https://policies.google.com/privacy) applies to what is stored there.
+- **Sign-in credentials:** for Telegram, your phone number, login code and two-step password go only to Telegram. For
+  Google Drive, sign-in uses Google's own consent screen with only the non-sensitive `drive.file` scope, so Lelvo can
+  access **only** the folder and encrypted files it creates — never the rest of your Drive, Gmail or Google Photos.
+- **Google API Services User Data Policy (Limited Use):** Lelvo's use and transfer to any other app of information
+  received from Google APIs adheres to the
+  [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including
+  the Limited Use requirements. Because Lelvo has no servers, Google Drive data stays strictly between your device and
+  your own Google Drive and is never transferred to us or any third party, never used for advertising, and never used
+  to train AI or machine-learning models.
 - **End-to-end encryption:** every new library is encrypted on your device before upload, files and their details. Your
   passphrase and the key derived from it never leave your device, and nobody, including us, can recover them.
   Even with encryption on, Telegram can still see each file's approximate size (encrypted files aren't padded), when
@@ -60,29 +70,33 @@ from us.
 
 ## What stays on your device
 
-- Your Telegram session (in an encrypted database), the Telegram app keys and your encryption key, in the Keychain
-  on Apple devices and the Android Keystore on Android, readable only by Lelvo on this device and never synced.
-- A local index of your library (names, dates, sizes, places and Telegram message IDs) so the timeline opens quickly.
-  It is excluded from device backups because it can be rebuilt from Telegram.
+- Your Telegram session (in an encrypted database), the Telegram app keys, your Google Drive refresh token (if you use
+  Google Drive) and your encryption key, in the Keychain on Apple devices and the Android Keystore on Android, readable
+  only by Lelvo on this device and never synced.
+- A local index of your library (names, dates, sizes, places and cloud file IDs) so the timeline opens quickly.
+  It is excluded from device backups because it can be rebuilt from your Telegram or Google Drive library.
 - Caches of thumbnails and items you viewed, with size limits you control.
 - A diagnostic log, which never leaves the device unless you share it yourself. Phone numbers, keys, channel IDs and
   file IDs are removed from it.
 
 **Settings → Sign out and reset** deletes all of this from the device, and so does deleting the app. It doesn't delete
-your library in Telegram.
+your library in Telegram or Google Drive.
 
 ## Keeping and deleting your data
 
 - **On your device:** data stays until you sign out and reset, or delete the app.
-- **In Telegram:** your library stays in your channel until you delete it. Telegram keeps it under its own
-  [privacy policy](https://telegram.org/privacy), and we can't see or delete it for you. You can delete your library
-  from **Settings → Delete library** in Lelvo, delete the channel in the Telegram app, or delete your whole account at
-  [my.telegram.org/delete](https://my.telegram.org/delete).
-- **To stop sharing:** signing out ends Lelvo's access to your Telegram account. You can also end the session in
-  Telegram under Settings → Devices. Turning off Photos access in your phone's or Mac's settings stops new backups.
+- **In Telegram or Google Drive:** your library stays in your own account until you delete it. Telegram or Google keeps
+  it under their own privacy policy, and we can't see or delete it for you. You can delete your library from
+  **Settings → Delete library** in Lelvo (on Telegram this deletes the channel; on Google Drive this moves the Lelvo
+  folder to Drive's Trash, where Google keeps it for 30 days), or manage it directly in Telegram or Google Drive.
+- **To stop sharing:** signing out removes this device's access token and local data without signing out your other
+  devices. You can revoke Lelvo's access completely at any time in Telegram (**Settings → Devices**) or in your Google
+  Account (**Security → Third-party apps & services**). Turning off Photos access in your phone's or Mac's settings
+  stops new backups.
 
-Telegram is the only company that receives your photos, and only because you sign in and choose to back up. Apart from
-the place and map requests above, we don't share data with anyone, so no other company has to protect it.
+Telegram or Google (whichever storage you choose) is the only company that receives your encrypted backup files, and
+only because you sign in and choose to back up. Apart from the place and map requests above, we don't share data with
+anyone, so no other company has to protect it.
 
 Lelvo has no ads, no in-app purchases and no payments of any kind.
 

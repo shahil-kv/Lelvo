@@ -113,11 +113,11 @@ import LelvoCore
     }
 
     @Test func parsesDebugKindsAndFallsBackToRelease() {
-        #expect(StorageKind.parseList(nil) == [.telegram])
-        #expect(StorageKind.parseList("nonsense") == [.telegram])
+        #expect(StorageKind.parseList(nil) == OnboardingCopy.releaseKinds)
+        #expect(StorageKind.parseList("nonsense") == OnboardingCopy.releaseKinds)
         #expect(StorageKind.parseList("telegram, drive") == [.telegram, .drive])
         #expect(OnboardingCopy(kinds: [.drive, .drive, .telegram], deviceName: "iPhone", isMac: false).kinds == [.drive, .telegram])
-        #expect(OnboardingCopy(kinds: [], deviceName: "iPhone", isMac: false).kinds == [.telegram])
+        #expect(OnboardingCopy(kinds: [], deviceName: "iPhone", isMac: false).kinds == OnboardingCopy.releaseKinds)
     }
 
     @Test func coverCaptions() {

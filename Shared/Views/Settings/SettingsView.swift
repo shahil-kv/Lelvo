@@ -392,10 +392,18 @@ struct AboutView: View {
                 Link(destination: AppLinks.license) { Label("GNU General Public License v3.0", systemImage: "doc.text") }
                 NavigationLink { AcknowledgementsView() } label: { Label("Acknowledgements", systemImage: "heart.text.square") }
             } header: { Text("Free and open source") }
-            Section {
-                Text("Lelvo uses the Telegram API. It isn't made, endorsed or supported by Telegram.")
-                    .foregroundStyle(.secondary)
-            } header: { Text("Telegram") }
+            if AppEnvironment.shared.usesTelegram || OnboardingCopy.current.kinds.contains(.telegram) {
+                Section {
+                    Text("Lelvo uses the Telegram API. It isn't made, endorsed or supported by Telegram.")
+                        .foregroundStyle(.secondary)
+                } header: { Text("Telegram") }
+            }
+            if !AppEnvironment.shared.usesTelegram || OnboardingCopy.current.kinds.contains(.drive) {
+                Section {
+                    Text("Lelvo uses the Google Drive API with access only to files it creates. It isn't made, endorsed or supported by Google.")
+                        .foregroundStyle(.secondary)
+                } header: { Text("Google Drive") }
+            }
         }
         .navigationTitle("About")
     }

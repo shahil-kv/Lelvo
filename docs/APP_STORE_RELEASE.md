@@ -330,9 +330,17 @@ Background modes: "processing" and "fetch" are used to continue the user-started
 NO PURCHASES IN 1.0: the app is free and offers no in-app purchases or subscriptions. Paid
 features are not offered or shown in this version.
 
-SIGN IN WITH APPLE (4.8): Lelvo is a client for the user's own Telegram account and stores
-photos only there, so signing in with Telegram is required to reach that account. The app
-creates no account of its own, so it offers no other login and has no account to delete.
+GOOGLE DRIVE: Users can choose either Telegram or Google Drive to store their encrypted photo
+library. Google sign-in uses ASWebAuthenticationSession with PKCE and requests only the
+non-sensitive drive.file scope (so Lelvo can access only the folder and encrypted files it
+creates, never the rest of the user's Drive). Our Google OAuth consent screen branding is
+verified by Google, and our privacy policy at https://lelvo.app/privacy includes the Google
+API Services User Data Policy (Limited Use) disclosure.
+
+SIGN IN WITH APPLE (4.8): Lelvo has no Lelvo account and no servers. Signing in with Telegram
+or Google connects the user's own third-party cloud storage (Telegram channel or Google Drive
+folder) where their encrypted photos live, rather than creating or signing into a Lelvo
+account, so Sign in with Apple does not apply.
 
 IPAD: Lelvo 1.0 is built for iPhone and runs on iPad in iPhone compatibility mode.
 

@@ -27,7 +27,7 @@ import java.io.File
 /** What the user reads when a library can't be used. Same sentences as iOS `LibraryError`, plus Android's E2E-only rule. */
 class LibraryException(message: String) : Exception(message) {
     companion object {
-        val notALibrary = LibraryException("That channel isn't a Lelvo library. Pick another channel or create a new library.")
+        val notALibrary = LibraryException("That isn't a Lelvo library. Pick another one or create a new library.")
         val wrongPassphrase = LibraryException("That passphrase or recovery key doesn't open this library.")
         val wrongRecoveryKey = LibraryException("That recovery key doesn't open this library. Check each group of four characters and try again.")
         val noRecoveryKey = LibraryException("This older library doesn't have a recovery key yet. Open it on a device where it's already unlocked and add one in Settings.")

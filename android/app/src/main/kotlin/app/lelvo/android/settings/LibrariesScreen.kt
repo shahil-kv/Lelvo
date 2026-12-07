@@ -56,6 +56,7 @@ import app.lelvo.android.library.LibrarySetup
 import app.lelvo.android.library.NewLibraryPage
 import app.lelvo.android.shell.Messages
 import app.lelvo.android.ui.theme.Lelvo
+import app.lelvo.core.storage.StorageError
 import app.lelvo.data.LibraryException
 import app.lelvo.data.LibraryService.ChannelChoice
 import app.lelvo.telegram.TelegramException
@@ -64,6 +65,7 @@ import kotlinx.coroutines.launch
 
 private fun Throwable.sentence(): String = when (this) {
     is LibraryException -> message.orEmpty()
+    is StorageError -> userMessage
     is TelegramException -> friendly
     else -> "Something went wrong. Try again."
 }

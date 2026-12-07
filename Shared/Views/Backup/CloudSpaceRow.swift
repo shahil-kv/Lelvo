@@ -11,10 +11,12 @@ struct CloudSpaceRow: View {
         if !AppEnvironment.shared.usesTelegram {
             LabeledContent {
                 if let free {
+                    // Google Drive reports quotas in binary GiB/TiB (e.g. 15 GiB, 5 TiB); format with `.binary` to match Drive's UI.
+                    let text = ByteCountFormatter.string(fromByteCount: free, countStyle: .binary)
                     if free < 1 << 30 {
-                        StatusPill(text: "\(Format.bytes(free)) left", symbol: "exclamationmark.triangle.fill", tint: DS.ColorToken.attention)
+                        StatusPill(text: "\(text) left", symbol: "exclamationmark.triangle.fill", tint: DS.ColorToken.attention)
                     } else {
-                        Text(Format.bytes(free))
+                        Text(text)
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }

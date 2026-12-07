@@ -485,7 +485,8 @@ class DriveProvider(
         /** Waits between asks for a checksum Drive hasn't worked out yet (0 = at once). Same as iOS. */
         internal val CHECKSUM_WAITS_MS = longArrayOf(0, 1_000, 2_000, 4_000)
 
-        const val PARALLEL_UPLOADS: Int = 2
+        /** Parallel uploads for Google Drive (stays well under Google's ~10 req/s limit; Telegram stays at 2). */
+        const val PARALLEL_UPLOADS: Int = 4
         private const val FOLDER_CHECK_TTL_SECONDS: Long = 60L
 
         /**

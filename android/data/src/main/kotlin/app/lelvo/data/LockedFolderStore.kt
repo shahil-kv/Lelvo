@@ -40,8 +40,10 @@ class LockedFolderStore(context: Context) {
     /** Legacy API used by older UI; prefer [syncedLockedIds] + [pendingLocalIds]. */
     val ids: StateFlow<Set<String>> get() = syncedLockedIds
 
-    fun reloadForLibrary(chatId: Long?) {
-        chatKey = chatId?.toString() ?: "none"
+    fun reloadForLibrary(chatId: Long?) = reloadForLibrary(chatId?.toString())
+
+    fun reloadForLibrary(libraryKey: String?) {
+        chatKey = libraryKey ?: "none"
         _pending.value = p.getStringSet(pendingKey(chatKey), null)?.toSet() ?: emptySet()
         _setUp.value = p.getBoolean(setupKey(chatKey), false) || _pending.value.isNotEmpty()
         _unlocked.value = false

@@ -8,10 +8,9 @@ task before coding, and updates **Resume here** plus the session log before endi
 - **Phase:** 3 of 8 (Google Drive code complete — Debug-only; waiting on live/40k tests & Release flip). Phase 1
   (Onboarding), Phase 2 (Storage abstraction), and Phase 3 Drive stage 1 + stage 2 parity (incl. multi-device Recently
   Deleted, Favorites, Albums, and Locked Folder notes on Drive) are built on Core, iOS, macOS, and Android.
-- **Branch:** `phase2` (8 commits ahead of `main`, HEAD `80e18d1`), **plus uncommitted/untracked files** ready for
-  `rules-reviewer` and clean commits.
-- **Build & test status (verified 2026-12-01):**
-  - Swift core (`Scripts/build.sh test`): **686/686 pass** (95 suites)
+- **Branch:** `phase2` (synced to `main` @ `80a79e1` — `phase2` had been squash-merged into `main` at `470b332`, so `phase2` now includes all `1.1.0`–`1.2.2` releases plus Drive P0/P1 audit fixes ready to commit).
+- **Build & test status (verified 2026-12-07):**
+  - Swift core (`Scripts/build.sh test`): **708/708 pass** (98 suites)
   - iOS (`Scripts/build.sh ios`) & macOS (`Scripts/build.sh mac`): **build succeeded**
   - Android (`:core:test`, `:data:testDebugUnitTest`, `:app:assembleDebug`, `:data:compileReleaseKotlin`): **all pass**
 - **In the uncommitted working tree (2026-12-01):**
@@ -54,6 +53,17 @@ task before coding, and updates **Resume here** plus the session log before endi
 | Review & commit uncommitted batch; Drive stage 2 parity | Unclaimed (ready for next session) | 2026-12-01 | `phase2` |
 
 ## Session Log
+
+- **2026-12-07 (Gemini):** Synced `phase2` cleanly to `main` (`80a79e1`, bringing in `1.1.0`–`1.2.2`), locked **Q15**
+  (**Free** = 1 library on Telegram OR Google Drive; **Plus** = multi-copy, multiple libraries, Smart search/OCR,
+  Locked Folder, Smart cleanup, Desktop folder backup, S3/WebDAV/NAS, Encrypted share links; **Pro** = Lelvo Cloud) in
+  `QUESTIONS.md` and `marketing/PRO_STRATEGY.md`, and completed full Apple + Android Telegram-hardcoding / Drive audit.
+  Fixed all P0/P1 Drive bugs on both platforms (`LockedFolderStore` keying by `location.key`, `LibrarySnapshots` /
+  `LibraryChoices` keyed by `location.key`, `scanDrive(full:)` stale note pruning + `followDriveChanges` trash sync,
+  Android `Duplicates.removeCloudDuplicates` using `allRefs`, Android `LibraryScanner.merge` reading queued meta by
+  `location.key`, `DriveUploadSessionFile` backup exclusion + reset cleanup, `TakeoutImporter` Drive part limit,
+  bypassing Telegram upload pacing on Drive, and provider-neutral error/UI copy). All Swift/iOS/macOS/Android builds
+  and unit tests pass.
 
 - **2026-12-01 (Gemini):** Audited repo state and verified all builds/tests green (Swift core 684/684, iOS & macOS clean,
   Android `:core:test` + `:data:testDebugUnitTest` + `:app:assembleDebug` pass). Refreshed `PROGRESS.md`, `PLAN.md`, and

@@ -28,16 +28,33 @@ final class BackupActivity: ObservableObject {
     private var rates: [String: (name: String, rate: TransferRate)] = [:]
     private var estimator: BackupTimeEstimator?
 
-    /// Coarse human-readable estimate for the whole run (e.g. "About 15 min left"), nil while warming up or paused.
+    /// Coarse human-readable estimate for the whole run (e.g. "About 15 min left"), nil while warming up, paused, or
+    /// when a long initial backup would take over 90 minutes (avoids scary multi-hour countdowns).
     var overallTimeLeft: String? {
-        guard isRunning, total > 0, notice == nil, let seconds = overallSecondsLeft else { return nil }
+        guard isRunning, total > 0, notice == nil, let seconds = overallSecondsLeft,
+              seconds <= BackupTimeEstimator.maxDisplaySeconds else { return nil }
         return BackupTimeEstimator.format(seconds)
     }
 
-    /// Compact estimate for tight rows and Dynamic Island (e.g. "~15m left", "~3h 45m left").
+    /// Compact estimate for tight rows and Dynamic Island (e.g. "~15m left"), nil above 90 minutes.
     var shortOverallTimeLeft: String? {
-        guard isRunning, total > 0, notice == nil, let seconds = overallSecondsLeft else { return nil }
+        guard isRunning, total > 0, notice == nil, let seconds = overallSecondsLeft,
+              seconds <= BackupTimeEstimator.maxDisplaySeconds else { return nil }
         return BackupTimeEstimator.formatShort(seconds)
+    }
+
+    /// True when the estimated time remaining exceeds 90 minutes (a large initial backup).
+    var isLongRun: Bool {
+        isRunning && total > 0 && notice == nil && (overallSecondsLeft ?? 0) > BackupTimeEstimator.maxDisplaySeconds
+    }
+
+    /// Calm status shown instead of a multi-hour countdown on large runs.
+    var longRunLabel: String {
+        #if os(macOS)
+        return "Keep Lelvo open"
+        #else
+        return Prefs.autoBackup ? "Continues while charging" : "Keep Lelvo open"
+        #endif
     }
 
     /// True while a backup run is active and still gathering enough throughput data to show an overall ETA.
@@ -103,6 +120,8 @@ final class BackupActivity: ObservableObject {
         var name: String
         var sent: Int64
         var total: Int64
+        /// Last time this lane published progress, so the UI shows an actively moving upload instead of a stalled/encoding one.
+        var updatedAt: Date = Date()
     }
 
     /// Items not yet handled in the current run.
@@ -262,15 +281,30 @@ final class BackupEngine: @unchecked Sendable {
     static let uploadSpacing: TimeInterval = 1.5
     private var nextUploadStart = Date.distantPast
 
-    private var uploadSlots = UploadSlots(limit: BackupEngine.maxConcurrentUploads)
+    private var uploadSlots = UploadSlots(limit: BackupEngine.maxDriveUploads)
     private var uploadPacing = UploadPacing()
+
+    /// True when the device is noticeably hot (.serious or .critical): skip optional video/DNG transcoding and scale
+    /// back parallel upload lanes so the phone cools down while originals still back up safely.
+    private static var isDeviceHot: Bool {
+        let s = ProcessInfo.processInfo.thermalState
+        return s == .serious || s == .critical
+    }
 
     /// False if the run was paused or cancelled first. A cancelled task's sleep returns at once, so without the check this
     /// would spin for as long as a note holds the slot.
     private func acquireLaneSlot(isCancelled: () -> Bool) async -> Bool {
         while !gate.withLock({
-            let cap = uploadPacing.maxConcurrent(freshSession: env.td.isFreshLoginSession, normalLimit: BackupEngine.maxConcurrentUploads)
-            return uploadSlots.acquireForLane(activeLimit: cap)
+            let thermal = ProcessInfo.processInfo.thermalState
+            let baseCap = env.usesTelegram
+                ? uploadPacing.maxConcurrent(freshSession: env.td.isFreshLoginSession, normalLimit: BackupEngine.maxConcurrentUploads)
+                : BackupEngine.maxDriveUploads
+            let thermalCap: Int = switch thermal {
+            case .critical: 1
+            case .serious: min(baseCap, 2)
+            default: baseCap
+            }
+            return uploadSlots.acquireForLane(activeLimit: min(baseCap, thermalCap))
         }) {
             if isCancelled() || Task.isCancelled { return false }
             try? await Task.sleep(nanoseconds: 200_000_000)
@@ -347,6 +381,7 @@ final class BackupEngine: @unchecked Sendable {
     }
 
     private func paceUploadStart() async {
+        guard env.usesTelegram else { return }
         let wait: TimeInterval = gate.withLock {
             let spacing = uploadPacing.spacing(freshSession: env.td.isFreshLoginSession)
             let slot = max(Date(), nextUploadStart)
@@ -357,10 +392,13 @@ final class BackupEngine: @unchecked Sendable {
     }
 
     func recordSendSuccess() {
+        guard env.usesTelegram else { return }
         gate.withLock { uploadPacing.recordSendSuccess(freshSession: env.td.isFreshLoginSession) }
     }
 
+    /// Telegram strictly stays at 2 parallel uploads (AGENTS.md rule 3); Google Drive uses 4.
     static let maxConcurrentUploads = 2
+    static let maxDriveUploads = DriveProvider.parallelUploads
 
     private unowned let env: AppEnvironment
     private let gate = NSLock()
@@ -878,7 +916,12 @@ final class BackupEngine: @unchecked Sendable {
             await publish { $0.isStarting = false }
             return summary
         }
-        defer { gate.withLock { running = false; laneTask = nil; activeQueue = nil } }
+        // Pause foreground Vision ML search indexing while uploading so CPU/Neural Engine + radio don't stack heat.
+        env.search.stopForeground()
+        defer {
+            gate.withLock { running = false; laneTask = nil; activeQueue = nil }
+            env.search.indexInForeground()
+        }
         let isCancelled: @Sendable () -> Bool = { [weak self] in
             callerCancelled() || (self?.isPauseRequested ?? false) || (self?.isSwitchStopRequested ?? false) || (self?.isFrozenStopRequested ?? false)
         }
@@ -1000,12 +1043,13 @@ final class BackupEngine: @unchecked Sendable {
         // ends the run soon after the deadline. Seen on the iPhone: a run meant for 25 s lasted 54 s.
         let startBy = shortRun ? deadline?.addingTimeInterval(-8) : deadline
         let counter = Counter()
+        let laneCount = env.usesTelegram ? Self.maxConcurrentUploads : Self.maxDriveUploads
         let lanes = Task { await withTaskGroup(of: Void.self) { group in
-            for lane in 0..<Self.maxConcurrentUploads {
+            for lane in 0..<laneCount {
                 group.addTask { [self] in
                     while let item = await queue.next() {
                         if let cause = currentRunStopCause {
-                            if await queue.drain() { appLog("Backup stopped: \(cause.message)") }
+                            if await queue.drain() { appLog("Backup stopped: \(cause.message(for: env.library.location?.kind))") }
                             break
                         }
                         if isCancelled() || startBy.map({ Date() > $0 }) == true {
@@ -1514,12 +1558,11 @@ final class BackupEngine: @unchecked Sendable {
             // Locked Folder pending (phone-only hide): now that we have a cloud id, sync lock to every device (#129).
             await promoteLock(of: localId, to: item)
             // The fast version, from the file that's already here: no extra download, so the video plays at once
-            // from the cloud later. Optional: a failure never undoes the backup. Skip under critical thermal pressure
-            // or if Wi-Fi dropped to cellular mid-upload.
-            let thermal = ProcessInfo.processInfo.thermalState
+            // from the cloud later. Optional: a failure never undoes the backup. Skip under serious/critical thermal
+            // pressure or if Wi-Fi dropped to cellular mid-upload (it fills in later once the device cools down).
             var uploadedSP = item.hasStreamingCopy
             if item.kind == .video, Prefs.streamingCopies, StreamingCopyPolicy.shouldMake(item),
-               !isCancelled(), thermal != .critical, await hasUnmeteredNetwork(isCancelled: isCancelled) {
+               !isCancelled(), !Self.isDeviceHot, await hasUnmeteredNetwork(isCancelled: isCancelled) {
                 let source = exp.editedURL ?? exp.primaryURL
                 let backedUp = item
                 do {
@@ -1533,7 +1576,7 @@ final class BackupEngine: @unchecked Sendable {
             }
             // A big photo's screen copy, from the file that's already here. Optional, like the fast version.
             var uploadedD = item.hasScreenCopy
-            if item.kind != .video, ScreenCopyPolicy.shouldMake(item), !isCancelled(),
+            if item.kind != .video, ScreenCopyPolicy.shouldMake(item), !isCancelled(), !Self.isDeviceHot,
                await hasUnmeteredNetwork(isCancelled: isCancelled) {
                 let backedUp = item
                 do {
@@ -1754,7 +1797,7 @@ final class BackupEngine: @unchecked Sendable {
                 item = (try store.item(id: itemId)) ?? item
             }
             if item.kind == .video, Prefs.streamingCopies, StreamingCopyPolicy.shouldMake(item),
-               ProcessInfo.processInfo.thermalState != .critical, await hasUnmeteredNetwork(isCancelled: { Task.isCancelled }) {
+               !Self.isDeviceHot, await hasUnmeteredNetwork(isCancelled: { Task.isCancelled }) {
                 save(item)
                 do {
                     _ = try await uploadStreamingCopy(item, laneKey: laneKey,
@@ -2095,7 +2138,7 @@ final class BackupEngine: @unchecked Sendable {
                         stopReason = "Connect to Wi-Fi to continue optimizing."
                         break
                     }
-                    if ProcessInfo.processInfo.thermalState == .critical {
+                    if Self.isDeviceHot {
                         stopReason = "Paused because this \(Device.name) is warm. Try again once it cools down."
                         break
                     }
@@ -2297,7 +2340,7 @@ final class BackupEngine: @unchecked Sendable {
         for item in candidates where made < limit {
             if isCancelled() || deadline.map({ Date() > $0 }) == true { break }
             if await blocker() != nil || networkAllowance() != .everything { break }
-            if ProcessInfo.processInfo.thermalState == .critical { break }
+            if Self.isDeviceHot { break }
             await waitForFloodPause(isCancelled: isCancelled)
             await paceUploadStart()
             do {
@@ -2429,7 +2472,7 @@ final class BackupEngine: @unchecked Sendable {
             gate.withLock { if runStopCause == nil { runStopCause = cause } }
             item.job = JobMachine.reduce(item.job, .interrupted)
             save(item)
-            AppLog.shared.warn("Backup run will stop: \(cause.message)")
+            AppLog.shared.warn("Backup run will stop: \(cause.message(for: env.library.location?.kind))")
             return .skipped
         }
         // Out of space with room left on the device: this file alone doesn't fit. Five retries would fail the same way.

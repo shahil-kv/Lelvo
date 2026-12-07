@@ -124,12 +124,12 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         // A run that never wrote its record was ended with the process (Android's kill, a force stop): count it.
         prefs.recordKilledRuns().takeIf { it > 0 }?.let { AppLog.info("Backup runs ended with the last process: $it") }
         pro = app.lelvo.data.ProStore(this)
-        lockedFolder = app.lelvo.data.LockedFolderStore(this).also { it.reloadForLibrary(library.chatId) }
+        lockedFolder = app.lelvo.data.LockedFolderStore(this).also { it.reloadForLibrary(library.location?.key) }
         files = TdFiles(telegram)
         uploads = app.lelvo.telegram.TdUploads(telegram, files)
         val pacer = app.lelvo.data.storage.TelegramUploadPacer(
             beforeSend = { backup.waitForFlood() },
-            isFreshSession = { telegram.isFreshLoginSession },
+            isFreshSession = { library.usesTelegram && telegram.isFreshLoginSession },
         )
         storage = app.lelvo.data.storage.ActiveStorage(
             td = telegram,
@@ -163,6 +163,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         motion = app.lelvo.data.media.MotionVideos(this)
         search = app.lelvo.data.search.SearchService(this, store, photos)
         backup = app.lelvo.data.backup.BackupEngine(this, store, library, scanner, uploads, storage, photos, linker, prefs, reader)
+        search.isBackupRunning = { backup.isRunning }
         freeUpSpace = app.lelvo.data.backup.FreeUpSpaceService(store, scanner, storage, backup.phone)
         duplicates = app.lelvo.data.backup.Duplicates(store, scanner, storage, backup.phone)
         similar = app.lelvo.data.backup.SimilarPhotosService(this, store, photos, media)
@@ -272,8 +273,8 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         }
         withContext(Dispatchers.IO) {
             // Signing in again after the session ended elsewhere must not undo deletes or back up deleted photos again.
-            val chat = library.chatId
-            if (keepingChoices && chat != null) choices.save(chat, store) else if (!keepingChoices) choices.removeAll()
+            val key = library.location?.key
+            if (keepingChoices && key != null) choices.save(key, store) else if (!keepingChoices) choices.removeAll()
             store.deleteAll()
             library.forget()
             prefs.reset()
@@ -287,7 +288,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             // Remove any leftover plaintext share/copy/staging files, Locked Folder prefs, and Drive upload sessions.
             listOf("Share", "Copy", "backup", "Downloading").forEach { java.io.File(cacheDir, it).deleteRecursively() }
             getSharedPreferences("locked_folder", MODE_PRIVATE).edit().clear().apply()
-            lockedFolder.reloadForLibrary(null)
+            lockedFolder.reloadForLibrary(null as String?)
             java.io.File(noBackupFilesDir, "drive-upload-sessions.json").delete()
         }
         AppLog.info("Reset finished")

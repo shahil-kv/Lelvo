@@ -71,15 +71,17 @@ class SearchService(context: Context, private val store: LibraryStore, private v
 
     @Volatile private var touchedAt = 0L
 
+    /** Set by the app so ML Kit photo labelling pauses while a backup run is actively uploading (prevents thermal stacking). */
+    @Volatile var isBackupRunning: () -> Boolean = { false }
+
     /**
-     * The user touched the screen. Reading photos waits until they've stopped for [IDLE_MS]: decoding files and
-     * running the labeller compete with scrolling for the CPU and memory, and in a library of thousands the grid
-     * stuttered while a first pass ran.
+     * The user touched the screen. Reading photos waits until they've stopped for [IDLE_MS] and no backup run is active:
+     * decoding files and running the labeller compete with scrolling and active uploads for CPU, memory, and heat.
      */
     fun noteTouch() { touchedAt = System.currentTimeMillis() }
 
     private suspend fun waitForIdle() {
-        while (System.currentTimeMillis() - touchedAt < IDLE_MS) delay(250)
+        while (System.currentTimeMillis() - touchedAt < IDLE_MS || isBackupRunning()) delay(250)
     }
 
     /** Where a photo on this phone was taken, if it says and was read. */

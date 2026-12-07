@@ -26,6 +26,8 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>GoogleClientID</key>
+	<string>$(GOOGLE_IOS_CLIENT_ID)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
@@ -33,9 +35,9 @@
 	<key>NSFaceIDUsageDescription</key>
 	<string>Lelvo uses Face ID to unlock your Locked Folder, access your saved recovery key, and confirm before deleting a library.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Lelvo saves photos you download from your Telegram backup back into your library.</string>
+	<string>Lelvo saves photos you download from your cloud library back into your Photos library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Lelvo backs up your photos and videos to your own private Telegram channel and shows them in one timeline.</string>
+	<string>Lelvo backs up your photos and videos to your own Telegram or Google Drive library and shows them in one timeline.</string>
 	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
 	<true/>
 	<key>TDAPIHash</key>

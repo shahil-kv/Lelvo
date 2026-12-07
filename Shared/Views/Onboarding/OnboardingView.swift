@@ -490,6 +490,10 @@ final class OnboardingModel: ObservableObject {
             if let drive = channel.drive {
                 // Drive libraries are always end-to-end encrypted: the passphrase comes next.
                 _ = try await self.env.library.useExisting(drive: drive)
+                let env = self.env
+                let key = LibraryLocation.drive(folderId: drive.folderId, libraryId: drive.libraryId).key
+                let waiting = await Task.detached(priority: .userInitiated) { LibrarySnapshots.restoreChoices(libraryKey: key, store: env.store) }.value
+                if waiting { TrashSync.shared.schedule(); MetaSync.shared.schedule() }
                 self.step = .unlock
                 return
             }
