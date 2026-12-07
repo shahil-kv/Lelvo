@@ -1213,6 +1213,7 @@ final class LibraryService: @unchecked Sendable {
         guard let location, case .drive = location else { throw LibraryError.noLibrary }
         guard isUnlocked else { throw LibraryError.locked }
         guard let provider = AppEnvironment.shared.storage(for: location) as? DriveProvider else { throw StorageError.authExpired }
+        let scanStarted = Foundation.Date()
         repairDriveHeaderOnce(provider, location: location)
         let seenUpTo = store.meta(Self.driveSeenUpToKey).flatMap(Double.init).map(Foundation.Date.init(timeIntervalSince1970:))
         let full = requestedFull || seenUpTo == nil || store.meta(Self.repairedKey) == nil
@@ -1269,8 +1270,8 @@ final class LibraryService: @unchecked Sendable {
         }
         if covered {
             // Notes no longer in Drive (removed after 30 days, compacted, or deleted while changes token was missing).
-            // Only prune notes older than the newest object seen so a note sent during this scan is never dropped.
-            let cutoff = objects.map(\.date).max() ?? .distantPast
+            // Cap the cutoff at `scanStarted` (and newest listed object) so a note sent while listing is never pruned.
+            let cutoff = min(scanStarted, objects.map(\.date).max() ?? scanStarted)
             let trashInDrive = Set(trashFound.map(\.ref.id))
             let staleTrash = try store.trashNotes().filter { !$0.storageKey.isEmpty && !trashInDrive.contains($0.storageKey) && $0.date <= cutoff }.map(\.storageKey)
             if !staleTrash.isEmpty { try store.removeTrashNotes(keys: staleTrash) }
@@ -1373,7 +1374,9 @@ final class LibraryService: @unchecked Sendable {
                 try? store.removeTrashNotes(keys: found.gone)
                 try? store.removeMetaNotes(keys: found.gone)
                 applyDriveDeletes(found.gone)
-                if removedTrash { await TrashSync.shared.followOtherDevice() }
+                // Run after `scanDrive` returns and releases `scanGate` — `followOtherDevice` calls `scan(full: false)`
+                // which would otherwise deadlock waiting on the same gate.
+                if removedTrash { Task.detached { await TrashSync.shared.followOtherDevice() } }
             }
             store.setMeta(Self.driveChangesKey, found.next)
         } catch {

@@ -109,6 +109,9 @@ class DriveHttp(
     private val jitterProvider: () -> Double = { Random.nextDouble(0.0, 1.0) },
     private val sleeper: suspend (Long) -> Unit = { ms -> delay(ms) },
 ) {
+    private val idPoolLock = Any()
+    private val idPool = ArrayDeque<String>()
+
     init {
         require(chunkSizeBytes > 0) { "chunkSizeBytes must be positive" }
     }
@@ -180,6 +183,21 @@ class DriveHttp(
         val ids = parseJsonObject(resp.body)["ids"] as? JsonArray
         return (ids?.firstOrNull() as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
             ?: throw StorageError.TransientServerError
+    }
+
+    /** Reserves a batch of Drive file ids so multipart uploads stay 1-RTT while retries never create untracked copies. */
+    private suspend fun nextFileId(): String {
+        synchronized(idPoolLock) { idPool.removeFirstOrNull() }?.let { return it }
+        val url = "$apiBaseUrl/drive/v3/files/generateIds?count=50&space=drive&type=files"
+        val resp = executeWithRetry("GET", url)
+        val ids = (parseJsonObject(resp.body)["ids"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
+            .orEmpty()
+        if (ids.isEmpty()) throw StorageError.TransientServerError
+        synchronized(idPoolLock) {
+            for (i in 1 until ids.size) idPool.addLast(ids[i])
+        }
+        return ids[0]
     }
 
     /** The same pause the retries use, so tests see every wait. */
@@ -594,8 +612,11 @@ class DriveHttp(
         appProperties: Map<String, String>,
         progress: (Long) -> Unit,
     ): DriveFileMeta {
+        // Reserve the file id up front so a retry after a lost response hits 409 Conflict instead of creating an orphan.
+        val id = nextFileId()
         val url = "$uploadBaseUrl/upload/drive/v3/files?uploadType=multipart&fields=${enc(FILE_FIELDS)}"
         val fields = linkedMapOf<String, JsonElement>(
+            "id" to JsonPrimitive(id),
             "name" to JsonPrimitive(name),
             "parents" to JsonArray(listOf(JsonPrimitive(folderId))),
         )
@@ -613,12 +634,18 @@ class DriveHttp(
         out.write("\r\n--$boundary\r\nContent-Type: $OCTET_STREAM\r\n\r\n".toByteArray(Charsets.UTF_8))
         out.write(fileBytes)
         out.write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
-        val resp = executeWithRetry(
-            method = "POST",
-            url = url,
-            contentType = "multipart/related; boundary=$boundary",
-            body = out.toByteArray(),
-        )
+        val resp = try {
+            executeWithRetry(
+                method = "POST",
+                url = url,
+                contentType = "multipart/related; boundary=$boundary",
+                body = out.toByteArray(),
+            )
+        } catch (e: StorageError.Refused) {
+            val existing = getFileMeta(id) ?: throw e
+            progress(totalSize)
+            return existing
+        }
         progress(totalSize)
         return parseFileMeta(parseJsonObject(resp.body))
     }

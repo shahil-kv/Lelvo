@@ -47,6 +47,7 @@ class MediaReader(
     private val remoteIds = ConcurrentHashMap<Long, String>()
     /** item/role → CGFE header. */
     private val headers = ConcurrentHashMap<String, ByteArray>()
+    private val headerGen = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
     private val chunks = DecryptedChunkCache()
 
     fun parts(item: LibraryItem, role: String): List<RemoteFile> = item.parts[role].orEmpty()
@@ -104,7 +105,10 @@ class MediaReader(
     private suspend fun reader(item: LibraryItem, role: String, streaming: Boolean = false): CgfeRandomReader {
         val master = library.keys?.master ?: throw MediaException.locked
         val key = "${item.id}/$role"
-        val header = headers[key] ?: readStream(item, role, ByteRange(0, FileCrypto.HEADER_LENGTH.toLong()), streaming = streaming).also { headers[key] = it }
+        val gen = headerGen.computeIfAbsent(key) { java.util.concurrent.atomic.AtomicInteger(0) }.get()
+        val header = headers[key] ?: readStream(item, role, ByteRange(0, FileCrypto.HEADER_LENGTH.toLong()), streaming = streaming).also {
+            if (headerGen[key]?.get() == gen) headers[key] = it
+        }
         return CgfeRandomReader(header, streamSize(item, role), master)
     }
 
@@ -206,12 +210,15 @@ class MediaReader(
 
     /** A resource was replaced (a remade fast version): its old header and decrypted chunks must not be read against the new bytes. */
     fun forget(itemId: String, role: String) {
-        headers.remove("$itemId/$role")
-        chunks.remove("$itemId/$role")
+        val key = "$itemId/$role"
+        headerGen.computeIfAbsent(key) { java.util.concurrent.atomic.AtomicInteger(0) }.incrementAndGet()
+        headers.remove(key)
+        chunks.remove(key)
     }
 
     fun forgetCaches() {
         remoteIds.clear()
+        headerGen.values.forEach { it.incrementAndGet() }
         headers.clear()
         chunks.removeAll()
     }

@@ -81,6 +81,8 @@ jobs:
         with:
           td-api-id: ${{ secrets.TD_API_ID }}
           td-api-hash: ${{ secrets.TD_API_HASH }}
+          google-ios-client-id: ${{ secrets.GOOGLE_IOS_CLIENT_ID }}
+          google-mac-client-id: ${{ secrets.GOOGLE_MAC_CLIENT_ID }}
       - name: Archive (unsigned)
         run: |
           xcodebuild archive -project Lelvo.xcodeproj -scheme Lelvo -configuration Release \
@@ -169,6 +171,8 @@ jobs:
         with:
           td-api-id: ${{ secrets.TD_API_ID }}
           td-api-hash: ${{ secrets.TD_API_HASH }}
+          google-ios-client-id: ${{ secrets.GOOGLE_IOS_CLIENT_ID }}
+          google-mac-client-id: ${{ secrets.GOOGLE_MAC_CLIENT_ID }}
       - name: Build (Release, Apple silicon and Intel)
         run: |
           xcodebuild build -project Lelvo.xcodeproj -scheme LelvoMac -configuration Release \

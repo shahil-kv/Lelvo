@@ -141,12 +141,12 @@ final class StreamingAsset: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
             try Task.checkCancellation()
             let started = Date()
             // Small pieces at the start of a Telegram file (TDLib buffers ahead locally); on Google Drive each read is
-            // an HTTPS Range call, so larger slices (1 MiB start, 4 MiB steady) cut round-trips 4x and stay gentler on
-            // Drive's per-second request limit.
+            // an HTTPS Range call matching one 1 MiB CGFE chunk so AVPlayer gets bytes as soon as each chunk decrypts
+            // (a 4 MiB slice stalled first playback for ~7 s on cellular).
             let isTelegram = AppEnvironment.shared.usesTelegram
             let piece: Int64 = isTelegram
                 ? (offset < Self.startRegion ? Self.startSlice : Self.slice)
-                : (offset < Self.startRegion ? (1 << 20) : (4 << 20))
+                : (1 << 20)
             let chunk = try await reader.read(item, role: role, range: offset ..< min(end, offset + piece), streaming: true)
             if chunk.isEmpty { break }
             StreamingThroughput.shared.record(bytes: chunk.count, seconds: Date().timeIntervalSince(started))

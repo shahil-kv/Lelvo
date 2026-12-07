@@ -320,7 +320,8 @@ final class BackupEngine: @unchecked Sendable {
     /// A `FLOOD_WAIT` from the note holds the backup too, and the note is tried again once it's over.
     func withNoteSlot(_ send: () async throws -> Void) async throws {
         while true {
-            while !gate.withLock({ uploadSlots.acquireForNote() }) {
+            let noteCap = env.usesTelegram ? BackupEngine.maxConcurrentUploads : BackupEngine.maxDriveUploads
+            while !gate.withLock({ uploadSlots.acquireForNote(activeLimit: noteCap) }) {
                 do { try await Task.sleep(nanoseconds: 200_000_000) } catch {
                     gate.withLock { uploadSlots.stopWaitingForNote() }
                     throw error

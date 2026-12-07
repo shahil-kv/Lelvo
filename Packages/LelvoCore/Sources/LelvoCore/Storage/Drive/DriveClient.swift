@@ -119,6 +119,13 @@ public struct DriveClient: Sendable {
     public static let folderMime = "application/vnd.google-apps.folder"
     static let fileFields = "id,name,size,sha256Checksum,description,createdTime,trashed,appProperties,parents"
 
+    private final class IdPool: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ids: [String] = []
+        func pop() -> String? { lock.withLock { ids.isEmpty ? nil : ids.removeLast() } }
+        func push(_ more: [String]) { lock.withLock { ids.append(contentsOf: more) } }
+    }
+
     let transport: DriveTransport
     let tokens: DriveTokenSource
     let base: URL
@@ -126,6 +133,7 @@ public struct DriveClient: Sendable {
     let chunkSize: Int
     let jitter: @Sendable () -> Double
     let sleep: @Sendable (Double) async throws -> Void
+    private let idPool = IdPool()
 
     public init(transport: DriveTransport, tokens: DriveTokenSource, base: URL = DriveClient.apiBase,
                 maxRetries: Int = 8, chunkSize: Int = DriveClient.chunkSize,
@@ -185,6 +193,16 @@ public struct DriveClient: Sendable {
         let r = try await call("GET", "/drive/v3/files/generateIds", query: ["count": "1", "space": "drive", "type": "files"])
         guard let id = (try Self.object(r.body)["ids"] as? [String])?.first, !id.isEmpty else { throw StorageError.transientServerError }
         return id
+    }
+
+    /// Reserves a batch of Drive file ids so multipart uploads stay 1-RTT while retries never create untracked copies.
+    private func nextFileId() async throws -> String {
+        if let id = idPool.pop() { return id }
+        let r = try await call("GET", "/drive/v3/files/generateIds", query: ["count": "50", "space": "drive", "type": "files"])
+        let ids = ((try Self.object(r.body)["ids"] as? [String]) ?? []).filter { !$0.isEmpty }
+        guard let first = ids.first else { throw StorageError.transientServerError }
+        if ids.count > 1 { idPool.push(Array(ids.dropFirst())) }
+        return first
     }
 
     /// Folders with this name in My Drive that this app made (drive.file sees only those), oldest first.
@@ -398,7 +416,9 @@ public struct DriveClient: Sendable {
     private func uploadMultipart(file: URL, size: Int64, name: String, description: String?, parent: String,
                                  appProperties: [String: String],
                                  progress: @escaping @Sendable (Int64) -> Void) async throws -> DriveFile {
-        var meta: [String: Any] = ["name": name, "parents": [parent]]
+        // Reserve the file id up front so a retry after a lost response hits 409 Conflict instead of creating an orphan.
+        let id = try await nextFileId()
+        var meta: [String: Any] = ["id": id, "name": name, "parents": [parent]]
         if let description { meta["description"] = description }
         if !appProperties.isEmpty { meta["appProperties"] = appProperties }
         let metaData = try JSONSerialization.data(withJSONObject: meta)
@@ -411,11 +431,19 @@ public struct DriveClient: Sendable {
         body.append(Data("\r\n--\(boundary)\r\nContent-Type: application/octet-stream\r\n\r\n".utf8))
         body.append(fileData)
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))
-        let r = try await call("POST", "/upload/drive/v3/files",
-                               query: ["uploadType": "multipart", "fields": Self.fileFields],
-                               body: body, contentType: "multipart/related; boundary=\(boundary)")
-        progress(size)
-        return try Self.file(Self.object(r.body))
+        do {
+            let r = try await call("POST", "/upload/drive/v3/files",
+                                   query: ["uploadType": "multipart", "fields": Self.fileFields],
+                                   body: body, contentType: "multipart/related; boundary=\(boundary)")
+            progress(size)
+            return try Self.file(Self.object(r.body))
+        } catch StorageError.refused {
+            if let existing = try await self.file(id) {
+                progress(size)
+                return existing
+            }
+            throw StorageError.refused
+        }
     }
 
     private func start(name: String, description: String?, parent: String, appProperties: [String: String],

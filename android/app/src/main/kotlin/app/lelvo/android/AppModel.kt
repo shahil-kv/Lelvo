@@ -80,10 +80,16 @@ class AppModel(private val app: LelvoApp) {
         staging = java.io.File(app.noBackupFilesDir, "staging"),
         beforeCreate = {
             // Bug #10: never inherit an earlier library's or demo's backed-up rows when creating a new library.
-            withContext(Dispatchers.IO) { app.store.deleteAll() }
+            withContext(Dispatchers.IO) {
+                app.library.location?.key?.let { app.choices.save(it, app.store) }
+                app.store.deleteAll()
+            }
         },
         beforeChoose = {
-            withContext(Dispatchers.IO) { app.store.deleteAll() }
+            withContext(Dispatchers.IO) {
+                app.library.location?.key?.let { app.choices.save(it, app.store) }
+                app.store.deleteAll()
+            }
         },
     )
 
@@ -170,7 +176,10 @@ class AppModel(private val app: LelvoApp) {
         // Waiting changes belong to the library being left: stop uploads and let notes go first.
         prepareForLibraryChange()
         app.sync.resetState()
-        withContext(Dispatchers.IO) { app.store.deleteAll() }
+        withContext(Dispatchers.IO) {
+            app.library.location?.key?.let { app.choices.save(it, app.store) }
+            app.store.deleteAll()
+        }
         app.library.switchTo(opened)
         app.backup.clearLastSummary()
         app.lockedFolder.reloadForLibrary(opened.location.key)

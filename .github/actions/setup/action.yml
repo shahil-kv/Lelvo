@@ -7,6 +7,12 @@ inputs:
   td-api-hash:
     description: Telegram api_hash to build into the app (optional).
     required: false
+  google-ios-client-id:
+    description: Google OAuth iOS client ID for Google Drive sign-in (optional).
+    required: false
+  google-mac-client-id:
+    description: Google OAuth macOS client ID for Google Drive sign-in (optional; falls back to iOS ID).
+    required: false
 outputs:
   xcode-build:
     description: Xcode build number, for cache keys.
@@ -39,17 +45,29 @@ runs:
         HOMEBREW_NO_INSTALL_CLEANUP: "1"
       run: brew install xcodegen
 
-    - name: Telegram app keys (optional)
+    - name: App keys (optional)
       shell: bash
       env:
         TD_API_ID: ${{ inputs.td-api-id }}
         TD_API_HASH: ${{ inputs.td-api-hash }}
+        GOOGLE_IOS_CLIENT_ID: ${{ inputs.google-ios-client-id }}
+        GOOGLE_MAC_CLIENT_ID: ${{ inputs.google-mac-client-id }}
       run: |
+        : > Config/Secrets.xcconfig
         if [ -n "$TD_API_ID" ] && [ -n "$TD_API_HASH" ]; then
-          printf 'TD_API_ID = %s\nTD_API_HASH = %s\n' "$TD_API_ID" "$TD_API_HASH" > Config/Secrets.xcconfig
+          printf 'TD_API_ID = %s\nTD_API_HASH = %s\n' "$TD_API_ID" "$TD_API_HASH" >> Config/Secrets.xcconfig
           echo "Telegram app keys built in"
         else
-          echo "No app keys: the app will ask for them at sign-in"
+          echo "No Telegram app keys: the app will ask for them at sign-in"
+        fi
+        if [ -n "$GOOGLE_IOS_CLIENT_ID" ]; then
+          printf 'GOOGLE_IOS_CLIENT_ID = %s\n' "$GOOGLE_IOS_CLIENT_ID" >> Config/Secrets.xcconfig
+          echo "Google iOS client ID built in"
+        fi
+        MAC_ID="${GOOGLE_MAC_CLIENT_ID:-$GOOGLE_IOS_CLIENT_ID}"
+        if [ -n "$MAC_ID" ]; then
+          printf 'GOOGLE_MAC_CLIENT_ID = %s\n' "$MAC_ID" >> Config/Secrets.xcconfig
+          echo "Google macOS client ID built in"
         fi
 
     - name: Generate Xcode project

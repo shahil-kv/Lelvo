@@ -19,8 +19,9 @@ public struct UploadSlots: Sendable {
     }
 
     /// Call again until it returns true: until then, the note counts as waiting.
-    public mutating func acquireForNote() -> Bool {
-        guard used < limit else {
+    public mutating func acquireForNote(activeLimit: Int? = nil) -> Bool {
+        let cap = min(limit, max(1, activeLimit ?? limit))
+        guard used < cap else {
             noteWaiting = true
             return false
         }

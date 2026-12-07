@@ -633,6 +633,14 @@ class BackupEngine(
                 if (queueLock.withLock { queue.isNotEmpty().also { queue.clear() } }) AppLog.info("Backup stopped: ${cause.message}")
                 return
             }
+            // Under severe/critical thermal pressure, upper Drive lanes wait before taking an item so they don't hold
+            // queued photos while lower lanes finish and exit. Stop waiting once the queue empties.
+            while (!library.usesTelegram && lane >= thermalLaneCap(MAX_DRIVE_UPLOADS) && !pauseRequested &&
+                kotlinx.coroutines.currentCoroutineContext()[Job]?.isActive != false &&
+                queueLock.withLock { queue.isNotEmpty() }
+            ) {
+                delay(1_000L)
+            }
             val id = queueLock.withLock { queue.removeFirstOrNull() } ?: break
             val item = store.item(id) ?: continue
             // The id list is a moment's view. Skip a row that moved on, isn't due yet, or wasn't chosen.
@@ -662,10 +670,6 @@ class BackupEngine(
             val outcome = if (library.usesTelegram) {
                 storage.pacer.withLaneSlot { process(item, lane) }
             } else {
-                // Under severe/critical thermal pressure, let upper Drive lanes pause briefly so 1-2 lanes run smoothly.
-                while (lane >= thermalLaneCap(MAX_DRIVE_UPLOADS) && !pauseRequested && coroutineContext.isActive) {
-                    delay(1_000L)
-                }
                 process(item, lane)
             }
             if (outcome == Outcome.RetryLater) {
