@@ -122,6 +122,7 @@ final class StreamingAsset: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
     }
 
     private func serve(_ request: AVAssetResourceLoadingRequest) async throws {
+        guard NetworkStatus.shared.isOnline else { throw TDServiceError.notReady }
         try await AppEnvironment.shared.waitForStorage(timeout: 30)
         let total = try await size()
         if let info = request.contentInformationRequest {

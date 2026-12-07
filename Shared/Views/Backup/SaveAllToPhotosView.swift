@@ -326,7 +326,7 @@ struct SaveAllToPhotosView: View {
         runTask = nil
         appLog(String(format: "Save all to Photos finished: %d saved, %d failed%@ in %.0f s", saved, failures.count,
                       stopped ? ", stopped" : "", Date().timeIntervalSince(started)))
-        if failures.isEmpty && stopReason == nil { Haptics.success() } else { Haptics.error() }
+        if !stopped && failures.isEmpty && stopReason == nil { Haptics.success() } else if !stopped { Haptics.error() }
         let summary = RestorePlan.saveAllSummary(saved: saved, failed: failures.count, total: total,
                                                  stopped: stopped, stopReason: stopReason,
                                                  libraryName: StorageWords.current.yourLibrary)

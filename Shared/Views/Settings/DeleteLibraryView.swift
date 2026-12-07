@@ -202,6 +202,9 @@ struct DeleteLibraryView: View {
         step = .deleting
         do {
             try await LibraryDeletion.run(typedName: typed)
+            // Clear local library state immediately so force-quitting on the confirmation screen never reopens a deleted library.
+            AppEnvironment.shared.library.forget()
+            UserDefaults.standard.set(false, forKey: Prefs.Key.onboardingComplete)
             Haptics.success()
             step = .done
         } catch {

@@ -420,12 +420,13 @@ struct BackupDashboardView: View {
         }
     }
 
-    private enum HeaderState { case running, stopped, complete, completeWithFailures, pending, notBackedUp }
+    private enum HeaderState { case loading, running, stopped, complete, completeWithFailures, pending, notBackedUp }
 
     private var headerState: HeaderState {
         if activity.isRunning { return .running }
+        if !stats.loaded { return .loading }
         // A paused backup is pending, not an error/stopped state.
-        if Prefs.backupPaused && stats.pending > 0 { return .pending }
+        if Prefs.backupPaused && (stats.pending > 0 || stats.notQueued > 0) { return .pending }
         // A run that hit an error every file would hit (signed out, channel gone, disk full) says why, not "complete".
         if activity.lastSummary?.error != nil { return .stopped }
         if stats.pending > 0 { return .pending }
@@ -447,6 +448,8 @@ struct BackupDashboardView: View {
         let state = headerState
         let icon: String, tint: Color, title: String
         switch state {
+        case .loading:
+            (icon, tint, title) = ("icloud", .secondary, "Checking your photos…")
         case .complete where stats.loaded && stats.onDevice == 0:
             // Nothing in Photos at all: "complete" would claim photos are safe that don't exist.
             (icon, tint, title) = ("photo.on.rectangle", .secondary, "No photos on this \(Device.name)")
@@ -470,7 +473,7 @@ struct BackupDashboardView: View {
         case .complete: .complete
         case .completeWithFailures, .stopped: .attention
         case .running: .working
-        case .pending, .notBackedUp: .idle
+        case .loading, .pending, .notBackedUp: .idle
         }
         return VStack(spacing: 10) {
             CatchingMark(status: mark)
@@ -526,64 +529,70 @@ private struct BackupPrimaryButtonStyle: ViewModifier {
 /// Every failed item with its reason, and a Retry button. No silent failures (#22).
 struct FailedItemsView: View {
     @State private var items: [MediaItem] = []
+    @State private var retryableCount = 0
     @State private var confirmingStranded = false
+    @State private var confirmingLocalDelete: MediaItem?
+    @State private var busy = false
     @State private var alert: GalleryAlert?
+    @State private var reloadTask: Task<Void, Never>?
 
     private var stranded: [MediaItem] { items.filter(\.isStrandedInCloud) }
+    private var libraryName: String { StorageWords.current.yourLibrary }
 
     var body: some View {
         Form {
             if !items.isEmpty {
-                if stranded.count < items.count {
+                if retryableCount > 0 {
                     Section {
                         Button {
+                            guard !busy else { return }
+                            busy = true
                             Task {
+                                defer { busy = false }
                                 await Task.detached { AppEnvironment.shared.engine.retryFailed() }.value
                                 await load()
                                 ContinuedBackup.start()
                             }
-                        } label: { Label("Retry all failed", systemImage: "arrow.clockwise") }
+                        } label: {
+                            HStack {
+                                Label("Retry all failed", systemImage: "arrow.clockwise")
+                                if busy { Spacer(); ProgressView().controlSize(.small) }
+                            }
+                        }
+                        .disabled(busy)
                     }
                 }
                 if !stranded.isEmpty {
                     Section {
                         Button(role: .destructive) { confirmingStranded = true } label: {
-                            Label("Move \(stranded.count) to Recently Deleted", systemImage: "trash")
+                            HStack {
+                                Label("Clean up \(stranded.count) incomplete cloud \(stranded.count == 1 ? "copy" : "copies")", systemImage: "trash")
+                                if busy { Spacer(); ProgressView().controlSize(.small) }
+                            }
                         }
+                        .disabled(busy)
                     } footer: {
-                        Text("Part of \(stranded.count == 1 ? "this item is" : "these items are") missing from \(StorageWords.current.yourLibrary), and \(stranded.count == 1 ? "it isn't" : "they aren't") on this \(Device.name). Back up from the device that has \(stranded.count == 1 ? "it" : "them"), or delete what's left.")
+                        Text("Only removes unfinished copies from \(libraryName). Your photos in Apple Photos aren't touched and will back up again automatically.")
                     }
                 }
-                Section("\(items.count) failed") {
+                Section("\(items.count) \(items.count == 1 ? "item" : "items")") {
                     ForEach(items) { item in
                         HStack(spacing: 12) {
-                            FailedThumbnail(localIdentifier: item.localIdentifier)
+                            FailedThumbnail(localIdentifier: item.localIdentifier, item: item)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(item.filename).lineLimit(1)
-                                Text(item.isStrandedInCloud ? "Incomplete in \(StorageWords.current.yourLibrary)" : item.lastError ?? "Unknown error").font(.caption).foregroundStyle(.red)
-                                Text("\(Format.date(item.creationDate, style: .medium, time: .none)) · \(item.attempts) attempt(s)")
-                                    .font(.caption2).foregroundStyle(.secondary)
+                                Text(item.isStrandedInCloud ? "Incomplete copy in \(libraryName)" : item.lastError ?? "Upload failed")
+                                    .font(.caption)
+                                    .foregroundStyle(item.isStrandedInCloud ? .orange : .red)
+                                Text(itemMetadata(item))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
                             }
                         }
                         .swipeActions {
-                            if let id = item.localIdentifier {
+                            if item.localIdentifier != nil {
                                 Button(role: .destructive) {
-                                    Task {
-                                        // iOS asks for confirmation; drop the row only when nothing was uploaded yet,
-                                        // otherwise unlink localIdentifier so partial cloud parts can be cleaned up cleanly.
-                                        guard (try? await AppEnvironment.shared.photos.deleteAssets([id])) != nil else { return }
-                                        await Task.detached {
-                                            let store = AppEnvironment.shared.store
-                                            if item.hasCloudParts {
-                                                var stranded = item
-                                                stranded.localIdentifier = nil
-                                                try? store.upsert(stranded)
-                                            } else {
-                                                try? store.delete(id: item.id)
-                                            }
-                                        }.value
-                                        await load()
-                                    }
+                                    confirmingLocalDelete = item
                                 } label: { Label("Delete from \(Device.name)", systemImage: "trash") }
                             }
                         }
@@ -599,45 +608,134 @@ struct FailedItemsView: View {
         }
         .navigationTitle("Failed Uploads")
         .task { await load() }
-        .confirmationDialog("Move \(stranded.count) incomplete item\(stranded.count == 1 ? "" : "s") to Recently Deleted?", isPresented: $confirmingStranded, titleVisibility: .visible) {
-            Button("Move to Recently Deleted", role: .destructive) {
+        .onReceive(NotificationCenter.default.publisher(for: LibraryStore.didChange)) { _ in
+            reloadTask?.cancel()
+            reloadTask = Task {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard !Task.isCancelled else { return }
+                await load()
+            }
+        }
+        .onDisappear { reloadTask?.cancel() }
+        .confirmationDialog("Delete this unbacked-up photo from this \(Device.name)?",
+                            isPresented: Binding(get: { confirmingLocalDelete != nil }, set: { if !$0 { confirmingLocalDelete = nil } }),
+                            titleVisibility: .visible) {
+            if let item = confirmingLocalDelete, let id = item.localIdentifier {
+                Button("Delete from \(Device.name)", role: .destructive) {
+                    Task {
+                        do {
+                            try await AppEnvironment.shared.photos.deleteAssets([id])
+                            await Task.detached {
+                                let store = AppEnvironment.shared.store
+                                if item.hasCloudParts {
+                                    var stranded = item
+                                    stranded.localIdentifier = nil
+                                    try? store.upsert(stranded)
+                                } else {
+                                    try? store.delete(id: item.id)
+                                }
+                            }.value
+                            await load()
+                        } catch let error as NSError where error.domain == PHPhotosErrorDomain && error.code == PHPhotosError.userCancelled.rawValue {
+                        } catch {
+                            alert = GalleryAlert(title: "Couldn't delete", message: "Photos couldn't delete this item. Try again from the Photos app.")
+                        }
+                    }
+                }
+            }
+        } message: {
+            Text("This item doesn't have a complete backup in \(libraryName). Deleting it moves it to Recently Deleted in Apple Photos for 30 days, after which it will be gone permanently.")
+        }
+        .confirmationDialog("Clean up \(stranded.count) incomplete \(stranded.count == 1 ? "copy" : "copies") in \(libraryName)?", isPresented: $confirmingStranded, titleVisibility: .visible) {
+            Button("Clean up from \(libraryName)", role: .destructive) {
+                guard !busy else { return }
+                busy = true
                 let targets = stranded
                 Task {
+                    defer { busy = false }
                     do { try await GalleryActions.deleteFromCloud(targets) } catch {
-                        alert = GalleryAlert(title: "Couldn't delete", message: error.localizedDescription)
+                        alert = GalleryAlert(title: "Couldn't clean up", message: error.localizedDescription)
                     }
                     await load()
                 }
             }
         } message: {
-            Text("What's left of them stays there for 30 days, then it's deleted from \(StorageWords.current.yourLibrary).")
+            Text("Moves only the unfinished copies to Recently Deleted in \(libraryName) for 30 days. Nothing on your \(Device.name) is deleted.")
         }
         .alert(item: $alert) { Alert(title: Text($0.title), message: Text($0.message)) }
     }
 
+    private func itemMetadata(_ item: MediaItem) -> String {
+        let date = Format.date(item.creationDate, style: .medium, time: .none)
+        if item.isStrandedInCloud {
+            if item.fileSize > 0 { return "\(date) · \(Format.bytes(item.fileSize))" }
+            return date
+        }
+        if item.attempts > 0 {
+            return "\(date) · \(item.attempts == 1 ? "1 try" : "\(item.attempts) tries")"
+        }
+        return date
+    }
+
     /// Off the main thread: the store can be busy with upload checkpoints.
     private func load() async {
-        items = await Task.detached { (try? AppEnvironment.shared.store.items(status: .failed)) ?? [] }.value
+        let (loaded, retryable): ([MediaItem], Int) = await Task.detached {
+            let store = AppEnvironment.shared.store
+            let all = (try? store.items(status: .failed)) ?? []
+            let ignored = (try? store.ignoredAmong(all)) ?? []
+            let count = all.filter { item in
+                guard !item.isStrandedInCloud, let id = item.localIdentifier else { return false }
+                return !ignored.contains(id)
+            }.count
+            return (all, count)
+        }.value
+        items = loaded
+        retryableCount = retryable
     }
 }
 
 struct FailedThumbnail: View {
     let localIdentifier: String?
+    var item: MediaItem? = nil
     @State private var image: PlatformImage?
 
+    private var placeholderSymbol: String {
+        switch item?.kind ?? .photo {
+        case .video: return "video.fill"
+        case .livePhoto: return "livephoto"
+        case .photo: return "photo"
+        }
+    }
+
     var body: some View {
-        Color.tileBackground
+        Color.primary.opacity(0.06)
             .frame(width: 52, height: 52)
-            .overlay { if let image { Image(platformImage: image).resizable().scaledToFill() } }
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .task(id: localIdentifier) {
-                guard let localIdentifier else { return }
-                // The PhotoKit lookup off the main actor: a long Failed list asks for one per row while scrolling.
-                image = await Task.detached(priority: .userInitiated) {
-                    let photos = AppEnvironment.shared.photos
-                    guard let asset = photos.asset(localIdentifier: localIdentifier) else { return nil }
-                    return await photos.image(for: asset, targetSize: CGSize(width: 156, height: 156))
-                }.value
+            .overlay {
+                if let image {
+                    Image(platformImage: image).resizable().scaledToFill()
+                } else {
+                    Image(systemName: placeholderSymbol)
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+            }
+            .task(id: item?.id ?? localIdentifier) {
+                if let localId = localIdentifier {
+                    // The PhotoKit lookup off the main actor: a long Failed list asks for one per row while scrolling.
+                    image = await Task.detached(priority: .userInitiated) {
+                        let photos = AppEnvironment.shared.photos
+                        guard let asset = photos.asset(localIdentifier: localId) else { return nil }
+                        return await photos.image(for: asset, targetSize: CGSize(width: 156, height: 156))
+                    }.value
+                }
+                if image == nil, let item, item.hasCloudParts {
+                    image = try? await AppEnvironment.shared.media.thumbnail(for: item)
+                }
             }
     }
 }

@@ -160,14 +160,19 @@ struct MacGalleryView: View {
                     Task { await MacActions.deleteFromMac(onMac, toast: toast) }
                 }
             }
-            Button("Delete Everywhere", role: .destructive) {
+            Button(onMac.isEmpty ? "Delete from \(StorageWords.current.name)" : "Delete Everywhere", role: .destructive) {
                 Task { await MacActions.deleteEverywhere(entries, toast: toast); afterDelete(entries) }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
+            let onMac = confirmDelete.filter { $0.asset != nil }
             let unsafe = EntryActions(entries: confirmDelete).unsafeOnMac
-            Text("Remove from This Mac keeps backed-up items in \(StorageWords.current.yourLibrary). Delete Everywhere also moves them to Recently Deleted in Lelvo, where they stay for 30 days."
-                 + (unsafe > 0 ? " \(unsafe.formatted()) of these aren't backed up yet and will be lost once Recently Deleted in Photos is emptied." : ""))
+            if onMac.isEmpty {
+                Text("Moves them to Recently Deleted in Lelvo for 30 days, then deletes them from \(StorageWords.current.yourLibrary).")
+            } else {
+                Text("Remove from This Mac keeps backed-up items in \(StorageWords.current.yourLibrary). Delete Everywhere also moves them to Recently Deleted in Lelvo, where they stay for 30 days."
+                     + (unsafe > 0 ? " \(unsafe.formatted()) of these aren't backed up yet and will be lost once Recently Deleted in Photos is emptied." : ""))
+            }
         }
         .sheet(isPresented: Binding(get: { !addingToAlbum.isEmpty }, set: { if !$0 { addingToAlbum = [] } })) {
             let entries = addingToAlbum
@@ -198,7 +203,7 @@ struct MacGalleryView: View {
     private func removeLockedFromMac(_ items: [MediaItem]) async {
         toast.progress("Deleting from Photos…")
         do {
-            let gone = try await AppEnvironment.shared.freeUpSpace.delete(items)
+            let gone = try await AppEnvironment.shared.freeUpSpace.delete(items, requireFreshVerification: false)
             if gone.isEmpty {
                 toast.show(.info, "Nothing deleted from Photos", detail: "Couldn’t confirm every file in \(StorageWords.current.name). Try Free Up Space later.")
             } else {

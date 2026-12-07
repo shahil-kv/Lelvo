@@ -37,16 +37,22 @@ final class GoogleSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
         guard let oauth = Self.oauth else { throw GoogleOAuth.SignInError.failed }
         let attempt = oauth.start()
         let callback: URL = try await withCheckedThrowingContinuation { cont in
+            var resumed = false
+            let finish: (Result<URL, Error>) -> Void = { result in
+                guard !resumed else { return }
+                resumed = true
+                cont.resume(with: result)
+            }
             let s = ASWebAuthenticationSession(url: attempt.url, callbackURLScheme: oauth.callbackScheme) { url, error in
-                if let url { cont.resume(returning: url); return }
+                if let url { finish(.success(url)); return }
                 let cancelled = (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin
-                cont.resume(throwing: cancelled ? GoogleOAuth.SignInError.cancelled : GoogleOAuth.SignInError.failed)
+                finish(.failure(cancelled ? GoogleOAuth.SignInError.cancelled : GoogleOAuth.SignInError.failed))
             }
             s.presentationContextProvider = self
             // Shares Google's sign-in with Safari, so a signed-in user only picks an account.
             s.prefersEphemeralWebBrowserSession = false
             session = s
-            if !s.start() { cont.resume(throwing: GoogleOAuth.SignInError.failed) }
+            if !s.start() { finish(.failure(GoogleOAuth.SignInError.failed)) }
         }
         session = nil
         let code = try oauth.code(from: callback, for: attempt)
@@ -89,8 +95,9 @@ final class GoogleSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
     nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         MainActor.assumeIsolated {
             #if canImport(UIKit)
-            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-            return scene?.keyWindow ?? ASPresentationAnchor()
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+            return scene?.keyWindow ?? scene?.windows.first ?? ASPresentationAnchor()
             #else
             return NSApplication.shared.keyWindow ?? NSApplication.shared.windows.first ?? ASPresentationAnchor()
             #endif

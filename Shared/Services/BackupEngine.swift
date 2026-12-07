@@ -110,6 +110,19 @@ final class BackupActivity: ObservableObject {
     /// Videos held back from this run because we're on mobile data with "Videos on Wi-Fi only".
     @Published var videosWaitingForWiFi = 0
     @Published var lastSummary: BackupEngine.Summary?
+
+    /// Clears all published state on sign-out / reset so a new account or provider never inherits old errors.
+    func reset() {
+        isRunning = false
+        isStarting = false
+        done = 0
+        total = 0
+        lanes = [:]
+        message = nil
+        notice = nil
+        videosWaitingForWiFi = 0
+        lastSummary = nil
+    }
 }
 
 /// Current network path (for Wi-Fi only, video quality, and telling TDLib when the network changes).
@@ -131,7 +144,7 @@ final class NetworkStatus: @unchecked Sendable {
         monitor.pathUpdateHandler = { [weak self] p in
             guard let self else { return }
             let kind = Self.kind(of: p)
-            let (kindChanged, expenseChanged, effectiveExpensive): (Bool, Bool, Bool) = self.lock.withLock {
+            let (isFirst, kindChanged, expenseChanged, effectiveExpensive): (Bool, Bool, Bool, Bool) = self.lock.withLock {
                 self.path = p
                 if kind != .wifi {
                     self.wifiSeenUnmetered = false
@@ -139,12 +152,16 @@ final class NetworkStatus: @unchecked Sendable {
                     self.wifiSeenUnmetered = true
                 }
                 let expensive = Self.effectiveExpensive(p, kind: kind, wifiSeenUnmetered: self.wifiSeenUnmetered)
+                let first = self.lastKind == nil
                 defer { self.lastKind = kind; self.lastExpensive = expensive }
-                return (self.lastKind != nil && self.lastKind != kind,
+                return (first,
+                        !first && self.lastKind != kind,
                         self.lastExpensive != nil && self.lastExpensive != expensive,
                         expensive)
             }
-            if kindChanged {
+            if isFirst {
+                TDService.shared.networkChanged(to: kind)
+            } else if kindChanged {
                 appLog("Network changed to \(kind.rawValue)\(effectiveExpensive ? " (\(self.expenseDetail))" : "")")
                 TDService.shared.networkChanged(to: kind)
             } else if expenseChanged {
@@ -838,7 +855,11 @@ final class BackupEngine: @unchecked Sendable {
         if let reason = await blocker() {
             // Waiting for Wi-Fi, no access to Photos…: a tap has to say so, or the button looks broken.
             summary.error = reason.localizedDescription
-            await publish { $0.isStarting = false }
+            await publish {
+                $0.isStarting = false
+                $0.message = reason.localizedDescription
+                $0.lastSummary = summary
+            }
             if userStarted { await announce(summary) }
             return summary
         }

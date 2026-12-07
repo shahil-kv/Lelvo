@@ -19,6 +19,10 @@ from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
   handling.
 - **Passphrase setup & device polish (iPhone, Mac & Android):** clearer passphrase validation and encryption settings,
   readable device model names in Telegram sessions, and safer Android app startup.
+- **Sign-in, viewer, and safety hardening (iPhone, Mac & Android):** fixes Telegram sign-in initialization races and
+  send timeouts with friendlier error messages, prevents PhotoKit and Google Sign-In continuation crashes, stages
+  library exports on the destination volume off the main thread, blocks Free Up Space while locked, and clarifies
+  Failed Uploads cleanup.
 
 ## 1.2.1, 2026-12-05
 

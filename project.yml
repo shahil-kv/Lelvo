@@ -17,7 +17,7 @@ settings:
     SWIFT_VERSION: "5.0"
     # Local builds only. Releases set both from the Release workflow (version you enter, build = run number).
     MARKETING_VERSION: "1.2.2"
-    CURRENT_PROJECT_VERSION: "12"
+    CURRENT_PROJECT_VERSION: "13"
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
     ENABLE_USER_SCRIPT_SANDBOXING: YES

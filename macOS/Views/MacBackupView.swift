@@ -61,10 +61,12 @@ struct MacBackupView: View {
 
     // MARK: - Hero Status
 
-    private enum Status { case running, stopped, complete, failures, notBackedUp }
+    private enum Status { case loading, running, stopped, complete, failures, notBackedUp }
 
     private var state: Status {
         if activity.isRunning { return .running }
+        if !stats.loaded { return .loading }
+        if paused && stats.left > 0 { return .notBackedUp }
         // A run that hit an error every file would hit (signed out, channel gone, disk full) says why, not "complete" (I9).
         if activity.lastSummary?.error != nil { return .stopped }
         if stats.left > 0 { return .notBackedUp }
@@ -75,6 +77,8 @@ struct MacBackupView: View {
         let left = activity.isRunning && activity.total > 0 ? activity.remaining : stats.left
         let (icon, tint, title, pillText): (String, Color, String, String) = {
             switch state {
+            case .loading:
+                return ("icloud", .secondary, "Checking Your Photos…", "Loading")
             case .complete where stats.loaded && stats.onDevice == 0:
                 return ("photo.on.rectangle", .secondary, "No Photos on This Mac", "Empty")
             case .complete:
@@ -167,6 +171,7 @@ struct MacBackupView: View {
 
     private var subtitle: String {
         switch state {
+        case .loading: return "Checking your photo library…"
         case .running: return activity.notice ?? activity.message ?? "Uploading originals to \(StorageWords.current.yourLibrary)."
         case .stopped: return activity.lastSummary?.error ?? "Backup stopped."
         case .complete where stats.loaded && stats.onDevice == 0:

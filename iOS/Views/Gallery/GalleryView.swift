@@ -158,18 +158,21 @@ struct GalleryView: View {
         .onChange(of: hasSelection) { _, picked in if !picked { shown = nil } }
         .overlay {
             if let busyMessage {
-                VStack(spacing: 12) {
-                    ProgressView(busyMessage)
-                    if busyTask != nil {
-                        Button("Cancel", role: .cancel) {
-                            busyTask?.cancel()
-                            busyTask = nil
+                ZStack {
+                    Color.black.opacity(0.2).ignoresSafeArea().contentShape(Rectangle())
+                    VStack(spacing: 12) {
+                        ProgressView(busyMessage)
+                        if busyTask != nil {
+                            Button("Cancel", role: .cancel) {
+                                busyTask?.cancel()
+                                busyTask = nil
+                            }
+                            .font(.subheadline.weight(.medium))
                         }
-                        .font(.subheadline.weight(.medium))
                     }
+                    .padding(20)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
                 }
-                .padding(20)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
             }
         }
         .task { if !model.loaded { await model.reload() } }
@@ -831,12 +834,15 @@ struct GalleryView: View {
 
     private func deleteFromDevice(_ chosen: [GalleryEntry]) async {
         let ids = chosen.compactMap { $0.asset?.localIdentifier }
+        let allBackedUp = chosen.allSatisfy { $0.item?.status == .backedUp }
         do {
             try await AppEnvironment.shared.photos.deleteAssets(ids)
             Haptics.success()
             endSelecting()
-            alert = GalleryAlert(title: "Removed from this iPhone",
-                                 message: "Backed-up items are still in \(StorageWords.current.yourLibrary). Empty Recently Deleted in Photos to free the space now.")
+            let message = allBackedUp
+                ? "Backed-up items are still in \(StorageWords.current.yourLibrary). Empty Recently Deleted in Photos to free the space now."
+                : "They're in Recently Deleted in Apple Photos for 30 days. Items that weren't backed up are only there."
+            alert = GalleryAlert(title: "Removed from this iPhone", message: message)
         } catch let error as NSError where error.domain == PHPhotosErrorDomain && error.code == PHPhotosError.userCancelled.rawValue {
             // Cancelled in iOS's own confirmation: nothing happened.
         } catch {
@@ -869,8 +875,12 @@ struct GalleryView: View {
             Haptics.success()
             endSelecting()
             if result.cloud > 0 {
+                let deviceOnly = chosen.count - result.cloud
+                let message = deviceOnly > 0
+                    ? "Backed-up copies are in Collections → Recently Deleted for 30 days. Items that weren't backed up are in Recently Deleted in Apple Photos."
+                    : "You can get them back from Collections → Recently Deleted for 30 days."
                 alert = GalleryAlert(title: "Deleted \(chosen.count.formatted()) item\(chosen.count == 1 ? "" : "s")",
-                                     message: "You can get them back from Collections → Recently Deleted for 30 days.")
+                                     message: message)
             }
         } catch let error as NSError where error.domain == PHPhotosErrorDomain && error.code == PHPhotosError.userCancelled.rawValue {
             // Cancelled in iOS's own confirmation: nothing was deleted anywhere.

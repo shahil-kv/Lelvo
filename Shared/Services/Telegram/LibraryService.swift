@@ -176,6 +176,7 @@ final class LibraryService: @unchecked Sendable {
         lock.withLock {
             backgroundRestoreTask?.cancel()
             backgroundRestoreTask = nil
+            backgroundRestoreToken = nil
         }
         store.setMeta(Self.restoreCursorKey, nil)
         store.setMeta(Self.restoreCountKey, nil)
@@ -757,8 +758,13 @@ final class LibraryService: @unchecked Sendable {
     /// Resumes an interrupted or ongoing progressive restore in the background without blocking the UI.
     func resumeRestoreInBackground() {
         guard hasPendingRestore, isUnlocked, location?.telegramChatId != nil else { return }
-        let alreadyRunning = lock.withLock { backgroundRestoreTask != nil }
-        guard !alreadyRunning else { return }
+        let token = UUID()
+        let claimed: Bool = lock.withLock {
+            guard backgroundRestoreToken == nil else { return false }
+            backgroundRestoreToken = token
+            return true
+        }
+        guard claimed else { return }
         let initialFound = pendingRestoreCount
         Task { @MainActor in
             RestoreActivity.shared.isRestoring = true
@@ -767,7 +773,12 @@ final class LibraryService: @unchecked Sendable {
         }
         let task = Task.detached(priority: .utility) { [self] in
             defer {
-                lock.withLock { backgroundRestoreTask = nil }
+                lock.withLock {
+                    if backgroundRestoreToken == token {
+                        backgroundRestoreToken = nil
+                        backgroundRestoreTask = nil
+                    }
+                }
             }
             do {
                 try await AppEnvironment.shared.waitForStorage(timeout: 30)
@@ -810,7 +821,9 @@ final class LibraryService: @unchecked Sendable {
                 }
             }
         }
-        lock.withLock { backgroundRestoreTask = task }
+        lock.withLock {
+            if backgroundRestoreToken == token { backgroundRestoreTask = task }
+        }
     }
 
     /// `full == false` only reads messages newer than the last scan (cheap; used before resuming uploads).
@@ -840,6 +853,7 @@ final class LibraryService: @unchecked Sendable {
 
     private let scanGate = AsyncGate()
     private var backgroundRestoreTask: Task<Void, Never>?
+    private var backgroundRestoreToken: UUID?
     /// The last full scan: which library (`LibraryLocation.key`), when it finished, and what it found.
     private var lastFullScan: (library: String, finished: Foundation.Date, summary: ScanSummary)?
     /// The last scan of any kind, so tapping Back up right after login/app-open doesn't immediately re-scan.

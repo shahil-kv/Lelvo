@@ -57,6 +57,10 @@ final class OnboardingModel: ObservableObject {
 
     private let env = AppEnvironment.shared
     private var observer: UUID?
+    private var initFailObserver: NSObjectProtocol?
+    private var connected = false
+    private var runGeneration = 0
+    private var channelsTask: Task<Void, Never>?
 
     #if DEBUG
     /// Screenshot preview (`-replay N`): the real screens, but nothing is sent to Telegram and no library is created.
@@ -79,7 +83,7 @@ final class OnboardingModel: ObservableObject {
     }
     #endif
 
-    init() {
+    init(deferConnect: Bool = false) {
         #if DEBUG
         // For screenshots: `-introPage N` opens the intro on page N; `-replay N` with `-replayStep library|photos|recovery`
         // opens that step of a preview.
@@ -96,26 +100,45 @@ final class OnboardingModel: ObservableObject {
             }
         }
         #endif
-        // After "Sign out and reset" this screen is up before the wipe ends. The old session still reads as signed
-        // in until then, and would jump straight to the library.
-        Task { [weak self] in
-            await AppModel.shared.waitForReset()
-            self?.connect()
+        if !deferConnect {
+            // After "Sign out and reset" this screen is up before the wipe ends. The old session still reads as signed
+            // in until then, and would jump straight to the library.
+            Task { [weak self] in
+                await AppModel.shared.waitForReset()
+                self?.connect()
+            }
         }
     }
 
     private func connect() {
+        guard !connected else { return }
+        connected = true
         if let creds = TDCredentials.load() {
             apiId = String(creds.apiId)
             apiHash = creds.apiHash
         }
-        observer = env.td.observeAuth { [weak self] step in
-            Task { @MainActor in self?.apply(step) }
+        observer = env.td.observeAuth { [weak self] _ in
+            // Re-read the latest auth state on MainActor so rapid transitions never apply out of order.
+            Task { @MainActor in
+                guard let self else { return }
+                self.apply(self.env.td.auth)
+            }
+        }
+        initFailObserver = NotificationCenter.default.addObserver(forName: TDService.initDidFail, object: nil, queue: .main) { [weak self] note in
+            let err = note.object as? Error
+            Task { @MainActor in
+                guard let self, self.storageKind == .telegram, self.step == .credentials || self.step == .phone else { return }
+                self.credentialsTimeout?.cancel()
+                self.busy = false
+                if let err { self.error = err.localizedDescription }
+            }
         }
     }
 
     deinit {
         if let observer { TDService.shared.removeObserver(observer) }
+        if let initFailObserver { NotificationCenter.default.removeObserver(initFailObserver) }
+        channelsTask?.cancel()
     }
 
     private func apply(_ auth: TDService.AuthStep) {
@@ -125,8 +148,11 @@ final class OnboardingModel: ObservableObject {
         // Telegram's sign-in states mean nothing while setting up a library in Drive.
         guard storageKind == .telegram else { return }
         guard step != .welcome || auth == .ready else { return }
-        // Any new state from Telegram means the previous request finished: never leave the spinner on.
-        if auth != .starting { busy = false; credentialsTimeout?.cancel() }
+        // Only clear the spinner on interactive/terminal states, never on transient `.loggingOut`/`.closed` while a retry runs.
+        switch auth {
+        case .starting, .loggingOut, .closed: break
+        default: busy = false; credentialsTimeout?.cancel()
+        }
         lastAuth = auth
         if editingNumber && step == .phone {
             switch auth {
@@ -134,11 +160,13 @@ final class OnboardingModel: ObservableObject {
             default: break
             }
         }
+        let previousStep = step
         switch auth {
         case .needsCredentials: if step != .credentials { step = .credentials }
         case .starting, .loggingOut, .closed: break
         case .waitPhone: editingNumber = false; step = .phone
         case .waitCode(let info, let length, let delivery, let resend):
+            if step != .code { code = "" }
             codeInfo = info; codeLength = length; codeDelivery = delivery; codeResend = resend
             codeResendAt = Date().addingTimeInterval(TimeInterval(resend?.after ?? 0))
             step = .code
@@ -150,12 +178,15 @@ final class OnboardingModel: ObservableObject {
             busy = false
             if [.welcome, .credentials, .phone, .code, .password, .otherDevice].contains(step) { goToLibrary() }
         }
+        if step != previousStep { error = nil }
     }
 
     func run(_ label: String = #function, _ work: @escaping () async throws -> Void) {
         error = nil
         info = nil
         busy = true
+        runGeneration += 1
+        let gen = runGeneration
         let started = Date()
         appLog("Onboarding: \(label) started (step \(step))")
         Task {
@@ -174,7 +205,7 @@ final class OnboardingModel: ObservableObject {
                 self.error = error.localizedDescription
                 Haptics.error()
             }
-            busy = false
+            if self.runGeneration == gen { busy = false }
         }
     }
 
@@ -196,6 +227,7 @@ final class OnboardingModel: ObservableObject {
                 if GoogleSignIn.isSignedIn { goToLibrary() } else { step = .google }
                 return
             }
+            connect()
             if env.td.isReady { goToLibrary(); return }
             step = .phone
             if TDCredentials.load() != nil { env.td.start() }
@@ -273,6 +305,9 @@ final class OnboardingModel: ObservableObject {
 
     /// Forgets this device's Google sign-in (never revokes: other devices stay signed in, Q13) and asks again.
     func useDifferentGoogleAccount() {
+        channelsTask?.cancel()
+        channelsTask = nil
+        loadingChannels = false
         GoogleSignIn.forget()
         channels = []
         error = nil
@@ -292,6 +327,9 @@ final class OnboardingModel: ObservableObject {
     }
 
     func back() {
+        channelsTask?.cancel()
+        channelsTask = nil
+        loadingChannels = false
         error = nil
         info = nil
         #if DEBUG
@@ -371,21 +409,35 @@ final class OnboardingModel: ObservableObject {
     @Published var channelSearchDone = false
 
     func loadChannels() {
+        channelsTask?.cancel()
         loadingChannels = true
         channelSearchDone = false
         busy = false
-        Task {
+        let kind = storageKind
+        channelsTask = Task {
             // Right after sign-in Telegram may still be syncing the chat list: retry before concluding there's no library.
             for attempt in 0..<3 {
+                if Task.isCancelled { return }
                 do {
-                    channels = try await storageKind == .drive ? env.library.driveChoices() : env.library.candidateChannels()
+                    let found: [LibraryService.ChannelChoice] = try await withDeadline(seconds: 20) {
+                        kind == .drive ? try await self.env.library.driveChoices() : try await self.env.library.candidateChannels()
+                    }
+                    if Task.isCancelled { return }
+                    channels = found
                     error = nil
                     if channels.contains(where: \.isLibrary) || attempt == 2 { break }
+                } catch is DeadlineExceeded {
+                    if Task.isCancelled { return }
+                    self.error = "Checking your library took too long. Check your connection and try again."
                 } catch {
+                    if Task.isCancelled { return }
                     self.error = error.localizedDescription
                 }
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if attempt < 2 {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                }
             }
+            if Task.isCancelled { return }
             loadingChannels = false
             channelSearchDone = true
         }
@@ -490,6 +542,9 @@ final class OnboardingModel: ObservableObject {
     /// Sign out and log in with another phone number (keeps the API keys).
     /// [inBackground]: show the phone step at once and let TDLib restart behind it; [submitPhone] waits for it.
     func useDifferentAccount(keepNumber: Bool = false, inBackground: Bool = false) {
+        channelsTask?.cancel()
+        channelsTask = nil
+        loadingChannels = false
         error = nil
         info = nil
         if !keepNumber { nationalNumber = "" }
@@ -532,13 +587,22 @@ final class OnboardingModel: ObservableObject {
 }
 
 struct OnboardingView: View {
-    @StateObject private var m = OnboardingModel()
+    @StateObject private var m: OnboardingModel
     @EnvironmentObject private var app: AppModel
     @State private var showingForgotPassphrase = false
     /// Opens on storage sign-in instead of the welcome pages ("Turn on backup", or a session that ended).
     var signInOnly = false
+    /// Overrides `app.chosenStorage` when a specific provider must sign in (e.g. expired Telegram session).
+    var forcedStorageKind: StorageKind?
     /// Back from the first sign-in step; nil hides that Back.
     var onLeave: (() -> Void)?
+
+    init(signInOnly: Bool = false, forcedStorageKind: StorageKind? = nil, onLeave: (() -> Void)? = nil) {
+        self.signInOnly = signInOnly
+        self.forcedStorageKind = forcedStorageKind
+        self.onLeave = onLeave
+        _m = StateObject(wrappedValue: OnboardingModel(deferConnect: signInOnly))
+    }
 
     var body: some View {
         ZStack {
@@ -550,7 +614,7 @@ struct OnboardingView: View {
                         ProgressView()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .task {
-                                m.storageKind = app.chosenStorage
+                                m.storageKind = forcedStorageKind ?? app.chosenStorage
                                 m.signInOnly = true
                                 m.leaveSignIn = onLeave
                                 m.start()
@@ -892,6 +956,15 @@ private struct LibraryScreen: View {
             Text("Looking for your library…").font(.title3.weight(.semibold))
             Text(words.checkingPlace).foregroundStyle(.secondary)
             Spacer()
+            VStack(spacing: 12) {
+                secondaryLinks(showCreate: false)
+                if let leave = m.leaveSignIn {
+                    Button("Cancel", action: leave)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.bottom, 28)
         }
         .frame(maxWidth: .infinity)
     }

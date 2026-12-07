@@ -6,6 +6,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
     private var memoryPressure: DispatchSourceMemoryPressure?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        _ = NetworkStatus.shared
         let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
         pressure.setEventHandler {
             AppEnvironment.shared.media.trimMemory()
@@ -76,6 +77,7 @@ struct LelvoMacApp: App {
                 MacRootView()
                 #endif
             }
+                .id(model.sessionId)
                 .environmentObject(model)
                 .environmentObject(navigation)
                 .environmentObject(BackupActivity.shared)
@@ -208,7 +210,7 @@ struct MacRootView: View {
                     .transition(.opacity)
             } else {
                 // Each step sets its own size: the intro is a 640 × 760 window, sign-in steps at least 820 × 640.
-                OnboardingView(signInOnly: model.needsSignIn)
+                OnboardingView(signInOnly: model.needsSignIn, forcedStorageKind: model.needsSignIn ? .telegram : nil)
                     .toolbar(removing: .title)
                     .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
                     .ignoresSafeArea()

@@ -813,7 +813,6 @@ struct ExportLibraryView: View {
                 itemLoop: while true {
                     if Task.isCancelled { stopped = true; break itemLoop }
                     do {
-                        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
                         var roles: [(String, String, Int64)] = [("o", item.filename, item.fileSize)]
                         if item.kind == .livePhoto, !item.parts("pv").isEmpty {
                             let pvSize = item.pairedVideoSize ?? item.parts("pv").reduce(0) { $0 + $1.size }
@@ -834,21 +833,37 @@ struct ExportLibraryView: View {
                                 roles.append(("epv", "\(base) (edited).MOV", epvSize))
                             }
                         }
-                        var wroteAny = false
-                        for (role, name, size) in roles {
-                            let dest = Self.uniqueURL(dir.appendingPathComponent(name.sanitizedFilename), itemId: item.id, expectedSize: size)
-                            if let existing = try? fm.attributesOfItem(atPath: dest.path)[.size] as? NSNumber, size > 0, existing.int64Value == size { continue }
-                            let tmp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-                            defer { try? fm.removeItem(at: tmp) }
-                            try await env.reader.download(item, role: role, to: tmp, evict: true, priority: 32) { frac in
-                                if role == "o" { Task { @MainActor in currentProgress = frac } }
+                        // Run directory creation, temp staging (on the destination volume so external drives don't fill
+                        // internal flash) and atomic rename off the main actor.
+                        let exportWork = Task.detached(priority: .userInitiated) {
+                            let fm = FileManager.default
+                            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                            var wrote = false
+                            for (role, name, size) in roles {
+                                try Task.checkCancellation()
+                                let dest = Self.uniqueURL(dir.appendingPathComponent(name.sanitizedFilename), itemId: item.id, expectedSize: size)
+                                if let existing = try? fm.attributesOfItem(atPath: dest.path)[.size] as? NSNumber, size > 0, existing.int64Value == size { continue }
+                                let tmp = dir.appendingPathComponent(".lelvo-partial-\(UUID().uuidString)")
+                                defer { try? fm.removeItem(at: tmp) }
+                                try await AppEnvironment.shared.reader.download(item, role: role, to: tmp, evict: true, priority: 32) { frac in
+                                    if role == "o" { Task { @MainActor in currentProgress = frac } }
+                                }
+                                if fm.fileExists(atPath: dest.path) {
+                                    _ = try fm.replaceItemAt(dest, withItemAt: tmp)
+                                } else {
+                                    try fm.moveItem(at: tmp, to: dest)
+                                }
+                                if let realDate = item.creationDate {
+                                    try? fm.setAttributes([.creationDate: realDate, .modificationDate: realDate], ofItemAtPath: dest.path)
+                                }
+                                wrote = true
                             }
-                            try? fm.removeItem(at: dest)
-                            try fm.moveItem(at: tmp, to: dest)
-                            if let realDate = item.creationDate {
-                                try? fm.setAttributes([.creationDate: realDate, .modificationDate: realDate], ofItemAtPath: dest.path)
-                            }
-                            wroteAny = true
+                            return wrote
+                        }
+                        let wroteAny: Bool = try await withTaskCancellationHandler {
+                            try await exportWork.value
+                        } onCancel: {
+                            exportWork.cancel()
                         }
                         if wroteAny { done += 1 } else { skipped += 1 }
                         break itemLoop

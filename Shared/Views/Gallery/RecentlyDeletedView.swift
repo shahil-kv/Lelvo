@@ -72,9 +72,12 @@ struct RecentlyDeletedView: View {
         }
         .overlay {
             if let busyMessage {
-                ProgressView(busyMessage)
-                    .padding(20)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                ZStack {
+                    Color.black.opacity(0.2).ignoresSafeArea().contentShape(Rectangle())
+                    ProgressView(busyMessage)
+                        .padding(20)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                }
             }
         }
         .confirmationDialog(deleteTitle, isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }),
@@ -133,6 +136,14 @@ struct RecentlyDeletedView: View {
             Haptics.success()
             selection.removeAll()
             selecting = false
+        } catch let err as TrashError {
+            selection.removeAll()
+            selecting = false
+            if case .alreadyGone(let gone) = err, gone < targets.count {
+                alert = GalleryAlert(title: "Some items were already deleted", message: err.localizedDescription)
+            } else {
+                alert = GalleryAlert(title: "Couldn't recover", message: err.localizedDescription)
+            }
         } catch {
             alert = GalleryAlert(title: "Couldn't recover", message: error.localizedDescription)
         }
@@ -166,7 +177,7 @@ struct TrashTile: View {
             .overlay { TrashThumbnail(item: item).id(item.id) }
             .clipped()
             .overlay(alignment: .bottomLeading) {
-                Text(days == 1 ? "1 day" : "\(days) days")
+                Text(days <= 0 ? "< 1 day" : (days == 1 ? "1 day" : "\(days) days"))
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.white)
                     .shadow(color: .black.opacity(0.6), radius: 2)
@@ -183,7 +194,7 @@ struct TrashTile: View {
             }
             .contentShape(Rectangle())
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(item.kind == .video ? "Video" : "Photo"), \(Format.date(item.creationDate, style: .long, time: .short)), \(days == 1 ? "1 day" : "\(days) days") left")
+            .accessibilityLabel("\(item.kind == .video ? "Video" : "Photo"), \(Format.date(item.creationDate, style: .long, time: .short)), \(days <= 0 ? "less than 1 day" : (days == 1 ? "1 day" : "\(days) days")) left")
             .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

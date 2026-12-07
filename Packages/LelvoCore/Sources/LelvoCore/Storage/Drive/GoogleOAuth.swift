@@ -37,6 +37,7 @@ public struct GoogleOAuth: Sendable {
         c.queryItems = [
             .init(name: "client_id", value: clientId), .init(name: "redirect_uri", value: redirectURI),
             .init(name: "response_type", value: "code"), .init(name: "scope", value: Self.scope),
+            .init(name: "access_type", value: "offline"), .init(name: "prompt", value: "consent"),
             .init(name: "code_challenge", value: Self.challenge(verifier)), .init(name: "code_challenge_method", value: "S256"),
             .init(name: "state", value: state),
         ]

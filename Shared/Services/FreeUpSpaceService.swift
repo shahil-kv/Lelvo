@@ -82,6 +82,7 @@ final class FreeUpSpaceService: @unchecked Sendable {
     /// Confirms every part of every required resource is still in the channel with the recorded size. `known`: what
     /// `describeParts` just said; a part missing from it is gone.
     func verify(_ item: MediaItem, known: [ObjectRef: ObjectInfo]? = nil) async -> Bool {
+        guard env.library.isUnlocked else { return false }
         guard item.status == .backedUp, item.sizeClass == .normal, let storage = env.storage,
               let parts = requiredParts(item) else { return false }
         do {
@@ -115,6 +116,7 @@ final class FreeUpSpaceService: @unchecked Sendable {
     /// Returns the local identifiers that are really gone from the photo library.
     func delete(_ items: [MediaItem], requireFreshVerification: Bool = true,
                 onProgress: (@Sendable (DeleteProgress) -> Void)? = nil) async throws -> Set<String> {
+        guard env.library.isUnlocked else { throw LibraryError.locked }
         // A photo may have been deleted from the backup on another device since this list was made. If that can't be
         // checked, nothing goes, and the current state of each item decides, not the state when it was listed.
         onProgress?(.catchingUp)

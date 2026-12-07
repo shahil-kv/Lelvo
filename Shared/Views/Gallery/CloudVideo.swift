@@ -140,6 +140,7 @@ final class CloudVideoSession: ObservableObject {
                 if let updated = try? AppEnvironment.shared.store.item(id: id) { item = updated }
                 making = false
                 if remake { VideoPlayback.markFastVersion(item, broken: false); fastBroken = false }
+                guard !held else { return }
                 if wasFast { await switchTo(.streamingCopy) }
                 // The user waited for it: use it now if it's the better fit for this connection.
                 if !remake, !userChose, VideoPlayback.initialQuality(for: item) == .streamingCopy { await switchTo(.streamingCopy) }
@@ -198,6 +199,10 @@ final class CloudVideoSession: ObservableObject {
         // Waiting for "ready" and giving up after 20 s left the video stuck mid-way and the quality menu blocked.
         if time.isNumeric, time.seconds > 0 {
             await nextItem.seek(to: time, toleranceBefore: .zero, toleranceAfter: CMTime(seconds: 1, preferredTimescale: 600))
+        }
+        guard !held else {
+            next?.cancel()
+            return
         }
         stream?.cancel()
         player.replaceCurrentItem(with: nextItem)

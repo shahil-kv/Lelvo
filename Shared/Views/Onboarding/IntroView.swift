@@ -1566,6 +1566,7 @@ struct FirstBackupView: View {
         }
         _ = await Task.detached { env.engine.enqueue(localIdentifiers: [id]) }.value
         appLog("Onboarding: backing up the chosen first photo")
+        activity.message = nil
         ContinuedBackup.start(everything: false)
         // Poll the index: "safe" means the engine saw Telegram confirm every part at the right size.
         var sawRunning = false
@@ -1586,8 +1587,8 @@ struct FirstBackupView: View {
             default:
                 if activity.isRunning { sawRunning = true; if phase != .uploading { phase = .uploading } }
                 // The run ended, or never started, with the photo still queued: a setting such as Wi-Fi only is
-                // holding it back. The message from a run before this one is ignored for the first few seconds.
-                else if sawRunning || second > 8, let message = activity.message { phase = .stuck(message) }
+                // holding it back.
+                else if !activity.isStarting && (sawRunning || second > 1), let message = activity.message { phase = .stuck(message) }
             }
         }
     }
