@@ -13,6 +13,10 @@ inputs:
   google-mac-client-id:
     description: Google OAuth macOS client ID for Google Drive sign-in (optional; falls back to iOS ID).
     required: false
+  cache-scope:
+    description: Isolates DerivedData and package caches per job (e.g. ci, ios-release, macos-release).
+    required: false
+    default: default
 outputs:
   xcode-build:
     description: Xcode build number, for cache keys.
@@ -83,10 +87,10 @@ runs:
         path: |
           build/SourcePackages
           build/DerivedData
-        key: xcode-${{ runner.os }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('project.yml', 'Packages/LelvoCore/Package.swift') }}-${{ github.sha }}
+        key: xcode-${{ inputs.cache-scope }}-${{ runner.os }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('project.yml', 'Packages/LelvoCore/Package.swift') }}-${{ github.sha }}
         restore-keys: |
-          xcode-${{ runner.os }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('project.yml', 'Packages/LelvoCore/Package.swift') }}-
-          xcode-${{ runner.os }}-${{ steps.xcode.outputs.build }}-
+          xcode-${{ inputs.cache-scope }}-${{ runner.os }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('project.yml', 'Packages/LelvoCore/Package.swift') }}-
+          xcode-${{ inputs.cache-scope }}-${{ runner.os }}-${{ steps.xcode.outputs.build }}-
 
     # A cache restored by a fallback key can hold package state without TDLib's binary. Xcode then fails with "There is
     # no XCFramework found" instead of downloading it, so start the packages over.
