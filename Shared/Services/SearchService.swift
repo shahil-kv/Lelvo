@@ -230,10 +230,15 @@ final class SearchService: @unchecked Sendable {
         return state == .serious || state == .critical
     }
 
+    private static var isBackupBusy: Bool {
+        AppEnvironment.shared.engine.isRunning
+    }
+
     /// While the app is open, as Ente and Immich read photos for search: at low priority, a short pause between photos
-    /// when not charging, and not at all in Low Power Mode or when the device is hot. `stopForeground` when the app leaves the screen.
+    /// when not charging, and not at all in Low Power Mode, when the device is hot, or while a backup run is actively
+    /// uploading (avoids stacking Neural Engine ML on top of encryption + video transcoding + radio heat).
     func indexInForeground() {
-        guard !ProcessInfo.processInfo.isLowPowerModeEnabled, !Self.isTooHot else { return }
+        guard !ProcessInfo.processInfo.isLowPowerModeEnabled, !Self.isTooHot, !Self.isBackupBusy else { return }
         lock.withLock {
             // A pass is already running (e.g. phone photos before sign-in): run one more pass after it ends so newly
             // restored cloud items are picked up without restarting the app.
@@ -241,7 +246,7 @@ final class SearchService: @unchecked Sendable {
             let token = UUID()
             foregroundToken = token
             foreground = Task.detached(priority: .utility) { [self] in
-                await index(isCancelled: { ProcessInfo.processInfo.isLowPowerModeEnabled || Self.isTooHot })
+                await index(isCancelled: { ProcessInfo.processInfo.isLowPowerModeEnabled || Self.isTooHot || Self.isBackupBusy })
                 let again: Bool = lock.withLock {
                     if foregroundToken == token { foreground = nil }
                     guard foreground == nil, rerun else { return false }

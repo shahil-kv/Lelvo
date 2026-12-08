@@ -2,8 +2,8 @@ import Foundation
 import LelvoCore
 
 extension OnboardingCopy {
-    /// The copy for this build. Release offers Telegram only. Debug can list more kinds with
-    /// `-storageKinds telegram,drive` to check how the screens read once another kind ships.
+    /// The copy for this build. Release offers Telegram and Google Drive (Drive is hidden at runtime if the build has
+    /// no Google OAuth client). Debug can override the list with `-storageKinds telegram,drive`.
     @MainActor static let current: OnboardingCopy = {
         #if DEBUG
         let spec = UserDefaults.standard.string(forKey: "storageKinds")
@@ -11,7 +11,6 @@ extension OnboardingCopy {
         if let spec, !spec.isEmpty {
             kinds = StorageKind.parseList(spec)
         } else {
-            // Phase 1 ships Telegram only (no Google Drive or Plus/Pro).
             kinds = OnboardingCopy.releaseKinds
         }
         #else

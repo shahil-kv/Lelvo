@@ -20,6 +20,10 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>GoogleClientID</key>
+	<string>$(GOOGLE_MAC_CLIENT_ID)</string>
+	<key>GoogleClientIDFallback</key>
+	<string>$(GOOGLE_IOS_CLIENT_ID)</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.photography</string>
 	<key>LSMinimumSystemVersion</key>
@@ -27,9 +31,9 @@
 	<key>NSHumanReadableCopyright</key>
 	<string>© 2026 Lelvo contributors. Free software under the GPL-3.0.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Lelvo saves photos you download from your Telegram backup back into your Photos library.</string>
+	<string>Lelvo saves photos you download from your cloud library back into your Photos library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Lelvo backs up the photos and videos in your Photos library to your own private Telegram channel and shows them in one timeline.</string>
+	<string>Lelvo backs up the photos and videos in your Photos library to your own Telegram or Google Drive library and shows them in one timeline.</string>
 	<key>TDAPIHash</key>
 	<string>$(TD_API_HASH)</string>
 	<key>TDAPIId</key>

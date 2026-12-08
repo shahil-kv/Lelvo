@@ -610,7 +610,16 @@ import Testing
 
     @Test func parallelUploadsCapped() async throws {
         let rig = Rig()
-        #expect(rig.provider.limits.parallelUploads == 2)
+        #expect(rig.provider.limits.parallelUploads == 4)
+    }
+
+    @Test func smallFilesUseSingleRequestMultipartUpload() async throws {
+        let rig = Rig(chunk: DriveClient.chunkSize)
+        let out = try Self.outgoing(Self.bytes)
+        let stored = try await rig.provider.put(out) { _ in }
+        #expect(rig.server.files[stored.ref.id]?.data == Self.bytes)
+        #expect(rig.server.requests.filter { $0 == "POST /upload/drive/v3/files" }.count == 1)
+        #expect(rig.server.requests.filter { $0.hasPrefix("PUT /upload/session/") }.isEmpty)
     }
 
     @Test func redactsGoogleSecrets() {

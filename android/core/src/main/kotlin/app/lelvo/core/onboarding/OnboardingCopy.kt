@@ -523,8 +523,8 @@ data class OnboardingCopy(
         "Your photos are locked on your $deviceName before upload. You can change or add storage later."
 
     companion object {
-        /** Release builds ship with Telegram only until additional providers are ready. */
-        val release: OnboardingCopy = OnboardingCopy(listOf(StorageKind.Telegram))
+        /** Release builds ship with Telegram and Google Drive. */
+        val release: OnboardingCopy = OnboardingCopy(listOf(StorageKind.Telegram, StorageKind.OwnCloud))
 
         /** Parses a comma-separated debug override like `"telegram,ownCloud"`. */
         fun fromDebugSpec(spec: String?): OnboardingCopy {

@@ -5,9 +5,14 @@ import Foundation
 /// without extra PhotoKit I/O.
 public struct BackupTimeEstimator: Sendable {
     /// Minimum completed items before showing an overall estimate (unless `minimumElapsed` has passed with >= 1 item).
-    public static let minimumCompleted = 3
+    public static let minimumCompleted = 5
     /// Minimum elapsed seconds before showing an estimate with fewer than `minimumCompleted` items.
-    public static let minimumElapsed: TimeInterval = 15
+    public static let minimumElapsed: TimeInterval = 20
+    /// Above 90 minutes, photo backup ETAs are too volatile (mixed DNGs/videos) and demoralizing (Apple Photos / NN/g);
+    /// callers hide the countdown and let the item count speak calmly.
+    public static let maxDisplaySeconds: Int = 90 * 60
+    /// Rolling window for recent throughput so a slow start (e.g. a batch of 20 MB DNGs) recovers quickly.
+    private static let recentWindowCount = 20
     /// Default duration (seconds) assumed for a video whose duration metadata is missing.
     public static let fallbackVideoDuration: Double = 15
     /// Relative upload weight of 1 second of video compared to 1 photo (~30s video ≈ 10 photos).
@@ -20,6 +25,7 @@ public struct BackupTimeEstimator: Sendable {
     private var completedItems = 0
     private var completedUnits: Double = 0
     private var pausedSeconds: TimeInterval = 0
+    private var recentCompletions: [(at: Date, units: Double)] = []
 
     public init(photos: Int, videos: Int, videoSeconds: Double, startedAt: Date = Date()) {
         self.startedAt = startedAt
@@ -48,7 +54,7 @@ public struct BackupTimeEstimator: Sendable {
         }
     }
 
-    public mutating func recordCompletion(isVideo: Bool, videoDuration: Double?, uploaded: Bool) {
+    public mutating func recordCompletion(isVideo: Bool, videoDuration: Double?, uploaded: Bool, at now: Date = Date()) {
         let weight: Double
         if isVideo {
             let duration = max(videoDuration ?? Self.fallbackVideoDuration, 1)
@@ -64,6 +70,10 @@ public struct BackupTimeEstimator: Sendable {
         // don't artificially inflate the estimated upload speed.
         if uploaded {
             completedUnits += weight
+            recentCompletions.append((at: now, units: weight))
+            if recentCompletions.count > Self.recentWindowCount {
+                recentCompletions.removeFirst(recentCompletions.count - Self.recentWindowCount)
+            }
         }
     }
 
@@ -87,7 +97,22 @@ public struct BackupTimeEstimator: Sendable {
             return inFlightSecondsLeft > 0 && remainingItems <= 2 ? inFlightSecondsLeft : nil
         }
 
-        let unitsPerSecond = completedUnits / elapsed
+        let overallRate = completedUnits / elapsed
+        let unitsPerSecond: Double
+        if recentCompletions.count >= Self.minimumCompleted,
+           let first = recentCompletions.first,
+           let last = recentCompletions.last {
+            let span = max(0, last.at.timeIntervalSince(first.at))
+            let recentUnits = recentCompletions.dropFirst().reduce(0.0) { $0 + $1.units }
+            if span >= 2, recentUnits > 0 {
+                // Blend 70% recent window + 30% overall so the ETA smooths jitter while recovering fast after big DNGs.
+                unitsPerSecond = (recentUnits / span) * 0.7 + overallRate * 0.3
+            } else {
+                unitsPerSecond = overallRate
+            }
+        } else {
+            unitsPerSecond = overallRate
+        }
         guard unitsPerSecond > 0 else { return nil }
 
         let estimate = Int((remainingUnits / unitsPerSecond).rounded(.up))

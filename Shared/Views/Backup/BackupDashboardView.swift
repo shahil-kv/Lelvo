@@ -120,6 +120,7 @@ struct BackupDashboardView: View {
     @EnvironmentObject private var app: AppModel
     @StateObject private var stats = BackupStatsModel()
     @State private var runJustEnded = false
+    @State private var pinnedLaneKey: String?
     @AppStorage(Prefs.Key.wifiOnly) private var wifiOnly = true
     @AppStorage(Prefs.Key.photosOnMobile) private var photosOnMobile = true
     @AppStorage(Prefs.Key.chargingOnly) private var chargingOnly = false
@@ -242,24 +243,29 @@ struct BackupDashboardView: View {
                     }
                     if activity.isRunning && activity.total > 0 {
                         ProgressView(value: Double(activity.done), total: Double(max(activity.total, 1))) {
-                            HStack(spacing: 8) {
-                                Text("\(activity.done) of \(activity.total) done")
-                                    .font(.subheadline.monospacedDigit())
-                                    .contentTransition(.numericText())
-                                    .motion(Motion.standard, value: activity.done)
-                                Spacer(minLength: 4)
-                                if let shortEta = activity.shortOverallTimeLeft {
-                                    Text(shortEta)
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                } else if activity.isEstimatingTime {
-                                    Text("Estimating…")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                } else {
-                                    Text("\(activity.remaining) left")
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.secondary)
+                            let doneLabel = Text("\(activity.done) of \(activity.total) done")
+                                .font(.subheadline.monospacedDigit())
+                                .contentTransition(.numericText())
+                                .motion(Motion.standard, value: activity.done)
+                                .lineLimit(1)
+                            let statusLabel: Text = if let shortEta = activity.shortOverallTimeLeft {
+                                Text(shortEta).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            } else if activity.isLongRun {
+                                Text(activity.longRunLabel).font(.caption).foregroundStyle(.secondary)
+                            } else if activity.isEstimatingTime {
+                                Text("Estimating…").font(.caption).foregroundStyle(.secondary)
+                            } else {
+                                Text("\(activity.remaining) left").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 8) {
+                                    doneLabel
+                                    Spacer(minLength: 4)
+                                    statusLabel.lineLimit(1)
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    doneLabel
+                                    statusLabel
                                 }
                             }
                         }
@@ -273,11 +279,13 @@ struct BackupDashboardView: View {
                         if activity.failed > 0 {
                             Text("\(activity.failed) failed in this run (see Failed below)").font(.caption).foregroundStyle(.red)
                         }
-                        ForEach(activity.lanes.sorted(by: { $0.key < $1.key }), id: \.key) { key, lane in
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
+                        if let lead = Self.leadLane(from: activity.lanes, preferred: pinnedLaneKey) {
+                            let lane = lead.value
+                            let others = activity.lanes.count - 1
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack(spacing: 6) {
                                     Image(systemName: "arrow.up.circle").foregroundStyle(.tint)
-                                    Text(lane.name).lineLimit(1)
+                                    Text(lane.name).lineLimit(1).truncationMode(.middle)
                                     Spacer()
                                     if lane.total > 0 {
                                         if lane.sent >= lane.total {
@@ -291,14 +299,18 @@ struct BackupDashboardView: View {
                                     }
                                 }
                                 .font(.footnote)
-                                if lane.total > 0 {
-                                    ProgressView(value: Double(lane.sent), total: Double(lane.total))
-                                    // Only for a file that takes a while, where the bar alone looks stuck.
-                                    if let left = activity.secondsLeft[key], left >= 20 {
-                                        Text(Format.timeLeft(left)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                    }
+                                ProgressView(value: lane.total > 0 ? Double(min(lane.sent, lane.total)) : 0,
+                                             total: Double(max(lane.total, 1)))
+                                    .animation(.linear(duration: 0.25), value: lane.sent)
+                                let leftText = activity.secondsLeft[lead.key].flatMap { $0 >= 20 ? Format.timeLeft($0) : nil }
+                                let moreText = others > 0 ? "+\(others) more uploading" : nil
+                                let subline = [moreText, leftText].compactMap { $0 }.joined(separator: " · ")
+                                if !subline.isEmpty {
+                                    Text(subline).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                                 }
                             }
+                            .onChange(of: lead.key) { _, newKey in pinnedLaneKey = newKey }
+                            .onAppear { pinnedLaneKey = lead.key }
                         }
                     }
                     if headerState == .running || headerState == .pending {
@@ -499,13 +511,37 @@ struct BackupDashboardView: View {
                  : state == .notBackedUp ? "Back up now uploads them all, or choose photos in Photos and tap Back up."
                  : "To \(StorageWords.current.yourLibrary)")
                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            if let last = UserDefaults.standard.object(forKey: Prefs.Key.lastBackupAt) as? Date {
+            if state != .running, let last = UserDefaults.standard.object(forKey: Prefs.Key.lastBackupAt) as? Date {
                 Text("Last upload \(Format.relative(last))").font(.caption).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 6)
         .accessibilityElement(children: .combine)
+    }
+
+    /// Picks the most actively progressing upload with sticky hysteresis: stays on the current lane while it is still
+    /// actively advancing (updated within 3 s) so multiple parallel lanes never flicker, and switches smoothly whenever
+    /// it finishes, prepares, converts a fast copy, or stalls for > 3 s while another lane is moving.
+    private static func leadLane(from lanes: [String: BackupActivity.LaneProgress],
+                                 preferred: String?) -> (key: String, value: BackupActivity.LaneProgress)? {
+        guard !lanes.isEmpty else { return nil }
+        let now = Date()
+        if let preferred, let current = lanes[preferred],
+           current.total > 0, current.sent > 0, current.sent < current.total,
+           now.timeIntervalSince(current.updatedAt) <= 6 {
+            return (preferred, current)
+        }
+        return lanes.sorted { a, b in
+            let aActive = a.value.total > 0 && a.value.sent < a.value.total
+            let bActive = b.value.total > 0 && b.value.sent < b.value.total
+            if aActive != bActive { return aActive }
+            let aMoving = a.value.sent > 0
+            let bMoving = b.value.sent > 0
+            if aMoving != bMoving { return aMoving }
+            if a.value.updatedAt != b.value.updatedAt { return a.value.updatedAt > b.value.updatedAt }
+            return a.key < b.key
+        }.first
     }
 
     private func statRow(_ title: String, _ value: Int, _ icon: String, _ color: Color) -> some View {

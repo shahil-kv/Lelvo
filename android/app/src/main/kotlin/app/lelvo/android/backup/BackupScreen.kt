@@ -312,7 +312,7 @@ fun BackupScreen(
                     }
                 }
             }
-            if (shown.isRunning) item("progress") { RunProgress(shown) }
+            if (shown.isRunning) item("progress") { RunProgress(shown, automaticBackup = app.prefs.autoBackup) }
             val rules = listOfNotNull(if (app.prefs.wifiOnly) "Wi-Fi only" else null, if (app.prefs.chargingOnly) "charging only" else null)
             // Only while something is going up or waiting, as on iOS: under "Backup complete" it read like a problem.
             val busy = shown.isRunning || stats.counts.activeQueue > 0 || stats.counts.notQueued > 0
@@ -516,7 +516,7 @@ private fun StatusHeader(
         if (activity.isRunning) activity.message?.takeIf { it.startsWith("Waiting") || it.startsWith("No internet") }?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = Lelvo.colors.orange, textAlign = TextAlign.Center)
         }
-        lastBackupAt?.let {
+        if (!activity.isRunning) lastBackupAt?.let {
             val now = System.currentTimeMillis()
             // Under a minute, Android's wording is "0 minutes ago".
             val ago = if (now - it < DateUtils.MINUTE_IN_MILLIS) "just now" else DateUtils.getRelativeTimeSpanString(it, now, DateUtils.MINUTE_IN_MILLIS)
@@ -527,28 +527,50 @@ private fun StatusHeader(
 }
 
 @Composable
-private fun RunProgress(a: BackupActivity) {
+private fun RunProgress(a: BackupActivity, automaticBackup: Boolean) {
     val context = LocalContext.current
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (a.total > 0) {
             LinearProgressIndicator(progress = { a.done.toFloat() / a.total }, modifier = Modifier.fillMaxWidth())
-            Text("${a.done} of ${a.total} done · ${a.remaining} left", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val tail = if (a.remaining >= 100) {
+                if (automaticBackup) "Continues while charging" else "Keep Lelvo open"
+            } else {
+                "${a.remaining} left"
+            }
+            Text("${a.done} of ${a.total} done · $tail", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             a.message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         if (a.failed > 0) Text("${a.failed} failed in this run (see Failed below)", style = MaterialTheme.typography.bodySmall, color = Lelvo.colors.red)
-        for ((key, lane) in a.lanes.toSortedMap()) {
+        var pinnedKey by remember { mutableStateOf<String?>(null) }
+        val nowMs = System.currentTimeMillis()
+        val pinned = pinnedKey?.let { key -> a.lanes[key]?.let { key to it } }
+            ?.takeIf { (_, lane) -> lane.total > 0 && lane.sent > 0 && lane.sent < lane.total && (nowMs - lane.updatedAtMs) <= 6_000L }
+        val lead = pinned ?: a.lanes.entries.sortedWith(
+            compareByDescending<Map.Entry<String, BackupActivity.Lane>> { it.value.total > 0 && it.value.sent < it.value.total }
+                .thenByDescending { it.value.sent > 0 }
+                .thenByDescending { it.value.updatedAtMs }
+                .thenBy { it.key },
+        ).firstOrNull()?.let { it.key to it.value }
+        if (lead != null) {
+            val (key, lane) = lead
+            if (pinnedKey != key) pinnedKey = key
+            val others = a.lanes.size - 1
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(lane.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-                if (lane.total > 0) {
-                    LinearProgressIndicator(progress = { (lane.sent.toFloat() / lane.total).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                LinearProgressIndicator(
+                    progress = { if (lane.total > 0) (lane.sent.toFloat() / lane.total).coerceIn(0f, 1f) else 0f },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val status = if (lane.total > 0) {
                     val left = a.secondsLeft[key]?.let { s -> " · about ${if (s < 60) "$s s" else "${(s + 59) / 60} min"} left" } ?: ""
-                    Text("${Formatter.formatShortFileSize(context, lane.sent)} of ${Formatter.formatShortFileSize(context, lane.total)}$left",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    "${Formatter.formatShortFileSize(context, lane.sent)} of ${Formatter.formatShortFileSize(context, lane.total)}$left"
                 } else {
-                    Text("Preparing…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    "Preparing…"
                 }
+                val suffix = if (others > 0) " · +$others more uploading" else ""
+                Text(status + suffix, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

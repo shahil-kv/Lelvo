@@ -122,7 +122,10 @@ final class StreamingAsset: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
     }
 
     private func serve(_ request: AVAssetResourceLoadingRequest) async throws {
-        guard NetworkStatus.shared.isOnline else { throw TDServiceError.notReady }
+        guard NetworkStatus.shared.isOnline else {
+            if AppEnvironment.shared.usesTelegram { throw TDServiceError.notReady }
+            throw StorageError.networkUnavailable
+        }
         try await AppEnvironment.shared.waitForStorage(timeout: 30)
         let total = try await size()
         if let info = request.contentInformationRequest {
@@ -137,9 +140,13 @@ final class StreamingAsset: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
         while offset < end {
             try Task.checkCancellation()
             let started = Date()
-            // Small pieces at the start of the file: the index and first frame reach the player as soon as Telegram's
-            // first bytes arrive, instead of after a whole slice.
-            let piece = offset < Self.startRegion ? Self.startSlice : Self.slice
+            // Small pieces at the start of a Telegram file (TDLib buffers ahead locally); on Google Drive each read is
+            // an HTTPS Range call matching one 1 MiB CGFE chunk so AVPlayer gets bytes as soon as each chunk decrypts
+            // (a 4 MiB slice stalled first playback for ~7 s on cellular).
+            let isTelegram = AppEnvironment.shared.usesTelegram
+            let piece: Int64 = isTelegram
+                ? (offset < Self.startRegion ? Self.startSlice : Self.slice)
+                : (1 << 20)
             let chunk = try await reader.read(item, role: role, range: offset ..< min(end, offset + piece), streaming: true)
             if chunk.isEmpty { break }
             StreamingThroughput.shared.record(bytes: chunk.count, seconds: Date().timeIntervalSince(started))

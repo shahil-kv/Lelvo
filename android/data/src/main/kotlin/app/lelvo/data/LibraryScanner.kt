@@ -149,10 +149,10 @@ class LibraryScanner(
         // Bug #10: the index is a cache of one library (`loc.key`). Another library chosen or created since
         // starts from empty so none of an earlier library's rows ever show as backed up here.
         if (store.meta(LIBRARY) != loc.key) {
-            store.meta(LIBRARY)?.toLongOrNull()?.let { choices?.save(it, store) }
+            store.meta(LIBRARY)?.let { choices?.save(it, store) }
             store.deleteAll()
             store.setMeta(LIBRARY, loc.key)
-            if (loc is LibraryLocation.Telegram && choices?.restore(loc.chatId, store) == true) {
+            if (choices?.restore(loc.key, store) == true) {
                 onChoicesRestored?.invoke()
             }
         }
@@ -270,12 +270,30 @@ class LibraryScanner(
             trashNotes = scanned.trash.size,
             metaNotes = scanned.meta.size,
         )
-        s = merge(scanned.cloud, full = covered, summary = s).copy(orphans = 0)
         val master = library.keys?.master
-        if (master != null) {
+        val newMetaIds = if (master != null) {
             if (scanned.trash.isNotEmpty()) readTrashNotes(provider, scanned.trash, master, captionKey)
-            skippedMetaNotes = false
-            val newMetaIds = if (scanned.meta.isEmpty()) emptySet() else readMetaNotes(provider, scanned.meta, master, captionKey)
+            if (full) skippedMetaNotes = false
+            if (scanned.meta.isEmpty()) emptySet() else readMetaNotes(provider, scanned.meta, master, captionKey)
+        } else emptySet()
+        if (library.location != loc) throw StorageError.NoLibrary
+        if (covered) {
+            // Notes no longer in Drive (removed after 30 days, compacted, or deleted while changes token was missing).
+            // Only prune notes older than the newest object seen so a note sent during this scan is never dropped.
+            val cutoffMs = scanned.newestEpochMs ?: Long.MIN_VALUE
+            val trashInDrive = scanned.trash.mapTo(HashSet()) { it.ref.id }
+            val staleTrash = store.trashNotes()
+                .filter { it.storageKey.isNotEmpty() && it.storageKey !in trashInDrive && it.dateMs <= cutoffMs }
+                .map { it.storageKey }
+            if (staleTrash.isNotEmpty()) store.removeTrashNoteKeys(staleTrash)
+            val metaInDrive = scanned.meta.mapTo(HashSet()) { it.ref.id }
+            val staleMeta = store.metaNotes()
+                .filter { it.storageKey.isNotEmpty() && it.storageKey !in metaInDrive && it.dateMs <= cutoffMs }
+                .map { it.storageKey }
+            if (staleMeta.isNotEmpty()) store.removeMetaNoteKeys(staleMeta)
+        }
+        s = merge(scanned.cloud, full = covered, summary = s).copy(orphans = 0)
+        if (master != null) {
             applyTrashNotes(messagesSeen = covered)
             applyMetaNotes(only = if (full) null else newMetaIds + scanned.cloud.map { it.meta.id })
         }
@@ -356,7 +374,7 @@ class LibraryScanner(
         // Favorites and albums notes go on in the same write as the captions: written one after the other, the
         // timeline briefly showed favorites as the captions had them.
         val metaLatest = MetaLog.latest(store.metaNotes())
-        val metaWaiting = library.chatId?.let { store.queuedMetaChanges(it) } ?: emptyMap()
+        val metaWaiting = library.location?.let { store.queuedMetaChanges(it.key) } ?: emptyMap()
         for (built in result.items) {
             val local = existing[built.id]
             var item = built

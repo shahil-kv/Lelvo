@@ -138,7 +138,7 @@ data class BackupActivity(
     /** Bumped each time an item is confirmed in full, with its phone id, for the Backup tab's animation. */
     val landed: Pair<String, Int>? = null,
 ) {
-    data class Lane(val name: String, val sent: Long, val total: Long)
+    data class Lane(val name: String, val sent: Long, val total: Long, val updatedAtMs: Long = System.currentTimeMillis())
 
     val remaining: Int get() = maxOf(0, total - done)
 }
@@ -291,6 +291,17 @@ class BackupEngine(
     }.getOrDefault(true)
 
     private fun charging() = app.getSystemService(BatteryManager::class.java)?.isCharging == true
+
+    /** True when Android reports severe+ thermal pressure: scale back extra Drive lanes so the phone stays cool. */
+    private fun thermalLaneCap(normal: Int): Int {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return normal
+        val pm = app.getSystemService(android.os.PowerManager::class.java) ?: return normal
+        return when {
+            pm.currentThermalStatus >= android.os.PowerManager.THERMAL_STATUS_CRITICAL -> 1
+            pm.currentThermalStatus >= android.os.PowerManager.THERMAL_STATUS_SEVERE -> minOf(normal, 2)
+            else -> normal
+        }
+    }
 
     private fun mayEncodeFastVersion(): Boolean {
         val pm = app.getSystemService(android.os.PowerManager::class.java) ?: return true
@@ -538,7 +549,8 @@ class BackupEngine(
             coroutineScope {
                 val job = launch {
                     coroutineScope {
-                        repeat(MAX_CONCURRENT_UPLOADS) { lane ->
+                        val laneCount = if (library.usesTelegram) MAX_CONCURRENT_UPLOADS else MAX_DRIVE_UPLOADS
+                        repeat(laneCount) { lane ->
                             launch { lane(lane, queue, queueLock, requeues, counter, onlyChosen, deadlineMs, stoppedByTime) }
                         }
                     }
@@ -621,6 +633,14 @@ class BackupEngine(
                 if (queueLock.withLock { queue.isNotEmpty().also { queue.clear() } }) AppLog.info("Backup stopped: ${cause.message}")
                 return
             }
+            // Under severe/critical thermal pressure, upper Drive lanes wait before taking an item so they don't hold
+            // queued photos while lower lanes finish and exit. Stop waiting once the queue empties.
+            while (!library.usesTelegram && lane >= thermalLaneCap(MAX_DRIVE_UPLOADS) && !pauseRequested &&
+                kotlinx.coroutines.currentCoroutineContext()[Job]?.isActive != false &&
+                queueLock.withLock { queue.isNotEmpty() }
+            ) {
+                delay(1_000L)
+            }
             val id = queueLock.withLock { queue.removeFirstOrNull() } ?: break
             val item = store.item(id) ?: continue
             // The id list is a moment's view. Skip a row that moved on, isn't due yet, or wasn't chosen.
@@ -647,7 +667,9 @@ class BackupEngine(
                 if (waitMs > 10_000L) continue
                 if (waitMs > 0L) delay(waitMs)
             }
-            val outcome = storage.pacer.withLaneSlot {
+            val outcome = if (library.usesTelegram) {
+                storage.pacer.withLaneSlot { process(item, lane) }
+            } else {
                 process(item, lane)
             }
             if (outcome == Outcome.RetryLater) {
@@ -920,8 +942,9 @@ class BackupEngine(
                 try { uploadFastVersion(item, laneKey) { out -> FastVersionEncoder.encode(app, file.uri, out) } }
                 catch (e: Exception) { if (e is CancellationException) throw e; noteFastVersionFailure(e, item) }
             }
-            // A big photo's screen copy, from the file that's here. Optional: a failure never undoes the backup.
-            if (ScreenCopyPolicy.shouldMake(item)) {
+            // A big photo's screen copy, from the file that's here. Optional: a failure never undoes the backup, and
+            // skipped under Battery Saver or severe thermal throttling so phones stay cool (fills in later).
+            if (ScreenCopyPolicy.shouldMake(item) && mayEncodeFastVersion()) {
                 try { uploadScreenCopy(item, file, laneKey) } catch (e: Exception) { if (e is CancellationException) throw e; noteScreenCopyFailure(e, item) }
             }
             return Outcome.Uploaded
@@ -1275,7 +1298,7 @@ class BackupEngine(
         cause?.takeIf { it != RunStopCause.DeviceStorageFull || deviceIsNearlyFull() }?.let {
             stopCause.compareAndSet(null, it)
             store.upsert(listOf(item.reduced(JobEvent.Interrupted)))
-            AppLog.warn("Backup run will stop: ${it.message}")
+            AppLog.warn("Backup run will stop: ${it.message(library.location?.kind)}")
             return Outcome.Skipped
         }
         // Out of space with room left on the phone: this file alone doesn't fit. Retrying fails the same way.
@@ -1337,6 +1360,7 @@ class BackupEngine(
 
     companion object {
         const val MAX_CONCURRENT_UPLOADS = 2
+        const val MAX_DRIVE_UPLOADS = 4
         /** Background uploads stop themselves here, before Android's 10-minute kill, so the next run can be booked. */
         const val BACKGROUND_BUDGET_MS = 9 * 60 * 1000L
         /** How long an upload already sending at the deadline may take to finish before it is cancelled. */

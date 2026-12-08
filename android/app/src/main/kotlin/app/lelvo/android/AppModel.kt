@@ -80,10 +80,16 @@ class AppModel(private val app: LelvoApp) {
         staging = java.io.File(app.noBackupFilesDir, "staging"),
         beforeCreate = {
             // Bug #10: never inherit an earlier library's or demo's backed-up rows when creating a new library.
-            withContext(Dispatchers.IO) { app.store.deleteAll() }
+            withContext(Dispatchers.IO) {
+                app.library.location?.key?.let { app.choices.save(it, app.store) }
+                app.store.deleteAll()
+            }
         },
         beforeChoose = {
-            withContext(Dispatchers.IO) { app.store.deleteAll() }
+            withContext(Dispatchers.IO) {
+                app.library.location?.key?.let { app.choices.save(it, app.store) }
+                app.store.deleteAll()
+            }
         },
     )
 
@@ -135,7 +141,7 @@ class AppModel(private val app: LelvoApp) {
     /** Called when library setup finishes: schedules background backups, runs initial sync, and starts auto-backup if enabled. */
     fun finishSetup() {
         app.library.setupFinished = true
-        app.lockedFolder.reloadForLibrary(app.library.chatId)
+        app.lockedFolder.reloadForLibrary(app.library.location?.key)
         if (app.demo.active.value) return
         BackupScheduler.schedule(app, app.prefs)
         scope.launch {
@@ -170,10 +176,13 @@ class AppModel(private val app: LelvoApp) {
         // Waiting changes belong to the library being left: stop uploads and let notes go first.
         prepareForLibraryChange()
         app.sync.resetState()
-        withContext(Dispatchers.IO) { app.store.deleteAll() }
+        withContext(Dispatchers.IO) {
+            app.library.location?.key?.let { app.choices.save(it, app.store) }
+            app.store.deleteAll()
+        }
         app.library.switchTo(opened)
         app.backup.clearLastSummary()
-        app.lockedFolder.reloadForLibrary(opened.chatId)
+        app.lockedFolder.reloadForLibrary(opened.location.key)
         app.lockedFolder.refreshSynced(app.store)
     }
 
@@ -190,7 +199,9 @@ class AppModel(private val app: LelvoApp) {
      */
     fun createdLibrary(key: RecoveryKey) {
         app.library.setupFinished = true
+        app.sync.resetState()
         app.backup.clearLastSummary()
+        app.lockedFolder.reloadForLibrary(app.library.location?.key)
         pendingRecoveryKey.value = key
         scope.launch { runCatching { app.scanner.fullScan() } }
     }
@@ -203,7 +214,7 @@ class AppModel(private val app: LelvoApp) {
         scope.launch {
             withContext(Dispatchers.IO) {
                 app.sync.sendBeforeLeaving()
-                app.library.chatId?.let { app.choices.save(it, app.store) }
+                app.library.location?.key?.let { app.choices.save(it, app.store) }
                 app.store.deleteAll(); app.library.forget()
             }
             librarySetup = newLibrarySetup()

@@ -4,6 +4,24 @@ What's new in Lelvo for iPhone, Mac and Android, newest first. Get Lelvo on the
 [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone, or download Mac and Android builds
 from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
+## 1.3.0, 2026-12-07
+
+- **Google Drive backup (iPhone, Mac & Android):** back up your photos and videos with end-to-end encryption to a
+  private `Lelvo` folder in your own Google Drive, alongside Telegram. Lelvo uses only the non-sensitive `drive.file`
+  scope, so it only sees files it creates.
+- **Faster, smoother Google Drive uploads & playback (iPhone, Mac & Android):** single-request uploads for files up to
+  5 MiB, 4 parallel upload lanes on Google Drive (while keeping Telegram strictly at 2), real-time byte-level progress
+  bars, binary Drive free-space display, and larger HTTPS Range reads + prefetch for faster cloud video playback.
+- **Calmer Backup screen & smarter ETA (iPhone, Mac & Android):** compact single active upload view with zero-flicker
+  sticky progress, rolling recent-speed remaining-time estimates, and a calm "Continues while charging" status on large
+  backups instead of multi-hour countdowns.
+- **Cooler backups (iPhone, Mac & Android):** pauses on-device Search ML indexing during active uploads, skips optional
+  video/RAW transcoding when the device gets warm or Battery Saver is on, and scales Drive lanes down smoothly under
+  thermal pressure without interrupting backups.
+- **Reliability fixes (iPhone, Mac & Android):** fixes per-library Locked Folder keying, offline choices on Drive
+  switches/resets, full-scan stale note pruning, Android Drive duplicate removal, and provider-neutral permission and
+  error wording.
+
 ## 1.2.2, 2026-12-06
 
 - **Faster, resumable library restore (iPhone & Mac):** after signing in, Lelvo loads your newest items first so your

@@ -137,6 +137,9 @@ final class FakeDriveServer: DriveTransport, DriveTokenSource, @unchecked Sendab
         case ("GET", "/drive/v3/files"):
             return listFiles(q)
         case ("POST", "/upload/drive/v3/files"):
+            if q["uploadType"] == "multipart" {
+                return handleMultipart(r, body: body ?? Data())
+            }
             let meta = (try? JSONSerialization.jsonObject(with: body ?? Data())) as? [String: Any] ?? [:]
             if let d = meta["description"] as? String, d.utf8.count > 16 * 1024 { return DriveHTTPResponse(status: 400, body: Self.err("invalid")) }
             let sid = "s\(nextId)"; nextId += 1
@@ -172,6 +175,39 @@ final class FakeDriveServer: DriveTransport, DriveTokenSource, @unchecked Sendab
             }
             return DriveHTTPResponse(status: 400, body: Self.err("badRequest"))
         }
+    }
+
+    private func handleMultipart(_ r: URLRequest, body: Data) -> DriveHTTPResponse {
+        let ct = r.value(forHTTPHeaderField: "Content-Type") ?? ""
+        guard let range = ct.range(of: "boundary="), !ct[range.upperBound...].isEmpty else {
+            return DriveHTTPResponse(status: 400, body: Self.err("badRequest"))
+        }
+        let boundary = String(ct[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+        let delim = Data("--\(boundary)".utf8)
+        let sep = Data("\r\n\r\n".utf8)
+        let crlf = Data("\r\n".utf8)
+        var parts: [Data] = []
+        var cursor = body.startIndex
+        while let start = body.range(of: delim, in: cursor..<body.endIndex) {
+            let after = start.upperBound
+            if body[after...].starts(with: Data("--".utf8)) { break }
+            guard let next = body.range(of: delim, in: after..<body.endIndex) else { break }
+            var slice = body[after..<next.lowerBound]
+            if slice.suffix(2) == crlf { slice = slice.dropLast(2) }
+            if let headerEnd = slice.range(of: sep) {
+                parts.append(Data(slice[headerEnd.upperBound...]))
+            }
+            cursor = next.lowerBound
+        }
+        guard parts.count == 2 else { return DriveHTTPResponse(status: 400, body: Self.err("badRequest")) }
+        let meta = (try? JSONSerialization.jsonObject(with: parts[0])) as? [String: Any] ?? [:]
+        if let d = meta["description"] as? String, d.utf8.count > 16 * 1024 { return DriveHTTPResponse(status: 400, body: Self.err("invalid")) }
+        let sid = "mp\(nextId)"; nextId += 1
+        let session = Session(name: meta["name"] as? String ?? "", parent: (meta["parents"] as? [String])?.first ?? "root",
+                              description: meta["description"] as? String,
+                              total: Int64(parts[1].count), received: parts[1],
+                              appProperties: meta["appProperties"] as? [String: String] ?? [:])
+        return finish(sid, session)
     }
 
     private func putSession(_ sid: String, _ r: URLRequest, body: Data?) -> DriveHTTPResponse {

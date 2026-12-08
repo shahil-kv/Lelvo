@@ -18,13 +18,19 @@ enum LibraryError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noLibrary: return "Choose or create your Lelvo library first."
-        case .notALibrary: return "That channel isn't a Lelvo library. Pick another channel or create a new library."
+        case .notALibrary:
+            return StorageWords.current.kind == .telegram
+                ? "That channel isn't a Lelvo library. Pick another channel or create a new library."
+                : "That folder isn't a Lelvo library. Pick another library or create a new one."
         case .locked: return "This library is end-to-end encrypted. Enter your passphrase to unlock it."
         case .wrongPassphrase: return "That passphrase or recovery key doesn't open this library."
         case .wrongRecoveryKey: return "That recovery key doesn't open this library. Check each group of four characters and try again."
         case .noRecoveryKey: return "This older library doesn't have a recovery key yet. Open it on a device where it's already unlocked and add one in Settings."
         case .newerVersion: return "This library was set up by a newer version of Lelvo. Update Lelvo to open it."
-        case .damagedHeader: return "This library's header can't be read. Check the pinned message in your Telegram channel, or pick another library."
+        case .damagedHeader:
+            return StorageWords.current.kind == .telegram
+                ? "This library's header can't be read. Check the pinned message in your Telegram channel, or pick another library."
+                : "This library's header can't be read. Check the library folder in \(StorageWords.current.name), or pick another library."
         case .headerNotSaved: return "\(StorageWords.current.name) didn't save the change. Check your connection and try again; your library still opens as before."
         case .samePassphrase: return "Choose a different passphrase from your current one."
         }
@@ -1207,6 +1213,7 @@ final class LibraryService: @unchecked Sendable {
         guard let location, case .drive = location else { throw LibraryError.noLibrary }
         guard isUnlocked else { throw LibraryError.locked }
         guard let provider = AppEnvironment.shared.storage(for: location) as? DriveProvider else { throw StorageError.authExpired }
+        let scanStarted = Foundation.Date()
         repairDriveHeaderOnce(provider, location: location)
         let seenUpTo = store.meta(Self.driveSeenUpToKey).flatMap(Double.init).map(Foundation.Date.init(timeIntervalSince1970:))
         let full = requestedFull || seenUpTo == nil || store.meta(Self.repairedKey) == nil
@@ -1260,6 +1267,17 @@ final class LibraryService: @unchecked Sendable {
         guard self.location == location else {
             appLog("Drive library read discarded after reading notes: library changed")
             return summary
+        }
+        if covered {
+            // Notes no longer in Drive (removed after 30 days, compacted, or deleted while changes token was missing).
+            // Cap the cutoff at `scanStarted` (and newest listed object) so a note sent while listing is never pruned.
+            let cutoff = min(scanStarted, objects.map(\.date).max() ?? scanStarted)
+            let trashInDrive = Set(trashFound.map(\.ref.id))
+            let staleTrash = try store.trashNotes().filter { !$0.storageKey.isEmpty && !trashInDrive.contains($0.storageKey) && $0.date <= cutoff }.map(\.storageKey)
+            if !staleTrash.isEmpty { try store.removeTrashNotes(keys: staleTrash) }
+            let metaInDrive = Set(metaFound.map(\.ref.id))
+            let staleMeta = try store.metaNotes().filter { !$0.storageKey.isEmpty && !metaInDrive.contains($0.storageKey) && $0.date <= cutoff }.map(\.storageKey)
+            if !staleMeta.isEmpty { try store.removeMetaNotes(keys: staleMeta) }
         }
         try applyTrashNotes(messagesSeen: covered)
         try applyMetaNotes(only: full ? nil : newMetaIds.union(cloud.map(\.meta.id)))
@@ -1351,9 +1369,14 @@ final class LibraryService: @unchecked Sendable {
                 return
             }
             if !found.gone.isEmpty {
+                let knownTrash = Set((try? store.trashNotes().map(\.storageKey)) ?? [])
+                let removedTrash = !found.gone.isDisjoint(with: knownTrash)
                 try? store.removeTrashNotes(keys: found.gone)
                 try? store.removeMetaNotes(keys: found.gone)
                 applyDriveDeletes(found.gone)
+                // Run after `scanDrive` returns and releases `scanGate` — `followOtherDevice` calls `scan(full: false)`
+                // which would otherwise deadlock waiting on the same gate.
+                if removedTrash { Task.detached { await TrashSync.shared.followOtherDevice() } }
             }
             store.setMeta(Self.driveChangesKey, found.next)
         } catch {

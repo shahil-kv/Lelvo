@@ -217,14 +217,14 @@ private fun StorageProviderInfoDialog(kind: StorageKind, hasDrive: Boolean, onDi
                     InfoPoint(R.drawable.ic_cloud, "Private Lelvo folder", "Files are encrypted on this phone and saved in a Lelvo folder in your Google Drive. Lelvo only sees files it created.")
                     InfoPoint(R.drawable.ic_warning, "Uses your Drive quota", "Backups count toward your Google Drive storage plan.")
                     InfoPoint(R.drawable.ic_key, "Keep your recovery key", "Without your passphrase or recovery key, an encrypted library cannot be opened.")
-                    InfoPoint(R.drawable.ic_cloud_done, "Single-account reliance", "Storing photos in one cloud account still depends on that account. You can keep a second copy across two providers in Backup settings.")
+                    InfoPoint(R.drawable.ic_cloud_done, "Single-account reliance", "Storing photos in one cloud account still depends on that account. You can keep a local second copy in Backup settings.")
                 } else {
                     InfoPoint(R.drawable.ic_lock, "Encrypted on this phone", "Photos and videos are encrypted before upload and stored in a private channel in your own Telegram account.")
                     InfoPoint(R.drawable.ic_warning, "Account and channel access", "If you delete the channel or lose access to your Telegram account, Lelvo cannot recover those files.")
                     InfoPoint(R.drawable.ic_key, "Keep your recovery key", "Without your passphrase or recovery key, an encrypted library cannot be opened.")
                     InfoPoint(R.drawable.ic_info_outline, "Telegram speed limits", "Free Telegram accounts have slower upload and download speeds and occasional rate limits.")
                     if (hasDrive) {
-                        InfoPoint(R.drawable.ic_cloud_done, "Second copy available", "You can also back up to Google Drive, or keep a second copy across both in Backup settings.")
+                        InfoPoint(R.drawable.ic_cloud_done, "Second copy available", "You can also back up to Google Drive, or keep a local second copy in Backup settings.")
                     }
                 }
             }

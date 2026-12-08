@@ -191,7 +191,10 @@ final class CloudUploader: @unchecked Sendable {
             guard StorageConfirmation.confirms(stored, sent: outgoing, requireChecksum: provider.limits.requiresChecksum) else {
                 try? await provider.delete([stored.ref])
                 KeptPart.remove(keptKey, in: staging)
-                throw TDServiceError.sizeMismatch(expected: partSize, actual: stored.size)
+                if stored.ref.provider == .telegram {
+                    throw TDServiceError.sizeMismatch(expected: partSize, actual: stored.size)
+                }
+                throw StorageError.integrityMismatch
             }
             let messageId: Int64
             if stored.ref.provider == .telegram {

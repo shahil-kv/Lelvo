@@ -189,8 +189,7 @@ struct LockedFolderSettingsView: View {
             } footer: {
                 Text(AppEnvironment.shared.usesTelegram
                      ? "Locked membership syncs through \(StorageWords.current.yourLibrary) as a small note (like favorites), so every Lelvo device agrees. Photo files are never moved or deleted. Sharing and deleting are blocked inside Locked Folder. Opening the channel in Telegram can still list files unless the library is end-to-end encrypted."
-                     // Notes don't sync through Drive yet (phase-3-drive.md, stage 2): say only what works (D-009).
-                     : "Locked membership is kept on this \(Device.name). Photo files are never moved or deleted. Sharing and deleting are blocked inside Locked Folder.")
+                     : "Locked membership syncs through \(StorageWords.current.yourLibrary) as an encrypted note (like favorites), so every Lelvo device agrees. Photo files are never moved or deleted. Sharing and deleting are blocked inside Locked Folder.")
             }
         }
         .navigationTitle("Locked Folder")

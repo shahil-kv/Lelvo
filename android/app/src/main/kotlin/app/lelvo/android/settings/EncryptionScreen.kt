@@ -46,6 +46,7 @@ import app.lelvo.android.library.RecoveryKeyScreen
 import app.lelvo.android.shell.Messages
 import app.lelvo.core.crypto.Passphrase
 import app.lelvo.core.crypto.RecoveryKey
+import app.lelvo.core.storage.StorageError
 import app.lelvo.data.LibraryException
 import app.lelvo.telegram.TelegramException
 import kotlinx.coroutines.CancellationException
@@ -265,6 +266,7 @@ private fun SecretDialog(
                     } catch (e: Exception) {
                         error = when (e) {
                             is LibraryException -> e.message
+                            is StorageError -> e.userMessage
                             is TelegramException -> e.friendly
                             else -> "Something went wrong. Try again."
                         }

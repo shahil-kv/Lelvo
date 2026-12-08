@@ -379,7 +379,9 @@ data class CloudDuplicateGroup(val keep: LibraryItem, val extras: List<LibraryIt
     companion object {
         /** Keeps the one linked to a photo on this phone, else the oldest upload. Newest groups first. */
         fun find(backedUp: List<LibraryItem>, onPhone: Set<String>): List<CloudDuplicateGroup> =
-            backedUp.filter { it.sha256.isNotEmpty() && it.status == ItemStatus.BackedUp }.groupBy { it.sha256 }.values
+            backedUp.filter { it.sha256.isNotEmpty() && it.status == ItemStatus.BackedUp }
+                // Include edit state and edit hash (matching iOS) so two copies with distinct edits are never merged.
+                .groupBy { Triple(it.sha256, it.hasEdit == true, it.roleHashes["e"]) }.values
                 .filter { it.size > 1 }
                 .map { group ->
                     val sorted = group.sortedWith(

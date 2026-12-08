@@ -256,7 +256,7 @@ final class AppEnvironment: @unchecked Sendable {
         await TrashSync.shared.sendBeforeLeaving()
         await MetaSync.shared.sendBeforeLeaving()
         TrashSync.shared.resetState()
-        if let current = library.chatId { LibrarySnapshots.saveChoices(chatId: current, store: store) }
+        if let current = library.location?.key { LibrarySnapshots.saveChoices(libraryKey: current, store: store) }
         // Made first: if that fails, the current library and its index stay exactly as they were.
         let recovery: RecoveryKey?
         if usesTelegram {
@@ -286,10 +286,13 @@ final class AppEnvironment: @unchecked Sendable {
         await TrashSync.shared.sendBeforeLeaving()
         await MetaSync.shared.sendBeforeLeaving()
         TrashSync.shared.resetState()
+        if let current = library.location?.key { LibrarySnapshots.saveChoices(libraryKey: current, store: store) }
         reader.forgetCaches()
         library.use(verified)
         try store.deleteAll()
+        let restoredWaiting = LibrarySnapshots.restoreChoices(libraryKey: verified.location.key, store: store)
         let summary = try await library.scan(full: true)
+        if restoredWaiting { TrashSync.shared.schedule(); MetaSync.shared.schedule() }
         await MainActor.run {
             LockedFolderStore.shared.reloadForLibrary()
             BackupActivity.shared.lastSummary = nil
@@ -318,7 +321,7 @@ final class AppEnvironment: @unchecked Sendable {
         await MetaSync.shared.sendBeforeLeaving()
         TrashSync.shared.resetState()
         dropStorageCache()
-        if keepingChoices, let current = library.chatId { LibrarySnapshots.saveChoices(chatId: current, store: store) }
+        if keepingChoices, let current = library.location?.key { LibrarySnapshots.saveChoices(libraryKey: current, store: store) }
         // Clear library location and local index before waiting on TDLib so any in-flight scan or rebuilt UI sees an empty store.
         library.forget()
         try? store.deleteAll()
@@ -331,6 +334,7 @@ final class AppEnvironment: @unchecked Sendable {
         thumbnailCache.clear()
         originalsCache.clear()
         reader.forgetCaches()
+        driveSessions.clearAll()
         try? FileManager.default.removeItem(at: stagingDirectory)
         try? FileManager.default.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
         let kept = KeychainStore.wipe()
@@ -386,35 +390,49 @@ enum LibrarySnapshots {
     }
 
     private static let choicesPrefix = "choices-"
-    private static func choicesURL(_ chatId: Int64) -> URL { directory.appendingPathComponent("\(choicesPrefix)\(chatId).json") }
+    private static func choicesURL(_ libraryKey: String) -> URL {
+        // Telegram keys are numeric chat IDs (unchanged filename); Drive keys replace ":" so the filename stays portable.
+        let safe = libraryKey.replacingOccurrences(of: ":", with: "-")
+        return directory.appendingPathComponent("\(choicesPrefix)\(safe).json")
+    }
 
     static func saveChoices(chatId: Int64, store: LibraryStore) {
-        guard let offBackup = try? store.offBackupKeys(), let waiting = try? store.queuedTrashChanges(chatId: chatId),
-              let meta = try? store.queuedMetaChanges(chatId: chatId) else { return }
+        saveChoices(libraryKey: String(chatId), store: store)
+    }
+
+    static func saveChoices(libraryKey: String, store: LibraryStore) {
+        guard let offBackup = try? store.offBackupKeys(), let waiting = try? store.queuedTrashChanges(libraryKey: libraryKey),
+              let meta = try? store.queuedMetaChanges(libraryKey: libraryKey) else { return }
         guard !offBackup.isEmpty || !waiting.isEmpty || !meta.isEmpty else {
-            try? FileManager.default.removeItem(at: choicesURL(chatId))
+            try? FileManager.default.removeItem(at: choicesURL(libraryKey))
             return
         }
         let choices = Choices(offBackup: offBackup, waiting: Dictionary(uniqueKeysWithValues: waiting.map { ($0.key.rawValue, $0.value) }),
                               meta: meta.mapValues { keys in Dictionary(uniqueKeysWithValues: keys.map { ($0.key.stored, $0.value) }) })
         guard let data = try? JSONEncoder().encode(choices) else { return }
-        try? data.write(to: choicesURL(chatId), options: .atomic)
+        try? data.write(to: choicesURL(libraryKey), options: .atomic)
     }
 
     /// Returns whether changes are waiting to be sent.
     @discardableResult
     static func restoreChoices(chatId: Int64, store: LibraryStore) -> Bool {
-        guard let data = try? Data(contentsOf: choicesURL(chatId)), let choices = try? JSONDecoder().decode(Choices.self, from: data) else { return false }
+        restoreChoices(libraryKey: String(chatId), store: store)
+    }
+
+    /// Returns whether changes are waiting to be sent.
+    @discardableResult
+    static func restoreChoices(libraryKey: String, store: LibraryStore) -> Bool {
+        guard let data = try? Data(contentsOf: choicesURL(libraryKey)), let choices = try? JSONDecoder().decode(Choices.self, from: data) else { return false }
         try? store.restoreOffBackupKeys(choices.offBackup)
         var waiting = false
         for (op, ids) in choices.waiting {
-            guard let op = TrashLog.Op(rawValue: op), !ids.isEmpty, (try? store.queueTrashChange(op, itemIds: ids, chatId: chatId)) != nil else { continue }
+            guard let op = TrashLog.Op(rawValue: op), !ids.isEmpty, (try? store.queueTrashChange(op, itemIds: ids, libraryKey: libraryKey)) != nil else { continue }
             waiting = true
         }
         let meta = (choices.meta ?? [:]).mapValues { keys in
             Dictionary(uniqueKeysWithValues: keys.compactMap { k, v in MetaLog.Key(stored: k).map { ($0, v) } })
         }.filter { !$0.value.isEmpty }
-        if !meta.isEmpty, (try? store.queueMetaChanges(meta, chatId: chatId)) != nil { waiting = true }
+        if !meta.isEmpty, (try? store.queueMetaChanges(meta, libraryKey: libraryKey)) != nil { waiting = true }
         return waiting
     }
 

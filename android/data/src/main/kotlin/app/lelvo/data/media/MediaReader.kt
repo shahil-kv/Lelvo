@@ -47,6 +47,7 @@ class MediaReader(
     private val remoteIds = ConcurrentHashMap<Long, String>()
     /** item/role → CGFE header. */
     private val headers = ConcurrentHashMap<String, ByteArray>()
+    private val headerGen = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
     private val chunks = DecryptedChunkCache()
 
     fun parts(item: LibraryItem, role: String): List<RemoteFile> = item.parts[role].orEmpty()
@@ -104,7 +105,10 @@ class MediaReader(
     private suspend fun reader(item: LibraryItem, role: String, streaming: Boolean = false): CgfeRandomReader {
         val master = library.keys?.master ?: throw MediaException.locked
         val key = "${item.id}/$role"
-        val header = headers[key] ?: readStream(item, role, ByteRange(0, FileCrypto.HEADER_LENGTH.toLong()), streaming = streaming).also { headers[key] = it }
+        val gen = headerGen.computeIfAbsent(key) { java.util.concurrent.atomic.AtomicInteger(0) }.get()
+        val header = headers[key] ?: readStream(item, role, ByteRange(0, FileCrypto.HEADER_LENGTH.toLong()), streaming = streaming).also {
+            if (headerGen[key]?.get() == gen) headers[key] = it
+        }
         return CgfeRandomReader(header, streamSize(item, role), master)
     }
 
@@ -181,15 +185,19 @@ class MediaReader(
     }
 
     /**
-     * Warms the first [bytes] of a Telegram video resource in TDLib's local cache so tapping or swiping to it starts
-     * immediately (iOS `MediaReader.prefetch`). Safe to cancel at any time.
+     * Warms the first [bytes] of a cloud video resource (TDLib local cache on Telegram; CGFE header + chunk cache on
+     * Google Drive) so tapping or swiping to it starts immediately (iOS `MediaReader.prefetch`). Safe to cancel.
      */
-    suspend fun prefetch(item: LibraryItem, role: String, bytes: Long = 512L shl 10) = withContext(Dispatchers.IO) {
-        if (!library.usesTelegram) return@withContext
-        val part = parts(item, role).firstOrNull()?.takeIf { it.provider == StorageKind.Telegram } ?: return@withContext
+    suspend fun prefetch(item: LibraryItem, role: String, bytes: Long = 1024L shl 10) = withContext(Dispatchers.IO) {
+        val part = parts(item, role).firstOrNull() ?: return@withContext
         runCatching {
-            waitUntilReady()
-            files.prefetch(remoteId(part), minOf(bytes, part.size), priority = 8)
+            if (part.provider == StorageKind.Telegram) {
+                waitUntilReady()
+                files.prefetch(remoteId(part), minOf(bytes, part.size), priority = 8)
+            } else {
+                val total = plaintextSize(item, role)
+                if (total > 0L) read(item, role, ByteRange(0L, minOf(total, bytes)))
+            }
         }
     }
 
@@ -202,12 +210,15 @@ class MediaReader(
 
     /** A resource was replaced (a remade fast version): its old header and decrypted chunks must not be read against the new bytes. */
     fun forget(itemId: String, role: String) {
-        headers.remove("$itemId/$role")
-        chunks.remove("$itemId/$role")
+        val key = "$itemId/$role"
+        headerGen.computeIfAbsent(key) { java.util.concurrent.atomic.AtomicInteger(0) }.incrementAndGet()
+        headers.remove(key)
+        chunks.remove(key)
     }
 
     fun forgetCaches() {
         remoteIds.clear()
+        headerGen.values.forEach { it.incrementAndGet() }
         headers.clear()
         chunks.removeAll()
     }

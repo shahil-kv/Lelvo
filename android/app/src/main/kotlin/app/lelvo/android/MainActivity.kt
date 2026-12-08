@@ -245,7 +245,6 @@ class MainActivity : ComponentActivity() {
                 val session by app.model.sessionId.collectAsState()
                 val driveSignedIn by app.model.driveSignedIn.collectAsState()
                 val copy = if (BuildConfig.DEBUG) {
-                    // Phase 1 ships Telegram only unless a debug test explicitly overrides storageKinds.
                     onboardingCopyOverride.value ?: OnboardingCopy.release
                 } else {
                     OnboardingCopy.release
@@ -546,8 +545,13 @@ private fun Library(
                 onLibrary = if (real) ({ libraries = true }) else null,
                 onBackupRulesChanged = { rules -> BackupScheduler.schedule(app, app.prefs, rulesChanged = rules) },
                 onTurnOnBackup = onTurnOnBackup,
-                // Phase 1 ships Telegram only (D-009: no Change storage row when there is no second provider).
-                onChangeStorage = null,
+                onChangeStorage = if (app.drive.isAvailable && real) {
+                    {
+                        settings = false
+                        app.model.reset()
+                        app.model.storageChooserRequested.value = true
+                    }
+                } else null,
                 onLibraryDeleted = { chooseStorage ->
                     settings = false
                     app.model.reset()

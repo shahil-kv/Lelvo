@@ -57,7 +57,7 @@ class Duplicates(
         val provider = storage.current() ?: throw LibraryException.notALibrary
         var removed = 0
         for (g in groups) for (extra in g.extras) {
-            provider.delete(extra.allMessageIds.map(ObjectRef::telegram))
+            provider.delete(extra.allRefs)
             extra.localId?.let { local ->
                 if (g.keep.localId == null) store.update(g.keep.id) { it.copy(localId = local) } else store.addAlias(local, g.keep.id)
             }

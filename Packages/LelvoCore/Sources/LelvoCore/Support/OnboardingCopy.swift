@@ -111,7 +111,7 @@ public struct OnboardingCopy: Sendable {
         public let answer: String
     }
 
-    public static let releaseKinds: [StorageKind] = [.telegram]
+    public static let releaseKinds: [StorageKind] = [.telegram, .drive]
 
     /// Distinct kinds, in the order given.
     public let kinds: [StorageKind]

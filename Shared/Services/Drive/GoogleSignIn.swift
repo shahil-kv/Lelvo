@@ -144,9 +144,14 @@ final class DriveUploadSessionFile: DriveUploadSessionStore, @unchecked Sendable
     private func write(_ map: [String: String]) {
         guard let data = try? JSONEncoder().encode(map) else { return }
         try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        var target = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? target.setResourceValues(values)
     }
 
     func session(for key: String) -> String? { lock.withLock { read()[key] } }
     func save(_ uri: String, for key: String) { lock.withLock { var m = read(); m[key] = uri; write(m) } }
     func clear(_ key: String) { lock.withLock { var m = read(); m[key] = nil; write(m) } }
+    func clearAll() { lock.withLock { try? FileManager.default.removeItem(at: url) } }
 }

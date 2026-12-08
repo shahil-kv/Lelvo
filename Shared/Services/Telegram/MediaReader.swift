@@ -13,10 +13,15 @@ final class MediaReader: @unchecked Sendable {
     private var fileIds: [Int64: Int] = [:]
     /// item+role → CGFE header bytes.
     private var headers: [String: Data] = [:]
+    /// In-flight header (+ chunk 0 on Drive) fetches, coalesced so `warmUp` and `AVPlayer` never double-fetch.
+    private var headerTasks: [String: Task<Data, Swift.Error>] = [:]
+    /// Per-key generation bumped by `forget`, so an in-flight read can never write a stale header back into the cache.
+    private var headerGen: [String: Int] = [:]
     /// item+role → open players (`StreamingAsset`s) reading it.
     private var openStreams: [String: Int] = [:]
-    /// Decrypted chunks of E2E resources, keyed by item+role.
-    private let chunks = DecryptedChunkCache()
+    /// Decrypted chunks of E2E resources, keyed by item+role. 16 MiB holds a screenful of preloaded Drive video starts
+    /// plus the active playhead, so reopening or tapping a preloaded Drive video starts without re-downloading.
+    private let chunks = DecryptedChunkCache(limit: 16 << 20)
 
     init(td: TDService, library: LibraryService) {
         self.td = td
@@ -106,8 +111,44 @@ final class MediaReader: @unchecked Sendable {
     private func cgfeHeader(_ item: MediaItem, role: String, streaming: Bool = false) async throws -> Data {
         let key = "\(item.id)/\(role)"
         if let h = lock.withLock({ headers[key] }) { return h }
-        let h = try await readStream(item, role: role, range: 0..<Int64(CGFELayout.headerLength), streaming: streaming)
-        lock.withLock { headers[key] = h }
+        let (task, gen): (Task<Data, Swift.Error>, Int) = lock.withLock {
+            let g = headerGen[key, default: 0]
+            if let existing = headerTasks[key] { return (existing, g) }
+            let t = Task<Data, Swift.Error> {
+                let ps = self.parts(item, role: role)
+                let total = ps.reduce(Int64(0)) { $0 + $1.size }
+                // On Drive, fetch the 25-byte header and first 1 MiB sealed chunk in one HTTPS request, then seed
+                // chunk 0 in the cache so AVPlayer's 2-byte probe and initial playback need zero extra round-trips.
+                if let first = ps.first, first.provider != .telegram, total > Int64(CGFELayout.headerLength) {
+                    let probeEnd = min(total, Int64(CGFELayout.headerLength + (1 << 20) + CGFELayout.overhead))
+                    let raw = try await self.readStream(item, role: role, range: 0..<probeEnd, streaming: streaming)
+                    guard raw.count >= CGFELayout.headerLength else { throw CryptoError.truncated }
+                    let h = Data(raw.prefix(CGFELayout.headerLength))
+                    if let master = self.library.keys?.master,
+                       let r = try? CGFERandomReader(header: h, cipherSize: total, master: master) {
+                        let c0 = r.layout.cipherRange(ofChunk: 0)
+                        if Int64(raw.count) >= c0.upperBound,
+                           let plain0 = try? r.decryptChunk(0, sealed: raw.subdata(in: Int(c0.lowerBound)..<Int(c0.upperBound))),
+                           self.lock.withLock({ self.headerGen[key, default: 0] == g }) {
+                            self.chunks.store(key, 0, plain0)
+                        }
+                    }
+                    return h
+                }
+                return try await self.readStream(item, role: role, range: 0..<Int64(CGFELayout.headerLength), streaming: streaming)
+            }
+            headerTasks[key] = t
+            return (t, g)
+        }
+        defer {
+            lock.withLock {
+                if headerGen[key, default: 0] == gen { _ = headerTasks.removeValue(forKey: key) }
+            }
+        }
+        let h = try await task.value
+        lock.withLock {
+            if headerGen[key, default: 0] == gen { headers[key] = h }
+        }
         return h
     }
 
@@ -246,11 +287,16 @@ final class MediaReader: @unchecked Sendable {
         }
     }
 
-    /// Looks up the resource's Telegram files right away, so the player's first read doesn't wait for it.
-    /// Returns how long the lookup took (for the timing log).
+    /// Looks up the resource's Telegram files (or starts the 1-RTT Drive header+chunk-0 read) right away,
+    /// so the player's first read doesn't wait for it. Returns how long it took (for the timing log).
     func warmUp(_ item: MediaItem, role: String) async -> TimeInterval {
         let started = Date()
-        for part in parts(item, role: role) { _ = try? await tdFileId(for: part) }
+        let ps = parts(item, role: role)
+        if ps.first?.provider == .telegram {
+            for part in ps { _ = try? await tdFileId(for: part) }
+        } else if isEncrypted(item) {
+            _ = try? await cgfeHeader(item, role: role, streaming: true)
+        }
         return Date().timeIntervalSince(started)
     }
 
@@ -261,14 +307,17 @@ final class MediaReader: @unchecked Sendable {
     }
 
     /// The last player of this video closed: stop TDLib downloading the rest of it (the streaming window asks for
-    /// the whole file), so the next video gets the bandwidth.
+    /// the whole file), so the next video gets the bandwidth. Keep Drive chunks in the LRU cache (Telegram has TDLib's
+    /// disk cache, Drive doesn't) so reopening the same video starts at once.
     func streamClosed(_ item: MediaItem, role: String) {
         let key = "\(item.id)/\(role)"
         lock.withLock {
             openStreams[key, default: 1] -= 1
             if openStreams[key] ?? 0 <= 0 { openStreams[key] = nil }
         }
-        if lock.withLock({ openStreams[key] == nil }) { chunks.remove(file: key) }
+        if lock.withLock({ openStreams[key] == nil }), parts(item, role: role).first?.provider == .telegram {
+            chunks.remove(file: key)
+        }
         stopDownloadsIfUnused(item, role: role)
     }
 
@@ -286,7 +335,11 @@ final class MediaReader: @unchecked Sendable {
     /// A resource was replaced (a remade fast version): its old header and decrypted chunks would be read against the new bytes.
     func forget(_ item: MediaItem, role: String) {
         let key = "\(item.id)/\(role)"
-        lock.withLock { _ = headers.removeValue(forKey: key) }
+        lock.withLock {
+            headerGen[key, default: 0] += 1
+            _ = headers.removeValue(forKey: key)
+            headerTasks.removeValue(forKey: key)?.cancel()
+        }
         chunks.remove(file: key)
     }
 
@@ -294,6 +347,9 @@ final class MediaReader: @unchecked Sendable {
         lock.withLock {
             fileIds.removeAll()
             headers.removeAll()
+            for k in headerGen.keys { headerGen[k, default: 0] += 1 }
+            headerTasks.values.forEach { $0.cancel() }
+            headerTasks.removeAll()
         }
         chunks.removeAll()
     }

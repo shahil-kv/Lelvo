@@ -22,12 +22,18 @@ public struct DriveHTTPResponse: Sendable {
 /// Sends one request. Throws only for "no answer" (offline, timeout); any HTTP status is a response.
 public protocol DriveTransport: Sendable {
     func send(_ request: URLRequest, body: Data?) async throws -> DriveHTTPResponse
+    /// Sends one request while reporting real upload bytes as they leave the network socket.
+    func send(_ request: URLRequest, body: Data?, onSendProgress: (@Sendable (Int64) -> Void)?) async throws -> DriveHTTPResponse
     /// A ranged GET. When the server ignores `Range` and answers 200 with the whole file, only the bytes of `range`
     /// are kept and the rest is never held (EDGE_CASES F7: a part can be 2 GB); any other answer comes as it is.
     func receive(_ request: URLRequest, keeping range: Range<Int64>) async throws -> DriveHTTPResponse
 }
 
 extension DriveTransport {
+    public func send(_ request: URLRequest, body: Data?, onSendProgress: (@Sendable (Int64) -> Void)?) async throws -> DriveHTTPResponse {
+        try await send(request, body: body)
+    }
+
     /// For transports that hold the whole answer anyway (tests): cut a 200 down to `range`.
     public func receive(_ request: URLRequest, keeping range: Range<Int64>) async throws -> DriveHTTPResponse {
         var r = try await send(request, body: nil)
@@ -106,10 +112,19 @@ public struct DriveClient: Sendable {
     public static let apiBase = URL(string: "https://www.googleapis.com")!
     /// 8 MiB: Drive wants multiples of 256 KiB; spike 3.1 used 8 MiB chunks.
     public static let chunkSize = 8 << 20
+    /// 5 MiB: Google Drive's documented ceiling for single-request `uploadType=multipart` (1 RTT instead of 2).
+    public static let multipartLimit: Int64 = 5 << 20
     /// The 750 GB a day upload cap: pause backups this long.
     public static let dailyCapPause = 24 * 3600
     public static let folderMime = "application/vnd.google-apps.folder"
     static let fileFields = "id,name,size,sha256Checksum,description,createdTime,trashed,appProperties,parents"
+
+    private final class IdPool: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ids: [String] = []
+        func pop() -> String? { lock.withLock { ids.isEmpty ? nil : ids.removeLast() } }
+        func push(_ more: [String]) { lock.withLock { ids.append(contentsOf: more) } }
+    }
 
     let transport: DriveTransport
     let tokens: DriveTokenSource
@@ -118,6 +133,7 @@ public struct DriveClient: Sendable {
     let chunkSize: Int
     let jitter: @Sendable () -> Double
     let sleep: @Sendable (Double) async throws -> Void
+    private let idPool = IdPool()
 
     public init(transport: DriveTransport, tokens: DriveTokenSource, base: URL = DriveClient.apiBase,
                 maxRetries: Int = 8, chunkSize: Int = DriveClient.chunkSize,
@@ -177,6 +193,16 @@ public struct DriveClient: Sendable {
         let r = try await call("GET", "/drive/v3/files/generateIds", query: ["count": "1", "space": "drive", "type": "files"])
         guard let id = (try Self.object(r.body)["ids"] as? [String])?.first, !id.isEmpty else { throw StorageError.transientServerError }
         return id
+    }
+
+    /// Reserves a batch of Drive file ids so multipart uploads stay 1-RTT while retries never create untracked copies.
+    private func nextFileId() async throws -> String {
+        if let id = idPool.pop() { return id }
+        let r = try await call("GET", "/drive/v3/files/generateIds", query: ["count": "50", "space": "drive", "type": "files"])
+        let ids = ((try Self.object(r.body)["ids"] as? [String]) ?? []).filter { !$0.isEmpty }
+        guard let first = ids.first else { throw StorageError.transientServerError }
+        if ids.count > 1 { idPool.push(Array(ids.dropFirst())) }
+        return first
     }
 
     /// Folders with this name in My Drive that this app made (drive.file sees only those), oldest first.
@@ -335,6 +361,13 @@ public struct DriveClient: Sendable {
     public func upload(file: URL, size: Int64, name: String, description: String?, parent: String,
                        appProperties: [String: String] = [:], sessions: DriveUploadSessionStore?, sessionKey: String?,
                        progress: @escaping @Sendable (Int64) -> Void) async throws -> DriveFile {
+        // Small files (<= 5 MiB, fitting in one chunk) with no saved resumable session use single-request multipart
+        // upload (Google Drive's recommended path for <= 5 MiB): halves HTTP round-trips and API calls.
+        if size <= Self.multipartLimit, size <= Int64(chunkSize),
+           sessionKey.flatMap({ sessions?.session(for: $0) }) == nil {
+            return try await uploadMultipart(file: file, size: size, name: name, description: description,
+                                             parent: parent, appProperties: appProperties, progress: progress)
+        }
         var restarted = false
         while true {
             try Task.checkCancellation()
@@ -378,6 +411,39 @@ public struct DriveClient: Sendable {
         case restart
         /// A chunk got no clear answer: ask the session how much arrived before sending more.
         case reprobe
+    }
+
+    private func uploadMultipart(file: URL, size: Int64, name: String, description: String?, parent: String,
+                                 appProperties: [String: String],
+                                 progress: @escaping @Sendable (Int64) -> Void) async throws -> DriveFile {
+        // Reserve the file id up front so a retry after a lost response hits 409 Conflict instead of creating an orphan.
+        let id = try await nextFileId()
+        var meta: [String: Any] = ["id": id, "name": name, "parents": [parent]]
+        if let description { meta["description"] = description }
+        if !appProperties.isEmpty { meta["appProperties"] = appProperties }
+        let metaData = try JSONSerialization.data(withJSONObject: meta)
+        let fileData = try Data(contentsOf: file)
+        guard Int64(fileData.count) == size else { throw StorageError.integrityMismatch }
+        let boundary = "lelvo-\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+        var body = Data(capacity: metaData.count + fileData.count + 256)
+        body.append(Data("--\(boundary)\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".utf8))
+        body.append(metaData)
+        body.append(Data("\r\n--\(boundary)\r\nContent-Type: application/octet-stream\r\n\r\n".utf8))
+        body.append(fileData)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        do {
+            let r = try await call("POST", "/upload/drive/v3/files",
+                                   query: ["uploadType": "multipart", "fields": Self.fileFields],
+                                   body: body, contentType: "multipart/related; boundary=\(boundary)")
+            progress(size)
+            return try Self.file(Self.object(r.body))
+        } catch StorageError.refused {
+            if let existing = try await self.file(id) {
+                progress(size)
+                return existing
+            }
+            throw StorageError.refused
+        }
     }
 
     private func start(name: String, description: String?, parent: String, appProperties: [String: String],
@@ -436,10 +502,15 @@ public struct DriveClient: Sendable {
             let chunk = try handle.read(upToCount: length) ?? Data()
             guard chunk.count == length else { throw StorageError.integrityMismatch }
             let end = offset + Int64(length) - 1
+            let chunkOffset = offset
             let r: DriveHTTPResponse
             do {
                 r = try await sessionCall(session, body: chunk, headers: ["Content-Range": "bytes \(offset)-\(end)/\(size)"],
-                                          allow308: true)
+                                          allow308: true) { sentInChunk in
+                    // Cap 1 byte shy of chunk end until Drive confirms 200/308, so the bar glides smoothly without claiming done early.
+                    let live = min(chunkOffset + sentInChunk, min(chunkOffset + Int64(length), size))
+                    if live > chunkOffset { progress(live) }
+                }
             } catch DriveUploadRestart.reprobe {
                 // Drive may have kept some of the chunk: go on from what it has, never resend a stale range.
                 switch try await probe(session, size: size) {
@@ -474,7 +545,8 @@ public struct DriveClient: Sendable {
 
     /// One call to a session URI, with the same backoff as other calls. A passing failure mid-upload asks the session
     /// where it got to before going on (Drive "resume an interrupted upload"). Other 4xx start the upload over.
-    private func sessionCall(_ session: String, body: Data?, headers: [String: String], allow308: Bool) async throws -> DriveHTTPResponse {
+    private func sessionCall(_ session: String, body: Data?, headers: [String: String], allow308: Bool,
+                             onSendProgress: (@Sendable (Int64) -> Void)? = nil) async throws -> DriveHTTPResponse {
         guard isAllowedSessionURL(session), let url = URL(string: session) else { throw DriveUploadRestart.restart }
         var attempt = 0
         var refreshed = false
@@ -488,7 +560,7 @@ public struct DriveClient: Sendable {
             for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
             if let body { req.setValue(String(body.count), forHTTPHeaderField: "Content-Length") }
             let r: DriveHTTPResponse
-            do { r = try await transport.send(req, body: body) } catch let e as StorageError { throw e } catch is CancellationError {
+            do { r = try await transport.send(req, body: body, onSendProgress: onSendProgress) } catch let e as StorageError { throw e } catch is CancellationError {
                 throw StorageError.cancelled
             } catch {
                 attempt = try await backoff(.networkUnavailable, attempt: attempt)
@@ -731,10 +803,28 @@ public final class URLSessionDriveTransport: DriveTransport, @unchecked Sendable
         }
     }
 
+    /// Reports real socket-level upload progress during an 8 MiB chunk so large-file bars glide smoothly instead of jumping.
+    final class SendProgressDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        private let onProgress: @Sendable (Int64) -> Void
+        init(_ onProgress: @escaping @Sendable (Int64) -> Void) { self.onProgress = onProgress }
+        func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                        totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+            onProgress(totalBytesSent)
+        }
+    }
+
     public func send(_ request: URLRequest, body: Data?) async throws -> DriveHTTPResponse {
+        try await send(request, body: body, onSendProgress: nil)
+    }
+
+    public func send(_ request: URLRequest, body: Data?, onSendProgress: (@Sendable (Int64) -> Void)?) async throws -> DriveHTTPResponse {
         let (data, response): (Data, URLResponse)
         if let body {
-            (data, response) = try await session.upload(for: request, from: body)
+            if let onSendProgress {
+                (data, response) = try await session.upload(for: request, from: body, delegate: SendProgressDelegate(onSendProgress))
+            } else {
+                (data, response) = try await session.upload(for: request, from: body)
+            }
         } else {
             (data, response) = try await session.data(for: request)
         }
