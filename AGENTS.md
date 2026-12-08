@@ -67,6 +67,22 @@ first, then the active task in [`docs/phase2/PLAN.md`](docs/phase2/PLAN.md) and 
 [`docs/phase2/QUESTIONS.md`](docs/phase2/QUESTIONS.md) instead of guessing, and update `PROGRESS.md` before ending a
 session.
 
+## Releasing
+
+When asked to prepare or publish a new version (GitHub Releases, App Store / TestFlight, or Google Play), read
+[`docs/RELEASING.md`](docs/RELEASING.md) (and [`docs/APP_STORE_RELEASE.md`](docs/APP_STORE_RELEASE.md) for App Store):
+
+1. **Release PR**: Bump `MARKETING_VERSION` in `project.yml` and `versionName` in `android/app/build.gradle.kts` to the
+   same new semver (`1.3.1` patch, `1.4.0` minor, `2.0.0` major), move `docs/CHANGELOG.md` Unreleased items under the
+   new version and date, and run `python3 Scripts/website-pages.py`.
+2. **GitHub Release (automatic)**: Merging the release PR to `main` automatically runs `.github/workflows/release.yml`,
+   building iOS, macOS, and Android in parallel and publishing `v<version>` (`Lelvo <version>`) as Latest with all four
+   installers (`Lelvo.ipa`, `Lelvo.dmg`, `Lelvo-mac.zip`, `Lelvo-<version>.apk`) plus the Play Store `.aab` artifact.
+3. **App Store / TestFlight**: Trigger `release.yml` on `main` with `app=ios`, `channel=stable`, and `testflight=true`
+   (or build/upload via Xcode per `docs/APP_STORE_RELEASE.md`), then submit the processed build in App Store Connect.
+4. **Google Play**: Download the `lelvo-android-play` artifact (`.aab` + `mapping.txt`) from the `Release` workflow
+   run and upload it in Google Play Console.
+
 ## Before you push
 
 ```sh
