@@ -6,10 +6,14 @@ Store launch makes it 1.0.0. MINOR for new features, PATCH for fixes only.
 ## Steps
 
 1. **Bump the version in your release pull request**:
-   - Set the new version (`1.3.1` for fixes, `1.4.0` for features, `2.0.0` for major changes) in both `project.yml`
-     (`MARKETING_VERSION`) and `android/app/build.gradle.kts` (`versionName`). CI fails if they do not match.
+   - Set the new version (`1.3.1` for fixes, `1.4.0` for features, `2.0.0` for major changes) in `project.yml`
+     (`MARKETING_VERSION`, and increment `CURRENT_PROJECT_VERSION`) and `android/app/build.gradle.kts` (`versionName`).
+     CI fails if `MARKETING_VERSION` and `versionName` do not match.
    - Move **[CHANGELOG.md](CHANGELOG.md)** "Unreleased" items under the new version and date, and run
      `python3 Scripts/website-pages.py`, so [lelvo.app/changelog](https://lelvo.app/changelog) updates when it merges.
+   - For an iOS App Store release, run `xcodegen generate`, archive the signed Release build into
+     `~/Library/Developer/Xcode/Archives/<YYYY-MM-DD>/`, and open the `.xcarchive` in Xcode Organizer so the user only
+     clicks **Distribute App** with the version and build number already filled in.
 2. **Test on real devices** with a real (spare) Telegram account, on the oldest and newest supported OS:
    - fresh install → sign in → create a library → back up photos, a Live Photo and a video;
    - view and stream from the cloud, share, save to Photos;
