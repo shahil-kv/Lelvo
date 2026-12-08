@@ -24,6 +24,7 @@ jobs:
     outputs:
       apple: ${{ steps.filter.outputs.apple == 'true' || steps.filter.outputs.apple_setup == 'true' || steps.filter.outputs.vectors == 'true' || steps.filter.outputs.ci == 'true' }}
       android: ${{ steps.filter.outputs.android == 'true' || steps.filter.outputs.android_setup == 'true' || steps.filter.outputs.vectors == 'true' || steps.filter.outputs.ci == 'true' }}
+      is_release_push: ${{ steps.version.outputs.is_release_push }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
@@ -61,6 +62,27 @@ jobs:
         run: |
           python3 Scripts/website-pages.py
           git diff --exit-code -- website/ || { echo "::error::Run python3 Scripts/website-pages.py and commit the result."; exit 1; }
+      - name: Apple and Android versions match
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          APPLE_VER=$(grep -E '^[[:space:]]*MARKETING_VERSION:' project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
+          ANDROID_VER=$(grep -E 'versionName[[:space:]]*=' android/app/build.gradle.kts | head -1 | grep -oE '"[0-9]+\.[0-9]+\.[0-9]+"' | tail -1 | tr -d '"')
+          if [ "$APPLE_VER" != "$ANDROID_VER" ]; then
+            echo "::error::Version mismatch: project.yml has '$APPLE_VER' but android/app/build.gradle.kts has '$ANDROID_VER'."
+            exit 1
+          fi
+          IS_RELEASE=false
+          if [ "$EVENT_NAME" = "push" ]; then
+            LATEST_TAG=$(git ls-remote --tags origin | awk '{print $2}' | sed 's#refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
+            LATEST_VER="${LATEST_TAG#v}"
+            if [ -z "$LATEST_VER" ] || { [ "$APPLE_VER" != "$LATEST_VER" ] && [ "$(printf '%s\n%s\n' "$LATEST_VER" "$APPLE_VER" | sort -V | tail -1)" = "$APPLE_VER" ]; }; then
+              IS_RELEASE=true
+            fi
+          fi
+          echo "is_release_push=$IS_RELEASE" >> "$GITHUB_OUTPUT"
 
   core:
     name: Core unit tests
@@ -113,7 +135,7 @@ jobs:
   apps:
     name: iOS and Mac
     needs: changes
-    if: needs.changes.outputs.apple == 'true' || github.event_name == 'workflow_dispatch'
+    if: (needs.changes.outputs.apple == 'true' && needs.changes.outputs.is_release_push != 'true') || github.event_name == 'workflow_dispatch'
     runs-on: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
     # Hosted macOS runners take about an hour for the UI tests (run twice on a failure); 75 minutes cut off the
     # Release build that comes after them.
@@ -121,6 +143,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
+        with:
+          cache-scope: ci
 
       - name: Build Mac app
         run: |

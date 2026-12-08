@@ -5,9 +5,15 @@ Store launch makes it 1.0.0. MINOR for new features, PATCH for fixes only.
 
 ## Steps
 
-1. **Check `main` is green** in CI, and that **[CHANGELOG.md](CHANGELOG.md)** "Unreleased" describes the changes for
-   users. Move them under the new version and date in the same pull request, and run
-   `python3 Scripts/website-pages.py`, so [lelvo.app/changelog](https://lelvo.app/changelog) updates when it merges.
+1. **Bump the version in your release pull request**:
+   - Set the new version (`1.3.1` for fixes, `1.4.0` for features, `2.0.0` for major changes) in `project.yml`
+     (`MARKETING_VERSION`, and increment `CURRENT_PROJECT_VERSION`) and `android/app/build.gradle.kts` (`versionName`).
+     CI fails if `MARKETING_VERSION` and `versionName` do not match.
+   - Move **[CHANGELOG.md](CHANGELOG.md)** "Unreleased" items under the new version and date, and run
+     `python3 Scripts/website-pages.py`, so [lelvo.app/changelog](https://lelvo.app/changelog) updates when it merges.
+   - For an iOS App Store release, run `xcodegen generate`, archive the signed Release build into
+     `~/Library/Developer/Xcode/Archives/<YYYY-MM-DD>/`, and open the `.xcarchive` in Xcode Organizer so the user only
+     clicks **Distribute App** with the version and build number already filled in.
 2. **Test on real devices** with a real (spare) Telegram account, on the oldest and newest supported OS:
    - fresh install → sign in → create a library → back up photos, a Live Photo and a video;
    - view and stream from the cloud, share, save to Photos;
@@ -16,44 +22,38 @@ Store launch makes it 1.0.0. MINOR for new features, PATCH for fixes only.
    - an end-to-end encrypted library: create, back up, unlock on a second device;
    - Free Up Space on a couple of items;
    - Mac: the same flow, plus hourly automatic backup with the window closed.
-3. **GitHub → Actions → Release → Run workflow** on `main`, and choose:
-   - **app**: `ios`, `macos` or `both`;
-   - **channel**: `beta` (testers) or `stable`;
-   - **version**: e.g. `0.2.0` (no suffix).
-4. The workflow does the rest:
+3. **Merge the pull request to `main`** (once CI is green). That's it: `.github/workflows/release.yml` sees that the
+   version is newer than the latest `v*.*.*` tag and automatically builds **iOS, macOS and Android in parallel**, then
+   publishes one **`Lelvo <version>`** (`v<version>`) release marked **Latest** with all four installers
+   (`Lelvo.ipa`, `Lelvo.dmg`, `Lelvo-mac.zip`, `Lelvo-<version>.apk`).
+   - Normal pull requests that do not bump the version never trigger a release and never touch the latest release page.
+   - On a version-bump push to `main`, CI skips the duplicate macOS UI-test job (already verified on the PR) so the
+     release runners start immediately.
+4. **Manual releases, betas and TestFlight**: **GitHub → Actions → Release → Run workflow** on `main`, and choose:
+   - **app**: `all`, `ios`, `macos` or `android`;
+   - **channel**: `stable` or `beta` (publishes `v<version>-beta.<run>` as a Pre-release without touching Latest);
+   - **version**: optional (defaults to `MARKETING_VERSION` in `project.yml`);
+   - **testflight**: tick to also sign and upload the iPhone build to App Store Connect.
 
-| | Beta | Stable |
+| | Beta (manual) | Stable (automatic or manual) |
 |---|---|---|
-| Version in the app | `0.2.0` | `0.2.0` |
-| Build number | the workflow run number (always increases) | same |
-| Tag | `ios-v0.2.0-beta.<run>`, `macos-v0.2.0-beta.<run>` (git tags, not release pages) | `ios-v0.2.0`, `macos-v0.2.0` |
-| Release page | one page, `v0.2.0`, titled Lelvo 0.2.0 | the same page, marked Latest |
-| Files | `Lelvo.ipa`, `Lelvo.dmg`, `Lelvo-mac.zip`, and the Android APK, including the previous APK when Android did not change | same |
-| Notes | merged pull requests since the previous version, grouped by label (`.github/release.yml`) | same |
+| Version in the app | `<version>` (Apple), `<version>-beta.<run>` (Android) | `<version>` |
+| Build number | workflow run number (`run + 10` for Android `versionCode`) | same |
+| Tags | `ios-v<version>-beta.<run>`, `macos-v…`, `android-v…` | `ios-v<version>`, `macos-v<version>`, `android-v<version>` |
+| Release page | `v<version>-beta.<run>` (Pre-release) | `v<version>`, titled `Lelvo <version>`, marked Latest |
+| Files | `Lelvo.ipa`, `Lelvo.dmg`, `Lelvo-mac.zip`, `Lelvo-<version>.apk` | same (plus Play Store `.aab` and mapping artifact) |
+| Notes | merged pull requests since the previous stable version, grouped by label (`.github/release.yml`) | same |
 
-People see one release for the version, with a file for each device. A new build of the same version replaces the
-files on that page. It does not add "Lelvo for iPhone", "Lelvo for Mac" or "Lelvo for Android". The `ios-v`,
-`macos-v` and `android-v` tags stay as git tags, because an automatic beta picks its next version from them.
-
-It refuses to run off `main`, refuses a malformed version, and refuses a tag that already exists. Ship as many betas
-of `0.2.0` as you like, then run it once as `stable`.
+It refuses to run off `main`, refuses a malformed or mismatched version, and refuses a tag that already exists.
 
 5. **Check the release page** and edit the notes into a short summary for users if needed.
 
-## Automatic betas
+## Platform builds and caching
 
-A push to `main` releases only the app it changed. Docs, the website and workflows release nothing.
-
-- **Android** (`android/`): `.github/workflows/android-release.yml` builds a signed APK, tag
-  `android-v<versionName>-beta.<run>` (versionName in `android/app/build.gradle.kts`, now 0.1.0), versionCode
-  run + 1. Run it by hand for a stable release or a new version. The first run builds TDLib (about 40 minutes),
-  later runs restore it from the cache.
-- **iPhone and Mac** (`Shared/`, `iOS/`, `macOS/`, `Packages/`, `Config/`, `project.yml`):
-  `.github/workflows/apple-auto-release.yml` starts the Release workflow for `ios`, `macos` or `both`, as a beta of
-  the version last released. A new version number is still chosen by hand (Steps above).
-
-CI builds the same way: Apple jobs only for Apple code, Android jobs only for `android/`, the shared test vectors
-for both.
+CI builds only what changed: Apple jobs for Apple code, Android jobs for `android/`, and shared test vectors for both.
+Each job (`ci`, `ios-release`, `macos-release`) keeps its own Xcode cache scope in `.github/actions/setup/action.yml`
+so parallel release builds do not overwrite each other's `DerivedData`. The first Android run builds TDLib (about 40
+minutes); later runs restore it from the cache.
 
 ### Android signing key
 

@@ -1,29 +1,35 @@
 name: Release
 
-run-name: "${{ inputs.app }} ${{ inputs.version }} (${{ inputs.channel }}) #${{ github.run_number }}"
+run-name: "${{ github.event_name == 'push' && 'auto release' || format('{0} {1} ({2})', inputs.app, inputs.version || 'project', inputs.channel) }} #${{ github.run_number }}"
 
-# Actions → Release → Run workflow. Pick the app, the channel and the version; everything else is automatic:
-#   build number   = this workflow's run number (always increases, never collides)
-#   beta version   = <version>-beta.<run number>, kept as a git tag so the next build can find it
-#   public release = one page, v<version>, titled "Lelvo <version>", with the iPhone, Mac and Android files
-#   release notes  = merged pull requests since the previous version, grouped by label (.github/release.yml)
+# Automatic stable releases on version bump + manual releases for any platform or beta.
+#   automatic  = bump MARKETING_VERSION in project.yml and versionName in android/app/build.gradle.kts,
+#                merge to main -> builds iOS, macOS and Android in parallel and publishes v<version> as Latest.
+#   manual     = Actions -> Release -> Run workflow (pick all/ios/macos/android, stable/beta, optional version, TestFlight).
+#   build no.  = workflow run number (always increases; Android versionCode = run number + 10 so it stays above legacy runs).
+#   notes      = merged pull requests since the previous stable version, grouped by label (.github/release.yml).
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'project.yml'
+      - 'android/app/build.gradle.kts'
   workflow_dispatch:
     inputs:
       app:
         description: Which app
         type: choice
-        options: [ios, macos, both]
-        default: both
+        options: [all, ios, macos, android]
+        default: all
       channel:
         description: Release channel
         type: choice
-        options: [beta, stable]
-        default: beta
+        options: [stable, beta]
+        default: stable
       version:
-        description: "Version without suffix, e.g. 0.2.0"
+        description: "Version without suffix, e.g. 1.4.0 (empty: version in project.yml)"
         type: string
-        required: true
+        required: false
       testflight:
         # Off by default: App Store Connect has its own version train, and an upload can't be taken back.
         description: Also upload the iPhone build to TestFlight
@@ -33,37 +39,92 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   plan:
     runs-on: ubuntu-latest
     outputs:
+      should_release: ${{ steps.meta.outputs.should_release }}
+      app: ${{ steps.meta.outputs.app }}
       version: ${{ steps.meta.outputs.version }}
       base: ${{ steps.meta.outputs.base }}
       build: ${{ steps.meta.outputs.build }}
+      android_code: ${{ steps.meta.outputs.android_code }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
+      - uses: actions/checkout@v7
       - id: meta
         env:
-          VERSION: ${{ inputs.version }}
-          CHANNEL: ${{ inputs.channel }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_APP: ${{ inputs.app || 'all' }}
+          INPUT_CHANNEL: ${{ inputs.channel || 'stable' }}
+          INPUT_VERSION: ${{ inputs.version || '' }}
         run: |
           set -euo pipefail
           [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "::error::Release from main only (this run is on $GITHUB_REF)."; exit 1; }
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Version must look like 0.2.0, got '$VERSION'."; exit 1; }
-          if [ "$CHANNEL" = beta ]; then FULL="$VERSION-beta.$GITHUB_RUN_NUMBER"; PRE=true; else FULL="$VERSION"; PRE=false; fi
-          { echo "version=$FULL"; echo "base=$VERSION"; echo "build=$GITHUB_RUN_NUMBER"; echo "prerelease=$PRE"; } >> "$GITHUB_OUTPUT"
-          echo "Releasing $FULL (build $GITHUB_RUN_NUMBER)" >> "$GITHUB_STEP_SUMMARY"
+
+          APPLE_VER=$(grep -E '^[[:space:]]*MARKETING_VERSION:' project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
+          ANDROID_VER=$(grep -E 'versionName[[:space:]]*=' android/app/build.gradle.kts | head -1 | grep -oE '"[0-9]+\.[0-9]+\.[0-9]+"' | tail -1 | tr -d '"')
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            [[ "$APPLE_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Could not read MARKETING_VERSION from project.yml (got '$APPLE_VER')."; exit 1; }
+            [[ "$ANDROID_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Could not read versionName from android/app/build.gradle.kts (got '$ANDROID_VER')."; exit 1; }
+            if [ "$APPLE_VER" != "$ANDROID_VER" ]; then
+              echo "::error::Version mismatch: project.yml has $APPLE_VER but android/app/build.gradle.kts has $ANDROID_VER."
+              exit 1
+            fi
+            LATEST_TAG=$(git ls-remote --tags origin | awk '{print $2}' | sed 's#refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
+            LATEST_VER="${LATEST_TAG#v}"
+            if [ -n "$LATEST_VER" ]; then
+              HIGHEST=$(printf '%s\n%s\n' "$LATEST_VER" "$APPLE_VER" | sort -V | tail -1)
+              if [ "$APPLE_VER" = "$LATEST_VER" ] || [ "$HIGHEST" != "$APPLE_VER" ]; then
+                echo "should_release=false" >> "$GITHUB_OUTPUT"
+                echo "Version $APPLE_VER is not newer than $LATEST_TAG — skipping automatic release." >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+            fi
+            BASE="$APPLE_VER"
+            APP="all"
+            CHANNEL="stable"
+          else
+            BASE="${INPUT_VERSION:-$APPLE_VER}"
+            APP="$INPUT_APP"
+            CHANNEL="$INPUT_CHANNEL"
+          fi
+
+          [[ "$BASE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Version must look like 1.4.0, got '$BASE'."; exit 1; }
+          if [ "$CHANNEL" = "beta" ]; then
+            FULL="$BASE-beta.$GITHUB_RUN_NUMBER"
+            PRE=true
+          else
+            FULL="$BASE"
+            PRE=false
+          fi
+          ANDROID_CODE=$((GITHUB_RUN_NUMBER + 10))
+          {
+            echo "should_release=true"
+            echo "app=$APP"
+            echo "version=$FULL"
+            echo "base=$BASE"
+            echo "build=$GITHUB_RUN_NUMBER"
+            echo "android_code=$ANDROID_CODE"
+            echo "prerelease=$PRE"
+          } >> "$GITHUB_OUTPUT"
+          echo "Releasing $APP $FULL (build $GITHUB_RUN_NUMBER, Android versionCode $ANDROID_CODE)" >> "$GITHUB_STEP_SUMMARY"
 
   ios:
     needs: plan
     permissions:
       contents: write
-    if: inputs.app == 'ios' || inputs.app == 'both'
+    if: needs.plan.outputs.should_release == 'true' && (needs.plan.outputs.app == 'all' || needs.plan.outputs.app == 'ios')
     runs-on: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
     timeout-minutes: 60
     env:
       TAG: ios-v${{ needs.plan.outputs.version }}
-      # App Store Connect API key (docs/RELEASING.md → TestFlight). Without these the TestFlight step is skipped.
+      # App Store Connect API key (docs/RELEASING.md -> TestFlight). Without these the TestFlight step is skipped.
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
       ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
@@ -83,12 +144,13 @@ jobs:
           td-api-hash: ${{ secrets.TD_API_HASH }}
           google-ios-client-id: ${{ secrets.GOOGLE_IOS_CLIENT_ID }}
           google-mac-client-id: ${{ secrets.GOOGLE_MAC_CLIENT_ID }}
+          cache-scope: ios-release
       - name: Archive (unsigned)
         run: |
           xcodebuild archive -project Lelvo.xcodeproj -scheme Lelvo -configuration Release \
             -destination "generic/platform=iOS" -archivePath build/Lelvo.xcarchive \
             -derivedDataPath build/DerivedData -clonedSourcePackagesDirPath build/SourcePackages \
-            MARKETING_VERSION="${{ inputs.version }}" CURRENT_PROJECT_VERSION="${{ needs.plan.outputs.build }}" \
+            MARKETING_VERSION="${{ needs.plan.outputs.base }}" CURRENT_PROJECT_VERSION="${{ needs.plan.outputs.build }}" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             > build/archive.log 2>&1 || { grep -E "error:" build/archive.log | head -50; tail -60 build/archive.log; exit 1; }
           grep -E "\*\* ARCHIVE" build/archive.log
@@ -118,7 +180,7 @@ jobs:
           xcodebuild archive -project Lelvo.xcodeproj -scheme Lelvo -configuration Release \
             -destination "generic/platform=iOS" -archivePath build/Lelvo-signed.xcarchive \
             -derivedDataPath build/DerivedData -clonedSourcePackagesDirPath build/SourcePackages \
-            MARKETING_VERSION="${{ inputs.version }}" CURRENT_PROJECT_VERSION="${{ needs.plan.outputs.build }}" \
+            MARKETING_VERSION="${{ needs.plan.outputs.base }}" CURRENT_PROJECT_VERSION="${{ needs.plan.outputs.build }}" \
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic "${AUTH[@]}" \
             > build/archive-signed.log 2>&1 || { grep -E "error:" build/archive-signed.log | head -50; tail -60 build/archive-signed.log; exit 1; }
           cat > build/ExportOptions.plist <<PLIST
@@ -146,12 +208,12 @@ jobs:
     needs: plan
     permissions:
       contents: write
-    if: inputs.app == 'macos' || inputs.app == 'both'
+    if: needs.plan.outputs.should_release == 'true' && (needs.plan.outputs.app == 'all' || needs.plan.outputs.app == 'macos')
     runs-on: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
     timeout-minutes: 120
     env:
       TAG: macos-v${{ needs.plan.outputs.version }}
-      # Developer ID certificate (base64 .p12) and the App Store Connect API key (docs/RELEASING.md → Mac signing).
+      # Developer ID certificate (base64 .p12) and the App Store Connect API key (docs/RELEASING.md -> Mac signing).
       # Without them the app ships ad-hoc signed and macOS asks users to allow it in Privacy & Security.
       MAC_DEVID_P12: ${{ secrets.MAC_DEVID_P12 }}
       MAC_DEVID_P12_PASSWORD: ${{ secrets.MAC_DEVID_P12_PASSWORD }}
@@ -173,12 +235,13 @@ jobs:
           td-api-hash: ${{ secrets.TD_API_HASH }}
           google-ios-client-id: ${{ secrets.GOOGLE_IOS_CLIENT_ID }}
           google-mac-client-id: ${{ secrets.GOOGLE_MAC_CLIENT_ID }}
+          cache-scope: macos-release
       - name: Build (Release, Apple silicon and Intel)
         run: |
           xcodebuild build -project Lelvo.xcodeproj -scheme LelvoMac -configuration Release \
             -destination "generic/platform=macOS" \
             -derivedDataPath build/DerivedData -clonedSourcePackagesDirPath build/SourcePackages \
-            MARKETING_VERSION="${{ inputs.version }}" CURRENT_PROJECT_VERSION="${{ needs.plan.outputs.build }}" \
+            MARKETING_VERSION="${{ needs.plan.outputs.base }}" CURRENT_PROJECT_VERSION="${{ needs.plan.outputs.build }}" \
             > build/mac.log 2>&1 || { grep -E "error:" build/mac.log | head -50; tail -60 build/mac.log; exit 1; }
           tail -1 build/mac.log
       - name: Sign with Developer ID and notarize the app
@@ -260,15 +323,85 @@ jobs:
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
           rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/devid.p12"
 
-  # One page for the version: "Lelvo 0.3.0", with the iPhone, Mac and Android files on it.
-  # A newer build of the same version updates that page. The ios-v and macos-v tags are git tags only.
-  showcase:
-    needs: [plan, ios, macos]
+  android:
+    needs: plan
+    permissions:
+      contents: write
+    if: needs.plan.outputs.should_release == 'true' && (needs.plan.outputs.app == 'all' || needs.plan.outputs.app == 'android')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      TAG: android-v${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Refuse an existing tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            echo "::error::$TAG already exists."; exit 1
+          fi
+      - uses: ./.github/actions/android
+        with:
+          td-api-id: ${{ secrets.TD_API_ID }}
+          td-api-hash: ${{ secrets.TD_API_HASH }}
+      - name: Build signed APK and Play Store AAB
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          LELVO_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          LELVO_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          LELVO_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          CODE: ${{ needs.plan.outputs.android_code }}
+        run: |
+          set -euo pipefail
+          [ -n "$KEYSTORE_B64" ] || { echo "::error::ANDROID_KEYSTORE_B64 is not set."; exit 1; }
+          export LELVO_KEYSTORE="$RUNNER_TEMP/release.jks"
+          trap 'rm -f "$LELVO_KEYSTORE"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$LELVO_KEYSTORE"
+          cd android
+          ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon -Plelvo.versionCode="$CODE" -Plelvo.versionName="$VERSION" \
+            > ../build-android-release.log 2>&1 || { grep -E '^e: |What went wrong' -A6 ../build-android-release.log | head -60; tail -40 ../build-android-release.log; exit 1; }
+          cd ..
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/Lelvo-$VERSION.apk"
+          cp android/app/build/outputs/bundle/release/app-release.aab "dist/Lelvo-$VERSION.aab"
+          cp android/app/build/outputs/mapping/release/mapping.txt "dist/Lelvo-$VERSION-mapping.txt"
+          "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner" verify "dist/Lelvo-$VERSION.apk"
+          (cd dist && sha256sum "Lelvo-$VERSION.apk" > "Lelvo-$VERSION.apk.sha256" && sha256sum "Lelvo-$VERSION.aab" > "Lelvo-$VERSION.aab.sha256")
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lelvo-android
+          path: dist/Lelvo-*.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lelvo-android-play
+          path: |
+            dist/Lelvo-*.aab
+            dist/Lelvo-*.aab.sha256
+            dist/Lelvo-*-mapping.txt
+          if-no-files-found: error
+      - name: Tag this build
+        run: |
+          git tag "$TAG" "$GITHUB_SHA"
+          git push origin "refs/tags/$TAG"
+
+  # One page per version: "Lelvo <version>" with iPhone, Mac and Android files uploaded together.
+  # Stable releases publish v<version> as Latest; manual betas publish v<version>-beta.<run> as Pre-release
+  # so a beta never overwrites an existing stable release page.
+  publish:
+    needs: [plan, ios, macos, android]
     permissions:
       contents: write
     if: >-
-      always() && needs.plan.result == 'success' &&
-      (needs.ios.result == 'success' || needs.macos.result == 'success')
+      always() && needs.plan.result == 'success' && needs.plan.outputs.should_release == 'true' &&
+      !contains(fromJSON('["failure","cancelled"]'), needs.ios.result) &&
+      !contains(fromJSON('["failure","cancelled"]'), needs.macos.result) &&
+      !contains(fromJSON('["failure","cancelled"]'), needs.android.result) &&
+      (needs.ios.result == 'success' || needs.macos.result == 'success' || needs.android.result == 'success')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -281,15 +414,27 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BASE: ${{ needs.plan.outputs.base }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
         run: |
           set -euo pipefail
           shopt -s nullglob
           mkdir -p out
-          cp dist/lelvo-ios/* out/ 2>/dev/null || true
-          cp dist/lelvo-mac/* out/ 2>/dev/null || true
-          TAG="v$BASE"
-          # A device this run did not build keeps its newest file: this version's page, or the
-          # previous version when this number is new. An iPhone and Mac release still shows Android.
+          cp dist/lelvo-ios/*.ipa out/ 2>/dev/null || true
+          cp dist/lelvo-mac/*.dmg dist/lelvo-mac/*.zip out/ 2>/dev/null || true
+          cp dist/lelvo-android/*.apk out/ 2>/dev/null || true
+
+          if [ "$PRERELEASE" = "true" ]; then
+            TAG="v$VERSION"
+            TITLE="Lelvo $VERSION"
+            RELEASE_FLAGS=(--prerelease)
+          else
+            TAG="v$BASE"
+            TITLE="Lelvo $BASE"
+            RELEASE_FLAGS=(--latest)
+          fi
+
+          # For a manual single-platform rebuild, keep the other platforms' files from this release (or previous).
           keep_latest() {
             local from="$1"
             [ -n "$from" ] || return 0
@@ -298,20 +443,22 @@ jobs:
             [ -f out/Lelvo.dmg ] || gh release download "$from" --repo "$GITHUB_REPOSITORY" --pattern 'Lelvo.dmg' --pattern 'Lelvo-mac.zip' --dir out || true
             compgen -G 'out/*.apk' >/dev/null || gh release download "$from" --repo "$GITHUB_REPOSITORY" --pattern '*.apk' --dir out || true
           }
-          keep_latest "$TAG"
-          PREV_PAGE=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 30 --json tagName --jq '.[].tagName' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^$TAG$" | head -1 || true)
-          keep_latest "$PREV_PAGE"
+          if [ ! -f out/Lelvo.ipa ] || [ ! -f out/Lelvo.dmg ] || ! compgen -G 'out/*.apk' >/dev/null; then
+            keep_latest "$TAG"
+            PREV_PAGE=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 30 --json tagName --jq '.[].tagName' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^$TAG$" | head -1 || true)
+            keep_latest "$PREV_PAGE"
+          fi
+
           FILES=()
           for f in out/Lelvo.ipa out/Lelvo.dmg out/Lelvo-mac.zip out/*.apk; do
             [ -f "$f" ] && FILES+=("$f")
           done
           [ ${#FILES[@]} -gt 0 ] || { echo "::error::No installers to publish."; exit 1; }
+
           APK_NAME=""
           if compgen -G 'out/*.apk' >/dev/null; then APK_NAME=$(basename out/*.apk); fi
+
           PREV=$(git ls-remote --tags origin | awk '{print $2}' | sed 's#refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^$TAG$" | sort -V | tail -1 || true)
-          if [ -z "$PREV" ]; then
-            PREV=$(git ls-remote --tags origin | awk '{print $2}' | sed 's#refs/tags/##' | grep -E '^(ios|macos)-v' | grep -v "$BASE" | sort -V | tail -1 || true)
-          fi
           : > "$RUNNER_TEMP/changes.md"
           if [ -n "$PREV" ]; then
             gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" -f previous_tag_name="$PREV" --jq .body > "$RUNNER_TEMP/changes.md" || true
@@ -333,6 +480,7 @@ jobs:
             fi
             if [ -s "$RUNNER_TEMP/changes.md" ]; then cat "$RUNNER_TEMP/changes.md"; fi
           } > "$RUNNER_TEMP/notes.txt"
+
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             if [ -n "$APK_NAME" ]; then
               gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name | select(endswith(".apk"))' \
@@ -343,8 +491,8 @@ jobs:
                   done
             fi
             gh release upload "$TAG" "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Lelvo $BASE" --notes-file "$RUNNER_TEMP/notes.txt" --latest
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TITLE" --notes-file "$RUNNER_TEMP/notes.txt" "${RELEASE_FLAGS[@]}"
           else
-            gh release create "$TAG" "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Lelvo $BASE" --notes-file "$RUNNER_TEMP/notes.txt" --latest
+            gh release create "$TAG" "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TITLE" --notes-file "$RUNNER_TEMP/notes.txt" "${RELEASE_FLAGS[@]}"
           fi
           echo "Download page: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
