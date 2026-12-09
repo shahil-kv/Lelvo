@@ -1,7 +1,7 @@
 {
   "name": "Lelvo",
   "short_name": "Lelvo",
-  "description": "Photo and video backup to a private channel in your own Telegram account.",
+  "description": "End-to-end encrypted photo and video backup to your own storage provider (Google Drive or Telegram).",
   "start_url": "/",
   "display": "browser",
   "background_color": "#F4F5F7",

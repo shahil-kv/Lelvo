@@ -3,16 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>About Lelvo, the free photo backup to your own Telegram</title>
-  <meta name="description" content="Lelvo is a free, open source photo backup for iPhone and Mac, made by Shahil. Your originals go to a private channel in your own Telegram account.">
+  <title>About Lelvo: encrypted photo backup to your own provider</title>
+  <meta name="description" content="Lelvo is a free, open source photo backup for iPhone, Mac and Android, made by Shahil. Your originals go encrypted to your own Google Drive or Telegram.">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <meta name="author" content="Shahil">
   <link rel="canonical" href="https://lelvo.app/about">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Lelvo">
   <meta property="og:url" content="https://lelvo.app/about">
-  <meta property="og:title" content="About Lelvo, the free photo backup to your own Telegram">
-  <meta property="og:description" content="Lelvo is a free, open source photo backup for iPhone and Mac, made by Shahil. Your originals go to a private channel in your own Telegram account.">
+  <meta property="og:title" content="About Lelvo: encrypted photo backup to your own provider">
+  <meta property="og:description" content="Lelvo is a free, open source photo backup for iPhone, Mac and Android, made by Shahil. Your originals go encrypted to your own Google Drive or Telegram.">
   <meta property="og:image" content="https://lelvo.app/og.png">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:image" content="https://lelvo.app/og.png">
@@ -61,14 +61,14 @@
   <main id="main">
     <article class="prose">
       <h1>About Lelvo</h1>
-        <p>Lelvo backs up every photo and video from your iPhone, Mac or Android phone, in original quality, to a private channel in your own Telegram account. It shows what's on your device and what's in your Telegram library in one fast timeline.</p>
+        <p>Lelvo backs up every photo and video from your iPhone, Mac or Android phone, in original quality, to your own cloud storage provider — a private <code>Lelvo</code> folder in your own <strong>Google Drive</strong> (using only the restricted <code>drive.file</code> scope) or a private channel in your own <strong>Telegram</strong> account. It shows what's on your device and what's in your cloud library in one fast, native timeline.</p>
         <h2>Why it exists</h2>
-        <p>It's about ownership, not free storage. Your photos live in a channel you own, in an account you already have, locked with a passphrase only you know. Lelvo's code and storage format are public, so if Lelvo stopped tomorrow, your photos would still be yours.</p>
+        <p>It's about ownership and privacy without a subscription. Your photos live in an account you already own, encrypted on your device with a passphrase only you know. Lelvo's code and storage format are public, so if Lelvo stopped tomorrow, your photos would still be yours.</p>
         <h2>What it does</h2>
-        <ul><li><strong>Original quality:</strong> the same files you took, with their dates, places, albums, favourites and Live Photos.</li><li><strong>One timeline:</strong> phone and cloud items together, on iPhone and Mac, with a grid and viewer like Photos.</li><li><strong>End-to-end encryption, always:</strong> Lelvo encrypts each file on your device, so Telegram holds files it can't open.</li><li><strong>Easy restore:</strong> sign in on a new phone, pick your library, and everything is there.</li><li><strong>Free up space:</strong> remove photos from your phone only when you choose, and only after Lelvo checks they're safely backed up.</li></ul>
+        <ul><li><strong>Your own storage provider:</strong> connect your own Google Drive or Telegram account today — no Lelvo servers and no storage plan to buy from us.</li><li><strong>Original quality:</strong> the same files you took, with their dates, places, albums, favourites and Live Photos.</li><li><strong>One native timeline:</strong> phone and cloud items together, written in native Swift on iPhone and Mac and native Kotlin on Android.</li><li><strong>End-to-end encryption, always:</strong> Lelvo encrypts each file on your device, so your storage provider holds only files it can't open.</li><li><strong>Easy restore:</strong> sign in on a new device, pick your library, and everything is there.</li><li><strong>Free up space:</strong> remove photos from your phone only when you choose, and only after Lelvo checks they're safely backed up.</li></ul>
         <h2>How it works</h2>
-        <p>Lelvo has no servers and no accounts of its own. It signs in to your Telegram account on your device and sends your photos straight to your private channel. There are no analytics and no ads. The <a href="https://lelvo.app/privacy">privacy policy</a> has the details.</p>
-        <p>Lelvo uses the Telegram API and isn't made or endorsed by Telegram.</p>
+        <p>Lelvo has no servers and no accounts of its own. It connects straight from your device to your Google Drive or Telegram account. There are no analytics, no subscriptions and no ads. The <a href="https://lelvo.app/privacy">privacy policy</a> has the details.</p>
+        <p>Lelvo uses the Google Drive API (<code>drive.file</code> scope) and the Telegram API, and isn't made or endorsed by Google or Telegram.</p>
         <h2>Who makes it</h2>
         <p>Lelvo is made by <a href="https://shahilkv.in">Shahil</a>, its founder. It's free and open source under the GPL-3.0, and every line is on <a href="https://github.com/shahil-kv/Lelvo">GitHub</a>.</p>
         <p>Questions or ideas? <a href="https://github.com/shahil-kv/Lelvo/discussions">Ask in Discussions</a> or <a href="mailto:support@lelvo.app">send an email</a>.</p>
@@ -79,7 +79,7 @@
     <div class="footer-inner">
       <div class="footer-brand">
         <a class="wordmark" href="./" aria-label="Lelvo home"><img class="mark" src="favicon.svg" alt="" width="28" height="28">Lelvo</a>
-        <p>Your photos, backed up to your own Telegram. Free and open source, for iPhone, Mac and Android.</p>
+        <p>Your photos, end-to-end encrypted in your own Google Drive or Telegram. Free and open source, for iPhone, Mac and Android.</p>
       </div>
       <nav class="footer-links" aria-label="Footer">
         <div>
@@ -113,7 +113,7 @@
           </ul>
         </div>
       </nav>
-      <p class="footer-legal">Made by <a rel="author" href="https://shahilkv.in">Shahil</a>. Lelvo is free software under the <a href="https://github.com/shahil-kv/Lelvo/blob/main/LICENSE">GPL-3.0</a>. It uses the Telegram API and isn't made or endorsed by Telegram. Sample photos from <a href="https://unsplash.com">Unsplash</a>.</p>
+      <p class="footer-legal">Made by <a rel="author" href="https://shahilkv.in">Shahil</a>. Lelvo is free software under the <a href="https://github.com/shahil-kv/Lelvo/blob/main/LICENSE">GPL-3.0</a>. It uses the Google Drive API and the Telegram API, and isn't made or endorsed by Google or Telegram. Sample photos from <a href="https://unsplash.com">Unsplash</a>.</p>
     </div>
   </footer>
 </body>
