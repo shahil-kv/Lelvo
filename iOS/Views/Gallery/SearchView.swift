@@ -58,14 +58,34 @@ struct SearchView: View {
 
     @ViewBuilder private var results: some View {
         if search.needsPlusForQuery {
-            ContentUnavailableView {
-                Label("Smart Search", systemImage: "sparkle.magnifyingglass")
-            } description: {
-                Text("“\(search.query)” matches text or things in your photos. That needs Lelvo Plus. Places and dates stay free.")
-            } actions: {
-                Button("Unlock Smart Search") { showPlusPaywall = true }
-                    .buttonStyle(.borderedProminent)
+            VStack(spacing: DS.Spacing.md) {
+                Image(systemName: "sparkle.magnifyingglass")
+                    .font(.title.weight(.semibold))
+                    .foregroundStyle(DS.ColorToken.brand)
+                    .frame(width: 56, height: 56)
+                    .background(DS.ColorToken.brandSoft, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                HStack(spacing: 6) {
+                    Text("Smart Search")
+                        .font(.title3.weight(.bold))
+                    PlusBadge()
+                }
+                Text("“\(search.query)” matches text or scenes in your photos. Places, dates and albums stay free.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 300)
+                Button {
+                    showPlusPaywall = true
+                } label: {
+                    Text("Unlock Smart Search")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.borderedProminent)
             }
+            .padding(DS.Spacing.xl)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if search.results.isEmpty && search.isPending {
             // Results arrive a moment after the last letter; a spinner for that long would only flicker.
             Color.clear

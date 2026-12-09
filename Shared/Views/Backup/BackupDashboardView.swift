@@ -397,23 +397,33 @@ struct BackupDashboardView: View {
                     NavigationLink { ImportSourcesView() } label: {
                         ToolLabel("Import", "From Google Photos or Google Drive", symbol: "photo.stack", tint: DS.ColorToken.attention)
                     }
-                    #if os(iOS)
-                    NavigationLink { AutomaticBackupExplainerView() } label: {
-                        ToolLabel("Automatic backup", "Back up without opening Lelvo", symbol: "bolt.fill", tint: DS.ColorToken.verified)
-                    }
-                    #endif
-                    Button {
-                        Task {
-                            await LibraryRescan.run()
-                            stats.refresh()
-                        }
-                    } label: {
-                        ToolLabel("Re-scan \(StorageWords.current.theLibrary)", "Rebuild this list from \(StorageWords.current.yourLibrary)", symbol: "arrow.triangle.2.circlepath", tint: .gray)
-                    }
-                    .foregroundStyle(.primary)
                 }
             }
             .navigationTitle("Backup")
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        #if os(iOS)
+                        Button {
+                            showAutomationGuide = true
+                        } label: {
+                            Label("Automatic backup guide", systemImage: "bolt")
+                        }
+                        #endif
+                        Button {
+                            Task {
+                                await LibraryRescan.run()
+                                stats.refresh()
+                            }
+                        } label: {
+                            Label("Re-scan \(StorageWords.current.theLibrary)", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .accessibilityLabel("More backup options")
+                }
+            }
             #if os(iOS)
             .settingsButton()
             #endif

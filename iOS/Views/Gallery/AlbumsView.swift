@@ -295,29 +295,25 @@ struct AlbumsView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 28) {
                     pinnedRow
-                    if app.onboardingComplete, !content.cloud.isEmpty { cloudSection }
                     if !memories.cards.isEmpty { memoriesRow }
                     if !content.days.isEmpty { coverRow("Recent Days", rows: content.days) }
                     if !content.albums.isEmpty { albumsSection }
                     placesSection
                     if !content.media.isEmpty { mediaSection }
-                    if app.onboardingComplete || PlusStore.offered || content.documents != nil {
+                    let showLocked = PlusStore.offered && app.onboardingComplete && !hideLockedFolderEntry
+                    if showLocked || content.documents != nil || app.onboardingComplete {
                         groupedSection("Utilities") {
-                            if PlusStore.offered {
-                                if app.onboardingComplete && !hideLockedFolderEntry {
-                                    linkRow("Locked Folder", symbol: "lock.fill", plus: true) {
-                                        LockedFolderView()
-                                    }
-                                    Divider().padding(.leading, 52)
+                            if showLocked {
+                                linkRow("Locked Folder", symbol: "lock.fill", plus: true) {
+                                    LockedFolderView()
                                 }
-                                linkRow("Smart Cleanup", symbol: "wand.and.stars", plus: true) { DuplicatesView() }
                             }
                             if let docs = content.documents {
-                                if PlusStore.offered { Divider().padding(.leading, 52) }
+                                if showLocked { Divider().padding(.leading, 52) }
                                 linkRow(docs.filter.title, symbol: docs.symbol, count: docs.count) { GalleryView(filter: docs.filter, embedInNavigation: false) }
                             }
                             if app.onboardingComplete {
-                                if PlusStore.offered || content.documents != nil { Divider().padding(.leading, 52) }
+                                if showLocked || content.documents != nil { Divider().padding(.leading, 52) }
                                 linkRow("Recently Deleted", symbol: "trash", count: content.trashed) { RecentlyDeletedView() }
                             }
                         }
