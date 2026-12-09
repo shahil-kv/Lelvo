@@ -222,9 +222,7 @@ publish their own code anyway, so the project keeps every contribution publishab
 ### 1.3 Telegram API terms (https://core.telegram.org/api/terms)
 
 - ✅ Own api_id (2.1) · ✅ in-app disclosure (2.2) · ✅ name and logo (2.3, 2.4) · 📝 listing disclosure (Phase 5.4)
-- [ ] 📝 **Before Lelvo Plus or any paid feature:** list every monetization method in the store description (3.2),
-      and re-read 3.3 (sponsored messages) and 1.5 (limits on using Telegram data for AI models). Plus's AI ideas
-      need checking against 1.5 first.
+- [x] 📝 **Lelvo Plus monetization disclosure (Telegram API 3.1–3.2):** all paid plans (Monthly, Yearly with 7-day free trial, Founding Lifetime) are listed in the App Store description template below (Phase 5.4), and on-device ML runs only on local device photos (never Telegram downloads, per 1.5).
 - [ ] 📝 Optional: ask Telegram whether a backup app is fine, and keep any reply. The API terms list no contact, so try
       https://telegram.org/support and expect that they may not answer. A "no" is better to learn before launch. Text:
       ```
@@ -552,10 +550,18 @@ Templates to adapt:
   • Background backup that continues where it left off
 
   Your data stays yours: the app has no servers, no accounts of its own, no analytics and
-  no ads. Photos go directly from your iPhone to your own Telegram account, and we never
-  receive them.
+  no ads. Photos go directly from your iPhone to your own Telegram account or Google Drive,
+  and we never receive them.
 
-  Storage in your Telegram account is subject to Telegram's terms.
+  Optional Lelvo Plus (in-app purchases via the App Store):
+  • Monthly subscription ($2.99/month)
+  • Yearly subscription ($19.99/year with a 7-day free trial)
+  • Founding Lifetime one-time purchase ($49.00)
+  Plus unlocks optional on-device tools (Locked folder, Smart search, Smart cleanup, Memories
+  themes and Mac folder backup). Backup, restore, encryption and Free Up Space stay free, and
+  your photos stay viewable and exportable if Plus ends.
+
+  Storage in your Telegram account or Google Drive is subject to those services' terms.
   ```
 - [ ] Copyright: `2026 <Your Legal Name>` (the name on your Apple Developer account).
 - [ ] Support URL, Privacy URL, (Marketing URL).

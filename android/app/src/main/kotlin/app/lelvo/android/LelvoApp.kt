@@ -42,7 +42,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
     lateinit var store: LibraryStore private set
     lateinit var demo: DemoMode private set
     lateinit var prefs: Prefs private set
-    lateinit var pro: app.lelvo.data.ProStore private set
+    lateinit var plus: app.lelvo.data.PlusStore private set
     lateinit var lockedFolder: app.lelvo.data.LockedFolderStore private set
     lateinit var files: TdFiles private set
     lateinit var scanner: LibraryScanner private set
@@ -123,7 +123,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         prefs = Prefs(this)
         // A run that never wrote its record was ended with the process (Android's kill, a force stop): count it.
         prefs.recordKilledRuns().takeIf { it > 0 }?.let { AppLog.info("Backup runs ended with the last process: $it") }
-        pro = app.lelvo.data.ProStore(this)
+        plus = app.lelvo.data.PlusStore(this, isDebugBuild = BuildConfig.DEBUG)
         lockedFolder = app.lelvo.data.LockedFolderStore(this).also { it.reloadForLibrary(library.location?.key) }
         files = TdFiles(telegram)
         uploads = app.lelvo.telegram.TdUploads(telegram, files)

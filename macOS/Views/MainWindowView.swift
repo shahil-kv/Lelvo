@@ -276,7 +276,7 @@ struct MacSidebar: View {
                 row(.notBackedUp)
                 row(.cloudOnly)
                 row(.backup)
-                if ProStore.offered { row(.locked) }
+                if PlusStore.offered { row(.locked) }
                 row(.recentlyDeleted)
             }
             if !index.smartTypes.isEmpty {
@@ -304,7 +304,7 @@ struct MacSidebar: View {
         Label {
             HStack(spacing: 6) {
                 Text(item.title).lineLimit(1)
-                if item == .locked { ProBadge() }
+                if item == .locked { PlusBadge() }
             }
         } icon: {
             Image(systemName: item.symbol).foregroundStyle(item.tint)

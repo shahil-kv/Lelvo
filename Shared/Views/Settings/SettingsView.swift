@@ -4,7 +4,7 @@ import LelvoCore
 
 struct SettingsView: View {
     @EnvironmentObject private var app: AppModel
-    @ObservedObject private var pro = ProStore.shared
+    @ObservedObject private var plus = PlusStore.shared
     @AppStorage(Prefs.Key.wifiOnly) private var wifiOnly = true
     @AppStorage(Prefs.Key.photosOnMobile) private var photosOnMobile = true
     @AppStorage(Prefs.Key.chargingOnly) private var chargingOnly = false
@@ -64,10 +64,10 @@ struct SettingsView: View {
                     }
                 }
 
-                if ProStore.offered {
+                if PlusStore.offered {
                     Section {
-                        NavigationLink { ProPaywallView() } label: {
-                            ToolLabel("Lelvo Pro", pro.isPro ? "On" : "More tools for your library", symbol: "sparkles",
+                        NavigationLink { PlusPaywallView() } label: {
+                            ToolLabel("Lelvo Plus", plus.activePlanLabel ?? (plus.isPlus ? "On" : "More tools for your library"), symbol: "sparkles",
                                       tint: DS.ColorToken.brand)
                         }
                     }
@@ -108,7 +108,7 @@ struct SettingsView: View {
                                 ToolLabel("Encryption", symbol: "lock.open.fill", tint: .gray)
                             }
                         }
-                        if ProStore.offered && pro.isPro {
+                        if PlusStore.offered && plus.isPlus {
                             NavigationLink { LockedFolderSettingsView() } label: {
                                 ToolLabel("Locked Folder", symbol: "lock.rectangle.stack.fill", tint: .indigo)
                             }
@@ -625,7 +625,7 @@ struct LibrarySettingsView: View {
                     AppEnvironment.shared.engine.relinkRestoredItems()
                     return await TrashSync.shared.afterCatchUp()
                 }.value
-                let dupSuffix = ProStore.offered ? " (see Smart Cleanup)" : ""
+                let dupSuffix = PlusStore.offered ? " (see Smart Cleanup)" : ""
                 let foundText = "\(s.items) \(s.items == 1 ? "item" : "items") found"
                 let dupText = s.orphans.isEmpty ? "" : ", \(s.orphans.count) duplicate \(s.orphans.count == 1 ? "upload" : "uploads")\(dupSuffix)"
                 alert = GalleryAlert(title: "Library re-scanned",

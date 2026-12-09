@@ -72,7 +72,7 @@ Verified by manual audit + `sunvali/play-store-review-skill` (`scan_android.py`,
 | Reviewer demo mode | ✅ | Built in `DemoMode.kt` (`+15550100199` / `24680`), shares `iOS/DemoLibrary` as assets |
 | Debug tools gating | ✅ | `onCoreCheck`, `onBackgroundLab`, `onScrollLab`, and `debugMessage` intent hooks are gated behind `BuildConfig.DEBUG` |
 | R8 shrinking / obfuscation | ✅ | `isMinifyEnabled = true` in release (satisfies upcoming Feb 2027 code optimization threshold) |
-| Monetization / Pro | ✅ | `ProStore.OFFERED = false` — no unfinished Pro UI, no external payment or donation links (note: use Play Billing Library 8+ when Pro ships) |
+| Monetization / Plus | ✅ | `PlusStore.OFFERED = true` (`phase2_plus`) — wired to Google Play Billing Library `8.3.0` (`lelvo_plus_monthly`, `lelvo_plus_yearly`, `lelvo_plus_lifetime`), Restore Purchases, and Play Redeem Code; no external payments |
 | Donation page reachable from the app | ✅ | Fixed 28 Nov: the privacy page linked "Support" (card/UPI contributions) 3 times. Play's Payments policy allows donations outside Play Billing only for tax-exempt charities (Apple 3.1.1 likewise). `Scripts/website-pages.py` now builds `privacy.html` bare (`BARE`): no menu, footer links or home link, and it fails if a `support` link survives. ⚠️ The in-app GitHub link still reaches the README's Support badge and the repository's Sponsor button (`.github/FUNDING.yml`): see Phase 4 |
 | Telegram API disclosure in-app | ✅ | Shown prominently in `IntroScreen.kt` and `HelpScreens.kt` (About) |
 | Privacy policy link in-app | ✅ | `AboutScreen` links `https://lelvo.app/privacy`; the page mentions Google Play's Data safety section and the Android Keystore |
@@ -89,7 +89,7 @@ Verified by manual audit + `sunvali/play-store-review-skill` (`scan_android.py`,
   over 10 MB DEX (already enabled ✅).
 - **Apr 2027:** Zero-tap sign-in restoration (Restore Credentials API) for apps with user sign-in — evaluate whether
   Telegram sessions qualify or request a Play Console exemption before April 2027.
-- **When Lelvo Pro launches:** Use **Play Billing Library 8 or higher** (Library 9 required by 31 Aug 2027).
+- **Lelvo Plus billing:** Wired to **Play Billing Library 8.3.0** (`billing-ktx:8.3.0`; Library 9 required by 31 Aug 2027).
 
 ---
 
@@ -232,8 +232,8 @@ Verified by manual audit + `sunvali/play-store-review-skill` (`scan_android.py`,
 - [ ] 📝 Put the Telegram API disclosure at the very top of the Play Store full description (Phase 5.4).
 - [ ] 📝 Watch the app Telegram account's messages and email: Telegram gives 10 days to address a reported violation
       before revoking API access or requesting store removal (terms 4.2).
-- [ ] 📝 **Before Lelvo Pro launches:** use **Google Play Billing Library** for all digital subscriptions/unlocks (Google
-      Play Payments policy), and list all monetization methods in the Play Store description (Telegram API terms 3.2).
+- [x] 📝 **Lelvo Plus billing & disclosure:** uses **Google Play Billing Library 8.3.0** for all digital subscriptions/unlocks (Google
+      Play Payments policy), and lists all monetization methods in the Play Store description below (Telegram API terms 3.2).
 
 ---
 
@@ -476,10 +476,18 @@ Templates to adapt:
   • Free up space on your phone after items are verified in your backup
 
   Your data stays yours: Lelvo has no servers, no accounts of its own, no analytics and no
-  ads. Photos go directly from your phone to your own Telegram account, and we never
-  receive them.
+  ads. Photos go directly from your phone to your own Telegram account or Google Drive, and
+  we never receive them.
 
-  Storage in your Telegram account is subject to Telegram's terms.
+  Optional Lelvo Plus (in-app purchases via Google Play):
+  • Monthly subscription ($2.99/month)
+  • Yearly subscription ($19.99/year with a 7-day free trial)
+  • Founding Lifetime one-time purchase ($49.00)
+  Plus unlocks optional on-device tools (Locked folder, Smart search, Smart cleanup, Memories
+  themes and local folder backup). Backup, restore, encryption and Free Up Space stay free,
+  and your photos stay viewable and exportable if Plus ends.
+
+  Storage in your Telegram account or Google Drive is subject to those services' terms.
   ```
 
 ### 5.5 Store graphics & screenshots
@@ -517,7 +525,7 @@ A rejection is normal and fixable. Read the exact policy email and Play Console 
 | 16 KB page size alignment (all 6 `.so` libs) | ✅ verified |
 | Demo Mode on Android (`+1 555 010 0199` / `24680`) | ✅ done |
 | Telegram disclosure in Intro & About | ✅ done |
-| `ProStore.OFFERED = false` (no external payments) | ✅ done |
+| `PlusStore` wired to Play Billing 8.3.0 (no external payments) | ✅ done |
 | Debug screens gated behind `BuildConfig.DEBUG` | ✅ done |
 | Privacy policy live (`https://lelvo.app/privacy`) | ✅ done |
 | Strip merged `ACCESS_COARSE_LOCATION` & `ACCESS_FINE_LOCATION` | ✅ done (`AndroidManifest.xml`) |

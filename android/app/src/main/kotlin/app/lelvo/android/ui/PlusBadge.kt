@@ -14,18 +14,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Gold “PRO” pill (Ente-style). Marks Pro features in Collections, Settings and Locked Folder. */
+/** Gold “PLUS” pill. Marks Plus features in Collections, Settings and Locked Folder. */
 @Composable
-fun ProBadge(modifier: Modifier = Modifier) {
+fun PlusBadge(modifier: Modifier = Modifier) {
     Text(
-        "PRO",
+        "PLUS",
         modifier = modifier
             .background(
                 Brush.linearGradient(listOf(Color(0xFFF5D76E), Color(0xFFC9A227))),
                 RoundedCornerShape(4.dp),
             )
             .padding(horizontal = 6.dp, vertical = 2.dp)
-            .semantics { contentDescription = "Pro" },
+            .semantics { contentDescription = "Plus" },
         color = Color(0xFF3D2F00),
         fontSize = 10.sp,
         fontWeight = FontWeight.Black,

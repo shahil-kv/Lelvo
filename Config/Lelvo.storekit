@@ -1,5 +1,5 @@
 {
-  "identifier" : "LelvoPro",
+  "identifier" : "LelvoPlus",
   "nonRenewingSubscriptions" : [
 
   ],
@@ -10,13 +10,13 @@
       "internalID" : "lifetime001",
       "localizations" : [
         {
-          "description" : "Lelvo Pro forever for founding members.",
-          "displayName" : "Lelvo Pro Lifetime",
+          "description" : "Lelvo Plus forever for founding members.",
+          "displayName" : "Lelvo Plus Lifetime",
           "locale" : "en_US"
         }
       ],
-      "productID" : "app.lelvo.pro.lifetime",
-      "referenceName" : "Pro Lifetime",
+      "productID" : "lelvo_plus_lifetime",
+      "referenceName" : "Plus Lifetime",
       "type" : "NonConsumable"
     }
   ],
@@ -36,22 +36,34 @@
   },
   "subscriptionGroups" : [
     {
-      "id" : "pro_group",
+      "id" : "plus_group",
       "localizations" : [
         {
-          "description" : "Lelvo Pro",
-          "displayName" : "Lelvo Pro",
+          "description" : "Lelvo Plus",
+          "displayName" : "Lelvo Plus",
           "locale" : "en_US"
         }
       ],
-      "name" : "Lelvo Pro",
+      "name" : "Lelvo Plus",
       "subscriptions" : [
         {
           "adHocOffers" : [
 
           ],
           "codeOffers" : [
-
+            {
+              "eligibility" : [
+                "new",
+                "expired",
+                "existing"
+              ],
+              "internalID" : "founders_monthly",
+              "isStackable" : false,
+              "numberOfPeriods" : 1,
+              "paymentMode" : "free",
+              "referenceName" : "LELVOFOUNDERS",
+              "subscriptionPeriod" : "P1M"
+            }
           ],
           "displayPrice" : "2.99",
           "familyShareable" : true,
@@ -60,14 +72,14 @@
           "introductoryOffer" : null,
           "localizations" : [
             {
-              "description" : "All Pro features, billed monthly.",
-              "displayName" : "Lelvo Pro Monthly",
+              "description" : "All Plus features, billed monthly.",
+              "displayName" : "Lelvo Plus Monthly",
               "locale" : "en_US"
             }
           ],
-          "productID" : "app.lelvo.pro.monthly",
+          "productID" : "lelvo_plus_monthly",
           "recurringSubscriptionPeriod" : "P1M",
-          "referenceName" : "Pro Monthly",
+          "referenceName" : "Plus Monthly",
           "type" : "RecurringSubscription"
         },
         {
@@ -75,7 +87,19 @@
 
           ],
           "codeOffers" : [
-
+            {
+              "eligibility" : [
+                "new",
+                "expired",
+                "existing"
+              ],
+              "internalID" : "founders_yearly",
+              "isStackable" : false,
+              "numberOfPeriods" : 1,
+              "paymentMode" : "free",
+              "referenceName" : "LELVOFOUNDERS",
+              "subscriptionPeriod" : "P1Y"
+            }
           ],
           "displayPrice" : "19.99",
           "familyShareable" : true,
@@ -89,14 +113,14 @@
           },
           "localizations" : [
             {
-              "description" : "All Pro features. 7-day free trial.",
-              "displayName" : "Lelvo Pro Yearly",
+              "description" : "All Plus features. 7-day free trial.",
+              "displayName" : "Lelvo Plus Yearly",
               "locale" : "en_US"
             }
           ],
-          "productID" : "app.lelvo.pro.yearly",
+          "productID" : "lelvo_plus_yearly",
           "recurringSubscriptionPeriod" : "P1Y",
-          "referenceName" : "Pro Yearly",
+          "referenceName" : "Plus Yearly",
           "type" : "RecurringSubscription"
         }
       ]

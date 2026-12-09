@@ -117,7 +117,7 @@ internal fun Footnote(text: String) {
 @Composable
 internal fun SettingRow(
     title: String, value: String? = null, icon: Int? = null, destructive: Boolean = false, enabled: Boolean = true,
-    pro: Boolean = false, showChevron: Boolean = false,
+    plus: Boolean = false, showChevron: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     val colour = when {
@@ -129,9 +129,9 @@ internal fun SettingRow(
         headlineContent = {
             androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Text(title, color = colour)
-                if (pro) {
+                if (plus) {
                     Spacer(Modifier.width(8.dp))
-                    app.lelvo.android.ui.ProBadge()
+                    app.lelvo.android.ui.PlusBadge()
                 }
             }
         },

@@ -144,7 +144,7 @@ struct GalleryView: View {
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showSaveAll = false } } }
             }
         }
-        .sheet(isPresented: $showProPaywall) { ProPaywallView() }
+        .sheet(isPresented: $showPlusPaywall) { PlusPaywallView(context: .lockedFolder) }
         .sheet(isPresented: $showJumpToDate) {
             JumpToDateSheet(datesNewestFirst: entries.compactMap(\.date)) { fraction in
                 scrubFraction = fraction
@@ -653,7 +653,7 @@ struct GalleryView: View {
                     Button { Task { await setFavorite(chosen, !allFavorite) } } label: {
                         Label(allFavorite ? "Unfavorite" : "Favorite", systemImage: allFavorite ? "heart.slash" : "heart")
                     }
-                    if ProStore.offered {
+                    if PlusStore.offered {
                         Button { pendingMoveToLocked = chosen } label: {
                             Label("Move to Locked Folder", systemImage: "lock.fill")
                         }
@@ -669,14 +669,14 @@ struct GalleryView: View {
         .accessibilityLabel("More")
     }
 
-    @State private var showProPaywall = false
+    @State private var showPlusPaywall = false
     /// Google Photos: confirm, then device auth, then hide.
     @State private var pendingMoveToLocked: [GalleryEntry]?
     /// After lock: green (backed-up on phone) only — optional Free Up–safe delete from Photos.
     @State private var pendingRemoveFromPhone: [GalleryEntry]?
 
     private func moveToLocked(_ entries: [GalleryEntry]) async {
-        guard ProStore.shared.isPro else { showProPaywall = true; return }
+        guard PlusStore.shared.isPlus else { showPlusPaywall = true; return }
         // Locking backs the photos up first; with no storage that would queue them for a library that doesn't exist.
         guard AppModel.shared.storageReadyForBackup() else { return }
         pendingMoveToLocked = nil

@@ -245,6 +245,7 @@ schemes:
         LelvoMac: all
     run:
       config: Debug
+      storeKitConfiguration: Config/Lelvo.storekit
     archive:
       config: Release
   Lelvo:

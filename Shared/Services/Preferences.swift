@@ -51,8 +51,8 @@ enum Prefs {
         static let communityNoteShown = "communityNoteShown"
         static let secondCopyBookmark = "secondCopyBookmark"
         static let secondCopyVolume = "secondCopyVolume"
-        /// Debug-only Pro unlock (also used from the paywall Toggle in DEBUG builds).
-        static let proDebugUnlocked = "proDebugUnlocked"
+        /// Debug-only Plus unlock (also used from the paywall Toggle in DEBUG builds).
+        static let plusDebugUnlocked = "plusDebugUnlocked"
         /// Locked folder auto-lock grace after backgrounding, in milliseconds (Ente-style). Default 5 seconds.
         static let lockedFolderAutoLockMs = "lockedFolderAutoLockMs"
     }

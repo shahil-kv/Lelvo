@@ -519,7 +519,7 @@ private fun Library(
                         CollectionPage.SaveAll -> SaveAllScreen(app, closePage)
                         CollectionPage.Locked -> LockedFolderScreen(
                             app, onBack = closePage,
-                            onOpenPro = { /* Settings → Pro; open settings for now */ settings = true; pages = emptyList() },
+                            onOpenPlus = { settings = true; pages = emptyList() },
                         )
                         is CollectionPage.Story -> MemoryStoryScreen(
                             app, page,

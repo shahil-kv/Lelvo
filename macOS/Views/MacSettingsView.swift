@@ -8,12 +8,13 @@ struct MacSettingsView: View {
     @State private var selectedPane: SettingsPane? = .general
 
     enum SettingsPane: String, Identifiable, Hashable {
-        case general, backup, libraries, encryption, memories, locked, storage, saveAll, secondCopy, export, logs, about
+        case general, plus, backup, libraries, encryption, memories, locked, storage, saveAll, secondCopy, export, logs, about
         var id: String { rawValue }
 
         var title: String {
             switch self {
             case .general: return "General"
+            case .plus: return "Lelvo Plus"
             case .backup: return "Backup"
             case .libraries: return "Libraries"
             case .encryption: return "Encryption"
@@ -31,6 +32,7 @@ struct MacSettingsView: View {
         var symbol: String {
             switch self {
             case .general: return "gearshape"
+            case .plus: return "sparkles"
             case .backup: return "icloud.and.arrow.up"
             case .libraries: return "photo.stack"
             case .encryption: return "lock.shield"
@@ -48,7 +50,7 @@ struct MacSettingsView: View {
         var tint: Color {
             switch self {
             case .general: return .secondary
-            case .backup, .libraries: return DS.ColorToken.brand
+            case .plus, .backup, .libraries: return DS.ColorToken.brand
             case .encryption: return DS.ColorToken.verified
             case .memories: return .orange
             case .locked: return .indigo
@@ -63,6 +65,9 @@ struct MacSettingsView: View {
             List(selection: $selectedPane) {
                 Section("Account & Backup") {
                     paneRow(.general)
+                    if PlusStore.offered {
+                        paneRow(.plus)
+                    }
                     paneRow(.backup)
                     if app.onboardingComplete {
                         paneRow(.libraries)
@@ -73,14 +78,14 @@ struct MacSettingsView: View {
                 }
                 Section("Library & Data") {
                     paneRow(.memories)
-                    if ProStore.offered {
+                    if PlusStore.offered {
                         paneRow(.locked)
                     }
                     paneRow(.storage)
                     if app.onboardingComplete {
                         paneRow(.saveAll)
                     }
-                    if ProStore.offered {
+                    if PlusStore.offered {
                         paneRow(.secondCopy)
                     }
                     if app.onboardingComplete {
@@ -121,6 +126,8 @@ struct MacSettingsView: View {
         switch pane {
         case .general:
             MacGeneralSettings()
+        case .plus:
+            PlusPaywallView()
         case .backup:
             NavigationStack { BackupOptionsView().formStyle(.grouped) }
         case .libraries:

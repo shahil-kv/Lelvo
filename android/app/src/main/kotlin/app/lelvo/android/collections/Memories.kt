@@ -1,6 +1,6 @@
 package app.lelvo.android.collections
 
-import app.lelvo.data.ProStore
+import app.lelvo.data.PlusStore
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
@@ -87,7 +87,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import app.lelvo.android.LelvoApp
 import app.lelvo.android.R
-import app.lelvo.android.ui.ProBadge
+import app.lelvo.android.settings.PlusPaywallSheet
+import app.lelvo.android.ui.PlusBadge
+import app.lelvo.data.PlusFeature
 import app.lelvo.core.index.GalleryFilter
 import app.lelvo.android.media.CloudPhoto
 import app.lelvo.android.media.CloudThumbnail
@@ -238,8 +240,8 @@ fun MemoriesSettingsScreen(app: LelvoApp, onBack: () -> Unit) {
     val prefs = app.prefs
     androidx.activity.compose.BackHandler(onBack = onBack)
     var kinds by remember { mutableStateOf(prefs.memoryKinds) }
-    val isPro by app.pro.isPro.collectAsState()
-    var openPro by remember { mutableStateOf(false) }
+    val isPlus by app.plus.isPlus.collectAsState()
+    var openPlus by remember { mutableStateOf(false) }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -264,7 +266,7 @@ fun MemoriesSettingsScreen(app: LelvoApp, onBack: () -> Unit) {
                     },
                 )
             }
-            if (isPro) {
+            if (isPlus) {
                 val on = Memories.KindFilter.Themes in kinds
                 ListItem(
                     headlineContent = { Text("Themes: pets, beaches, food and more") },
@@ -274,32 +276,27 @@ fun MemoriesSettingsScreen(app: LelvoApp, onBack: () -> Unit) {
                         kinds = prefs.memoryKinds
                     },
                 )
-            } else if (ProStore.OFFERED) {
+            } else if (PlusStore.OFFERED) {
                 ListItem(
                     headlineContent = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Themes: pets, beaches, food and more")
-                            ProBadge()
+                            PlusBadge()
                         }
                     },
-                    modifier = Modifier.clickable { openPro = true },
+                    modifier = Modifier.clickable { openPlus = true },
                 )
             }
             Text(
-                if (isPro || !ProStore.OFFERED) "Memories are made on this phone from your photos' dates, places and what's in them. Nothing is sent anywhere."
-                else "On this day, recent highlights and trips stay free. Theme stories need Lelvo Pro.",
+                if (isPlus || !PlusStore.OFFERED) "Memories are made on this phone from your photos' dates, places and what's in them. Nothing is sent anywhere."
+                else "On this day, recent highlights and trips stay free. Theme stories need Lelvo Plus.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(16.dp),
             )
         }
     }
-    if (openPro) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { openPro = false },
-            title = { Text("Lelvo Pro") },
-            text = { Text("Theme memories are included with Lelvo Pro.") },
-            confirmButton = { TextButton(onClick = { openPro = false }) { Text("OK") } },
-        )
+    if (openPlus) {
+        PlusPaywallSheet(app = app, feature = PlusFeature.MemoriesThemes, onDismiss = { openPlus = false })
     }
 }
 

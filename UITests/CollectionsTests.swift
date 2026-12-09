@@ -115,8 +115,8 @@ final class CollectionsTests: XCTestCase {
         app.buttons["Collections"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Collections"].waitForExistence(timeout: 20))
         let duplicates = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Smart Cleanup")).firstMatch
-        // Smart Cleanup is a Pro screen, hidden for 1.0 (ProStore.offered).
-        guard duplicates.waitForExistence(timeout: 5) else { throw XCTSkip("Smart Cleanup is hidden while Pro is off") }
+        // Smart Cleanup is a Plus screen (PlusStore.offered).
+        guard duplicates.waitForExistence(timeout: 5) else { throw XCTSkip("Smart Cleanup is hidden while Plus is off") }
         for _ in 0..<8 where !duplicates.isHittable { app.swipeUp() }
         duplicates.tap()
         XCTAssertTrue(app.navigationBars["Smart Cleanup"].waitForExistence(timeout: 10))

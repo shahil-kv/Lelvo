@@ -555,9 +555,9 @@ struct MacGalleryView: View {
         items.append(GridMenuItem(title: allFavorite ? "Unfavorite" : "Favorite", symbol: allFavorite ? "heart.slash" : "heart") {
             Task { await MacActions.setFavorite(group, !allFavorite, toast: toast) }
         })
-        if ProStore.offered { items.append(GridMenuItem(title: "Move to Locked Folder", symbol: "lock.fill") {
-            guard ProStore.shared.isPro else {
-                toast.show(.info, "Lelvo Pro", detail: "Locked folder is included with Pro. Open Settings → Lelvo Pro.")
+        if PlusStore.offered { items.append(GridMenuItem(title: "Move to Locked Folder", symbol: "lock.fill") {
+            guard PlusStore.shared.isPlus else {
+                toast.show(.info, "Lelvo Plus", detail: "Locked folder is included with Plus. Open Settings → Lelvo Plus.")
                 return
             }
             // Locking backs the photos up first; with no storage that would queue them for a library that doesn't exist.

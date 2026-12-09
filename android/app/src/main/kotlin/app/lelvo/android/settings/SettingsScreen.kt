@@ -1,6 +1,6 @@
 package app.lelvo.android.settings
 
-import app.lelvo.data.ProStore
+import app.lelvo.data.PlusStore
 import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.clickable
@@ -51,7 +51,7 @@ private sealed interface Page {
     data object Background : Page
     data object Albums : Page
     data object Memories : Page
-    data object Pro : Page
+    data object Plus : Page
     data object Storage : Page
     data object DownloadCopy : Page
     data object SaveAll : Page
@@ -94,7 +94,7 @@ fun SettingsScreen(
                     Page.Background -> BackgroundBackupScreen(app, onBack = back)
                     Page.Albums -> AlbumPickerScreen(app, onChanged = { onBackupRulesChanged(false) }, onBack = back)
                     Page.Memories -> MemoriesSettingsScreen(app, onBack = back)
-                    Page.Pro -> ProSettingsScreen(app, onBack = back)
+                    Page.Plus -> PlusSettingsScreen(app, onBack = back)
                     Page.Storage -> StorageScreen(app, onBack = back)
                     Page.DownloadCopy -> SecondCopyScreen(app, back)
                     Page.SaveAll -> SaveAllScreen(app, back)
@@ -188,10 +188,10 @@ private fun Main(
 
         SettingsGroup(title = "Photos") {
             SettingRow("Memories", icon = R.drawable.ic_auto_awesome, showChevron = true) { open(Page.Memories) }
-            val isPro by app.pro.isPro.collectAsState()
-            if (ProStore.OFFERED) {
+            val isPlus by app.plus.isPlus.collectAsState()
+            if (PlusStore.OFFERED) {
                 RowDivider()
-                SettingRow("Lelvo Pro", if (isPro) "On" else "Off", icon = R.drawable.ic_verified, pro = true, showChevron = true) { open(Page.Pro) }
+                SettingRow("Lelvo Plus", app.plus.activePlanLabel() ?: if (isPlus) "On" else "Off", icon = R.drawable.ic_verified, plus = true, showChevron = true) { open(Page.Plus) }
             }
             RowDivider()
             SettingRow("Storage on this phone", storage, icon = R.drawable.ic_storage, showChevron = true) { open(Page.Storage) }

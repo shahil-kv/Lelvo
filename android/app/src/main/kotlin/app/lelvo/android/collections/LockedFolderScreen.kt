@@ -33,18 +33,21 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import app.lelvo.android.LelvoApp
+import app.lelvo.android.settings.PlusPaywallSheet
+import app.lelvo.data.PlusFeature
 import app.lelvo.android.R
 import app.lelvo.android.timeline.TimelineScreen
 import app.lelvo.core.index.GalleryFilter
 
 /**
- * Locked folder: Pro gate, Google Photos–style setup, device lock, then the timeline with only locked ids.
+ * Locked folder: Plus gate, Google Photos–style setup, device lock, then the timeline with only locked ids.
  * Uses KeyguardManager so we don't add a new dependency (iOS `LockedFolderGate`).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LockedFolderScreen(app: LelvoApp, onBack: () -> Unit, onOpenPro: () -> Unit) {
-    val isPro by app.pro.isPro.collectAsState()
+fun LockedFolderScreen(app: LelvoApp, onBack: () -> Unit, onOpenPlus: () -> Unit) {
+    val isPlus by app.plus.isPlus.collectAsState()
+    var showPaywall by remember { mutableStateOf(false) }
     val unlocked by app.lockedFolder.unlockedThisSession.collectAsState()
     val setUp by app.lockedFolder.isSetUp.collectAsState()
     val synced by app.lockedFolder.syncedLockedIds.collectAsState()
@@ -66,8 +69,8 @@ fun LockedFolderScreen(app: LelvoApp, onBack: () -> Unit, onOpenPro: () -> Unit)
     }
 
     // Second device: pull MetaLog lock notes so iPhone/Mac membership shows here.
-    LaunchedEffect(isPro) {
-        if (isPro) {
+    LaunchedEffect(isPlus) {
+        if (isPlus) {
             app.lockedFolder.syncFromChannel(app.scanner, app.sync, app.store)
         }
     }
@@ -84,15 +87,22 @@ fun LockedFolderScreen(app: LelvoApp, onBack: () -> Unit, onOpenPro: () -> Unit)
         }
     }
 
-    if (!isPro) {
+    if (!isPlus) {
         GateScaffold(onBack) {
             Text("Locked folder", style = MaterialTheme.typography.titleLarge)
             Text(
-                "Hide photos behind your phone lock. Included with Lelvo Pro.",
+                "Hide photos behind your phone lock. Included with Lelvo Plus.",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 8.dp, bottom = 16.dp),
             )
-            Button(onClick = onOpenPro) { Text("See Lelvo Pro") }
+            Button(onClick = { showPaywall = true }) { Text("See Lelvo Plus") }
+        }
+        if (showPaywall) {
+            PlusPaywallSheet(
+                app = app,
+                feature = PlusFeature.LockedFolder,
+                onDismiss = { showPaywall = false },
+            )
         }
         return
     }
@@ -165,7 +175,7 @@ private fun GateScaffold(onBack: () -> Unit, content: @Composable () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text("Locked")
-                    app.lelvo.android.ui.ProBadge()
+                    app.lelvo.android.ui.PlusBadge()
                 }
             },
             navigationIcon = {

@@ -94,18 +94,18 @@ Every feature in `phase2_plus` MUST pass these checks before coding and before r
 ## 4. Resume Here (Live Development Status)
 
 - **Last updated:** 2026-12-09
-- **Current Branch & Worktree:** `phase2_plus` created and pushed to `origin/phase2_plus` at `/Users/shahil/Documents/Coding/Personal/Startup/Memvo-plus` (branched from clean `main` @ `1.3.0`).
-- **Active Step:** **Step 0 — Plus Foundation (`PRO` → `PLUS` rename + StoreKit 2 / Play Billing live)**
+- **Current Branch & Worktree:** `phase2_plus` at `/Users/shahil/Documents/Coding/Personal/Startup/Memvo-plus` (branched from clean `main` @ `1.3.0`).
+- **Active Step:** **Step 1 — Multi-Copy Backup (3-2-1 Safety) + Integrity Audit** (`docs/phase2/phase-4-multi-copy.md`)
+- **Completed:**
+  - **Step 0 — Plus Foundation (`PRO` → `PLUS` + StoreKit 2 & Play Billing 8.3.0):** Renamed all `PRO` badges/views/stores/IDs to `PLUS` (`lelvo_plus_monthly`, `lelvo_plus_yearly` w/ 7-day trial, `lelvo_plus_lifetime`, offer code `LELVOFOUNDERS`), wired StoreKit 2 (iOS/macOS) and Google Play Billing Library `8.3.0` (Android) with Restore Purchases, Redeem Code, and contextual pain-moment paywalls, updated App Store & Play Store monetization disclosures, and verified `LelvoCore` tests (710/710), iOS build, macOS build, Android `:data:testDebugUnitTest`, and Android `:app:assembleDebug`.
 - **Existing Code Ready to Finish & Gate:**
-  - `Shared/Services/Pro/ProStore.swift` — StoreKit 2 scaffolding (currently `PRO`; rename to `PLUS` + live product IDs + Restore + Offer Codes)
-  - `Shared/Views/Pro/ProPaywallView.swift`, `ProBadge.swift` — paywall & badge UI (rename `PRO` → `PLUS` + pain-moment contextual sheets)
-  - `Shared/Services/Pro/LockedFolderStore.swift`, `BiometricGate.swift`, `Shared/Views/Pro/LockedFolderView.swift` — Locked Folder + biometrics + privacy cover
+  - `Shared/Services/Plus/LockedFolderStore.swift`, `BiometricGate.swift`, `Shared/Views/Plus/LockedFolderView.swift` — Locked Folder + biometrics + privacy cover
   - `Shared/Services/SearchService.swift` — Apple Vision OCR + scene/object tagging (`Indexes(free:full:)` already split!)
   - `Shared/Services/SmartCleanupService.swift`, `SimilarPhotosService.swift` — cleanup & similar-photo scaffolding
   - `Shared/Services/SecondCopyService.swift` — Mac second-copy folder sync
 - **Next Concrete Actions:**
   1. Work inside `/Users/shahil/Documents/Coding/Personal/Startup/Memvo-plus` (branch `phase2_plus`).
-  2. Execute **Step 0** (`PRO` → `PLUS` rename + StoreKit 2 & Play Billing + offer codes + store-safe paywall), commit, and `git push` to `origin/phase2_plus`.
+  2. Read `docs/phase2/phase-4-multi-copy.md` and execute **Step 1 — Multi-Copy Backup (3-2-1 Safety) + Integrity Audit**.
   3. Ship **Wave 1** (Steps 0–5) via PR to `main` as `1.4.0`, then clean up worktree (or continue to Wave 2).
 
 ---
@@ -116,8 +116,8 @@ Status: `[x]` shipped & verified · `[~]` partial code exists · `[ ]` not start
 
 | Step | Wave | Feature | User Pain Solved | Core | iOS | macOS | Android | Status |
 |---|---|---|---|---|---|---|---|---|
-| **0** | W1 | **Plus Billing & Rename (`PRO` → `PLUS`)** | Enables buying ($2.99/mo, $19.99/yr w/ 7-day trial, $49 founding lifetime), Restore & Offer Codes | [~] | [~] | [~] | [~] | **Next up** |
-| **1** | W1 | **Multi-Copy Backup (3-2-1 Safety) + Integrity Audit** | *"What if Telegram bans me or Drive fails? I need 2 verified copies + auto-repair."* | [ ] | [ ] | [ ] | [ ] | Pending (`phase-4-multi-copy.md`) |
+| **0** | W1 | **Plus Billing & Rename (`PRO` → `PLUS`)** | Enables buying ($2.99/mo, $19.99/yr w/ 7-day trial, $49 founding lifetime), Restore & Offer Codes | [x] | [x] | [x] | [x] | **Done** |
+| **1** | W1 | **Multi-Copy Backup (3-2-1 Safety) + Integrity Audit** | *"What if Telegram bans me or Drive fails? I need 2 verified copies + auto-repair."* | [ ] | [ ] | [ ] | [ ] | **Next up** (`phase-4-multi-copy.md`) |
 | **2** | W1 | **Multiple Libraries** | *"Keep Personal, Work, Family & Archive completely separate."* | [~] | [~] | [~] | [~] | Gate >1 library behind Plus |
 | **3** | W1 | **Locked Folder (E2E Synced Vault) + App Lock** | *"Hide private photos/IDs behind Face ID so nobody sees them on my phone."* | [~] | [~] | [~] | [~] | Polish + Plus gate |
 | **4** | W1 | **Smart Cleanup Studio** | *"My phone is full of blurry shots, bursts, old screenshots & huge videos."* | [~] | [~] | [~] | [~] | Polish + Plus gate |
@@ -213,3 +213,4 @@ Status: `[x]` shipped & verified · `[~]` partial code exists · `[ ]` not start
 ## 7. Session Log
 
 - **2026-12-09:** Created & finalized `PLUS_PROGRESS.md` with full compliance guardrails (Telegram API Terms, Google Drive Limited Use, App Store/Play), future-proof `git worktree` branching workflow (`main` vs `phase2_plus`), expanded 12-step pain-ordered feature list (incl. Offline Travel Mode, Cloud-to-Cloud Migration, Safe Share, Recovery Key Drill, Batch Export), and 3-layer native ML architecture. Ready to create `phase2_plus` worktree and begin **Step 0**.
+- **2026-12-09 (Step 0):** Completed Step 0 across Apple (StoreKit 2 `PlusStore`, `PlusPaywallView`, `PlusBadge`, `Config/Lelvo.storekit`, `MacSettingsView` Plus pane) and Android (Google Play Billing Library `8.3.0` `PlusStore`, `PlusPaywallSheet`, `PlusSettingsScreen`, `PlusBadge`, `PlusStoreTest`). Updated `docs/APP_STORE_RELEASE.md` and `docs/PLAYSTORE.md` with Lelvo Plus monetization disclosures per Telegram API Terms 3.1–3.2. Verified core tests, iOS/macOS builds, and Android unit tests + Debug APK build. Ready for **Step 1**.

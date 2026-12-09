@@ -5,9 +5,9 @@ import LelvoCore
 /// wide grids like Photos for Mac. The data is the iPhone's (`SearchModel`); only the layout differs.
 struct MacSearchSuggestions: View {
     @ObservedObject var search: SearchModel
-    @ObservedObject private var pro = ProStore.shared
+    @ObservedObject private var plus = PlusStore.shared
     @State private var expanded: Set<SearchSuggestions.Category> = []
-    @State private var showProPaywall = false
+    @State private var showPlusPaywall = false
     private static let place: CGFloat = 132
     private static let month = CGSize(width: 196, height: 130)
     /// Two rows of places and one of months fit most windows before Show More.
@@ -34,14 +34,14 @@ struct MacSearchSuggestions: View {
                         }
                     }
                 }
-                if ProStore.offered, !pro.isPro { smartSearchCard }
+                if PlusStore.offered, !plus.isPlus { smartSearchCard }
                 Text(search.status).font(.callout).foregroundStyle(.secondary)
             }
             .padding(24)
             .frame(maxWidth: 1100, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .sheet(isPresented: $showProPaywall) { ProPaywallView() }
+        .sheet(isPresented: $showPlusPaywall) { PlusPaywallView(context: .smartSearch) }
     }
 
     private func header(_ title: String, @ViewBuilder trailing: () -> some View = { EmptyView() }) -> some View {
@@ -103,7 +103,7 @@ struct MacSearchSuggestions: View {
     }
 
     private var smartSearchCard: some View {
-        Button { showProPaywall = true } label: {
+        Button { showPlusPaywall = true } label: {
             SurfaceCard(padding: DS.Spacing.md, radius: DS.Radius.md) {
                 HStack(spacing: DS.Spacing.sm) {
                     Image(systemName: "sparkle.magnifyingglass")
@@ -114,7 +114,7 @@ struct MacSearchSuggestions: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text("Smart Search").font(.headline)
-                            ProBadge()
+                            PlusBadge()
                         }
                         Text("Find by text and things in a photo").font(.callout).foregroundStyle(.secondary)
                     }

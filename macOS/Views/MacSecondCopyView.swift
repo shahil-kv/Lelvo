@@ -3,14 +3,14 @@ import UniformTypeIdentifiers
 import LelvoCore
 
 /// Settings → Second copy: keep the whole library in a folder the user owns, kept up to date on its own (#71).
-/// Choosing and syncing a folder is Lelvo Pro; viewing and restoring the Telegram library stays free (#16E).
+/// Choosing and syncing a folder is Lelvo Plus; viewing and restoring the Telegram library stays free (#16E).
 struct MacSecondCopyView: View {
     @ObservedObject private var activity = SecondCopyActivity.shared
-    @ObservedObject private var pro = ProStore.shared
+    @ObservedObject private var plus = PlusStore.shared
     @State private var picking = false
     @State private var confirmOff = false
     @State private var alert: GalleryAlert?
-    @State private var showProPaywall = false
+    @State private var showPlusPaywall = false
     private var env: AppEnvironment { AppEnvironment.shared }
 
     var body: some View {
@@ -23,24 +23,24 @@ struct MacSecondCopyView: View {
                 Label("Encrypted items are decrypted, so the copy opens anywhere.", systemImage: "lock.open")
                 Label("Nothing is ever deleted from the copy, even when you delete a photo from your library.", systemImage: "trash.slash")
             } footer: {
-                Text("Two copies in two places: \(StorageWords.current.yourLibrary) and a drive you own. Folder backup is included with Lelvo Pro.")
+                Text("Two copies in two places: \(StorageWords.current.yourLibrary) and a drive you own. Folder backup is included with Lelvo Plus.")
             }
             .font(.subheadline)
 
-            if !pro.isPro && !env.secondCopy.isOn {
+            if !plus.isPlus && !env.secondCopy.isOn {
                 Section {
-                    Button { showProPaywall = true } label: {
+                    Button { showPlusPaywall = true } label: {
                         Label {
                             HStack {
                                 Text("Unlock folder backup")
-                                ProBadge()
+                                PlusBadge()
                             }
                         } icon: {
                             Image(systemName: "sparkles")
                         }
                     }
                 } header: {
-                    HStack { Text("Keep a second copy"); ProBadge() }
+                    HStack { Text("Keep a second copy"); PlusBadge() }
                 }
             } else {
                 Section {
@@ -58,7 +58,7 @@ struct MacSecondCopyView: View {
                         }
                     }
                 } header: {
-                    HStack { Text("Keep a second copy"); if !pro.isPro { ProBadge() } }
+                    HStack { Text("Keep a second copy"); if !plus.isPlus { PlusBadge() } }
                 } footer: {
                     if activity.removedFromLibrary > 0 {
                         Text("\(activity.removedFromLibrary.formatted()) items you deleted from your library are still in the folder. Lelvo never removes them.")
@@ -69,12 +69,12 @@ struct MacSecondCopyView: View {
         .formStyle(.grouped)
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
             guard case .success(let url) = result else { return }
-            guard pro.isPro else { showProPaywall = true; return }
+            guard plus.isPlus else { showPlusPaywall = true; return }
             do { try env.secondCopy.choose(url) } catch {
                 alert = GalleryAlert(title: "Couldn't use that folder", message: error.localizedDescription)
             }
         }
-        .sheet(isPresented: $showProPaywall) { ProPaywallView() }
+        .sheet(isPresented: $showPlusPaywall) { PlusPaywallView(context: .folderBackup) }
         .alert("Turn off the second copy?", isPresented: $confirmOff) {
             Button("Cancel", role: .cancel) {}
             Button("Turn Off", role: .destructive) { env.secondCopy.turnOff() }
@@ -82,7 +82,7 @@ struct MacSecondCopyView: View {
             Text("Lelvo stops copying new photos. Everything already in the folder stays there.")
         }
         .alert(item: $alert) { a in Alert(title: Text(a.title), message: Text(a.message)) }
-        .task { if pro.isPro, env.secondCopy.isOn { env.secondCopy.syncNow() } }
+        .task { if plus.isPlus, env.secondCopy.isOn { env.secondCopy.syncNow() } }
     }
 
     @ViewBuilder private var status: some View {

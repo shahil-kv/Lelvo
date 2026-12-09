@@ -36,6 +36,8 @@ dependencies {
     ksp(libs.room.compiler)
     // Issue #148: Google Drive Authorization API (drive.file).
     implementation(libs.play.services.auth)
+    // Lelvo Plus (phase2_plus Step 0): Google Play Billing Library 8.x.
+    api(libs.play.billing)
 
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)

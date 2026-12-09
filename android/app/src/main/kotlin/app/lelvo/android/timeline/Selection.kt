@@ -1,6 +1,8 @@
 package app.lelvo.android.timeline
 
-import app.lelvo.data.ProStore
+import app.lelvo.data.PlusFeature
+import app.lelvo.data.PlusStore
+import app.lelvo.android.settings.PlusPaywallSheet
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -182,7 +184,8 @@ internal fun SelectionActions(
     var sharing by remember { mutableStateOf(false) }
     var addingToAlbum by remember { mutableStateOf(false) }
     val app = context.applicationContext as LelvoApp
-    val isPro by app.pro.isPro.collectAsState()
+    val isPlus by app.plus.isPlus.collectAsState()
+    var showPlusPaywall by remember { mutableStateOf(false) }
     val inLibrary = chosen.any { it.item?.status == ItemStatus.BackedUp }
     val actions = rememberPhoneActions(onFavorited = { onDone() }, onTrashed = { onDone() })
     val allFavorite = chosen.isNotEmpty() && chosen.all { it.isFavorite }
@@ -271,9 +274,9 @@ internal fun SelectionActions(
                         addingToAlbum = true
                     }
                 }
-                if (ProStore.OFFERED) Action(R.drawable.ic_lock, "Lock", enabled = chosen.isNotEmpty()) {
-                    if (!isPro) {
-                        Messages.show(Messages.Style.Info, "Lelvo Pro", "Locked folder is included with Pro.")
+                if (PlusStore.OFFERED) Action(R.drawable.ic_lock, "Lock", enabled = chosen.isNotEmpty()) {
+                    if (!isPlus) {
+                        showPlusPaywall = true
                     } else if (onTurnOnBackup != null) {
                         onDone()
                         onTurnOnBackup()
@@ -286,6 +289,13 @@ internal fun SelectionActions(
         }
     }
 
+    if (showPlusPaywall) {
+        PlusPaywallSheet(
+            app = app,
+            feature = PlusFeature.LockedFolder,
+            onDismiss = { showPlusPaywall = false },
+        )
+    }
     if (confirmDelete) DeleteDialog(chosen, actions, onDismiss = { confirmDelete = false })
     if (addingToAlbum) AddToAlbumDialog(app, chosen.size, onDismiss = { addingToAlbum = false }) { name ->
         scope.launch { if (AlbumActions.add(app, chosen, name)) onDone() }

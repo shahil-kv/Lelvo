@@ -1,6 +1,6 @@
 package app.lelvo.android.backup
 
-import app.lelvo.data.ProStore
+import app.lelvo.data.PlusStore
 import app.lelvo.android.background.BackupScheduler
 import app.lelvo.android.settings.BackgroundIssueCard
 import app.lelvo.android.settings.BackgroundStatus
@@ -416,7 +416,7 @@ fun BackupScreen(
                     modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp).semantics { heading() })
                 ToolRow("Free up space", "Remove backed-up photos from this phone", R.drawable.ic_phone) { page = Page.FreeUp }
                 ToolRow("Save all to this phone", "Download ${app.library.words.yourLibrary} here", R.drawable.ic_download) { page = Page.SaveAll }
-                if (ProStore.OFFERED) {
+                if (PlusStore.OFFERED) {
                     ToolRow("Extra copies and duplicates", "Find copies you don't need", R.drawable.ic_collections) { page = Page.Duplicates }
                     ToolRow("Second copy to a folder", "Keep another copy on a drive you choose", R.drawable.ic_folder) { page = Page.SecondCopy }
                 }

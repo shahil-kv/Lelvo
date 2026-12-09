@@ -300,23 +300,23 @@ struct AlbumsView: View {
                     if !content.albums.isEmpty { albumsSection }
                     placesSection
                     if !content.media.isEmpty { mediaSection }
-                    if app.onboardingComplete || ProStore.offered || content.documents != nil {
+                    if app.onboardingComplete || PlusStore.offered || content.documents != nil {
                         groupedSection("Utilities") {
-                            if ProStore.offered {
+                            if PlusStore.offered {
                                 if app.onboardingComplete {
-                                    linkRow("Locked Folder", symbol: "lock.fill", pro: true) {
+                                    linkRow("Locked Folder", symbol: "lock.fill", plus: true) {
                                         LockedFolderView()
                                     }
                                     Divider().padding(.leading, 52)
                                 }
-                                linkRow("Smart Cleanup", symbol: "wand.and.stars", pro: true) { DuplicatesView() }
+                                linkRow("Smart Cleanup", symbol: "wand.and.stars", plus: true) { DuplicatesView() }
                             }
                             if let docs = content.documents {
-                                if ProStore.offered { Divider().padding(.leading, 52) }
+                                if PlusStore.offered { Divider().padding(.leading, 52) }
                                 linkRow(docs.filter.title, symbol: docs.symbol, count: docs.count) { GalleryView(filter: docs.filter, embedInNavigation: false) }
                             }
                             if app.onboardingComplete {
-                                if ProStore.offered || content.documents != nil { Divider().padding(.leading, 52) }
+                                if PlusStore.offered || content.documents != nil { Divider().padding(.leading, 52) }
                                 linkRow("Recently Deleted", symbol: "trash", count: content.trashed) { RecentlyDeletedView() }
                             }
                         }
@@ -542,13 +542,13 @@ struct AlbumsView: View {
         }
     }
 
-    private func linkRow<Destination: View>(_ title: String, symbol: String, count: Int? = nil, pro: Bool = false,
+    private func linkRow<Destination: View>(_ title: String, symbol: String, count: Int? = nil, plus: Bool = false,
                                             @ViewBuilder destination: @escaping () -> Destination) -> some View {
         NavigationLink(destination: destination) {
             HStack(spacing: 12) {
                 Image(systemName: symbol).font(.body).foregroundStyle(.tint).frame(width: 24)
                 Text(title).foregroundStyle(.primary).lineLimit(1)
-                if pro { ProBadge() }
+                if plus { PlusBadge() }
                 Spacer(minLength: 8)
                 if let count {
                     Text(count.formatted())
@@ -564,7 +564,7 @@ struct AlbumsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(count.map { "\(title)\(pro ? ", Pro" : ""), \($0) \($0 == 1 ? "item" : "items")" } ?? "\(title)\(pro ? ", Pro" : "")")
+        .accessibilityLabel(count.map { "\(title)\(plus ? ", Plus" : ""), \($0) \($0 == 1 ? "item" : "items")" } ?? "\(title)\(plus ? ", Plus" : "")")
     }
 }
 

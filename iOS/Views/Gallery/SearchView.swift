@@ -5,8 +5,8 @@ import LelvoCore
 /// above the matching photos.
 struct SearchView: View {
     @EnvironmentObject private var search: SearchModel
-    @ObservedObject private var pro = ProStore.shared
-    @State private var showProPaywall = false
+    @ObservedObject private var plus = PlusStore.shared
+    @State private var showPlusPaywall = false
     @State private var seeAll: SearchSuggestions.Category?
     /// Lowers the keyboard after a suggestion is chosen so its photos show, without clearing the field.
     @FocusState private var fieldFocused: Bool
@@ -34,13 +34,13 @@ struct SearchView: View {
                 }
             }
             .modifier(SearchField(text: $search.query, focused: $fieldFocused,
-                                  prompt: pro.isPro ? "Places, dates, things, text" : "Places, dates, media types",
+                                  prompt: plus.isPlus ? "Places, dates, things, text" : "Places, dates, media types",
                                   submit: { search.submit() }))
             .onChange(of: search.query) { _, _ in search.run() }
-            .onChange(of: pro.isPro) { _, _ in search.run() }
+            .onChange(of: plus.isPlus) { _, _ in search.run() }
             .onChange(of: search.choices) { _, _ in fieldFocused = false }
             .onAppear { search.load() }
-            .sheet(isPresented: $showProPaywall) { ProPaywallView() }
+            .sheet(isPresented: $showPlusPaywall) { PlusPaywallView(context: .smartSearch) }
         }
     }
 
@@ -57,13 +57,13 @@ struct SearchView: View {
     }
 
     @ViewBuilder private var results: some View {
-        if search.needsProForQuery {
+        if search.needsPlusForQuery {
             ContentUnavailableView {
                 Label("Smart Search", systemImage: "sparkle.magnifyingglass")
             } description: {
-                Text("“\(search.query)” matches text or things in your photos. That needs Lelvo Pro. Places and dates stay free.")
+                Text("“\(search.query)” matches text or things in your photos. That needs Lelvo Plus. Places and dates stay free.")
             } actions: {
-                Button("Unlock Smart Search") { showProPaywall = true }
+                Button("Unlock Smart Search") { showPlusPaywall = true }
                     .buttonStyle(.borderedProminent)
             }
         } else if search.results.isEmpty && search.isPending {
@@ -71,7 +71,7 @@ struct SearchView: View {
             Color.clear
         } else if search.results.isEmpty {
             EmptyStateView(systemImage: "magnifyingglass", title: "No Results",
-                           message: ProStore.offered
+                           message: PlusStore.offered
                                ? "Try a place, a month or year, or something in the photo."
                                : "Try a place, a month or year, or a kind of photo.")
         } else {

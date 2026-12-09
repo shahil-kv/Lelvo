@@ -83,9 +83,9 @@ final class MemoriesModel: ObservableObject {
         let search = AppEnvironment.shared.search!
         let store = AppEnvironment.shared.store
         var kinds = MemoriesSettingsView.enabled
-        // Theme memories are Lelvo Pro (#16E); On This Day / recent / trips stay free.
-        let isPro = await MainActor.run { ProStore.shared.isPro }
-        if !isPro { kinds.remove(.themes) }
+        // Theme memories are Lelvo Plus (#16E); On This Day / recent / trips stay free.
+        let isPlus = await MainActor.run { PlusStore.shared.isPlus }
+        if !isPlus { kinds.remove(.themes) }
         let started = Date()
         let (cards, byId) = await Task.detached(priority: .utility) {
             (Self.cards(entries, facts: (try? store.photoFacts()) ?? [:], kinds: kinds, search: search),

@@ -6,9 +6,9 @@ import LelvoCore
 struct SearchHomeView: View {
     @ObservedObject var search: SearchModel
     @Binding var seeAll: SearchSuggestions.Category?
-    @ObservedObject private var pro = ProStore.shared
+    @ObservedObject private var plus = PlusStore.shared
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var showProPaywall = false
+    @State private var showPlusPaywall = false
     @ScaledMetric(relativeTo: .subheadline) private var placeSide: CGFloat = 112
     @ScaledMetric(relativeTo: .subheadline) private var monthWidth: CGFloat = 176
     private static let shownPlaces = 12
@@ -23,7 +23,7 @@ struct SearchHomeView: View {
                 if !suggestions.places.isEmpty { placesSection }
                 if !suggestions.months.isEmpty { monthsSection }
                 if !suggestions.kinds.isEmpty { kindsSection }
-                if ProStore.offered, !pro.isPro { smartSearchCard }
+                if PlusStore.offered, !plus.isPlus { smartSearchCard }
                 Text(search.status)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -33,7 +33,7 @@ struct SearchHomeView: View {
             .padding(.bottom, 96)
         }
         .scrollDismissesKeyboard(.immediately)
-        .sheet(isPresented: $showProPaywall) { ProPaywallView() }
+        .sheet(isPresented: $showPlusPaywall) { PlusPaywallView(context: .smartSearch) }
     }
 
     // MARK: - Sections
@@ -137,7 +137,7 @@ struct SearchHomeView: View {
     }
 
     private var smartSearchCard: some View {
-        Button { showProPaywall = true } label: {
+        Button { showPlusPaywall = true } label: {
             HStack(spacing: 12) {
                 Image(systemName: "sparkle.magnifyingglass")
                     .font(.body.weight(.semibold))
@@ -147,7 +147,7 @@ struct SearchHomeView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text("Smart Search").font(.headline).foregroundStyle(.primary)
-                        ProBadge()
+                        PlusBadge()
                     }
                     Text("Find by text and things in a photo").font(.subheadline).foregroundStyle(.secondary)
                 }

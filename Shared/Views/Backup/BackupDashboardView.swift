@@ -776,10 +776,10 @@ struct FailedThumbnail: View {
     }
 }
 
-/// Smart cleanup: exact duplicates (free), plus similar / screenshots / large videos / blurry (Lelvo Pro).
+/// Smart cleanup: exact duplicates (free), plus similar / screenshots / large videos / blurry (Lelvo Plus).
 /// Shows estimated space before pay. Free Up Space stays a separate free tool. Nothing deletes without a tap.
 struct DuplicatesView: View {
-    @ObservedObject private var pro = ProStore.shared
+    @ObservedObject private var plus = PlusStore.shared
     @State private var messageDuplicates: [Int64] = []
     @State private var cloudGroups: [BackupEngine.CloudDuplicateGroup] = []
     @State private var phoneGroups: [BackupEngine.PhoneDuplicateGroup] = []
@@ -794,7 +794,7 @@ struct DuplicatesView: View {
     @State private var similarProgress: (done: Int, total: Int)?
     @State private var selectedSimilar = Set<String>()
     @State private var confirmSimilar = false
-    @State private var showProPaywall = false
+    @State private var showPlusPaywall = false
     @State private var smart = SmartCleanupService.Report()
     @State private var selectedSmart = Set<String>()
     @State private var confirmSmart: SmartBucket?
@@ -817,10 +817,10 @@ struct DuplicatesView: View {
         cloudGroups.reduce(0) { $0 + $1.wastedBytes }
     }
 
-    /// Pro teaser: screenshots + large videos + blurry + burst estimate (or real similar extras once scanned).
-    private var proEstimateBytes: Int64 {
+    /// Plus teaser: screenshots + large videos + blurry + burst estimate (or real similar extras once scanned).
+    private var plusEstimateBytes: Int64 {
         // Read in the view body: no PhotoKit here, only numbers worked out when the lists arrived.
-        let similarBytes: Int64 = pro.isPro && !similar.isEmpty ? similarExtraBytes : smart.burstBytes
+        let similarBytes: Int64 = plus.isPlus && !similar.isEmpty ? similarExtraBytes : smart.burstBytes
         return smart.screenshots.reduce(0) { $0 + $1.bytes }
             + smart.largeVideos.reduce(0) { $0 + $1.bytes }
             + smart.blurry.reduce(0) { $0 + $1.bytes }
@@ -829,7 +829,7 @@ struct DuplicatesView: View {
 
     var body: some View {
         Form {
-            if telegramExtraBytes > 0 || !phoneGroups.isEmpty || proEstimateBytes > 0 || !smart.isEmpty {
+            if telegramExtraBytes > 0 || !phoneGroups.isEmpty || plusEstimateBytes > 0 || !smart.isEmpty {
                 Section {
                     if telegramExtraBytes > 0 {
                         LabeledContent("Extra copies in \(StorageWords.current.name)", value: Format.bytes(telegramExtraBytes))
@@ -837,19 +837,19 @@ struct DuplicatesView: View {
                     if !phoneGroups.isEmpty {
                         LabeledContent("Identical copies on this \(Device.name)", value: "\(phoneGroups.flatMap(\.copies).count)")
                     }
-                    if proEstimateBytes > 0 {
-                        LabeledContent(pro.isPro ? "Smart cleanup" : "About this much with Pro",
-                                       value: Format.bytes(proEstimateBytes))
+                    if plusEstimateBytes > 0 {
+                        LabeledContent(plus.isPlus ? "Smart cleanup" : "About this much with Plus",
+                                       value: Format.bytes(plusEstimateBytes))
                     }
-                    if !pro.isPro, proEstimateBytes > 0 {
-                        Button { showProPaywall = true } label: {
+                    if !plus.isPlus, plusEstimateBytes > 0 {
+                        Button { showPlusPaywall = true } label: {
                             Label("Unlock Smart Cleanup", systemImage: "sparkles")
                         }
                     }
                 } header: { Text("Space you can free") } footer: {
-                    Text(pro.isPro
-                         ? "Exact copies are free. Similar shots, screenshots, large videos and low-quality photos are included with Lelvo Pro."
-                         : "Exact copies are free. The estimate above includes similar bursts, screenshots, large videos and low-quality photos — unlock with Lelvo Pro to review and delete.")
+                    Text(plus.isPlus
+                         ? "Exact copies are free. Similar shots, screenshots, large videos and low-quality photos are included with Lelvo Plus."
+                         : "Exact copies are free. The estimate above includes similar bursts, screenshots, large videos and low-quality photos — unlock with Lelvo Plus to review and delete.")
                 }
             }
 
@@ -938,12 +938,12 @@ struct DuplicatesView: View {
         .overlay {
             if let busy { ProgressView(busy).padding(20).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)) }
         }
-        .sheet(isPresented: $showProPaywall) { ProPaywallView() }
+        .sheet(isPresented: $showPlusPaywall) { PlusPaywallView(context: .smartCleanup) }
         .task { await load() }
-        .task(id: pro.isPro) { if pro.isPro { await findSimilar() } else { similar = []; similarProgress = nil } }
+        .task(id: plus.isPlus) { if plus.isPlus { await findSimilar() } else { similar = []; similarProgress = nil } }
         .refreshable {
             await load()
-            if pro.isPro { await findSimilar() }
+            if plus.isPlus { await findSimilar() }
         }
         .alert(item: $alert) { a in Alert(title: Text(a.title), message: Text(a.message)) }
         .alert("Delete \(selectedSimilar.count) similar photos?", isPresented: $confirmSimilar) {
@@ -994,19 +994,19 @@ struct DuplicatesView: View {
     }
 
 
-    // MARK: - Similar photos (#15) — Lelvo Pro
+    // MARK: - Similar photos (#15) — Lelvo Plus
 
     @ViewBuilder private var similarSection: some View {
-        if !pro.isPro {
+        if !plus.isPlus {
             Section {
                 if smart.burstExtras > 0 {
                     LabeledContent("Possible burst extras", value: "\(smart.burstExtras) · \(Format.bytes(smart.burstBytes))")
                 }
-                Button { showProPaywall = true } label: {
-                    Label("Review similar photos with Pro", systemImage: "sparkles")
+                Button { showPlusPaywall = true } label: {
+                    Label("Review similar photos with Plus", systemImage: "sparkles")
                 }
             } header: {
-                HStack { Text("Similar Photos"); ProBadge() }
+                HStack { Text("Similar Photos"); PlusBadge() }
             } footer: {
                 Text("Bursts and near-duplicates, with a Best pick to keep. Exact copies above stay free.")
             }
@@ -1041,26 +1041,26 @@ struct DuplicatesView: View {
                 }
                 .buttonStyle(.borderless)
             } header: {
-                HStack { Text("Similar Photos"); ProBadge() }
+                HStack { Text("Similar Photos"); PlusBadge() }
             } footer: {
                 Text("Photos taken moments apart that look almost the same. The suggested one to keep is marked Best. Photos on this \(Device.name) go to Recently Deleted in Photos; photos only in \(StorageWords.current.yourLibrary) go to Recently Deleted in Lelvo.")
             }
         }
     }
 
-    // MARK: - Screenshots / large videos / blurry — Lelvo Pro
+    // MARK: - Screenshots / large videos / blurry — Lelvo Plus
 
     @ViewBuilder private func smartBucketSection(_ bucket: SmartBucket, items: [SmartCleanupService.Item],
                                                  symbol: String) -> some View {
         if items.isEmpty { EmptyView() }
-        else if !pro.isPro {
+        else if !plus.isPlus {
             Section {
                 LabeledContent(items.count == 1 ? "1 item" : "\(items.count) items", value: Format.bytes(items.reduce(0) { $0 + $1.bytes }))
-                Button { showProPaywall = true } label: {
-                    Label("Review with Pro", systemImage: "sparkles")
+                Button { showPlusPaywall = true } label: {
+                    Label("Review with Plus", systemImage: "sparkles")
                 }
             } header: {
-                HStack { Label(header(for: bucket), systemImage: symbol); ProBadge() }
+                HStack { Label(header(for: bucket), systemImage: symbol); PlusBadge() }
             }
         } else {
             Section {
@@ -1099,7 +1099,7 @@ struct DuplicatesView: View {
                 }
                 .buttonStyle(.borderless)
             } header: {
-                HStack { Label(header(for: bucket), systemImage: symbol); ProBadge() }
+                HStack { Label(header(for: bucket), systemImage: symbol); PlusBadge() }
             } footer: {
                 Text(footer(for: bucket))
             }

@@ -58,6 +58,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.lelvo.android.BuildConfig
 import app.lelvo.android.LelvoApp
+import app.lelvo.android.settings.PlusPaywallSheet
+import app.lelvo.data.PlusFeature
 import app.lelvo.android.R
 import app.lelvo.android.media.CloudThumbnail
 import app.lelvo.android.media.PhoneThumbnail
@@ -103,12 +105,12 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
     var smart by remember { mutableStateOf(SmartCleanupService.Report()) }
     var selectedSmart by remember { mutableStateOf(setOf<String>()) }
     var confirmSmart by remember { mutableStateOf<List<SmartCleanupService.Item>?>(null) }
-    val isPro by app.pro.isPro.collectAsState()
-    var openPro by remember { mutableStateOf(false) }
+    val isPlus by app.plus.isPlus.collectAsState()
+    var openPlus by remember { mutableStateOf(false) }
 
-    // Similar photos need Lelvo Pro (exact duplicates above stay free).
-    LaunchedEffect(similarPass, isPro) {
-        if (!isPro) {
+    // Similar photos need Lelvo Plus (exact duplicates above stay free).
+    LaunchedEffect(similarPass, isPlus) {
+        if (!isPlus) {
             similar = emptyList()
             similarProgress = null
             return@LaunchedEffect
@@ -154,7 +156,7 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
         loading = false
     }
     val telegramExtra = cloud.sumOf { it.wastedBytes }
-    val proEstimate = smart.proBytes
+    val plusEstimate = smart.proBytes
     val trash = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
         val ids = asked
         if (r.resultCode == Activity.RESULT_OK) scope.launch {
@@ -181,7 +183,7 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
                     )
                 }
             }
-            if (telegramExtra > 0 || phone.isNotEmpty() || proEstimate > 0) item("estimate") {
+            if (telegramExtra > 0 || phone.isNotEmpty() || plusEstimate > 0) item("estimate") {
                 Header("Space you can free")
                 if (telegramExtra > 0) ListItem(
                     headlineContent = { Text("Extra copies in ${app.library.words.name}") },
@@ -191,20 +193,20 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
                     headlineContent = { Text("Identical copies on this phone") },
                     trailingContent = { Text("${phone.sumOf { it.copies.size }}") },
                 )
-                if (proEstimate > 0) ListItem(
-                    headlineContent = { Text(if (isPro) "Smart cleanup" else "About this much with Pro") },
-                    trailingContent = { Text(Formatter.formatShortFileSize(context, proEstimate)) },
+                if (plusEstimate > 0) ListItem(
+                    headlineContent = { Text(if (isPlus) "Smart cleanup" else "About this much with Plus") },
+                    trailingContent = { Text(Formatter.formatShortFileSize(context, plusEstimate)) },
                 )
-                if (!isPro && proEstimate > 0) ListItem(
+                if (!isPlus && plusEstimate > 0) ListItem(
                     headlineContent = { Text("Unlock Smart Cleanup") },
-                    modifier = Modifier.clickable { openPro = true },
+                    modifier = Modifier.clickable { openPlus = true },
                 )
                 Note(
-                    if (isPro) "Exact copies are free. Similar shots, screenshots and large videos are included with Lelvo Pro."
-                    else "Exact copies are free. The estimate includes similar bursts, screenshots and large videos — unlock with Lelvo Pro.",
+                    if (isPlus) "Exact copies are free. Similar shots, screenshots and large videos are included with Lelvo Plus."
+                    else "Exact copies are free. The estimate includes similar bursts, screenshots and large videos — unlock with Lelvo Plus.",
                 )
             }
-            if (!isPro) item("proSimilar") {
+            if (!isPlus) item("plusSimilar") {
                 HorizontalDivider()
                 Header("Similar photos")
                 if (smart.burstExtras > 0) ListItem(
@@ -212,9 +214,9 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
                     trailingContent = { Text("${smart.burstExtras} · ${Formatter.formatShortFileSize(context, smart.burstBytes)}") },
                 )
                 ListItem(
-                    headlineContent = { Text("Review similar photos with Pro") },
+                    headlineContent = { Text("Review similar photos with Plus") },
                     supportingContent = { Text("Bursts and near-duplicates. Exact copies above stay free.") },
-                    modifier = Modifier.clickable { openPro = true },
+                    modifier = Modifier.clickable { openPlus = true },
                 )
             }
             if (smart.screenshots.isNotEmpty()) item("screenshots") {
@@ -224,9 +226,9 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
                     headlineContent = { Text(if (smart.screenshots.size == 1) "1 item" else "${smart.screenshots.size} items") },
                     trailingContent = { Text(Formatter.formatShortFileSize(context, smart.screenshots.sumOf { it.bytes })) },
                 )
-                if (!isPro) ListItem(
-                    headlineContent = { Text("Review with Pro") },
-                    modifier = Modifier.clickable { openPro = true },
+                if (!isPlus) ListItem(
+                    headlineContent = { Text("Review with Plus") },
+                    modifier = Modifier.clickable { openPlus = true },
                 ) else {
                     smart.screenshots.take(40).forEach { item ->
                         val on = item.localId in selectedSmart
@@ -257,9 +259,9 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
                     headlineContent = { Text(if (smart.largeVideos.size == 1) "1 item" else "${smart.largeVideos.size} items") },
                     trailingContent = { Text(Formatter.formatShortFileSize(context, smart.largeVideos.sumOf { it.bytes })) },
                 )
-                if (!isPro) ListItem(
-                    headlineContent = { Text("Review with Pro") },
-                    modifier = Modifier.clickable { openPro = true },
+                if (!isPlus) ListItem(
+                    headlineContent = { Text("Review with Plus") },
+                    modifier = Modifier.clickable { openPlus = true },
                 ) else {
                     smart.largeVideos.take(40).forEach { item ->
                         val on = item.localId in selectedSmart
@@ -376,18 +378,11 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
             }
         }
     }
-    if (openPro) {
-        AlertDialog(
-            onDismissRequest = { openPro = false },
-            title = { Text("Lelvo Pro") },
-            text = { Text("Smart cleanup (similar shots, screenshots, large videos) is included with Pro. Turn on Debug unlock in Settings → Lelvo Pro while building.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    openPro = false
-                    if (BuildConfig.DEBUG) app.pro.debugUnlocked = true
-                }) { Text(if (BuildConfig.DEBUG) "Unlock for debug" else "OK") }
-            },
-            dismissButton = { TextButton(onClick = { openPro = false }) { Text("Not now") } },
+    if (openPlus) {
+        PlusPaywallSheet(
+            app = app,
+            feature = PlusFeature.SmartCleanup,
+            onDismiss = { openPlus = false },
         )
     }
     if (confirmSimilar) {

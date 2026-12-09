@@ -1,6 +1,6 @@
 package app.lelvo.android.search
 
-import app.lelvo.data.ProStore
+import app.lelvo.data.PlusStore
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
@@ -67,7 +67,9 @@ import app.lelvo.android.collections.Cover
 import app.lelvo.android.shell.LelvoTopBar
 import app.lelvo.android.timeline.TimelineScreen
 import app.lelvo.android.timeline.visibleGallery
-import app.lelvo.android.ui.ProBadge
+import app.lelvo.android.settings.PlusPaywallSheet
+import app.lelvo.android.ui.PlusBadge
+import app.lelvo.data.PlusFeature
 import app.lelvo.android.ui.theme.Lelvo
 import app.lelvo.core.index.GalleryEntry
 import app.lelvo.core.index.GalleryFilter
@@ -97,8 +99,8 @@ private fun blankSearch() = SearchData(
     SearchCorpus.Suggestions(emptyList(), emptyList(), emptyList()), emptyMap(), ready = false,
 )
 
-/** Ids found for [query]; [needsPro] when Free found nothing but Pro things-search would. */
-private class Found(val query: String, val ids: Set<String>, val needsPro: Boolean = false)
+/** Ids found for [query]; [needsPlus] when Free found nothing but Plus things-search would. */
+private class Found(val query: String, val ids: Set<String>, val needsPlus: Boolean = false)
 
 /**
  * The last index made, kept while the app runs. Switching tabs disposes Search; without this, coming back to it in a
@@ -124,7 +126,8 @@ fun SearchScreen(
     onTurnOnBackup: (() -> Unit)? = null,
 ) {
     val isDemo by app.demo.active.collectAsState()
-    val isPro by app.pro.isPro.collectAsState()
+    val isPlus by app.plus.isPlus.collectAsState()
+    var showPlusPaywall by remember { mutableStateOf(false) }
     val data by produceState(lastData?.takeIf { it.first == isDemo }?.second ?: blankSearch(), isDemo) {
         // Places and months from the cache, before the full library is indexed. The field is already on screen.
         if (!value.ready) {
@@ -161,7 +164,7 @@ fun SearchScreen(
     var recent by remember { mutableStateOf(app.prefs.recentSearches) }
     val searching = SearchMatcher.words(query).isNotEmpty()
     // A moment after the last letter, off the main thread (iOS waits 120 ms too).
-    val found by produceState<Found?>(null, query, data, isPro) {
+    val found by produceState<Found?>(null, query, data, isPlus) {
         val d = data
         val text = query
         if (SearchMatcher.words(text).isEmpty()) { value = null; return@produceState }
@@ -169,8 +172,8 @@ fun SearchScreen(
         value = withContext(Dispatchers.Default) {
             val freeHits = d.free.search(text)
             val fullHits = d.full.search(text)
-            if (isPro) Found(text, fullHits.toHashSet())
-            else Found(text, freeHits.toHashSet(), needsPro = ProStore.OFFERED && freeHits.isEmpty() && fullHits.isNotEmpty())
+            if (isPlus) Found(text, fullHits.toHashSet())
+            else Found(text, freeHits.toHashSet(), needsPlus = PlusStore.OFFERED && freeHits.isEmpty() && fullHits.isNotEmpty())
         }
     }
     val focus = LocalFocusManager.current
@@ -203,13 +206,13 @@ fun SearchScreen(
                 Text("Looking through your photos…", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             !searching -> Suggestions(
-                d, recent, app, isPro, PaddingValues(top = padding.calculateTopPadding(), bottom = 24.dp + padding.calculateBottomPadding()),
+                d, recent, app, isPlus, PaddingValues(top = padding.calculateTopPadding(), bottom = 24.dp + padding.calculateBottomPadding()),
                 onChoose = choose, onClearRecent = { app.prefs.recentSearches = emptyList(); recent = emptyList() },
-                onOpenPro = onSettings,
+                onOpenPlus = { showPlusPaywall = true },
             )
             // Still looking for these letters: the last results stay rather than flashing "No results".
             f == null -> Unit
-            f.needsPro && f.query == query -> NeedsPro(Modifier.padding(padding), query, onOpenPro = onSettings)
+            f.needsPlus && f.query == query -> NeedsPlus(Modifier.padding(padding), query, onOpenPlus = { showPlusPaywall = true })
             f.ids.isEmpty() && f.query == query -> NoResults(Modifier.padding(padding))
             f.ids.isEmpty() -> Unit
             else -> Column(Modifier.padding(top = padding.calculateTopPadding())) {
@@ -227,6 +230,9 @@ fun SearchScreen(
                 )
             }
         }
+    }
+    if (showPlusPaywall) {
+        PlusPaywallSheet(app = app, feature = PlusFeature.SmartSearch, onDismiss = { showPlusPaywall = false })
     }
 }
 
@@ -256,8 +262,8 @@ private fun SearchField(query: String, onChange: (String) -> Unit, onSubmit: () 
  */
 @Composable
 private fun Suggestions(
-    d: SearchData, recent: List<String>, app: LelvoApp, isPro: Boolean, padding: PaddingValues,
-    onChoose: (String) -> Unit, onClearRecent: () -> Unit, onOpenPro: () -> Unit,
+    d: SearchData, recent: List<String>, app: LelvoApp, isPlus: Boolean, padding: PaddingValues,
+    onChoose: (String) -> Unit, onClearRecent: () -> Unit, onOpenPlus: () -> Unit,
 ) {
     val status by app.search.status.collectAsState()
     val s = d.suggestions
@@ -306,26 +312,26 @@ private fun Suggestions(
                 }
             }
         }
-        if (ProStore.OFFERED && !isPro) item("smartSearch") {
+        if (PlusStore.OFFERED && !isPlus) item("smartSearch") {
             ListItem(
                 headlineContent = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Smart Search")
-                        ProBadge()
+                        PlusBadge()
                     }
                 },
                 supportingContent = { Text("Find by things in a photo") },
                 leadingContent = { Icon(painterResource(R.drawable.ic_search), null) },
-                modifier = Modifier.padding(top = 16.dp).clickable(onClick = onOpenPro),
+                modifier = Modifier.padding(top = 16.dp).clickable(onClick = onOpenPlus),
             )
         }
         item("status") {
             val text = when {
                 status.total > 0 && status.read < status.total ->
                     "${countFormat.format(status.read)} of ${countFormat.format(status.total)} photos read for places. Reading continues while Lelvo is open."
-                isPro -> "Search looks at places, dates, and things in your photos, on this phone."
-                !ProStore.OFFERED -> "Search looks at places, dates and kinds of photos, on this phone."
-                else -> "Places, dates and kinds are free. Things in a photo need Lelvo Pro."
+                isPlus -> "Search looks at places, dates, and things in your photos, on this phone."
+                !PlusStore.OFFERED -> "Search looks at places, dates and kinds of photos, on this phone."
+                else -> "Places, dates and kinds are free. Things in a photo need Lelvo Plus."
             }
             Text(
                 text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -434,7 +440,7 @@ private fun NoResults(modifier: Modifier) {
 }
 
 @Composable
-private fun NeedsPro(modifier: Modifier, query: String, onOpenPro: () -> Unit) {
+private fun NeedsPlus(modifier: Modifier, query: String, onOpenPlus: () -> Unit) {
     Column(
         modifier.fillMaxSize().padding(32.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
@@ -443,9 +449,9 @@ private fun NeedsPro(modifier: Modifier, query: String, onOpenPro: () -> Unit) {
         Icon(painterResource(R.drawable.ic_search), contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Text("Smart Search", style = MaterialTheme.typography.titleLarge)
         Text(
-            "“$query” matches things in your photos. That needs Lelvo Pro. Places and dates stay free.",
+            "“$query” matches things in your photos. That needs Lelvo Plus. Places and dates stay free.",
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
         )
-        androidx.compose.material3.Button(onClick = onOpenPro) { Text("Unlock Smart Search") }
+        androidx.compose.material3.Button(onClick = onOpenPlus) { Text("Unlock Smart Search") }
     }
 }

@@ -1,11 +1,11 @@
 import LelvoCore
 import SwiftUI
 
-/// Gate for Locked folder: Pro paywall, Google Photos–style first-time setup, then Face ID / passcode, then content.
+/// Gate for Locked folder: Plus paywall, Google Photos–style first-time setup, then Face ID / passcode, then content.
 /// Membership syncs via MetaLog (#129). Photos are never deleted from Telegram — only hidden in Lelvo on every device.
 struct LockedFolderGate<Content: View>: View {
     @ObservedObject private var locked = LockedFolderStore.shared
-    @ObservedObject private var pro = ProStore.shared
+    @ObservedObject private var plus = PlusStore.shared
     @State private var showPaywall = false
     @State private var authError: String?
     @State private var unlocking = false
@@ -15,8 +15,8 @@ struct LockedFolderGate<Content: View>: View {
 
     var body: some View {
         Group {
-            if !pro.isPro {
-                lockedOutPro
+            if !plus.isPlus {
+                lockedOutPlus
             } else if !locked.isSetUp {
                 setupGate
             } else if !locked.unlockedThisSession {
@@ -29,10 +29,10 @@ struct LockedFolderGate<Content: View>: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { ProBadge() }
+            ToolbarItem(placement: .topBarTrailing) { PlusBadge() }
         }
         #endif
-        .sheet(isPresented: $showPaywall) { ProPaywallView() }
+        .sheet(isPresented: $showPaywall) { PlusPaywallView(context: .lockedFolder) }
         // Google Photos: leaving Locked Folder re-locks so the next open needs Face ID again.
         .onDisappear {
             locked.lockSession()
@@ -40,28 +40,28 @@ struct LockedFolderGate<Content: View>: View {
         }
         .task(id: autoPromptKey) {
             // Apple Photos Hidden: open the folder → Face ID comes up on its own.
-            guard pro.isPro, locked.isSetUp, !locked.unlockedThisSession, !didAutoPrompt, BiometricGate.canEvaluate else { return }
+            guard plus.isPlus, locked.isSetUp, !locked.unlockedThisSession, !didAutoPrompt, BiometricGate.canEvaluate else { return }
             didAutoPrompt = true
             await unlock()
         }
-        .task(id: pro.isPro) {
+        .task(id: plus.isPlus) {
             // Second device: pull MetaLog lock notes so iPhone/Android membership shows here.
-            guard pro.isPro else { return }
+            guard plus.isPlus else { return }
             await locked.syncFromChannel()
         }
     }
 
     private var autoPromptKey: String {
-        "\(pro.isPro)-\(locked.isSetUp)-\(locked.unlockedThisSession)"
+        "\(plus.isPlus)-\(locked.isSetUp)-\(locked.unlockedThisSession)"
     }
 
-    private var lockedOutPro: some View {
+    private var lockedOutPlus: some View {
         ContentUnavailableView {
             Label("Locked folder", systemImage: "lock.fill")
         } description: {
-            Text("Hide photos behind \(BiometricGate.biometryTitle). Included with Lelvo Pro.")
+            Text("Hide photos behind \(BiometricGate.biometryTitle). Included with Lelvo Plus.")
         } actions: {
-            Button("See Lelvo Pro") { showPaywall = true }
+            Button("See Lelvo Plus") { showPaywall = true }
                 .buttonStyle(.borderedProminent)
         }
     }
@@ -196,7 +196,7 @@ struct LockedFolderSettingsView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { ProBadge() }
+            ToolbarItem(placement: .topBarTrailing) { PlusBadge() }
         }
         #endif
     }

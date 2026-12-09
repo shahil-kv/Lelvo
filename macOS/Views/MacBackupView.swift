@@ -414,7 +414,7 @@ struct MacBackupView: View {
                     }
                     .buttonStyle(.plain)
 
-                    if ProStore.offered {
+                    if PlusStore.offered {
                         Divider().padding(.leading, DS.Spacing.md)
                         NavigationLink { DuplicatesView() } label: {
                             toolRow("Smart Cleanup", symbol: "wand.and.stars", tint: .purple)

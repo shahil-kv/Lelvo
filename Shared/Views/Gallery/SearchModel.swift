@@ -9,8 +9,8 @@ final class SearchModel: ObservableObject {
     @Published private(set) var results: Set<String> = []
     /// Still looking for the current text, so an empty `results` doesn't mean "no results" yet.
     @Published private(set) var isPending = false
-    /// Free search found nothing, but Vision text/things would — show the Pro unlock row.
-    @Published private(set) var needsProForQuery = false
+    /// Free search found nothing, but Vision text/things would — show the Plus unlock row.
+    @Published private(set) var needsPlusForQuery = false
     /// Places, months and kinds under an empty field.
     @Published private(set) var suggestions = SearchSuggestions.empty
     /// The entries suggestions use as covers, by id.
@@ -162,12 +162,12 @@ final class SearchModel: ObservableObject {
         let matched = suggestions.matching(text).filter { $0.title.caseInsensitiveCompare(trimmed) != .orderedSame }
         if matched != matches { matches = matched }
         guard !SearchMatcher.words(text).isEmpty else {
-            results = []; isPending = false; needsProForQuery = false; return
+            results = []; isPending = false; needsPlusForQuery = false; return
         }
         isPending = true
         let free = freeIndex
         let full = fullIndex
-        let isPro = ProStore.shared.isPro
+        let isPlus = PlusStore.shared.isPlus
         task = Task {
             if !immediate {
                 try? await Task.sleep(nanoseconds: 120_000_000)
@@ -177,14 +177,14 @@ final class SearchModel: ObservableObject {
                 (free.search(text), full.search(text))
             }.value
             guard !Task.isCancelled, text == query else { return }
-            if isPro {
+            if isPlus {
                 let set = Set(fullHits)
                 if set != results { results = set }
-                needsProForQuery = false
+                needsPlusForQuery = false
             } else {
                 let set = Set(freeHits)
                 if set != results { results = set }
-                needsProForQuery = ProStore.offered && freeHits.isEmpty && !fullHits.isEmpty
+                needsPlusForQuery = PlusStore.offered && freeHits.isEmpty && !fullHits.isEmpty
             }
             isPending = false
         }
@@ -198,12 +198,12 @@ final class SearchModel: ObservableObject {
 
     private func refreshStatus() {
         let s = AppEnvironment.shared.search.status
-        let pro = ProStore.shared.isPro
+        let isPlus = PlusStore.shared.isPlus
         if s.total == 0 || s.indexed >= s.total {
-            if pro {
+            if isPlus {
                 status = "Search looks at places, dates, and text and things in your photos, on this \(Device.name)."
-            } else if ProStore.offered {
-                status = "Places, dates and kinds are free. Text and things in a photo need Lelvo Pro."
+            } else if PlusStore.offered {
+                status = "Places, dates and kinds are free. Text and things in a photo need Lelvo Plus."
             } else {
                 status = "Search looks at places, dates, albums and kinds, on this \(Device.name)."
             }

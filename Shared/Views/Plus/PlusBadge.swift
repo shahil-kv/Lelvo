@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// Gold “PRO” pill (Ente-style). Marks Pro features in Collections, Settings, paywall and Locked Folder.
-struct ProBadge: View {
+/// Gold “PLUS” pill. Marks Plus features in Collections, Settings, paywall and Locked Folder.
+struct PlusBadge: View {
     var body: some View {
-        Text("PRO")
+        Text("PLUS")
             .font(.caption2.weight(.heavy))
             .tracking(0.5)
             .foregroundStyle(Color(red: 0.24, green: 0.18, blue: 0.02))
@@ -20,16 +20,16 @@ struct ProBadge: View {
                 ),
                 in: RoundedRectangle(cornerRadius: 4, style: .continuous)
             )
-            .accessibilityLabel("Pro")
+            .accessibilityLabel("Plus")
     }
 }
 
 extension View {
-    /// Title + gold PRO pill, for navigation bars and section headers.
-    func proTitle(_ title: String) -> some View {
+    /// Title + gold PLUS pill, for navigation bars and section headers.
+    func plusTitle(_ title: String) -> some View {
         HStack(spacing: 6) {
             Text(title)
-            ProBadge()
+            PlusBadge()
         }
     }
 }
