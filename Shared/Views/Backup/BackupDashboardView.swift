@@ -119,6 +119,7 @@ struct BackupDashboardView: View {
     @EnvironmentObject private var activity: BackupActivity
     @EnvironmentObject private var app: AppModel
     @StateObject private var stats = BackupStatsModel()
+    @ObservedObject private var plus = PlusStore.shared
     @State private var runJustEnded = false
     @State private var pinnedLaneKey: String?
     @AppStorage(Prefs.Key.wifiOnly) private var wifiOnly = true
@@ -386,7 +387,7 @@ struct BackupDashboardView: View {
                         NavigationLink { DuplicatesView() } label: {
                             HStack(spacing: DS.Spacing.xs) {
                                 ToolLabel("Smart Cleanup", "Similar shots, screenshots, large videos and more", symbol: "wand.and.stars", tint: DS.ColorToken.brand)
-                                if !PlusStore.shared.isPlus { PlusBadge() }
+                                if !plus.isPlus { PlusBadge() }
                             }
                         }
                     }

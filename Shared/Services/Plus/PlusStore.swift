@@ -70,6 +70,7 @@ final class PlusStore: ObservableObject {
     nonisolated static var isPlusSnapshot: Bool { cachedIsPlus.withLock { $0 } }
     @Published private(set) var activeProductId: String?
     @Published private(set) var products: [Product] = []
+    @Published private(set) var productsLoaded = false
     @Published private(set) var busy = false
     @Published var errorMessage: String?
     @Published var statusMessage: String?
@@ -121,6 +122,7 @@ final class PlusStore: ObservableObject {
         } catch {
             AppLog.shared.warn("Plus: couldn't load products (\(error.localizedDescription))")
         }
+        productsLoaded = true
     }
 
     func purchase(_ product: Product) async {

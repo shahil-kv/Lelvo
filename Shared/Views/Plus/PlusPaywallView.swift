@@ -218,53 +218,66 @@ struct PlusPaywallView: View {
                     title: "Yearly",
                     badge: "7-day free trial",
                     subtitle: "Best value · Billed yearly",
-                    price: plus.yearly.map { "\($0.displayPrice)/yr" } ?? "…"
+                    price: displayPrice(for: plus.yearly, suffix: "/yr", debugFallback: "$19.99/yr")
                 )
                 planCard(
                     id: PlusStore.monthlyId,
                     title: "Monthly",
                     badge: nil,
                     subtitle: "Flexible monthly billing",
-                    price: plus.monthly.map { "\($0.displayPrice)/mo" } ?? "…"
+                    price: displayPrice(for: plus.monthly, suffix: "/mo", debugFallback: "$2.99/mo")
                 )
                 planCard(
                     id: PlusStore.lifetimeId,
                     title: "Founding lifetime",
                     badge: "One-time",
                     subtitle: "Pay once, keep Plus forever",
-                    price: plus.lifetime?.displayPrice ?? "…"
+                    price: displayPrice(for: plus.lifetime, suffix: "", debugFallback: "$49.00")
                 )
             }
 
-            Button {
-                guard let product = selectedProduct else { return }
-                Task {
-                    await plus.purchase(product)
-                    if plus.isPlus && isModal { dismiss() }
+            if plus.productsLoaded && selectedProduct == nil {
+                Button {
+                    Task { await plus.loadProducts() }
+                } label: {
+                    Text("App Store prices unavailable · Tap to retry")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 48)
                 }
-            } label: {
-                HStack(spacing: DS.Spacing.xs) {
-                    if plus.busy {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(.white)
+                .buttonStyle(.bordered)
+                .padding(.top, DS.Spacing.xxs)
+            } else {
+                Button {
+                    guard let product = selectedProduct else { return }
+                    Task {
+                        await plus.purchase(product)
+                        if plus.isPlus && isModal { dismiss() }
                     }
-                    Text(primaryCtaTitle)
-                        .font(.headline)
+                } label: {
+                    HStack(spacing: DS.Spacing.xs) {
+                        if plus.busy {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(.white)
+                        }
+                        Text(primaryCtaTitle)
+                            .font(.headline)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: 48)
+                    .foregroundStyle(.white)
+                    .background(
+                        (selectedProduct == nil || plus.busy)
+                            ? DS.ColorToken.brand.opacity(0.55)
+                            : DS.ColorToken.brand,
+                        in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                    )
                 }
-                .frame(maxWidth: .infinity)
-                .frame(minHeight: 48)
-                .foregroundStyle(.white)
-                .background(
-                    (selectedProduct == nil || plus.busy)
-                        ? DS.ColorToken.brand.opacity(0.55)
-                        : DS.ColorToken.brand,
-                    in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                )
+                .buttonStyle(.plain)
+                .disabled(plus.busy || selectedProduct == nil)
+                .padding(.top, DS.Spacing.xxs)
             }
-            .buttonStyle(.plain)
-            .disabled(plus.busy || selectedProduct == nil)
-            .padding(.top, DS.Spacing.xxs)
 
             if let caption = primaryCtaCaption {
                 Text(caption)
@@ -273,6 +286,15 @@ struct PlusPaywallView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
             }
         }
+    }
+
+    private func displayPrice(for product: Product?, suffix: String, debugFallback: String) -> String {
+        if let product { return "\(product.displayPrice)\(suffix)" }
+        #if DEBUG
+        return plus.productsLoaded ? debugFallback : "…"
+        #else
+        return "…"
+        #endif
     }
 
     private var primaryCtaTitle: String {

@@ -7,9 +7,15 @@ struct LockedFolderPrivacyCover: ViewModifier {
     @AppStorage(Prefs.Key.appLockEnabled) private var appLockEnabled = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
-    @State private var appUnlocked = true
+    @State private var appUnlocked: Bool
     @State private var unlocking = false
     @State private var authError: String?
+
+    init() {
+        // Ente v1.3.70 / PRIOR_ART P7: initialize locked before the first frame draws so a background
+        // launch or cold start never flashes the gallery before biometrics run.
+        _appUnlocked = State(initialValue: !Prefs.defaults.bool(forKey: Prefs.Key.appLockEnabled))
+    }
 
     private var needsAppUnlock: Bool {
         appLockEnabled && !appUnlocked

@@ -532,7 +532,10 @@ final class LibraryService: @unchecked Sendable {
         forget()
         save(location: verified.location, header: verified.header)
         if let keys = verified.keys { storeKeys(keys) }
-        Task { @MainActor in LockedFolderStore.shared.reloadForLibrary() }
+        Task { @MainActor in
+            LockedFolderStore.shared.reloadForLibrary()
+            MultiCopyService.shared.reloadForCurrentLibrary()
+        }
     }
 
     // MARK: - Passphrase and recovery key (header format 2, docs/CLOUD_FORMAT.md §6.1)

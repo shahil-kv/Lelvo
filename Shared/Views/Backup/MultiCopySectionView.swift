@@ -254,22 +254,32 @@ struct AddSecondCopySheet: View {
                     }
 
                     Button {
-                        let placeholder: LibraryLocation = candidateKind == .drive
-                            ? .drive(folderId: "pending-drive-mirror", libraryId: UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())
-                            : .telegram(chatId: -1)
-                        multiCopy.attachSecondary(location: placeholder, displayName: candidateTitle)
-                        if multiCopy.secondaryDestination != nil {
-                            dismiss()
+                        Task {
+                            await multiCopy.connectGoogleDriveSecondCopy()
+                            if multiCopy.secondaryDestination != nil {
+                                dismiss()
+                            }
                         }
                     } label: {
-                        Text("Connect \(candidateTitle) & Start Mirroring")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .frame(minHeight: 48)
-                            .foregroundStyle(.white)
-                            .background(DS.ColorToken.brand, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                        HStack(spacing: DS.Spacing.xs) {
+                            if multiCopy.isConnecting {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(.white)
+                            }
+                            Text(multiCopy.isConnecting ? "Connecting \(candidateTitle)…" : "Connect \(candidateTitle) & Start Mirroring")
+                                .font(.headline)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 48)
+                        .foregroundStyle(.white)
+                        .background(
+                            multiCopy.isConnecting ? DS.ColorToken.brand.opacity(0.6) : DS.ColorToken.brand,
+                            in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                        )
                     }
                     .buttonStyle(.plain)
+                    .disabled(multiCopy.isConnecting)
                 }
                 .padding(DS.Spacing.lg)
             }
@@ -331,13 +341,37 @@ struct IntegrityAuditSheet: View {
                                     Spacer(minLength: 0)
                                 }
 
-                                if !report.repairActions.isEmpty {
+                                if let progress = multiCopy.mirrorProgress, progress.total > 0 {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        ProgressView(value: Double(progress.done), total: Double(progress.total))
+                                        HStack {
+                                            Text("Copying \(progress.done.formatted()) of \(progress.total.formatted())…")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                            Spacer()
+                                            Button("Pause") { multiCopy.stopMirroring() }
+                                                .font(.caption.weight(.semibold))
+                                        }
+                                    }
+                                } else if multiCopy.secondaryDestination?.state == .needsReconnect {
+                                    Button {
+                                        Task { await multiCopy.reconnectSecondary() }
+                                    } label: {
+                                        Text("Reconnect Google Drive")
+                                            .font(.subheadline.weight(.semibold))
+                                            .frame(maxWidth: .infinity)
+                                            .frame(minHeight: 44)
+                                            .foregroundStyle(.white)
+                                            .background(DS.ColorToken.brand, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                } else if !report.repairActions.isEmpty {
                                     Button {
                                         Task { await multiCopy.repairMissingParts() }
                                     } label: {
                                         HStack(spacing: DS.Spacing.xs) {
                                             if multiCopy.isRepairing { ProgressView().controlSize(.small).tint(.white) }
-                                            Text(multiCopy.isRepairing ? "Repairing…" : "Repair \(report.repairActions.count.formatted()) items from healthy copy")
+                                            Text(multiCopy.isRepairing ? "Copying…" : "Copy & repair \(report.repairActions.count.formatted()) items")
                                                 .font(.subheadline.weight(.semibold))
                                         }
                                         .frame(maxWidth: .infinity)
