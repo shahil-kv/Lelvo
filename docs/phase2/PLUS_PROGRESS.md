@@ -1,0 +1,215 @@
+# Lelvo Plus (`phase2_plus`) — Progress, Compliance & Pain-Ordered Build Plan
+
+**Single source of truth for `phase2_plus`.**
+If a session stops or resets, start the next session with:
+> *"Read `../Memvo-plus/docs/phase2/PLUS_PROGRESS.md` (or `docs/phase2/PLUS_PROGRESS.md` inside `Memvo-plus`) and continue from **Resume here**."*
+
+---
+
+## ⚠️ Agent & Worktree Rules (Read First Every Session)
+
+- **Two-folder `git worktree` setup (never mix `main` and `phase2_plus`):**
+  - **Stable `main`:** `/Users/shahil/Documents/Coding/Personal/Startup/Memvo` → bug fixes (`fix/...`) & Free features (`free/...`) only. Always stays clean & releasable.
+  - **Plus `phase2_plus`:** `/Users/shahil/Documents/Coding/Personal/Startup/Memvo-plus` → ALL Plus development happens here.
+- **Backup to GitHub every session:** Always push commits to `origin/phase2_plus` (`git push`) at the end of each step/session so no local work is ever lost.
+- **Syncing `main` fixes into Plus:** Whenever a bug fix or Free feature merges into `main`, run `git fetch origin && git merge origin/main` inside `Memvo-plus/` (never rebase).
+- **Cleanup after merge (DO NOT FORGET):** Once `phase2_plus` is merged into `main` (via PR), clean up the worktree and branch:
+  ```sh
+  # From /Users/shahil/Documents/Coding/Personal/Startup/Memvo (on main):
+  git pull origin main
+  git worktree remove ../Memvo-plus
+  git branch -d phase2_plus
+  git push origin --delete phase2_plus
+  ```
+  *(If continuing directly to Wave 2, either reuse `phase2_plus` after merging `main` into it, or remove it and create a fresh worktree for the next wave.)*
+
+---
+
+## 1. Locked Business & Product Model
+
+- **Free (forever):** 1 library on **Telegram OR Google Drive** — full E2E encryption, automatic backup, restore, gallery, viewer, albums, favorites, Recently Deleted, Free Up Space, Save to Photos / Download a copy, Google Takeout import. Never paywall access to a user's own photos.
+- **Plus (paid software — ~85% margin, $0 server cost):** **All paid features** live in Plus (multi-copy backup, multiple libraries, Locked Folder, Smart Cleanup, Smart Search/OCR & AI Semantic Search, People & Pets, Encrypted Share Links, S3/R2/B2/WebDAV/NAS, Mac folder backup, Offline Travel Mode, Cloud-to-Cloud Migration, Memories/Widgets/Map, EXIF editor, Safe Share, Family plan).
+- **Pro (paid hosted storage — later, only after Plus converts):** **Everything in Plus + Lelvo Cloud (our zero-knowledge server storage).** No non-storage features are held back for Pro.
+- **Expiration Promise (Trust Rule):** If Plus expires, users **never** lose access to their photos, extra libraries, or Locked Folder items — everything stays viewable, searchable (free index), and exportable forever. Plus only gates *creating new* Plus items or running Plus tools.
+
+---
+
+## 2. Hard Compliance & Policy Guardrails (NEVER Break These)
+
+Every feature in `phase2_plus` MUST pass these checks before coding and before release:
+
+### Telegram API Terms (`core.telegram.org/api/terms`)
+- **Rule 1.5 (ML / AI):** On-device ML (Vision, ML Kit, MobileCLIP, MobileFaceNet) runs **ONLY on local device photos** (before upload or while on device). **NEVER** download media from Telegram to run ML/AI indexing or training.
+- **Rule 2.2–2.4 (Branding & Disclosure):** Keep the Telegram API disclosure visible in onboarding and store descriptions; never use Telegram's name/logo in Lelvo branding.
+- **Rule 3.1–3.2 (Monetization):** Monetization is allowed, **provided every monetization method (Plus monthly/yearly/lifetime/family) is explicitly listed in ALL store descriptions** (App Store + Google Play).
+- **Pacing & Account Safety:** Always honour `FLOOD_WAIT` exactly, keep Telegram strictly at **≤ 2 parallel uploads** with pacing, never rotate or spread one library across multiple Telegram accounts, and **never** use Telegram channels for public share links (Encrypted Share Links use Drive/S3/R2 only).
+
+### Google API Services User Data Policy (Google Drive Limited Use)
+- **Scope:** Strictly `drive.file` (non-sensitive). Lelvo only sees and touches files/folders it created — never reads the user's other Drive files.
+- **Limited Use & AI/ML:** Never use Google Drive data for generalized AI/ML training, ads, or data brokering. Drive is strictly E2E-encrypted (`CGFE`) blob storage for user-initiated backup, restore, multi-copy, and user-initiated encrypted share links. On-device ML runs on the user's **local Photos library** only.
+- **Disclosures:** Keep the Google Limited Use statement in `PRIVACY.md` and in-context disclosure at Google sign-in.
+
+### Apple App Store & Google Play Policies
+- **IAP Only:** Digital Plus features must use StoreKit 2 (iOS/macOS) and Google Play Billing (Android) with **Restore Purchases** and system **Offer Code Redemption** (no homemade coupon strings or external web checkout for in-app features).
+- **No Placeholders (App Review 2.1 / 2.3.1):** Ship **only** what works in that build — zero disabled "Coming soon" buttons or rows in Release.
+- **Honest Copy:** Never write *"unlimited"*, *"free storage"*, or *"never lose"* anywhere in UI, paywalls, or store text.
+- **No Sign-in Wall:** Users always reach the timeline before any account or storage sign-in.
+- **Ongoing Value:** Shipping Plus in waves (W1 → W2 → W3) provides continuous subscriber value for App Store 3.1.2.
+
+---
+
+## 3. Future-Proof Git Workflow (`main` vs `phase2_plus`)
+
+`main` is always the **stable, shippable production branch** (`1.3.0+`). Bug fixes and Free features branch from `main` (`fix/...` or `free/...`) and merge back to `main`.
+
+### How to Avoid Branch-Switching Issues Permanently
+1. **Use `git worktree` (Recommended — zero switching pain):**
+   Instead of `git checkout` back and forth (which breaks XcodeGen/SwiftPM/Gradle caches and leaves uncommitted files behind), keep `main` and `phase2_plus` in **two separate folders**:
+   ```sh
+   # From /Users/shahil/Documents/Coding/Personal/Startup/Memvo (on clean main):
+   git worktree add -b phase2_plus ../Memvo-plus main
+   ```
+   - `Memvo/` stays on **`main`** for quick bug fixes, Free features, and hotfix releases.
+   - `Memvo-plus/` stays on **`phase2_plus`** for all Plus work.
+   - Zero stashing, zero cache rebuilds, zero accidental commits to `main`.
+2. **Prevent SQLite / Room Downgrade Crashes:**
+   - Whenever `phase2_plus` bumps the local DB schema (e.g., Room v7→v8 or SQLite migration), **never** run `main` over the same simulator/emulator app install without deleting the test app or using a separate Simulator/AVD ("Lelvo Main" vs "Lelvo Plus").
+   - Keep all Cloud Format changes (`docs/CLOUD_FORMAT.md`) **additive & backward-compatible** so `main` can always open libraries touched by `phase2_plus`.
+3. **Sync `main` → `phase2_plus` After Every `main` Merge (Weekly Rule):**
+   ```sh
+   cd ../Memvo-plus
+   git fetch origin
+   git merge main
+   ```
+   Always **merge** `main` into `phase2_plus` (never rebase a long-lived branch). Resolve small conflicts immediately instead of letting months of drift build up.
+4. **Ship Wave-by-Wave to `main`:**
+   - Merge **Wave 1** to `main` as `1.4.0` (Plus launch!).
+   - Continue **Wave 2** (`1.5.0`) and **Wave 3** (`1.6.0`) in clean waves rather than holding one giant branch for months.
+   - Gate unfinished Plus features behind `#if DEBUG` / `BuildConfig.DEBUG` until their wave is ready for Release.
+5. **If You Ever Switch Branches in One Folder:**
+   - Always `git status` clean first → run `xcodegen generate` (iOS/Mac) after switching if `project.yml` or file lists changed → clean Gradle only if schema/build files changed.
+
+---
+
+## 4. Resume Here (Live Development Status)
+
+- **Last updated:** 2026-12-09
+- **Current Branch & Worktree:** `phase2_plus` created and pushed to `origin/phase2_plus` at `/Users/shahil/Documents/Coding/Personal/Startup/Memvo-plus` (branched from clean `main` @ `1.3.0`).
+- **Active Step:** **Step 0 — Plus Foundation (`PRO` → `PLUS` rename + StoreKit 2 / Play Billing live)**
+- **Existing Code Ready to Finish & Gate:**
+  - `Shared/Services/Pro/ProStore.swift` — StoreKit 2 scaffolding (currently `PRO`; rename to `PLUS` + live product IDs + Restore + Offer Codes)
+  - `Shared/Views/Pro/ProPaywallView.swift`, `ProBadge.swift` — paywall & badge UI (rename `PRO` → `PLUS` + pain-moment contextual sheets)
+  - `Shared/Services/Pro/LockedFolderStore.swift`, `BiometricGate.swift`, `Shared/Views/Pro/LockedFolderView.swift` — Locked Folder + biometrics + privacy cover
+  - `Shared/Services/SearchService.swift` — Apple Vision OCR + scene/object tagging (`Indexes(free:full:)` already split!)
+  - `Shared/Services/SmartCleanupService.swift`, `SimilarPhotosService.swift` — cleanup & similar-photo scaffolding
+  - `Shared/Services/SecondCopyService.swift` — Mac second-copy folder sync
+- **Next Concrete Actions:**
+  1. Work inside `/Users/shahil/Documents/Coding/Personal/Startup/Memvo-plus` (branch `phase2_plus`).
+  2. Execute **Step 0** (`PRO` → `PLUS` rename + StoreKit 2 & Play Billing + offer codes + store-safe paywall), commit, and `git push` to `origin/phase2_plus`.
+  3. Ship **Wave 1** (Steps 0–5) via PR to `main` as `1.4.0`, then clean up worktree (or continue to Wave 2).
+
+---
+
+## 5. Master Progress Tracker (Pain-Ordered)
+
+Status: `[x]` shipped & verified · `[~]` partial code exists · `[ ]` not started · `[-]` N/A
+
+| Step | Wave | Feature | User Pain Solved | Core | iOS | macOS | Android | Status |
+|---|---|---|---|---|---|---|---|---|
+| **0** | W1 | **Plus Billing & Rename (`PRO` → `PLUS`)** | Enables buying ($2.99/mo, $19.99/yr w/ 7-day trial, $49 founding lifetime), Restore & Offer Codes | [~] | [~] | [~] | [~] | **Next up** |
+| **1** | W1 | **Multi-Copy Backup (3-2-1 Safety) + Integrity Audit** | *"What if Telegram bans me or Drive fails? I need 2 verified copies + auto-repair."* | [ ] | [ ] | [ ] | [ ] | Pending (`phase-4-multi-copy.md`) |
+| **2** | W1 | **Multiple Libraries** | *"Keep Personal, Work, Family & Archive completely separate."* | [~] | [~] | [~] | [~] | Gate >1 library behind Plus |
+| **3** | W1 | **Locked Folder (E2E Synced Vault) + App Lock** | *"Hide private photos/IDs behind Face ID so nobody sees them on my phone."* | [~] | [~] | [~] | [~] | Polish + Plus gate |
+| **4** | W1 | **Smart Cleanup Studio** | *"My phone is full of blurry shots, bursts, old screenshots & huge videos."* | [~] | [~] | [~] | [~] | Polish + Plus gate |
+| **5** | W1 | **Smart Search + OCR (Layer 1 ML)** | *"I can't find that receipt, Wi-Fi password, ID, or screenshot."* | [~] | [~] | [~] | [~] | Polish + Plus gate |
+| **6** | W2 | **AI Semantic Search (Layer 2 — MobileCLIP)** | *"Search 'red car in rain' or 'dinner at sunset' like Google Photos, 100% private."* | [ ] | [ ] | [ ] | [ ] | Pending |
+| **7** | W2 | **Encrypted Share Links + Web Viewer + Trip Drop-Links** | *"Share original-quality albums privately without Google Photos (Drive/S3 only)."* | [ ] | [ ] | [ ] | [ ] | Pending (`phase-6-sharing.md`) |
+| **8** | W2 | **BYO Power Clouds (S3/B2/R2/WebDAV/NAS, OneDrive, Dropbox) + Cloud Mover** | *"Use my Synology NAS / Backblaze B2 / OneDrive, or migrate clouds cleanly."* | [ ] | [ ] | [ ] | [ ] | Pending (`phase-7-providers.md`) |
+| **9** | W2 | **Mac Watch-Folder Backup + Selective Backup Rules** | *"Auto-backup DSLR RAW folders / SD cards; skip WhatsApp/Screenshots; quiet hours."* | [~] | [ ] | [~] | [ ] | Pending |
+| **10** | W3 | **On-Device People & Pets (Layer 3 ML)** | *"Show every photo of Mom or my dog — 100% local, zero cloud spying."* | [ ] | [ ] | [ ] | [ ] | Pending |
+| **11** | W3 | **Offline Travel Mode (Pin Albums) + Rich Memories, Map Heatmap & Widgets** | *"Access favorite albums on flights; bring library alive with stories, map & widgets."* | [~] | [~] | [~] | [~] | Pending |
+| **12** | W3 | **Power Tools & Family (EXIF Editor, Notes, Safe Share, Batch Export, Recovery Drill, Icons, Family Plan)** | *"Fix wrong dates, strip GPS on share, test recovery key, share Plus with 5 family members."* | [ ] | [ ] | [ ] | [ ] | Pending |
+
+---
+
+## 6. Step-by-Step Pain-Ordered Blueprint
+
+### Wave 1 — Launch Plus & Start Earning (`1.4.0`)
+*Highest pain, fastest to ship, leverages existing scaffolding.*
+
+#### Step 0 — Plus Foundation (`PRO` → `PLUS` + Billing)
+- Rename all user-facing `PRO` badges/views/IDs to `PLUS` before launch (`lelvo_plus_monthly`, `lelvo_plus_yearly` + 7-day free trial, `lelvo_plus_lifetime` founding offer).
+- Wire StoreKit 2 (iOS/macOS) + Play Billing (Android) with on-device entitlement checks, **Restore Purchases**, and **Redeem Code** (`LELVOFOUNDERS`).
+- Contextual pain-moment paywalls (short, calm native sheets triggered when tapping a Plus action).
+- Update App Store & Play Store descriptions to list Plus monetization (Telegram API 3.1–3.2).
+
+#### Step 1 — Multi-Copy Backup (3-2-1 Safety) + Integrity Audit
+- Attach a **second destination** to any library (e.g., Telegram + Google Drive).
+- Item counts as "Protected (2 copies)" only when **every** configured provider confirms all parts + size/checksum.
+- Background integrity audit + one-tap repair from the healthy copy if a part is missing on the other.
+
+#### Step 2 — Multiple Libraries
+- Free = 1 library; Plus = unlimited libraries across any supported provider.
+- Switching is instant; if Plus expires, all existing libraries stay readable & exportable.
+
+#### Step 3 — Locked Folder (Synced E2E Vault) + App Lock
+- Cross-device E2E sync via `CGM1E:` metadata notes on iOS, macOS, and Android.
+- Face ID / Touch ID / Biometrics + optional separate vault passphrase, app-switcher privacy blur, one-tap *"Remove from phone after locking"*, optional full-app lock + stealth hide toggle.
+
+#### Step 4 — Smart Cleanup Studio
+- Free Up Space stays **Free forever**.
+- Plus unlocks guided cleanup categories: **Blurry photos**, **Burst & near-duplicate best-shot picker**, **Old screenshots**, **Screen recordings**, **WhatsApp/meme clutter**, and **Oversized videos** with live *"Reclaim X.X GB"* progress.
+
+#### Step 5 — Smart Search + OCR (Layer 1 ML)
+- Free search: dates, places, albums, filenames, media kinds.
+- Plus search: **on-device OCR** (receipts, IDs, whiteboards, Wi-Fi passwords) + **on-device scene/object tags** (`Vision` on Apple, `ML Kit` on Android). Local device photos only (Telegram 1.5 & Google Limited Use compliant).
+
+---
+
+### Wave 2 — Semantic AI, Viral Sharing & Power Clouds (`1.5.0`)
+
+#### Step 6 — AI Semantic Search (Layer 2 ML — MobileCLIP)
+- **Native 2026 advantage:** Quantized **MobileCLIP-S0/S1** (~45–60 MB downloaded on-demand on Wi-Fi) running on CoreML (Apple Neural Engine) & LiteRT (Android NPU) at ~10–30 ms/photo.
+- **Storage & Speed:** 512-dim float16 vector = **1 KB/photo** (~50 MB for 50k photos in SQLite). Cosine similarity via `Accelerate`/`vDSP` (Apple) and SIMD (Android) searches 50k photos in **<15 ms**.
+- **Hybrid Ranking:** Combines Layer 1 (exact OCR/tags/places/dates) + Layer 2 (semantic score) for natural-language queries (*"red car in rain"*, *"coffee at sunset"*).
+- **Policy & Thermal Safe:** Runs **only on local device photos**, paused during uploads, warm thermal states, and Battery Saver. Optional encrypted embedding cache synced to user's Drive/S3 so second devices don't re-index.
+
+#### Step 7 — Encrypted Share Links + Web Viewer + Trip Drop-Links
+- Zero-knowledge links (`lelvo.app/s/<id>#<key>`) stored on user's **Drive or S3/R2** (never Telegram). The `#key` fragment never hits any server.
+- Opens in Lelvo app (Universal/App Links) or static zero-knowledge web viewer with original-quality download, optional password, expiry (24h/7d/30d), and one-tap revoke.
+- Later sub-step: collaborative encrypted Trip Drop-Links so family/friends can add photos to an album on your Drive/S3.
+
+#### Step 8 — Power-User BYO Clouds + Cloud-to-Cloud Mover
+- Add **S3 / Backblaze B2 / Cloudflare R2 / Wasabi / WebDAV / Home NAS (Synology, TrueNAS, Nextcloud)** + **OneDrive & Dropbox** behind `StorageProvider` + `provider-conformance.json`.
+- **Cloud-to-Cloud Migration:** One-tap verified move of a library from one provider to another (e.g., Telegram → Drive or Drive → NAS) with zero lock-in.
+
+#### Step 9 — Mac Watch-Folder Backup + Selective Backup Rules
+- Watch arbitrary Mac folders (SD cards, DSLR RAW folders, Downloads) + scheduled external-drive Second Copy.
+- Per-album include/exclude filters (e.g., skip Screenshots / WhatsApp), quiet hours, and bandwidth limits.
+
+---
+
+### Wave 3 — Complete Google Photos Replacement (`1.6.0`)
+
+#### Step 10 — On-Device People & Pets (Layer 3 ML)
+- Built-in `Vision` (Apple) / `ML Kit` (Android) face detection (0 MB extra) + tiny quantized **MobileFaceNet / EdgeFace** (~5–8 MB on-demand download).
+- Shared incremental cosine clustering in `LelvoCore` (Swift + Kotlin) + clean *"Name / Merge / Not this person"* UI. Local photos only.
+
+#### Step 11 — Offline Travel Mode + Rich Memories, Map Heatmap & Widgets
+- **Offline Travel Mode (Pin Albums):** Pin Favorites or specific albums to stay cached locally on-device for flights / zero-signal trips without duplicating into system Photos.
+- **Rich Memories & Year in Review:** Polished "On This Day", automatic Trip/Weekend stories, shareable highlight cards (100% on-device).
+- **Interactive World Map & Library Insights:** Photo heatmap, countries/cities visited, storage-by-year & camera/lens stats.
+- **Home Screen & Lock Screen Widgets:** "On This Day", "Favorites", and "Backup Status".
+
+#### Step 12 — Photographer Tools, Privacy Polish & Family Plan
+- **EXIF Date, Timezone & Location Editor** + **Private Photo Notes/Captions** (synced E2E).
+- **Safe Share (Privacy Stripper):** One-tap strip GPS, camera EXIF, and timestamps before sharing to WhatsApp/social media.
+- **Batch Export & Format Converter:** Export albums in Year/Month folders, ZIP, or resized JPEG/HEIC.
+- **Recovery Key Drill:** 30-second guided test in Settings to prove your passphrase/recovery key actually unlocks a sample file.
+- **Custom App Icons & Themes** + **Lelvo Plus Family Plan** (up to 5 via Apple Family Sharing / Play Family at $29.99/yr) + **Priority Support**.
+
+---
+
+## 7. Session Log
+
+- **2026-12-09:** Created & finalized `PLUS_PROGRESS.md` with full compliance guardrails (Telegram API Terms, Google Drive Limited Use, App Store/Play), future-proof `git worktree` branching workflow (`main` vs `phase2_plus`), expanded 12-step pain-ordered feature list (incl. Offline Travel Mode, Cloud-to-Cloud Migration, Safe Share, Recovery Key Drill, Batch Export), and 3-layer native ML architecture. Ready to create `phase2_plus` worktree and begin **Step 0**.
