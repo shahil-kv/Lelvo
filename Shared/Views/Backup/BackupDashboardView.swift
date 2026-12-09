@@ -376,9 +376,19 @@ struct BackupDashboardView: View {
                     }
                 }
 
+                MultiCopySectionView(backedUpCount: stats.backedUp)
+
                 Section("Tools") {
                     NavigationLink { FreeUpSpaceView() } label: {
                         ToolLabel("Free up space", "Remove backed-up photos from this \(Device.name)", symbol: "internaldrive", tint: DS.ColorToken.brand)
+                    }
+                    if PlusStore.offered {
+                        NavigationLink { DuplicatesView() } label: {
+                            HStack(spacing: DS.Spacing.xs) {
+                                ToolLabel("Smart Cleanup", "Similar shots, screenshots, large videos and more", symbol: "wand.and.stars", tint: DS.ColorToken.brand)
+                                if !PlusStore.shared.isPlus { PlusBadge() }
+                            }
+                        }
                     }
                     NavigationLink { SaveAllToPhotosView() } label: {
                         ToolLabel("Save all to Photos", "Download \(StorageWords.current.yourLibrary) here", symbol: "square.and.arrow.down.on.square", tint: .teal)
@@ -827,6 +837,12 @@ struct DuplicatesView: View {
             + similarBytes
     }
 
+    /// Live bytes currently selected across Smart Cleanup categories.
+    private var selectedSmartBytes: Int64 {
+        let all = smart.screenshots + smart.largeVideos + smart.blurry
+        return all.filter { selectedSmart.contains($0.id) }.reduce(0) { $0 + $1.bytes }
+    }
+
     var body: some View {
         Form {
             if telegramExtraBytes > 0 || !phoneGroups.isEmpty || plusEstimateBytes > 0 || !smart.isEmpty {
@@ -840,6 +856,10 @@ struct DuplicatesView: View {
                     if plusEstimateBytes > 0 {
                         LabeledContent(plus.isPlus ? "Smart cleanup" : "About this much with Plus",
                                        value: Format.bytes(plusEstimateBytes))
+                    }
+                    if plus.isPlus && selectedSmartBytes > 0 {
+                        LabeledContent("Selected to reclaim", value: Format.bytes(selectedSmartBytes))
+                            .foregroundStyle(DS.ColorToken.brand)
                     }
                     if !plus.isPlus, plusEstimateBytes > 0 {
                         Button { showPlusPaywall = true } label: {

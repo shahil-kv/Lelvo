@@ -66,7 +66,7 @@ struct SettingsView: View {
 
                 if PlusStore.offered {
                     Section {
-                        NavigationLink { PlusPaywallView() } label: {
+                        NavigationLink { PlusPaywallView(isModal: false) } label: {
                             ToolLabel("Lelvo Plus", plus.activePlanLabel ?? (plus.isPlus ? "On" : "More tools for your library"), symbol: "sparkles",
                                       tint: DS.ColorToken.brand)
                         }
@@ -450,6 +450,7 @@ struct AcknowledgementsView: View {
 /// Every library in this Telegram account: rename any, switch to another, or create a new one.
 /// The same choice as during sign-in, without signing out.
 struct LibrarySettingsView: View {
+    @ObservedObject private var plus = PlusStore.shared
     @State private var channels: [LibraryService.ChannelChoice] = []
     @State private var loading = false
     @State private var busy: String?
@@ -459,6 +460,7 @@ struct LibrarySettingsView: View {
     @State private var switching: LibraryService.ChannelChoice?
     @State private var switchPassphrase = ""
     @State private var creating = false
+    @State private var showPlusPaywall = false
     @State private var newName = ""
     @State private var newPassphrase = ""
     @State private var newConfirm = ""
@@ -516,11 +518,20 @@ struct LibrarySettingsView: View {
                             .font(.subheadline)
                     }
                 }
+                let needsPlusToCreate = PlusStore.offered && !MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount: libraries.count, isPlus: plus.isPlus)
                 Button {
-                    newName = LibraryNames.unused(LibraryService.titleDefault, taken: channels.map(\.title)); newPassphrase = ""; newConfirm = ""; newAcknowledged = false
-                    creating = true
+                    if needsPlusToCreate {
+                        showPlusPaywall = true
+                    } else {
+                        newName = LibraryNames.unused(LibraryService.titleDefault, taken: channels.map(\.title)); newPassphrase = ""; newConfirm = ""; newAcknowledged = false
+                        creating = true
+                    }
                 } label: {
-                    Label("New library", systemImage: "plus").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 14)
+                    HStack(spacing: 8) {
+                        Label("New library", systemImage: "plus").font(.headline)
+                        if needsPlusToCreate { PlusBadge() }
+                    }
+                    .frame(maxWidth: .infinity).padding(.vertical, 14)
                 }
                 .buttonStyle(.bordered)
                 .buttonBorderShape(.roundedRectangle(radius: 16))
@@ -553,6 +564,7 @@ struct LibrarySettingsView: View {
             newConfirm = ""
             newAcknowledged = false
         }) { createSheet }
+        .sheet(isPresented: $showPlusPaywall) { PlusPaywallView(context: .multipleLibraries) }
     }
 
     private func switchSheet(_ c: LibraryService.ChannelChoice) -> some View {

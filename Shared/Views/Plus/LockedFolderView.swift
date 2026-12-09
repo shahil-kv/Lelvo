@@ -13,11 +13,17 @@ struct LockedFolderGate<Content: View>: View {
     @State private var didAutoPrompt = false
     @ViewBuilder var unlocked: () -> Content
 
+    /// Expiration Promise: if the user already has a Locked Folder or locked items, they can ALWAYS
+    /// unlock, view, unhide, and export them even if Plus expires. Plus only gates first-time setup and locking new items.
+    private var canAccessExistingVault: Bool {
+        plus.isPlus || locked.isSetUp || locked.count > 0
+    }
+
     var body: some View {
         Group {
-            if !plus.isPlus {
+            if !canAccessExistingVault {
                 lockedOutPlus
-            } else if !locked.isSetUp {
+            } else if !locked.isSetUp && locked.count == 0 {
                 setupGate
             } else if !locked.unlockedThisSession {
                 unlockGate
@@ -40,13 +46,13 @@ struct LockedFolderGate<Content: View>: View {
         }
         .task(id: autoPromptKey) {
             // Apple Photos Hidden: open the folder → Face ID comes up on its own.
-            guard plus.isPlus, locked.isSetUp, !locked.unlockedThisSession, !didAutoPrompt, BiometricGate.canEvaluate else { return }
+            guard canAccessExistingVault, (locked.isSetUp || locked.count > 0), !locked.unlockedThisSession, !didAutoPrompt, BiometricGate.canEvaluate else { return }
             didAutoPrompt = true
             await unlock()
         }
-        .task(id: plus.isPlus) {
+        .task(id: canAccessExistingVault) {
             // Second device: pull MetaLog lock notes so iPhone/Android membership shows here.
-            guard plus.isPlus else { return }
+            guard canAccessExistingVault else { return }
             await locked.syncFromChannel()
         }
     }
@@ -170,7 +176,11 @@ struct LockedFolderView: View {
 /// Ente-style auto-lock grace for Locked folder (device auth still required to open and to move items in).
 struct LockedFolderSettingsView: View {
     @AppStorage(Prefs.Key.lockedFolderAutoLockMs) private var autoLockMs = 5_000
+    @AppStorage(Prefs.Key.appLockEnabled) private var appLockEnabled = false
+    @AppStorage(Prefs.Key.hideLockedFolderEntry) private var hideLockedFolderEntry = false
     @ObservedObject private var locked = LockedFolderStore.shared
+    @ObservedObject private var plus = PlusStore.shared
+    @State private var showPaywall = false
 
     var body: some View {
         Form {
@@ -185,6 +195,40 @@ struct LockedFolderSettingsView: View {
             }
 
             Section {
+                Toggle("Lock Lelvo with \(BiometricGate.biometryTitle)", isOn: Binding(
+                    get: { appLockEnabled },
+                    set: { enabled in
+                        if enabled && !plus.isPlus {
+                            showPaywall = true
+                        } else {
+                            appLockEnabled = enabled
+                        }
+                    }
+                ))
+                Toggle("Hide Locked Folder in Collections", isOn: Binding(
+                    get: { hideLockedFolderEntry },
+                    set: { enabled in
+                        if enabled && !plus.isPlus {
+                            showPaywall = true
+                        } else {
+                            hideLockedFolderEntry = enabled
+                        }
+                    }
+                ))
+            } header: {
+                Text("Privacy")
+            } footer: {
+                Text("When hidden, Locked Folder stays reachable from Settings. Existing locked items remain viewable and exportable even if Plus ends.")
+            }
+
+            Section {
+                #if os(iOS)
+                NavigationLink {
+                    LockedFolderView()
+                } label: {
+                    Label("Open Locked Folder", systemImage: "lock.fill")
+                }
+                #endif
                 LabeledContent("Unlock with", value: BiometricGate.biometryTitle)
             } footer: {
                 Text(AppEnvironment.shared.usesTelegram
@@ -199,6 +243,7 @@ struct LockedFolderSettingsView: View {
             ToolbarItem(placement: .topBarTrailing) { PlusBadge() }
         }
         #endif
+        .sheet(isPresented: $showPaywall) { PlusPaywallView(context: .lockedFolder) }
     }
 
     private static func label(_ ms: Int) -> String {

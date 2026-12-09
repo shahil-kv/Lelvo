@@ -24,6 +24,14 @@ import kotlinx.coroutines.launch
 
 /** Contextual pain-moment copy for the Lelvo Plus paywall sheet. */
 enum class PlusFeature(val headline: String, val subtitle: String) {
+    MultiCopy(
+        headline = "Keep two independent cloud copies",
+        subtitle = "Back up each photo to two providers, verify every part and repair missing copies automatically.",
+    ),
+    MultipleLibraries(
+        headline = "Keep libraries cleanly separated",
+        subtitle = "Create separate Personal, Work or Family libraries on any supported provider and switch in one tap.",
+    ),
     LockedFolder(
         headline = "Keep private photos out of sight",
         subtitle = "Hide sensitive photos behind your phone lock, synced encrypted across your devices.",

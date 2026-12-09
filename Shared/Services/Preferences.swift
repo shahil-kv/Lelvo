@@ -55,6 +55,10 @@ enum Prefs {
         static let plusDebugUnlocked = "plusDebugUnlocked"
         /// Locked folder auto-lock grace after backgrounding, in milliseconds (Ente-style). Default 5 seconds.
         static let lockedFolderAutoLockMs = "lockedFolderAutoLockMs"
+        /// Optional full-app biometric lock (Step 3 Plus feature).
+        static let appLockEnabled = "appLockEnabled"
+        /// Stealth mode: hide Locked Folder entry from Collections (still reachable via Settings → Locked Folder).
+        static let hideLockedFolderEntry = "hideLockedFolderEntry"
     }
 
     enum AlbumMode: String, CaseIterable, Identifiable {

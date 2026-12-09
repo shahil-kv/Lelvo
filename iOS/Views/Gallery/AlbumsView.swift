@@ -255,6 +255,7 @@ final class CollectionsModel: ObservableObject {
 /// their first few with See All. Everything shown is counted once per library change, off the main thread, never while
 /// drawing; albums are read from Photos once, then again only when its library changes.
 struct AlbumsView: View {
+    @AppStorage(Prefs.Key.hideLockedFolderEntry) private var hideLockedFolderEntry = false
     @EnvironmentObject private var app: AppModel
     @EnvironmentObject private var memories: MemoriesModel
     @EnvironmentObject private var collections: CollectionsModel
@@ -303,7 +304,7 @@ struct AlbumsView: View {
                     if app.onboardingComplete || PlusStore.offered || content.documents != nil {
                         groupedSection("Utilities") {
                             if PlusStore.offered {
-                                if app.onboardingComplete {
+                                if app.onboardingComplete && !hideLockedFolderEntry {
                                     linkRow("Locked Folder", symbol: "lock.fill", plus: true) {
                                         LockedFolderView()
                                     }

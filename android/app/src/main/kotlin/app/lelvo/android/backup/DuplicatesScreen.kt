@@ -197,6 +197,13 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
                     headlineContent = { Text(if (isPlus) "Smart cleanup" else "About this much with Plus") },
                     trailingContent = { Text(Formatter.formatShortFileSize(context, plusEstimate)) },
                 )
+                val selectedSmartBytes = (smart.screenshots + smart.largeVideos)
+                    .filter { it.localId in selectedSmart }
+                    .sumOf { it.bytes }
+                if (isPlus && selectedSmartBytes > 0L) ListItem(
+                    headlineContent = { Text("Selected to reclaim", color = MaterialTheme.colorScheme.primary) },
+                    trailingContent = { Text(Formatter.formatShortFileSize(context, selectedSmartBytes), color = MaterialTheme.colorScheme.primary) },
+                )
                 if (!isPlus && plusEstimate > 0) ListItem(
                     headlineContent = { Text("Unlock Smart Cleanup") },
                     modifier = Modifier.clickable { openPlus = true },

@@ -145,21 +145,17 @@ final class SearchService: @unchecked Sendable {
         guard PhotoLibraryService.hasAccess || !((try? store.items(status: .backedUp)) ?? []).isEmpty else { return }
         let started = Date()
 
-        // What the timeline shows: phone photos, and cloud items not on this device. Locked Folder items are never
-        // indexed or cached for search.
+        // Policy guardrail (Telegram API 1.5 & Google Limited Use): on-device Vision ML runs ONLY on local
+        // device photos — never downloads cloud-only media from Telegram or Google Drive for ML indexing.
+        // Locked Folder items are never indexed or cached for search.
         let lockedLocal = await MainActor.run { LockedFolderStore.shared.pendingLocalIds }
             .union(((try? store.items(status: .backedUp)) ?? []).filter { $0.locked == true }.compactMap(\.localIdentifier))
-        var work: [(key: String, stamp: String, asset: PHAsset?, item: MediaItem?)] = []
-        var present = Set<String>()
+        var work: [(key: String, stamp: String, asset: PHAsset)] = []
         if PhotoLibraryService.hasAccess {
             photos.fetchAllAssets().enumerateObjects { a, _, _ in
-                present.insert(a.localIdentifier)
                 guard !lockedLocal.contains(a.localIdentifier) else { return }
-                work.append((a.localIdentifier, "p\(Int64(a.modificationDate?.timeIntervalSince1970 ?? 0))", a, nil))
+                work.append((a.localIdentifier, "p\(Int64(a.modificationDate?.timeIntervalSince1970 ?? 0))", a))
             }
-        }
-        for item in store.cloudOnlyItems(present: present) {
-            work.append(("cloud-\(item.id)", "c", nil, item))
         }
         let stamps = (try? store.searchStamps()) ?? [:]
         // Entries that are gone from the timeline leave the index.
@@ -175,16 +171,9 @@ final class SearchService: @unchecked Sendable {
         var lastNotice = Date()
         for entry in todo {
             if isCancelled() || Task.isCancelled || Self.isTooHot { break }
-            let image: CGImage?
-            if let asset = entry.asset {
-                image = await phoneImage(asset)
-            } else if let item = entry.item, let thumb = try? await media().thumbnail(for: item, urgent: false) {
-                image = Self.cgImage(thumb)
-            } else {
-                image = nil
-            }
+            let image = await phoneImage(entry.asset)
             guard let image else {
-                // No image yet (only in iCloud Photos on mobile data, or a thumbnail while offline): not marked as read,
+                // No image yet (only in iCloud Photos on mobile data): not marked as read,
                 // so a later pass tries again.
                 missing += 1
                 continue

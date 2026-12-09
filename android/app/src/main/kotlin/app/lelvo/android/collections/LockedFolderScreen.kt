@@ -68,9 +68,12 @@ fun LockedFolderScreen(app: LelvoApp, onBack: () -> Unit, onOpenPlus: () -> Unit
         onDispose { app.lockedFolder.lockSession() }
     }
 
+    // Expiration Promise: existing Locked Folder items stay viewable, unlockable and exportable even if Plus ends.
+    val canAccessExistingVault = isPlus || setUp || hiddenCount > 0
+
     // Second device: pull MetaLog lock notes so iPhone/Mac membership shows here.
-    LaunchedEffect(isPlus) {
-        if (isPlus) {
+    LaunchedEffect(canAccessExistingVault) {
+        if (canAccessExistingVault) {
             app.lockedFolder.syncFromChannel(app.scanner, app.sync, app.store)
         }
     }
@@ -87,7 +90,7 @@ fun LockedFolderScreen(app: LelvoApp, onBack: () -> Unit, onOpenPlus: () -> Unit
         }
     }
 
-    if (!isPlus) {
+    if (!canAccessExistingVault) {
         GateScaffold(onBack) {
             Text("Locked folder", style = MaterialTheme.typography.titleLarge)
             Text(
@@ -107,7 +110,7 @@ fun LockedFolderScreen(app: LelvoApp, onBack: () -> Unit, onOpenPlus: () -> Unit
         return
     }
 
-    if (!setUp) {
+    if (!setUp && hiddenCount == 0) {
         GateScaffold(onBack) {
             Text("Locked folder", style = MaterialTheme.typography.titleLarge)
             Text(

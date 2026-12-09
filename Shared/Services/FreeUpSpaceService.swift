@@ -28,8 +28,13 @@ final class FreeUpSpaceService: @unchecked Sendable {
             $0.sizeClass == .normal && $0.localIdentifier != nil && $0.locked != true
         }
         let assets = env.photos.assets(localIdentifiers: items.compactMap(\.localIdentifier))
+        let primaryKey = env.library.location?.key ?? "default"
+        let isPlusActive = PlusStore.isPlusSnapshot
         return items.filter { item in
             guard let id = item.localIdentifier, let asset = assets[id] else { return false }
+            guard MultiCopyService.shared.isProtectedForFreeUpSpace(itemId: item.id, primaryKey: primaryKey, isPlus: isPlusActive) else {
+                return false
+            }
             return !hasUnbackedChanges(item, asset: asset)
         }
     }

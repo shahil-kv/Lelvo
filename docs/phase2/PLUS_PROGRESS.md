@@ -9,13 +9,13 @@ If a session stops or resets, start the next session with:
 ## ⚠️ Agent & Worktree Rules (Read First Every Session)
 
 - **Two-folder `git worktree` setup (never mix `main` and `phase2_plus`):**
-  - **Stable `main`:** `/Users/shahil/Documents/Coding/Personal/Startup/Memvo` → bug fixes (`fix/...`) & Free features (`free/...`) only. Always stays clean & releasable.
-  - **Plus `phase2_plus`:** `/Users/shahil/Documents/Coding/Personal/Startup/Memvo-plus` → ALL Plus development happens here.
+  - **Stable `main`:** `/Users/shahil/Dev/Coding/Personal/Startup/Memvo` → bug fixes (`fix/...`) & Free features (`free/...`) only. Always stays clean & releasable.
+  - **Plus `phase2_plus`:** `/Users/shahil/Dev/Coding/Personal/Startup/Memvo-plus` → ALL Plus development happens here.
 - **Backup to GitHub every session:** Always push commits to `origin/phase2_plus` (`git push`) at the end of each step/session so no local work is ever lost.
 - **Syncing `main` fixes into Plus:** Whenever a bug fix or Free feature merges into `main`, run `git fetch origin && git merge origin/main` inside `Memvo-plus/` (never rebase).
 - **Cleanup after merge (DO NOT FORGET):** Once `phase2_plus` is merged into `main` (via PR), clean up the worktree and branch:
   ```sh
-  # From /Users/shahil/Documents/Coding/Personal/Startup/Memvo (on main):
+  # From /Users/shahil/Dev/Coding/Personal/Startup/Memvo (on main):
   git pull origin main
   git worktree remove ../Memvo-plus
   git branch -d phase2_plus
@@ -66,7 +66,7 @@ Every feature in `phase2_plus` MUST pass these checks before coding and before r
 1. **Use `git worktree` (Recommended — zero switching pain):**
    Instead of `git checkout` back and forth (which breaks XcodeGen/SwiftPM/Gradle caches and leaves uncommitted files behind), keep `main` and `phase2_plus` in **two separate folders**:
    ```sh
-   # From /Users/shahil/Documents/Coding/Personal/Startup/Memvo (on clean main):
+   # From /Users/shahil/Dev/Coding/Personal/Startup/Memvo (on clean main):
    git worktree add -b phase2_plus ../Memvo-plus main
    ```
    - `Memvo/` stays on **`main`** for quick bug fixes, Free features, and hotfix releases.
@@ -94,17 +94,22 @@ Every feature in `phase2_plus` MUST pass these checks before coding and before r
 ## 4. Resume Here (Live Development Status)
 
 - **Last updated:** 2026-12-09
-- **Current Branch & Worktree:** `phase2_plus` at `/Users/shahil/Documents/Coding/Personal/Startup/Memvo-plus` (branched from clean `main` @ `1.3.0`).
-- **Active Step:** **Step 1 — Multi-Copy Backup (3-2-1 Safety) + Integrity Audit** (`docs/phase2/phase-4-multi-copy.md`)
+- **Current Branch & Worktree:** `phase2_plus` at `/Users/shahil/Dev/Coding/Personal/Startup/Memvo-plus` (branched from clean `main` @ `1.3.0`).
+- **Active Step:** **Wave 1 Complete (Steps 0–5)** — ready for device/simulator QA and PR to `main` (`1.4.0`), or continue to **Wave 2 (Step 6 — AI Semantic Search)**
 - **Completed:**
-  - **Step 0 — Plus Foundation (`PRO` → `PLUS` + StoreKit 2 & Play Billing 8.3.0):** Renamed all `PRO` badges/views/stores/IDs to `PLUS` (`lelvo_plus_monthly`, `lelvo_plus_yearly` w/ 7-day trial, `lelvo_plus_lifetime`, offer code `LELVOFOUNDERS`), wired StoreKit 2 (iOS/macOS) and Google Play Billing Library `8.3.0` (Android) with Restore Purchases, Redeem Code, and contextual pain-moment paywalls, updated App Store & Play Store monetization disclosures, and verified `LelvoCore` tests (710/710), iOS build, macOS build, Android `:data:testDebugUnitTest`, and Android `:app:assembleDebug`.
+  - **Step 0 — Plus Foundation + Design-System Paywall Upgrade:** Renamed `PRO` → `PLUS` (`lelvo_plus_monthly`, `lelvo_plus_yearly` w/ 7-day trial, `lelvo_plus_lifetime`, offer code `LELVOFOUNDERS`), wired StoreKit 2 (iOS/macOS) and Google Play Billing Library `8.3.0` (Android) with Restore Purchases and Redeem Code, and upgraded `PlusPaywallView` (Apple) & `PlusSettingsScreen` / `PlusPaywallSheet` (Android) to Lelvo's design system (`DS`, `Brand.gradient`, `LelvoMark`/`StaticMark`, grouped feature card, selectable plan cards, single primary CTA, trust & expiration promise card).
+  - **Step 1 — Multi-Copy Backup (3-2-1 Safety) + Integrity Audit:** Added cross-platform `MultiCopyPlan` (`LelvoCore` Swift + Android `core` Kotlin + unit tests), `MultiCopyService` (Apple & Android), Free Up Space dual-copy safety gate, and native Destinations / Add Second Copy / Integrity Audit & 1-tap repair UI in `BackupDashboardView` (iOS/macOS) and `BackupScreen` (Android).
+  - **Step 2 — Multiple Libraries:** Added `MultiCopyPlan.canCreateAdditionalLibrary` rule and gated creating additional libraries behind Plus (`PlusFeature.multipleLibraries` / `MultipleLibraries`) on iOS, macOS, and Android while preserving instant switching & full access to existing libraries on expiration.
+  - **Step 3 — Locked Folder (Synced E2E Vault) + App Lock:** Enforced the Expiration Promise on Apple (`LockedFolderView`) and Android (`LockedFolderScreen`) so existing locked items stay unlockable, viewable, and exportable if Plus expires; added full-app biometric lock (`appLockEnabled`) and stealth Collections hide (`hideLockedFolderEntry`) with Settings access on Apple.
+  - **Step 4 — Smart Cleanup Studio:** Linked Smart Cleanup directly from the Backup Tools section on iOS, macOS, and Android, and added live *"Selected to reclaim"* byte totals alongside Free Up Space (Free forever) and Plus cleanup categories.
+  - **Step 5 — Smart Search + OCR (Layer 1 ML):** Enforced strict local-device-only ML indexing in Apple `SearchService.swift` (matching Android `PhotoLabels.kt`, compliant with Telegram API 1.5 & Google Limited Use) with Free metadata search + Plus Vision/ML Kit OCR & scene/object search.
 - **Existing Code Ready to Finish & Gate:**
   - `Shared/Services/Plus/LockedFolderStore.swift`, `BiometricGate.swift`, `Shared/Views/Plus/LockedFolderView.swift` — Locked Folder + biometrics + privacy cover
   - `Shared/Services/SearchService.swift` — Apple Vision OCR + scene/object tagging (`Indexes(free:full:)` already split!)
   - `Shared/Services/SmartCleanupService.swift`, `SimilarPhotosService.swift` — cleanup & similar-photo scaffolding
   - `Shared/Services/SecondCopyService.swift` — Mac second-copy folder sync
 - **Next Concrete Actions:**
-  1. Work inside `/Users/shahil/Documents/Coding/Personal/Startup/Memvo-plus` (branch `phase2_plus`).
+  1. Work inside `/Users/shahil/Dev/Coding/Personal/Startup/Memvo-plus` (branch `phase2_plus`).
   2. Read `docs/phase2/phase-4-multi-copy.md` and execute **Step 1 — Multi-Copy Backup (3-2-1 Safety) + Integrity Audit**.
   3. Ship **Wave 1** (Steps 0–5) via PR to `main` as `1.4.0`, then clean up worktree (or continue to Wave 2).
 
@@ -117,11 +122,11 @@ Status: `[x]` shipped & verified · `[~]` partial code exists · `[ ]` not start
 | Step | Wave | Feature | User Pain Solved | Core | iOS | macOS | Android | Status |
 |---|---|---|---|---|---|---|---|---|
 | **0** | W1 | **Plus Billing & Rename (`PRO` → `PLUS`)** | Enables buying ($2.99/mo, $19.99/yr w/ 7-day trial, $49 founding lifetime), Restore & Offer Codes | [x] | [x] | [x] | [x] | **Done** |
-| **1** | W1 | **Multi-Copy Backup (3-2-1 Safety) + Integrity Audit** | *"What if Telegram bans me or Drive fails? I need 2 verified copies + auto-repair."* | [ ] | [ ] | [ ] | [ ] | **Next up** (`phase-4-multi-copy.md`) |
-| **2** | W1 | **Multiple Libraries** | *"Keep Personal, Work, Family & Archive completely separate."* | [~] | [~] | [~] | [~] | Gate >1 library behind Plus |
-| **3** | W1 | **Locked Folder (E2E Synced Vault) + App Lock** | *"Hide private photos/IDs behind Face ID so nobody sees them on my phone."* | [~] | [~] | [~] | [~] | Polish + Plus gate |
-| **4** | W1 | **Smart Cleanup Studio** | *"My phone is full of blurry shots, bursts, old screenshots & huge videos."* | [~] | [~] | [~] | [~] | Polish + Plus gate |
-| **5** | W1 | **Smart Search + OCR (Layer 1 ML)** | *"I can't find that receipt, Wi-Fi password, ID, or screenshot."* | [~] | [~] | [~] | [~] | Polish + Plus gate |
+| **1** | W1 | **Multi-Copy Backup (3-2-1 Safety) + Integrity Audit** | *"What if Telegram bans me or Drive fails? I need 2 verified copies + auto-repair."* | [x] | [x] | [x] | [x] | **Done** |
+| **2** | W1 | **Multiple Libraries** | *"Keep Personal, Work, Family & Archive completely separate."* | [x] | [x] | [x] | [x] | **Done** |
+| **3** | W1 | **Locked Folder (E2E Synced Vault) + App Lock** | *"Hide private photos/IDs behind Face ID so nobody sees them on my phone."* | [x] | [x] | [x] | [x] | **Done** |
+| **4** | W1 | **Smart Cleanup Studio** | *"My phone is full of blurry shots, bursts, old screenshots & huge videos."* | [x] | [x] | [x] | [x] | **Done** |
+| **5** | W1 | **Smart Search + OCR (Layer 1 ML)** | *"I can't find that receipt, Wi-Fi password, ID, or screenshot."* | [x] | [x] | [x] | [x] | **Done** |
 | **6** | W2 | **AI Semantic Search (Layer 2 — MobileCLIP)** | *"Search 'red car in rain' or 'dinner at sunset' like Google Photos, 100% private."* | [ ] | [ ] | [ ] | [ ] | Pending |
 | **7** | W2 | **Encrypted Share Links + Web Viewer + Trip Drop-Links** | *"Share original-quality albums privately without Google Photos (Drive/S3 only)."* | [ ] | [ ] | [ ] | [ ] | Pending (`phase-6-sharing.md`) |
 | **8** | W2 | **BYO Power Clouds (S3/B2/R2/WebDAV/NAS, OneDrive, Dropbox) + Cloud Mover** | *"Use my Synology NAS / Backblaze B2 / OneDrive, or migrate clouds cleanly."* | [ ] | [ ] | [ ] | [ ] | Pending (`phase-7-providers.md`) |
@@ -214,3 +219,4 @@ Status: `[x]` shipped & verified · `[~]` partial code exists · `[ ]` not start
 
 - **2026-12-09:** Created & finalized `PLUS_PROGRESS.md` with full compliance guardrails (Telegram API Terms, Google Drive Limited Use, App Store/Play), future-proof `git worktree` branching workflow (`main` vs `phase2_plus`), expanded 12-step pain-ordered feature list (incl. Offline Travel Mode, Cloud-to-Cloud Migration, Safe Share, Recovery Key Drill, Batch Export), and 3-layer native ML architecture. Ready to create `phase2_plus` worktree and begin **Step 0**.
 - **2026-12-09 (Step 0):** Completed Step 0 across Apple (StoreKit 2 `PlusStore`, `PlusPaywallView`, `PlusBadge`, `Config/Lelvo.storekit`, `MacSettingsView` Plus pane) and Android (Google Play Billing Library `8.3.0` `PlusStore`, `PlusPaywallSheet`, `PlusSettingsScreen`, `PlusBadge`, `PlusStoreTest`). Updated `docs/APP_STORE_RELEASE.md` and `docs/PLAYSTORE.md` with Lelvo Plus monetization disclosures per Telegram API Terms 3.1–3.2. Verified core tests, iOS/macOS builds, and Android unit tests + Debug APK build. Ready for **Step 1**.
+- **2026-12-09 (Wave 1 — Paywall + Steps 1–5):** Upgraded Lelvo Plus paywall on iOS, macOS, and Android to Lelvo's design system (`DS`, `Brand.gradient`, `LelvoMark`/`StaticMark`, selectable plan cards, single primary CTA, trust card). Built Step 1 (Multi-Copy Backup & Integrity Audit across Swift/Kotlin core, Apple & Android), Step 2 (Multiple Libraries Plus gating with Expiration Promise), Step 3 (Locked Folder Expiration Promise + Full-App Lock + Stealth Hide), Step 4 (Smart Cleanup Studio Tools entry + live reclaimed bytes), and Step 5 (Smart Search + OCR local-only ML compliance fix + Plus gating). Verified all core unit tests, iOS/macOS builds, and Android tests + Debug APK.

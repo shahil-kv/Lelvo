@@ -127,7 +127,7 @@ struct MacSettingsView: View {
         case .general:
             MacGeneralSettings()
         case .plus:
-            PlusPaywallView()
+            PlusPaywallView(isModal: false)
         case .backup:
             NavigationStack { BackupOptionsView().formStyle(.grouped) }
         case .libraries:

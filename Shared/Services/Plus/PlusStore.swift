@@ -1,8 +1,11 @@
 import Foundation
+import os
 import StoreKit
 
 /// Feature context for contextual pain-moment Plus paywalls.
 enum PlusFeature: String, Identifiable, Sendable {
+    case multiCopy
+    case multipleLibraries
     case lockedFolder
     case smartSearch
     case smartCleanup
@@ -13,6 +16,8 @@ enum PlusFeature: String, Identifiable, Sendable {
 
     var headline: String {
         switch self {
+        case .multiCopy: return "Keep two independent cloud copies"
+        case .multipleLibraries: return "Keep libraries cleanly separated"
         case .lockedFolder: return "Keep private photos out of sight"
         case .smartSearch: return "Find receipts, text and scenes"
         case .smartCleanup: return "Reclaim space in minutes"
@@ -23,6 +28,10 @@ enum PlusFeature: String, Identifiable, Sendable {
 
     var subtitle: String {
         switch self {
+        case .multiCopy:
+            return "Back up each photo to two providers, verify every part and repair missing copies automatically."
+        case .multipleLibraries:
+            return "Create separate Personal, Work or Family libraries on any supported provider and switch in one tap."
         case .lockedFolder:
             return "Hide sensitive photos behind Face ID or your passcode, synced encrypted across your devices."
         case .smartSearch:
@@ -51,7 +60,14 @@ final class PlusStore: ObservableObject {
     /// Plus is enabled on `phase2_plus` (Wave 1). Free backup, restore, encryption and Free Up Space never depend on it.
     static let offered = true
 
-    @Published private(set) var isPlus = false
+    @Published private(set) var isPlus = false {
+        didSet {
+            let value = isPlus
+            Self.cachedIsPlus.withLock { $0 = value }
+        }
+    }
+    private nonisolated static let cachedIsPlus = OSAllocatedUnfairLock(initialState: false)
+    nonisolated static var isPlusSnapshot: Bool { cachedIsPlus.withLock { $0 } }
     @Published private(set) var activeProductId: String?
     @Published private(set) var products: [Product] = []
     @Published private(set) var busy = false

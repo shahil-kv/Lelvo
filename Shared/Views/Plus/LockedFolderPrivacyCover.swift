@@ -1,39 +1,111 @@
 import SwiftUI
 
-/// Ente "Hide content" / Immich #28999 fix: when Locked Folder is unlocked, blur the window in the app
-/// switcher and Control Center so sensitive thumbnails never appear in the snapshot.
-///
-/// Auto-lock grace still applies on resume (Ente). This cover is independent of that grace — content is
-/// hidden the moment the scene leaves `.active`, even for a 1-second peek.
+/// Blurs sensitive content in the app switcher when Locked Folder is open OR when full App Lock is enabled,
+/// and prompts for biometrics on resume when App Lock is on.
 struct LockedFolderPrivacyCover: ViewModifier {
     @ObservedObject private var locked = LockedFolderStore.shared
+    @AppStorage(Prefs.Key.appLockEnabled) private var appLockEnabled = false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var appUnlocked = true
+    @State private var unlocking = false
+    @State private var authError: String?
+
+    private var needsAppUnlock: Bool {
+        appLockEnabled && !appUnlocked
+    }
+
+    private var showSwitcherBlur: Bool {
+        (locked.unlockedThisSession || appLockEnabled) && scenePhase != .active
+    }
 
     func body(content: Content) -> some View {
-        content.overlay {
-            if locked.unlockedThisSession, scenePhase != .active {
-                ZStack {
-                    Rectangle().fill(.ultraThickMaterial)
-                    VStack(spacing: 12) {
-                        Image(systemName: "lock.fill")
-                            .font(.largeTitle)
-                            .foregroundStyle(.secondary)
-                        Text("Locked Folder")
-                            .font(.headline)
-                            .foregroundStyle(.secondary)
+        content
+            .overlay {
+                if needsAppUnlock {
+                    ZStack {
+                        Rectangle().fill(.ultraThickMaterial)
+                        VStack(spacing: DS.Spacing.md) {
+                            LelvoMark()
+                                .fill(Brand.gradient(for: colorScheme))
+                                .aspectRatio(LelvoMark.aspectRatio, contentMode: .fit)
+                                .frame(width: 56)
+                            Text("Lelvo is locked")
+                                .font(.title3.weight(.semibold))
+                            Button {
+                                Task { await unlockApp() }
+                            } label: {
+                                HStack(spacing: DS.Spacing.xs) {
+                                    if unlocking { ProgressView().controlSize(.small) }
+                                    Text("Unlock with \(BiometricGate.biometryTitle)")
+                                        .font(.headline)
+                                }
+                                .padding(.horizontal, DS.Spacing.lg)
+                                .padding(.vertical, DS.Spacing.sm)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(unlocking)
+                            if let authError {
+                                Text(authError)
+                                    .font(.caption)
+                                    .foregroundStyle(DS.ColorToken.destructive)
+                            }
+                        }
+                        .padding(DS.Spacing.xl)
                     }
+                    .ignoresSafeArea()
+                } else if showSwitcherBlur {
+                    ZStack {
+                        Rectangle().fill(.ultraThickMaterial)
+                        VStack(spacing: DS.Spacing.sm) {
+                            Image(systemName: "lock.fill")
+                                .font(.largeTitle)
+                                .foregroundStyle(.secondary)
+                            Text(locked.unlockedThisSession ? "Locked Folder" : "Lelvo")
+                                .font(.headline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .ignoresSafeArea()
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
                 }
-                .ignoresSafeArea()
-                .accessibilityHidden(true)
-                .transition(.opacity)
             }
+            .animation(nil, value: scenePhase)
+            .onAppear {
+                if appLockEnabled {
+                    appUnlocked = false
+                    Task { await unlockApp() }
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background && appLockEnabled {
+                    appUnlocked = false
+                    authError = nil
+                } else if phase == .active && needsAppUnlock {
+                    Task { await unlockApp() }
+                }
+            }
+    }
+
+    private func unlockApp() async {
+        guard !unlocking else { return }
+        unlocking = true
+        authError = nil
+        defer { unlocking = false }
+        do {
+            try await BiometricGate.unlock(reason: "Unlock Lelvo")
+            appUnlocked = true
+        } catch BiometricGate.Failure.cancelled {
+            // Stay locked; user can tap Unlock again.
+        } catch {
+            authError = (error as? LocalizedError)?.errorDescription ?? "Couldn't unlock. Try again."
         }
-        .animation(nil, value: scenePhase)
     }
 }
 
 extension View {
-    /// Blur Locked Folder content in the app switcher while the unlock session is open.
+    /// Blur Locked Folder / App Lock content in the app switcher and gate launch when App Lock is enabled.
     func lockedFolderPrivacyCover() -> some View {
         modifier(LockedFolderPrivacyCover())
     }

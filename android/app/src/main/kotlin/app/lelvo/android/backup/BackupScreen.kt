@@ -410,6 +410,10 @@ fun BackupScreen(
                     )
                 }
             }
+            item("destinations") {
+                HorizontalDivider(Modifier.padding(top = 8.dp))
+                MultiCopySection(app = app, backedUpCount = stats.backedUp)
+            }
             item("tools") {
                 HorizontalDivider(Modifier.padding(top = 8.dp))
                 Text("Tools", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
@@ -417,7 +421,7 @@ fun BackupScreen(
                 ToolRow("Free up space", "Remove backed-up photos from this phone", R.drawable.ic_phone) { page = Page.FreeUp }
                 ToolRow("Save all to this phone", "Download ${app.library.words.yourLibrary} here", R.drawable.ic_download) { page = Page.SaveAll }
                 if (PlusStore.OFFERED) {
-                    ToolRow("Extra copies and duplicates", "Find copies you don't need", R.drawable.ic_collections) { page = Page.Duplicates }
+                    ToolRow("Smart Cleanup", "Similar shots, screenshots, large videos and duplicates", R.drawable.ic_auto_awesome) { page = Page.Duplicates }
                     ToolRow("Second copy to a folder", "Keep another copy on a drive you choose", R.drawable.ic_folder) { page = Page.SecondCopy }
                 }
                 var rescanning by remember { mutableStateOf(false) }

@@ -32,6 +32,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +44,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import app.lelvo.android.ui.PlusBadge
+import app.lelvo.core.backup.MultiCopyPlan
+import app.lelvo.data.PlusFeature
+import app.lelvo.data.PlusStore
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentType
@@ -85,6 +90,8 @@ fun LibrariesScreen(app: LelvoApp, onClose: () -> Unit) {
     var switching by remember { mutableStateOf<ChannelChoice?>(null) }
     var renaming by remember { mutableStateOf<ChannelChoice?>(null) }
     var creating by remember { mutableStateOf<LibrarySetup?>(null) }
+    var showPlusPaywall by remember { mutableStateOf(false) }
+    val isPlus by app.plus.isPlus.collectAsState()
     val currentLocation = app.library.location
     val words = app.library.words
     val isDrive = !app.library.usesTelegram
@@ -180,25 +187,43 @@ fun LibrariesScreen(app: LelvoApp, onClose: () -> Unit) {
                     }
                 },
             )
+            val needsPlusToCreate = PlusStore.OFFERED &&
+                !MultiCopyPlan.canCreateAdditionalLibrary(libraries?.size ?: 0, isPlus)
             ListItem(
                 leadingContent = { Icon(painterResource(R.drawable.ic_add_circle), null) },
-                headlineContent = { Text("New library") },
+                headlineContent = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("New library")
+                        if (needsPlusToCreate) PlusBadge()
+                    }
+                },
                 supportingContent = { Text("Empty and end-to-end encrypted. Your current library stays as it is.", color = MaterialTheme.colorScheme.onSurfaceVariant) },
                 modifier = Modifier.clickable(enabled = busy == null) {
-                    creating = LibrarySetup(
-                        library = app.library,
-                        scope = scope,
-                        beforeCreate = {
-                            app.model.prepareForLibraryChange()
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { app.store.deleteAll() }
-                        },
-                        staging = java.io.File(app.noBackupFilesDir, "staging"),
-                    ).also { it.forDrive = isDrive; it.load() }
+                    if (needsPlusToCreate) {
+                        showPlusPaywall = true
+                    } else {
+                        creating = LibrarySetup(
+                            library = app.library,
+                            scope = scope,
+                            beforeCreate = {
+                                app.model.prepareForLibraryChange()
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { app.store.deleteAll() }
+                            },
+                            staging = java.io.File(app.noBackupFilesDir, "staging"),
+                        ).also { it.forDrive = isDrive; it.load() }
+                    }
                 },
             )
         }
     }
 
+    if (showPlusPaywall) {
+        PlusPaywallSheet(
+            app = app,
+            feature = PlusFeature.MultipleLibraries,
+            onDismiss = { showPlusPaywall = false },
+        )
+    }
     switching?.let { c ->
         SwitchDialog(c, words.name, onDismiss = { switching = null }) { secret, fail ->
             busy = "Switching to ${c.title}…"
