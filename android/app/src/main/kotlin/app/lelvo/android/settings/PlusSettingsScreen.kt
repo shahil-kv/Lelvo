@@ -11,14 +11,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -59,10 +55,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.lelvo.android.BuildConfig
 import app.lelvo.android.LelvoApp
 import app.lelvo.android.R
+import app.lelvo.android.brand.StaticMark
 import app.lelvo.android.ui.PlusBadge
 import app.lelvo.android.ui.theme.Lelvo
 import app.lelvo.data.PlusFeature
@@ -79,12 +75,7 @@ fun PlusSettingsScreen(app: LelvoApp, onBack: () -> Unit) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Lelvo Plus")
-                        PlusBadge()
-                    }
-                },
+                title = { Text("Lelvo Plus") },
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(painterResource(R.drawable.ic_arrow_back), "Back") }
                 },
@@ -107,7 +98,7 @@ fun PlusSettingsScreen(app: LelvoApp, onBack: () -> Unit) {
                 .fillMaxSize()
                 .padding(pad)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 14.dp),
+                .padding(horizontal = 20.dp, vertical = 16.dp),
         )
     }
 }
@@ -144,6 +135,13 @@ fun PlusPaywallSheet(
     }
 }
 
+private data class BenefitRowModel(
+    val icon: Int,
+    val title: String,
+    val detail: String,
+    val feature: PlusFeature,
+)
+
 @Composable
 private fun PlusPaywallBody(
     app: LelvoApp,
@@ -171,37 +169,62 @@ private fun PlusPaywallBody(
         if (isPlus && contextFeature != null) onUnlocked()
     }
 
+    val benefits = remember(contextFeature) {
+        val base = listOf(
+            BenefitRowModel(R.drawable.ic_cloud_done, "Two-cloud backup & repair", "Telegram + Google Drive with 1-tap repair", PlusFeature.MultiCopy),
+            BenefitRowModel(R.drawable.ic_lock, "Locked folder & App Lock", "Hide private photos behind your phone lock, synced encrypted", PlusFeature.LockedFolder),
+            BenefitRowModel(R.drawable.ic_search, "Smart search & OCR", "Find receipts, text and scenes on your phone", PlusFeature.SmartSearch),
+            BenefitRowModel(R.drawable.ic_auto_awesome, "Smart cleanup & libraries", "Bursts, large videos and separate Personal/Work vaults", PlusFeature.SmartCleanup),
+        )
+        if (contextFeature == null) base
+        else {
+            val match = base.firstOrNull { it.feature == contextFeature }
+            if (match == null) base else listOf(match) + base.filterNot { it == match }
+        }
+    }
+
     Column(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // Eyebrow + bold headline
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (contextFeature != null) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    Text(
-                        "Lelvo Plus",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    PlusBadge()
+        // Calm centered hero
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = palette.accentSoft,
+                border = BorderStroke(0.75.dp, palette.hairline),
+            ) {
+                Box(modifier = Modifier.size(52.dp), contentAlignment = Alignment.Center) {
+                    StaticMark(width = 32.dp)
                 }
             }
-            Text(
-                contextFeature?.headline ?: "Own your photos,\nkeep every extra tool.",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-            )
-            if (contextFeature != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text(
-                    contextFeature.subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
+                    "Lelvo Plus",
+                    style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                PlusBadge()
             }
+            Text(
+                contextFeature?.headline ?: "Your photos, twice as safe.",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                contextFeature?.subtitle ?: "Every extra tool — on top of free backup, restore and encryption.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
         }
 
         if (isPlus) {
@@ -230,91 +253,116 @@ private fun PlusPaywallBody(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            "Every Plus tool is unlocked on this phone.",
+                            "All Plus tools are unlocked on this phone.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
             }
-        } else {
-            // Dynamic value pill (updates live with selected plan)
-            val pillText = when (selectedPlanId) {
-                PlusStore.YEARLY_ID -> "Price of one good meal a year · funds dev & store fees"
-                PlusStore.MONTHLY_ID -> "Independent & ad-free · cancel anytime"
-                else -> "Pay once, own Plus forever · backs the roadmap"
-            }
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = palette.surfaceContainer,
-                    border = BorderStroke(0.75.dp, palette.hairline),
+        }
+
+        // Value first — 4 airy rows, zero extra boxes
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            benefits.forEach { item ->
+                val isContext = contextFeature == item.feature
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        pillText,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (isContext) palette.accent else palette.accentSoft),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painterResource(item.icon),
+                            contentDescription = null,
+                            tint = if (isContext) MaterialTheme.colorScheme.onPrimary else palette.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(item.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
+        }
 
-            // 2-column Yearly & Monthly cards + full-width Founding Lifetime card
+        // Clean 3-row plan selector with everyday psychology anchors
+        if (!isPlus) {
             val yearly = offers.firstOrNull { it.productId == PlusStore.YEARLY_ID }
             val monthly = offers.firstOrNull { it.productId == PlusStore.MONTHLY_ID }
             val lifetime = offers.firstOrNull { it.productId == PlusStore.LIFETIME_ID }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Max)
-                    .padding(top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                GridPlanCard(
-                    name = "Yearly",
-                    subtitle = "Best value · billed yearly",
+                PlanRow(
+                    title = "Yearly",
+                    badge = "SAVE 44%",
+                    subtitle = "Less than a meal a year · $1.67/mo",
                     price = yearly?.formattedPrice ?: if (BuildConfig.DEBUG) "$19.99" else "…",
                     unit = "/year",
-                    floatingBadge = "SAVE 44%",
                     selected = selectedPlanId == PlusStore.YEARLY_ID,
                     onClick = { onSelectPlan(PlusStore.YEARLY_ID) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
                 )
-                GridPlanCard(
-                    name = "Monthly",
-                    subtitle = "Flexible, cancel anytime",
+                PlanRow(
+                    title = "Monthly",
+                    badge = null,
+                    subtitle = "Less than a coffee a month",
                     price = monthly?.formattedPrice ?: if (BuildConfig.DEBUG) "$2.99" else "…",
                     unit = "/mo",
-                    floatingBadge = null,
                     selected = selectedPlanId == PlusStore.MONTHLY_ID,
                     onClick = { onSelectPlan(PlusStore.MONTHLY_ID) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
+                )
+                PlanRow(
+                    title = "Founding Lifetime",
+                    badge = null,
+                    subtitle = "Pay once, yours forever",
+                    price = lifetime?.formattedPrice ?: if (BuildConfig.DEBUG) "$49" else "…",
+                    unit = "once",
+                    selected = selectedPlanId == PlusStore.LIFETIME_ID,
+                    onClick = { onSelectPlan(PlusStore.LIFETIME_ID) },
                 )
             }
+        }
 
-            LifetimePlanCard(
-                price = lifetime?.formattedPrice ?: if (BuildConfig.DEBUG) "$49" else "…",
-                selected = selectedPlanId == PlusStore.LIFETIME_ID,
-                onClick = { onSelectPlan(PlusStore.LIFETIME_ID) },
+        if (error != null) {
+            StatusBanner(error!!, palette.red)
+        } else if (status != null) {
+            StatusBanner(status!!, palette.green)
+        }
+
+        if (includeInlineCta && !isPlus) {
+            StickyPlusCtaBar(app = app, selectedPlanId = selectedPlanId, showTopDivider = false)
+        }
+
+        // Quiet footer below the fold
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                "Independent, private and ad-free. If Plus ends, your photos, extra libraries and Locked folder always stay viewable and exportable.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
             )
-
-            // Restore & Redeem inline
             Row(
-                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TextButton(onClick = { app.plus.restore() }, enabled = !busy) {
-                    Text("Restore Purchase", fontWeight = FontWeight.SemiBold)
+                    Text("Restore purchases", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Text("·", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 TextButton(
@@ -325,54 +373,9 @@ private fun PlusPaywallBody(
                     },
                     enabled = !busy,
                 ) {
-                    Text("Redeem Code", fontWeight = FontWeight.SemiBold)
+                    Text("Redeem code", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-        }
-
-        if (error != null) {
-            StatusBanner(error!!, palette.red)
-        } else if (status != null) {
-            StatusBanner(status!!, palette.green)
-        }
-
-        // What's in Lelvo Plus checklist
-        Text(
-            "What’s in Lelvo Plus",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-        )
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            FeatureCheckRow("Multi-Copy Backup", "Keep verified copies on two clouds with 1-tap repair", highlighted = contextFeature == PlusFeature.MultiCopy)
-            FeatureCheckRow("Multiple Libraries", "Separate Personal, Work and Family libraries cleanly", highlighted = contextFeature == PlusFeature.MultipleLibraries)
-            FeatureCheckRow("Locked Folder", "Hide private photos behind your phone lock, synced encrypted", highlighted = contextFeature == PlusFeature.LockedFolder)
-            FeatureCheckRow("Smart Search", "Find receipts, text and scenes privately on this device", highlighted = contextFeature == PlusFeature.SmartSearch)
-            FeatureCheckRow("Smart Cleanup", "Similar bursts, screenshots, large videos and blurry shots", highlighted = contextFeature == PlusFeature.SmartCleanup)
-            FeatureCheckRow("Memories Themes & Folder Backup", "Theme stories plus a decrypted second copy on your drive", highlighted = contextFeature == PlusFeature.MemoriesThemes || contextFeature == PlusFeature.FolderBackup)
-        }
-
-        // Transparent indie card
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = palette.surfaceContainer,
-            border = BorderStroke(0.75.dp, palette.hairline),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text("Why Lelvo Plus exists", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Text(
-                    "Built independently with no ads, no tracking, and no cloud markups. Plus covers Apple & Google developer fees, test devices, and the time to keep core backup, restore, and encryption free.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-
-        if (includeInlineCta && !isPlus) {
-            StickyPlusCtaBar(app = app, selectedPlanId = selectedPlanId, showTopDivider = false)
         }
 
         if (BuildConfig.DEBUG) {
@@ -391,6 +394,81 @@ private fun PlusPaywallBody(
                     app.plus.debugUnlocked = enabled
                     if (enabled) onUnlocked()
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlanRow(
+    title: String,
+    badge: String?,
+    subtitle: String,
+    price: String,
+    unit: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = Lelvo.colors
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) palette.accentSoft else palette.surfaceContainer,
+        border = BorderStroke(
+            width = if (selected) 1.75.dp else 0.75.dp,
+            color = if (selected) palette.accent else palette.hairline,
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .semantics { this.selected = selected }
+            .clickable(role = Role.RadioButton, onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 15.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(21.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) palette.accent else palette.hairline.copy(alpha = 0.35f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Icon(
+                        painterResource(R.drawable.ic_check),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    if (badge != null) {
+                        Text(
+                            badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier
+                                .background(palette.accent, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            Column(horizontalAlignment = Alignment.End) {
+                Text(price, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(unit, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -416,22 +494,15 @@ private fun StickyPlusCtaBar(
         else -> yearly ?: offers.firstOrNull()
     }
 
-    val ctaMain = when {
-        selectedOffer == null -> "Loading Google Play prices…"
-        selectedPlanId == PlusStore.YEARLY_ID && yearly?.hasFreeTrial != false -> "Start 7-Day Free Trial"
-        selectedPlanId == PlusStore.YEARLY_ID -> "Continue with Yearly"
-        selectedPlanId == PlusStore.MONTHLY_ID -> "Continue with Monthly"
+    val ctaMain = when (selectedPlanId) {
+        PlusStore.YEARLY_ID -> if (yearly?.hasFreeTrial != false) "Start 7-Day Free Trial" else "Continue with Yearly"
+        PlusStore.MONTHLY_ID -> "Continue with Monthly"
         else -> "Unlock Founding Lifetime"
     }
-    val ctaSub = when (selectedPlanId) {
-        PlusStore.YEARLY_ID -> "then ${yearly?.formattedPrice ?: "$19.99"} per year"
-        PlusStore.MONTHLY_ID -> "${monthly?.formattedPrice ?: "$2.99"} per month · cancel anytime"
-        else -> "${lifetime?.formattedPrice ?: "$49"} one-time · no subscription"
-    }
     val ctaNote = when (selectedPlanId) {
-        PlusStore.YEARLY_ID -> "✓ No payment today · Photos stay yours even if Plus ends"
-        PlusStore.MONTHLY_ID -> "✓ Cancel anytime in Google Play · Photos stay yours even if Plus ends"
-        else -> "✓ Pay once, keep forever · Photos stay yours even if Plus ends"
+        PlusStore.YEARLY_ID -> "No payment today · Then ${yearly?.formattedPrice ?: "$19.99"}/year · Cancel anytime"
+        PlusStore.MONTHLY_ID -> "${monthly?.formattedPrice ?: "$2.99"}/month · Cancel anytime in Google Play"
+        else -> "One-time ${lifetime?.formattedPrice ?: "$49"} · No subscription · Keep forever"
     }
 
     Surface(color = MaterialTheme.colorScheme.surface) {
@@ -449,15 +520,19 @@ private fun StickyPlusCtaBar(
                 onClick = {
                     if (activity != null && selectedOffer != null) {
                         app.plus.launchPurchase(activity, selectedOffer)
+                    } else {
+                        app.plus.startConnection()
                     }
                 },
-                enabled = !busy && activity != null && selectedOffer != null,
+                enabled = !busy,
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                 ),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
             ) {
                 if (busy) {
                     CircularProgressIndicator(
@@ -466,13 +541,7 @@ private fun StickyPlusCtaBar(
                         color = MaterialTheme.colorScheme.onPrimary,
                     )
                 } else {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(vertical = 4.dp),
-                    ) {
-                        Text(ctaMain, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        Text(ctaSub, style = MaterialTheme.typography.labelSmall)
-                    }
+                    Text(ctaMain, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 }
             }
             Text(
@@ -481,161 +550,6 @@ private fun StickyPlusCtaBar(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
-        }
-    }
-}
-
-@Composable
-private fun GridPlanCard(
-    name: String,
-    subtitle: String,
-    price: String,
-    unit: String,
-    floatingBadge: String?,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val palette = Lelvo.colors
-    Box(modifier = modifier) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = if (selected) palette.accentSoft else palette.surfaceContainer,
-            border = BorderStroke(
-                width = if (selected) 1.75.dp else 0.75.dp,
-                color = if (selected) palette.accent else palette.hairline,
-            ),
-            modifier = Modifier
-                .fillMaxSize()
-                .clip(RoundedCornerShape(16.dp))
-                .semantics { this.selected = selected }
-                .clickable(role = Role.RadioButton, onClick = onClick),
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        RadioCircle(selected)
-                    }
-                    Text(
-                        subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(price, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
-                    Text(unit, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-        if (floatingBadge != null) {
-            Text(
-                floatingBadge,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .offset(x = 12.dp, y = (-9).dp)
-                    .background(palette.accent, RoundedCornerShape(999.dp))
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun LifetimePlanCard(
-    price: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val palette = Lelvo.colors
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = if (selected) palette.accentSoft else palette.surfaceContainer,
-        border = BorderStroke(
-            width = if (selected) 1.75.dp else 0.75.dp,
-            color = if (selected) palette.accent else palette.hairline,
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .semantics { this.selected = selected }
-            .clickable(role = Role.RadioButton, onClick = onClick),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Founding Lifetime", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Text(
-                    "One-time purchase · No subscription",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Text(price, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-            RadioCircle(selected)
-        }
-    }
-}
-
-@Composable
-private fun RadioCircle(selected: Boolean) {
-    val palette = Lelvo.colors
-    Box(
-        modifier = Modifier
-            .size(20.dp)
-            .clip(CircleShape)
-            .background(if (selected) palette.accent else palette.hairline.copy(alpha = 0.35f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (selected) {
-            Icon(
-                painterResource(R.drawable.ic_check),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.size(13.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun FeatureCheckRow(title: String, subtitle: String, highlighted: Boolean = false) {
-    val palette = Lelvo.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (highlighted) palette.accentSoft else Color.Transparent)
-            .padding(horizontal = if (highlighted) 10.dp else 0.dp, vertical = if (highlighted) 8.dp else 0.dp),
-        horizontalArrangement = Arrangement.spacedBy(11.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Icon(
-            painterResource(R.drawable.ic_check_circle),
-            contentDescription = null,
-            tint = if (highlighted) palette.accent else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier
-                .padding(top = 2.dp)
-                .size(18.dp),
-        )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
