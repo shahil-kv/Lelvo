@@ -4,7 +4,7 @@
 </h1>
 
 <p align="center">
-  Your photos, backed up to your own Telegram.
+  Your photos, end-to-end encrypted in your own cloud — Google Drive or Telegram.
 </p>
 
 <p align="center">
@@ -30,17 +30,14 @@
 
 <img src="docs/images/readme-hero.jpg" alt="Lelvo on iPhone: the photo timeline, a photo open full screen, Collections, and the Backup tab">
 
-Lelvo backs up every photo and video, in original quality and end-to-end encrypted, to a private channel in your own
-Telegram account. Phone and cloud photos sit together in one fast timeline on iPhone, Mac and Android. There are no
-Lelvo servers, no account, no ads and no tracking, and the code is open source under GPL-3.0.
+Lelvo backs up every photo and video, in original quality and end-to-end encrypted, to **your own cloud storage provider** — a private `Lelvo` folder in your own **Google Drive** (using only the restricted `drive.file` scope) or a private channel in your own **Telegram** account. Phone and cloud photos sit together in one fast, native timeline on iPhone, Mac (Swift) and Android (Kotlin). There are no Lelvo servers, no account, no subscription, no ads and no tracking, and the code is open source under GPL-3.0.
 
-Telegram can't read your photos, and neither can we. Restore a whole library by signing in on a new phone, free up
-space safely, and leave any time: the [storage format](docs/CLOUD_FORMAT.md) is public.
+Your storage provider can't read your photos, and neither can we. Restore a whole library by signing in on a new device, free up space safely, and leave any time: the [storage format](docs/CLOUD_FORMAT.md) is public.
 
 [Explore all features →](docs/FEATURES.md)
 
 > [!NOTE]
-> Lelvo uses the Telegram API. It is an independent app, not made, endorsed or supported by Telegram.
+> Lelvo connects directly to your own Google Drive (via the `drive.file` scope) or Telegram account (via the Telegram API). It is an independent app, not made, endorsed or supported by Google or Telegram.
 
 ## Install
 

@@ -25,11 +25,11 @@ WORDMARK_LINK = '<a class="wordmark" href="./" aria-label="Lelvo home">'
 # about, since the Markdown heading alone ("Changelog") is too short for search results.
 PAGES = [
     ("PRIVACY.md", "privacy", "Lelvo privacy policy: no servers, your photos stay yours",
-     "Lelvo's privacy policy: Lelvo has no servers and never receives your data. Your photos go from your device to your own Telegram account."),
-    ("docs/CHANGELOG.md", "changelog", "Lelvo changelog: what's new for iPhone and Mac",
-     "What's new in each version of Lelvo for iPhone and Mac: new features and fixes in the free photo backup to your own Telegram."),
-    ("docs/ABOUT.md", "about", "About Lelvo, the free photo backup to your own Telegram",
-     "Lelvo is a free, open source photo backup for iPhone and Mac, made by Shahil. Your originals go to a private channel in your own Telegram account."),
+     "Lelvo's privacy policy: Lelvo has no servers and never receives your data. Your photos go encrypted from your device to your own storage provider."),
+    ("docs/CHANGELOG.md", "changelog", "Lelvo changelog: what's new for iPhone, Mac and Android",
+     "What's new in each version of Lelvo for iPhone, Mac and Android: new features and fixes in the free photo backup to your own storage provider."),
+    ("docs/ABOUT.md", "about", "About Lelvo: encrypted photo backup to your own provider",
+     "Lelvo is a free, open source photo backup for iPhone, Mac and Android, made by Shahil. Your originals go encrypted to your own Google Drive or Telegram."),
 ]
 
 
