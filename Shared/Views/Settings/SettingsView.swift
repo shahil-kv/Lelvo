@@ -20,6 +20,7 @@ struct SettingsView: View {
     @State private var confirmReset = false
     @State private var confirmSwitch = false
     @State private var deleting = false
+    @State private var showHowBackupWorks = false
 
     private var env: AppEnvironment { AppEnvironment.shared }
     @Environment(\.dismiss) private var dismiss
@@ -133,6 +134,9 @@ struct SettingsView: View {
                 }
 
                 Section("Help") {
+                    Button { showHowBackupWorks = true } label: {
+                        ToolLabel("How backup works", "Visual guide to icons, freeing space and restoring", symbol: "sparkles", tint: DS.ColorToken.brand)
+                    }
                     Link(destination: AppLinks.faq) {
                         ToolLabel("Questions and answers", symbol: "questionmark.circle.fill", tint: .teal)
                     }
@@ -197,6 +201,12 @@ struct SettingsView: View {
                 libraryName = await env.library.title()
                 // Telegram deletes inactive accounts; Drive doesn't, so there's nothing to warn about there.
                 if env.usesTelegram { accountTtl = await env.td.accountTtlDays() }
+            }
+            .sheet(isPresented: $showHowBackupWorks) {
+                HowBackupWorksSheet()
+                    #if os(iOS)
+                    .presentationDetents([.large])
+                    #endif
             }
             .alert("Sign out of Lelvo?", isPresented: $confirmReset) {
                 Button("Cancel", role: .cancel) {}
@@ -1073,11 +1083,68 @@ struct StorageSettingsView: View {
     @AppStorage(Prefs.Key.cacheCapMB) private var cacheCapMB = 1000
     @AppStorage(Prefs.Key.thumbnailCacheMB) private var thumbnailCacheMB = 300
     @State private var usage: CloudMediaService.CacheUsage?
+    @State private var mediaBreakdown: MediaBreakdown?
     @State private var clearing = false
     private var env: AppEnvironment { AppEnvironment.shared }
 
+    private struct MediaBreakdown {
+        let photoBytes: Int64
+        let videoBytes: Int64
+        let liveBytes: Int64
+        let photoCount: Int
+        let videoCount: Int
+        let liveCount: Int
+        var total: Int64 { max(photoBytes + videoBytes + liveBytes, 1) }
+    }
+
     var body: some View {
         Form {
+            if let mb = mediaBreakdown, (mb.photoCount + mb.videoCount + mb.liveCount) > 0 {
+                Section {
+                    GeometryReader { geo in
+                        let w = max(geo.size.width, 1)
+                        HStack(spacing: 2) {
+                            if mb.videoBytes > 0 {
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(DS.ColorToken.brand)
+                                    .frame(width: max(6, w * CGFloat(mb.videoBytes) / CGFloat(mb.total)))
+                            }
+                            if mb.photoBytes > 0 {
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(Color.teal)
+                                    .frame(width: max(6, w * CGFloat(mb.photoBytes) / CGFloat(mb.total)))
+                            }
+                            if mb.liveBytes > 0 {
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(DS.ColorToken.attention)
+                                    .frame(width: max(6, w * CGFloat(mb.liveBytes) / CGFloat(mb.total)))
+                            }
+                        }
+                    }
+                    .frame(height: 10)
+                    .padding(.vertical, 4)
+
+                    LabeledContent {
+                        Text("\(mb.videoCount.formatted()) · \(Format.bytes(mb.videoBytes))").monospacedDigit().foregroundStyle(.secondary)
+                    } label: {
+                        Label("Videos", systemImage: "video.fill").foregroundStyle(DS.ColorToken.brand)
+                    }
+                    LabeledContent {
+                        Text("\(mb.photoCount.formatted()) · \(Format.bytes(mb.photoBytes))").monospacedDigit().foregroundStyle(.secondary)
+                    } label: {
+                        Label("Photos", systemImage: "photo.fill").foregroundStyle(.teal)
+                    }
+                    if mb.liveCount > 0 {
+                        LabeledContent {
+                            Text("\(mb.liveCount.formatted()) · \(Format.bytes(mb.liveBytes))").monospacedDigit().foregroundStyle(.secondary)
+                        } label: {
+                            Label("Live Photos", systemImage: "livephoto").foregroundStyle(DS.ColorToken.attention)
+                        }
+                    }
+                } header: { Text("Backed-up library breakdown") } footer: {
+                    Text("Total original size of items verified in \(StorageWords.current.yourLibrary).")
+                }
+            }
             Section {
                 LabeledContent("Thumbnails", value: usage.map { Format.bytes($0.thumbnails) } ?? "…")
                 LabeledContent("Viewed photos", value: usage.map { Format.bytes($0.originals) } ?? "…")
@@ -1114,7 +1181,30 @@ struct StorageSettingsView: View {
     }
 
     private func refresh() {
-        Task.detached { let u = AppEnvironment.shared.media.cacheUsage; await MainActor.run { usage = u } }
+        Task.detached {
+            let u = AppEnvironment.shared.media.cacheUsage
+            let items = (try? AppEnvironment.shared.store.items(status: .backedUp)) ?? []
+            var pBytes: Int64 = 0, vBytes: Int64 = 0, lBytes: Int64 = 0
+            var pCount = 0, vCount = 0, lCount = 0
+            for item in items {
+                let sz = item.fileSize + (item.pairedVideoSize ?? 0)
+                if (item.duration ?? 0) > 0 && item.pairedVideoSize == nil {
+                    vBytes += sz; vCount += 1
+                } else if item.pairedVideoSize != nil {
+                    lBytes += sz; lCount += 1
+                } else {
+                    pBytes += sz; pCount += 1
+                }
+            }
+            let breakdown = MediaBreakdown(
+                photoBytes: pBytes, videoBytes: vBytes, liveBytes: lBytes,
+                photoCount: pCount, videoCount: vCount, liveCount: lCount
+            )
+            await MainActor.run {
+                usage = u
+                mediaBreakdown = breakdown
+            }
+        }
     }
 }
 

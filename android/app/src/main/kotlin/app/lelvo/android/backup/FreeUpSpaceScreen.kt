@@ -3,7 +3,10 @@ package app.lelvo.android.backup
 import android.app.Activity
 import android.os.Build
 import android.provider.MediaStore
+import android.text.format.DateUtils
 import android.text.format.Formatter
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.FilterChip
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -94,6 +97,7 @@ fun FreeUpSpaceScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mo
     var previews by remember { mutableStateOf<Map<String, Any>>(emptyMap()) }
     val reduceMotion = rememberReduceMotion()
     var reload by remember { mutableIntStateOf(0) }
+    var sortMode by remember { mutableStateOf("largest") }
 
     LaunchedEffect(reload) {
         val found = service.candidates()
@@ -240,12 +244,31 @@ fun FreeUpSpaceScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mo
                 Note("Android asks you to confirm. Removed items go to the trash on this phone for 30 days; empty it to get the space back right away. They stay in Lelvo as cloud items.")
             }
             if (verified.isNotEmpty()) {
-                item("safeHeader") { Header("Safe to remove") }
-                items(verified.take(200), key = { it.id }) { item ->
-                    ListItem(headlineContent = { Text(item.filename, maxLines = 1) },
-                        trailingContent = { Text(Formatter.formatShortFileSize(context, item.fileSize + (item.pairedVideoSize ?: 0))) })
+                item("safeHeader") {
+                    Header("Safe to remove")
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(selected = sortMode == "largest", onClick = { sortMode = "largest" }, label = { Text("Largest") })
+                        FilterChip(selected = sortMode == "longest", onClick = { sortMode = "longest" }, label = { Text("Longest videos") })
+                        FilterChip(selected = sortMode == "newest", onClick = { sortMode = "newest" }, label = { Text("Newest") })
+                    }
                 }
-                if (verified.size > 200) item("more") { Note("…and ${verified.size - 200} more") }
+                val displayed = when (sortMode) {
+                    "longest" -> verified.filter { (it.duration ?: 0.0) > 0.0 }.sortedByDescending { it.duration ?: 0.0 }
+                    "newest" -> verified.sortedByDescending { it.createdAt ?: 0L }
+                    else -> verified.sortedByDescending { it.fileSize + (it.pairedVideoSize ?: 0L) }
+                }
+                items(displayed.take(200), key = { it.id }) { item ->
+                    val dur = item.duration?.takeIf { it > 0.0 }?.let { DateUtils.formatElapsedTime(Math.round(it)) }
+                    ListItem(
+                        headlineContent = { Text(item.filename, maxLines = 1) },
+                        supportingContent = dur?.let { { Text(it) } },
+                        trailingContent = { Text(Formatter.formatShortFileSize(context, item.fileSize + (item.pairedVideoSize ?: 0))) },
+                    )
+                }
+                if (displayed.size > 200) item("more") { Note("…and ${displayed.size - 200} more") }
             }
         }
     }

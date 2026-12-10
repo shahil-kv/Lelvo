@@ -204,13 +204,6 @@ fun CollectionsScreen(app: LelvoApp, onOpen: (CollectionPage) -> Unit, onSetting
                     onOpen = onOpen, onMap = { onOpen(CollectionPage.Places(st.byId.values.toList())) },
                 )
             }
-            if (cloudRows.isNotEmpty()) item("cloud") {
-                Section("Cloud library") {
-                    cloudRows.forEach { row ->
-                        LinkRow(row.filter.title, iconFor(row.filter), row.count) { onOpen(CollectionPage.Grid(row.filter)) }
-                    }
-                }
-            }
             if (st.memories.isNotEmpty()) item("memories") {
                 Section("Memories", seeAll = { onOpen(CollectionPage.MemoryList(st.memories, st.byId)) }) {
                     MemoriesRow(st.memories.take(SHOWN), st.byId, app, onOpen, playlist = st.memories)

@@ -41,6 +41,7 @@ import app.lelvo.android.shell.Messages
 import app.lelvo.android.timeline.icon
 import app.lelvo.android.timeline.listTint
 import app.lelvo.android.ui.theme.Lelvo
+import app.lelvo.core.index.ItemStatus
 import app.lelvo.core.index.GalleryEntry
 import app.lelvo.data.media.MediaDetails
 import java.time.Instant
@@ -126,6 +127,9 @@ internal fun InfoSheet(entry: GalleryEntry, onDismiss: () -> Unit) {
             val badge = entry.badge
             Row(badge.icon, badge.label, badge.explanation(app.library.words), tint = badge.listTint())
             if (item != null) {
+                if (item.status == ItemStatus.BackedUp) {
+                    Row(R.drawable.ic_check_circle, "Verified in ${app.library.words.yourLibrary}", "Size and checksum confirmed.", tint = Lelvo.colors.green)
+                }
                 item.uploadedAt?.let { Row(R.drawable.ic_cloud_upload, "Uploaded", DateUtils.formatDateTime(context, it, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_SHOW_TIME)) }
                 if (item.encrypted) Row(R.drawable.ic_lock, "End-to-end encrypted", "Only your passphrase can open it.")
                 item.verifiedAt?.let { Row(R.drawable.ic_check_circle, "Verified", DateUtils.getRelativeTimeSpanString(it).toString()) }

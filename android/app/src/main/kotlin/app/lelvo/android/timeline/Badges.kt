@@ -73,7 +73,8 @@ internal fun BackupBadge.listTint(): Color =
 /** The small badge on a tile: 7 to 10 dp like the iPhone's, on a half-black circle; it turns while uploading. */
 @Composable
 internal fun BadgeMark(badge: BackupBadge, side: Dp, modifier: Modifier = Modifier) {
-    val size = (side.value * 0.065f).coerceIn(7f, 10f).dp * 1.4f
+    val base = if (side.value < 46f) 5.5f else (side.value * 0.065f).coerceIn(6.5f, 10f)
+    val size = base.dp * 1.4f
     val spin = if (badge == BackupBadge.Uploading && !rememberReduceMotion()) {
         val t = rememberInfiniteTransition(label = "spin")
         val angle by t.animateFloat(0f, 360f, infiniteRepeatable(tween(1_200, easing = LinearEasing), RepeatMode.Restart), label = "angle")

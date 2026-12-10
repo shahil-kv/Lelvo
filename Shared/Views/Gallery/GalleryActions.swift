@@ -158,8 +158,26 @@ enum GalleryActions {
     static func setFavorite(_ entries: [GalleryEntry], _ favorite: Bool) async throws {
         let env = AppEnvironment.shared
         let onDevice = entries.compactMap { $0.asset?.localIdentifier }
-        if !onDevice.isEmpty { try await env.photos.setFavorite(onDevice, favorite) }
-        try MetaSync.shared.change(entries.compactMap(\.item), key: .favorite, value: favorite)
+        var firstError: Error?
+        if !onDevice.isEmpty {
+            do {
+                try await env.photos.setFavorite(onDevice, favorite)
+                await MainActor.run {
+                    NotificationCenter.default.post(name: .photoLibraryChanged, object: nil)
+                }
+            } catch {
+                firstError = error
+            }
+        }
+        let items = entries.compactMap(\.item)
+        if !items.isEmpty {
+            do {
+                _ = try MetaSync.shared.change(items, key: .favorite, value: favorite)
+            } catch {
+                if firstError == nil { firstError = error }
+            }
+        }
+        if let firstError { throw firstError }
     }
 
     /// Whether every entry is a favorite, on this device or in the Telegram library.

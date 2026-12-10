@@ -10,9 +10,7 @@ struct RootView: View {
     @StateObject private var collections = CollectionsModel()
     @StateObject private var search = SearchModel()
     @AppStorage(Prefs.Key.communityNoteShown) private var communityNoteShown = false
-    @AppStorage(Prefs.Key.howBackupWorksShown) private var howBackupWorksShown = false
     @State private var showingCommunityNote = false
-    @State private var showingHowBackupWorks = false
     @State private var communityNoteHeight: CGFloat = 640
     /// Telegram was picked in the chooser; its sign-in opens once the chooser has gone.
     @State private var signInAfterChooser = false
@@ -88,15 +86,6 @@ struct RootView: View {
                           !model.needsSignIn else { return }
                     try? await Task.sleep(for: .seconds(3))
                     if !Task.isCancelled, !model.needsSignIn { showingCommunityNote = true }
-                }
-                .sheet(isPresented: $showingHowBackupWorks, onDismiss: { howBackupWorksShown = true }) {
-                    HowBackupWorksSheet()
-                        .presentationDetents([.large])
-                }
-                .task(id: model.onboardingComplete) {
-                    guard model.onboardingComplete, !howBackupWorksShown, !DemoMode.isActive, !UITestSupport.isRunning, !model.needsSignIn else { return }
-                    try? await Task.sleep(for: .seconds(1.2))
-                    if !Task.isCancelled, !model.needsSignIn, !showingCommunityNote { showingHowBackupWorks = true }
                 }
                 .sheet(isPresented: $showingCommunityNote, onDismiss: { communityNoteShown = true }) {
                     CommunityNoteView(onClose: { showingCommunityNote = false }, onHeight: { communityNoteHeight = $0 })

@@ -5,11 +5,36 @@ import LelvoCore
 /// above the matching photos.
 struct SearchView: View {
     @EnvironmentObject private var search: SearchModel
+    @EnvironmentObject private var gallery: GalleryModel
     @ObservedObject private var pro = ProStore.shared
     @State private var showProPaywall = false
     @State private var seeAll: SearchSuggestions.Category?
+    @State private var oldestFirst = false
+    @State private var statusChip: StatusChip = .all
     /// Lowers the keyboard after a suggestion is chosen so its photos show, without clearing the field.
     @FocusState private var fieldFocused: Bool
+
+    private enum StatusChip: String, CaseIterable, Identifiable {
+        case all = "All"
+        case cloudOnly = "Cloud only"
+        case notBackedUp = "Not backed up"
+        case favorites = "Favorites"
+        var id: String { rawValue }
+    }
+
+    private var filteredResultIds: Set<String> {
+        guard statusChip != .all else { return search.results }
+        let matched = gallery.entries.filter { e in
+            guard search.results.contains(e.id) else { return false }
+            switch statusChip {
+            case .all: return true
+            case .cloudOnly: return e.isCloudOnly
+            case .notBackedUp: return [.phoneOnly, .waiting, .failed].contains(e.badge)
+            case .favorites: return e.asset?.isFavorite == true || e.item?.favorite == true
+            }
+        }
+        return Set(matched.map(\.id))
+    }
 
     var body: some View {
         NavigationStack {
@@ -75,7 +100,48 @@ struct SearchView: View {
                                ? "Try a place, a month or year, or something in the photo."
                                : "Try a place, a month or year, or a kind of photo.")
         } else {
-            GalleryView(filter: .matching(title: search.query, ids: search.results), embedInNavigation: false)
+            let ids = filteredResultIds
+            VStack(spacing: 0) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.15)) { oldestFirst.toggle() }
+                        } label: {
+                            Label(oldestFirst ? "Oldest" : "Newest", systemImage: oldestFirst ? "arrow.up" : "arrow.down")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(DS.ColorToken.brandSoft, in: Capsule())
+                                .foregroundStyle(DS.ColorToken.brand)
+                        }
+                        .buttonStyle(.plain)
+
+                        ForEach(StatusChip.allCases) { chip in
+                            let on = statusChip == chip
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.15)) { statusChip = chip }
+                            } label: {
+                                Text(chip.rawValue)
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
+                                    .background(on ? DS.ColorToken.brand : Color.secondary.opacity(0.12), in: Capsule())
+                                    .foregroundStyle(on ? .white : .primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                }
+                if ids.isEmpty {
+                    EmptyStateView(systemImage: "line.3.horizontal.decrease.circle", title: "No Matching Photos",
+                                   message: "No results match “\(statusChip.rawValue)”. Tap All to see every match.")
+                        .frame(maxHeight: .infinity)
+                } else {
+                    GalleryView(filter: .matching(title: search.query, ids: ids), embedInNavigation: false, oldestFirst: oldestFirst)
+                }
+            }
         }
     }
 }

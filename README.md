@@ -32,7 +32,7 @@
 
 Lelvo backs up every photo and video, in original quality and end-to-end encrypted, to **your own cloud storage provider** — a private `Lelvo` folder in your own **Google Drive** (using only the restricted `drive.file` scope) or a private channel in your own **Telegram** account. Phone and cloud photos sit together in one fast, native timeline on iPhone, Mac (Swift) and Android (Kotlin). There are no Lelvo servers, no account, no subscription, no ads and no tracking, and the code is open source under GPL-3.0.
 
-Your storage provider can't read your photos, and neither can we. Restore a whole library by signing in on a new device, free up space safely, and leave any time: the [storage format](docs/CLOUD_FORMAT.md) is public.
+Your storage provider can't read your photos, and neither can we. Restore a whole library by signing in on a new device, free up space safely, and leave any time: the [storage format](docs/CLOUD_FORMAT.md) is public, and [lelvo-decrypt](https://github.com/shahil-kv/lelvo-decrypt) can decrypt a Telegram Desktop export offline with your passphrase or recovery key, even without Lelvo or a Telegram API key.
 
 [Explore all features →](docs/FEATURES.md)
 
@@ -49,6 +49,10 @@ Your storage provider can't read your photos, and neither can we. Restore a whol
 
 Setup steps, and what to know [before you trust it with your only copy](docs/INSTALL.md#before-you-trust-it-with-your-only-copy),
 are in the [install guide](docs/INSTALL.md).
+
+## Offline recovery
+
+Your library is never locked to Lelvo. Even if Lelvo stops working or Telegram blocks third-party API apps, you can export your private Telegram channel with the official Telegram Desktop app (Machine-readable JSON + Files) and decrypt every original photo and video offline with [lelvo-decrypt](https://github.com/shahil-kv/lelvo-decrypt) using your passphrase or recovery key. No network connection or Telegram API key is needed.
 
 ## Contributing
 
