@@ -1,4 +1,5 @@
 import SwiftUI
+import ImageIO
 import UniformTypeIdentifiers
 import AVKit
 import Photos
@@ -159,7 +160,10 @@ struct ViewerView: View {
     }
 
     private var topBar: some View {
-        ZStack {
+        let locked = isLockedEntry(current)
+        let cloudDeleted = current.map { deletedCloudIds.contains($0.id) } ?? false
+        let alreadySaved = current.map { savedIds.contains($0.id) } ?? false
+        return ZStack {
             if let current {
                 VStack(spacing: 1) {
                     Text(Format.date(current.date, style: .medium, time: .none)).font(.subheadline.weight(.semibold))
@@ -171,27 +175,76 @@ struct ViewerView: View {
                     .font(.caption)
                 }
                 .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.4), radius: 4)
             }
-            HStack {
+            HStack(spacing: 10) {
                 Button {
-                NotificationCenter.default.post(name: .viewerWillClose, object: "close button")
-                close()
-            } label: {
+                    NotificationCenter.default.post(name: .viewerWillClose, object: "close button")
+                    close()
+                } label: {
                     Image(systemName: "xmark").font(.body.weight(.semibold)).foregroundStyle(.white)
-                        .frame(width: 36, height: 36).background(.ultraThinMaterial, in: Circle())
+                        .frame(width: 36, height: 36).background(.white.opacity(0.14), in: Circle())
                 }
                 .accessibilityLabel("Close")
                 Spacer()
                 if let currentId, let session = videos.sessions[currentId] {
                     VideoQualityMenu(session: session)
                 }
+                if !locked, let current {
+                    let favorite = isFavorite(current)
+                    Button { toggleFavorite(current) } label: {
+                        Image(systemName: favorite ? "heart.fill" : "heart")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(favorite ? Color.red : .white)
+                            .frame(width: 36, height: 36)
+                            .background(.white.opacity(0.14), in: Circle())
+                    }
+                    .accessibilityLabel(favorite ? "Remove from Favorites" : "Add to Favorites")
+                    .disabled(current.asset == nil && (cloudDeleted || current.item?.status != .backedUp))
+
+                    Menu {
+                        Button("Info", systemImage: "info.circle") { showInfo = true }
+                        if !current.isVideo {
+                            Button("Share Without Location", systemImage: "location.slash") {
+                                transferTask = Task { await shareCurrent(stripLocation: true) }
+                            }
+                        }
+                        Button("Copy", systemImage: "doc.on.clipboard") {
+                            transferTask = Task { await copyCurrent() }
+                        }
+                        if current.isCloudOnly, !alreadySaved, current.item?.isViewableFromCloud == true {
+                            Divider()
+                            Button("Save to Photos", systemImage: "square.and.arrow.down") {
+                                transferTask = Task { await saveCurrent() }
+                            }
+                        }
+                        if let id = current.asset?.localIdentifier,
+                           cloudDeleted || [.phoneOnly, .failed, .waiting].contains(current.badge) {
+                            Divider()
+                            Button("Back Up Now", systemImage: "icloud.and.arrow.up") { backUp(id) }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(.white.opacity(0.14), in: Circle())
+                    }
+                    .disabled(transfer != nil)
+                    .accessibilityLabel("More")
+                }
             }
         }
         .padding(.horizontal, 16)
-        .padding(.top, 6)
-        .padding(.bottom, 24)
-        .background(LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
+        .padding(.top, 8)
+        .padding(.bottom, 14)
+        .background(
+            LinearGradient(
+                colors: [.black.opacity(0.88), .black.opacity(0.72), .clear],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+        )
     }
 
     private func isLockedEntry(_ entry: GalleryEntry?) -> Bool {
@@ -202,63 +255,59 @@ struct ViewerView: View {
     private var bottomBar: some View {
         let locked = isLockedEntry(current)
         let cloudDeleted = current.map { deletedCloudIds.contains($0.id) } ?? false
-        let alreadySaved = current.map { savedIds.contains($0.id) } ?? false
-        return HStack {
-            if !locked {
-                // Tap shares what's shown (the edit, like Photos); touch and hold offers the untouched original.
-                Menu {
-                    Button("Copy", systemImage: "doc.on.clipboard") { transferTask = Task { await copyCurrent() } }
-                    Button("Share Original", systemImage: "doc.on.doc") { transferTask = Task { await shareCurrent(original: true) } }
-                } label: {
-                    Image(systemName: "square.and.arrow.up")
-                } primaryAction: {
-                    transferTask = Task { await shareCurrent() }
-                }
-                .disabled(transfer != nil)
-                .accessibilityLabel("Share")
-                Spacer()
-                if let current, current.isCloudOnly, !alreadySaved, current.item?.isViewableFromCloud == true {
-                    Button { transferTask = Task { await saveCurrent() } } label: { Image(systemName: "square.and.arrow.down") }
-                        .disabled(transfer != nil)
-                        .accessibilityLabel("Save to Photos")
-                    Spacer()
-                }
-                if let current, let id = current.asset?.localIdentifier,
-                   cloudDeleted || [.phoneOnly, .failed, .waiting].contains(current.badge) {
-                    Button { backUp(id) } label: { Image(systemName: "icloud.and.arrow.up") }
-                        .accessibilityLabel("Back up to the cloud")
-                    Spacer()
-                }
-                if let current {
-                    let favorite = isFavorite(current)
-                    Button { toggleFavorite(current) } label: { Image(systemName: favorite ? "heart.fill" : "heart") }
-                        .accessibilityLabel(favorite ? "Remove from Favorites" : "Add to Favorites")
-                        .disabled(current.asset == nil && (cloudDeleted || current.item?.status != .backedUp))
-                    Spacer()
-                }
+        return VStack(spacing: 10) {
+            if entries.count > 1 {
+                ViewerFilmstrip(entries: entries, currentId: $currentId)
             }
-            Button { showInfo = true } label: { Image(systemName: "info.circle") }
+            HStack {
+                if !locked {
+                    Button { transferTask = Task { await shareCurrent() } } label: {
+                        Image(systemName: "square.and.arrow.up")
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .disabled(transfer != nil)
+                    .accessibilityLabel("Share")
+                    Spacer()
+                }
+                Button { showInfo = true } label: {
+                    Image(systemName: "info.circle")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
                 .accessibilityLabel("Info")
-            if !locked, AppModel.shared.onboardingComplete {
-                Spacer()
-                Button(role: .destructive) { confirmDelete = true } label: { Image(systemName: "trash") }
+                if !locked, AppModel.shared.onboardingComplete {
+                    Spacer()
+                    Button(role: .destructive) { confirmDelete = true } label: {
+                        Image(systemName: "trash")
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
                     .accessibilityLabel("Delete from cloud")
                     .disabled(cloudDeleted || current?.item?.status != .backedUp)
+                }
             }
+            .font(.title3)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 36)
+            .padding(.bottom, 6)
         }
-        .font(.title3)
-        .foregroundStyle(.white)
-        .padding(.horizontal, 28)
-        .padding(.top, 28)
-        .padding(.bottom, 8)
-        .background(LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
+        .padding(.top, 12)
+        .background(
+            LinearGradient(
+                colors: [.clear, .black.opacity(0.84), .black.opacity(0.94)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+        )
     }
 
     private func isFavorite(_ entry: GalleryEntry) -> Bool {
         favoriteOverrides[entry.id] ?? GalleryActions.allFavorite([entry])
     }
 
-    /// Like the heart in Photos: on this iPhone it changes in Photos, in the Telegram library on every device.
+    /// Like the heart in Photos: on this iPhone it changes in Photos, in the cloud library on every device.
     private func toggleFavorite(_ entry: GalleryEntry) {
         let favorite = !isFavorite(entry)
         favoriteOverrides[entry.id] = favorite
@@ -269,6 +318,7 @@ struct ViewerView: View {
             } catch {
                 favoriteOverrides[entry.id] = !favorite
                 Haptics.error()
+                ToastCenter.shared.show(.failure, "Couldn't update favorite", detail: error.localizedDescription)
             }
         }
     }
@@ -324,13 +374,19 @@ struct ViewerView: View {
         }
     }
 
-    private func shareCurrent(original: Bool = false) async {
+    private func shareCurrent(original: Bool = false, stripLocation: Bool = false) async {
         guard let current else { return }
-        let started = Transfer(verb: "Preparing to share", total: current.isCloudOnly ? current.item?.fileSize ?? 0 : 0)
+        let started = Transfer(verb: stripLocation ? "Removing location" : "Preparing to share", total: current.isCloudOnly ? current.item?.fileSize ?? 0 : 0)
         transfer = started
         defer { finish(started) }
         do {
-            let url = try await GalleryActions.shareableFile(for: current, original: original) { p in report(p, to: started) }
+            var url = try await GalleryActions.shareableFile(for: current, original: original) { p in report(p, to: started) }
+            try Task.checkCancellation()
+            if stripLocation {
+                url = try await Task.detached(priority: .userInitiated) {
+                    try Self.stripGPSMetadata(from: url)
+                }.value
+            }
             try Task.checkCancellation()
             share = ShareItems(urls: [url])
         } catch is CancellationError {
@@ -339,6 +395,30 @@ struct ViewerView: View {
             if Task.isCancelled { return }
             message = GalleryAlert(title: "Can't share", message: error.localizedDescription)
         }
+    }
+
+    /// Writes a temporary copy with GPS EXIF stripped so the original photo is never modified.
+    private nonisolated static func stripGPSMetadata(from sourceURL: URL) throws -> URL {
+        guard let src = CGImageSourceCreateWithURL(sourceURL as CFURL, nil),
+              let uti = CGImageSourceGetType(src) else {
+            return sourceURL
+        }
+        let ext = sourceURL.pathExtension.isEmpty ? "jpg" : sourceURL.pathExtension
+        let base = sourceURL.deletingPathExtension().lastPathComponent
+        let destURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(base)-no-location-\(UUID().uuidString.prefix(6)).\(ext)")
+        guard let dst = CGImageDestinationCreateWithURL(destURL as CFURL, uti, 1, nil) else {
+            return sourceURL
+        }
+        let stripOptions: [CFString: Any] = [
+            kCGImagePropertyGPSDictionary: kCFNull as Any
+        ]
+        CGImageDestinationAddImageFromSource(dst, src, 0, stripOptions as CFDictionary)
+        guard CGImageDestinationFinalize(dst) else {
+            try? FileManager.default.removeItem(at: destURL)
+            return sourceURL
+        }
+        return destURL
     }
 
     private nonisolated func report(_ progress: Double, to started: Transfer) {
@@ -578,7 +658,7 @@ struct ViewerPage: View {
                         // Keep VideoControls mounted when chrome hides so PlaybackState holds the screen awake and
                         // keeps playback speed and the extracted frame strip intact across show/hide taps.
                         VideoControls(player: player)
-                            .padding(.bottom, 112)
+                            .padding(.bottom, 154)
                             .opacity(chromeHidden ? 0 : 1)
                             .allowsHitTesting(!chromeHidden)
                             .animation(.easeOut(duration: 0.2), value: chromeHidden)
@@ -1225,11 +1305,29 @@ struct InfoSheet: View {
                     if let hdr = entry.item?.hdr, hdr > 0 { row("Dynamic range", hdr == 2 ? "Dolby Vision" : "HDR") }
                 }
                 Section("Backup") {
-                    Label(entry.badge.label, systemImage: entry.badge.symbol)
+                    HStack(alignment: .top, spacing: 12) {
+                        BadgeView(badge: entry.badge)
+                            .scaleEffect(1.2)
+                            .frame(width: 26, height: 26)
+                            .padding(.top, 2)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(entry.badge.label)
+                                .font(.subheadline.weight(.semibold))
+                            Text(entry.badge.explanation)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 2)
                     if let item = entry.item {
+                        if item.status == .backedUp {
+                            Label("Verified in \(StorageWords.current.yourLibrary) (size & checksum)", systemImage: "checkmark.shield.fill")
+                                .foregroundStyle(DS.ColorToken.verified)
+                                .font(.subheadline)
+                        }
                         if let up = item.uploadedAt { row("Uploaded", Format.date(up)) }
                         if item.encrypted { Label("End-to-end encrypted", systemImage: "lock.fill") }
-                        if let v = item.verifiedAt { row("Verified", Format.relative(v)) }
+                        if let v = item.verifiedAt { row("Last checked", Format.relative(v)) }
                         if let e = item.lastError { Text(e).font(.footnote).foregroundStyle(.orange) }
                     }
                 }
@@ -2007,5 +2105,153 @@ final class VideoTrace {
             return (r.end - now).seconds
         }
         return 0
+    }
+}
+
+/// Stable Apple Photos / Ente-style bottom thumbnail scrubber for photos.
+/// Fixed tile slot widths prevent layout shifting during scroll inertia; only updates `currentId` on genuine
+/// user interaction (tap or drag) so it never hijacks the viewer on appear, layout, or cloud video switches.
+private struct ViewerFilmstrip: View {
+    let entries: [GalleryEntry]
+    @Binding var currentId: String?
+    @State private var stripId: String?
+    @State private var anchorIndex = 0
+    @State private var userInteracting = false
+    @State private var lastHapticAt: TimeInterval = 0
+    @State private var suppressStripUpdatesUntil: TimeInterval = 0
+
+    private static let halfWindow = 120
+    private static let recenterEdge = 30
+
+    private var windowEntries: [GalleryEntry] {
+        guard !entries.isEmpty else { return [] }
+        let clamped = min(max(0, anchorIndex), entries.count - 1)
+        let lo = max(0, clamped - Self.halfWindow)
+        let hi = min(entries.count - 1, clamped + Self.halfWindow)
+        return Array(entries[lo...hi])
+    }
+
+    private func indexOf(_ id: String?) -> Int? {
+        guard let id else { return nil }
+        return entries.firstIndex { $0.id == id }
+    }
+
+    private func maybeRecenter(for index: Int) {
+        let lo = max(0, anchorIndex - Self.halfWindow)
+        let hi = min(entries.count - 1, anchorIndex + Self.halfWindow)
+        let nearStart = lo > 0 && (index - lo) < Self.recenterEdge
+        let nearEnd = hi < entries.count - 1 && (hi - index) < Self.recenterEdge
+        if nearStart || nearEnd || index < lo || index > hi {
+            suppressStripUpdatesUntil = CACurrentMediaTime() + 0.25
+            anchorIndex = index
+        }
+    }
+
+    private func fireLightHaptic() {
+        let now = CACurrentMediaTime()
+        guard now - lastHapticAt >= 0.16 else { return }
+        lastHapticAt = now
+        Haptics.selection()
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let centerInset = max(16, (geo.size.width - 34) / 2)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 4) {
+                    ForEach(windowEntries) { entry in
+                        let selected = entry.id == currentId
+                        FilmstripTile(entry: entry, selected: selected)
+                            .zIndex(selected ? 1 : 0)
+                            .id(entry.id)
+                            .onTapGesture {
+                                guard currentId != entry.id else { return }
+                                Haptics.selection()
+                                suppressStripUpdatesUntil = CACurrentMediaTime() + 0.3
+                                if let idx = indexOf(entry.id) { maybeRecenter(for: idx) }
+                                withAnimation(.snappy(duration: 0.2)) {
+                                    currentId = entry.id
+                                    stripId = entry.id
+                                }
+                            }
+                    }
+                }
+                .scrollTargetLayout()
+                .frame(height: 48)
+            }
+            .contentMargins(.horizontal, centerInset, for: .scrollContent)
+            .scrollPosition(id: $stripId, anchor: .center)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 2)
+                    .onChanged { _ in userInteracting = true }
+                    .onEnded { _ in
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(350))
+                            userInteracting = false
+                        }
+                    }
+            )
+            .onAppear {
+                suppressStripUpdatesUntil = CACurrentMediaTime() + 0.3
+                if let idx = indexOf(currentId) { anchorIndex = idx }
+                stripId = currentId
+            }
+            .onChange(of: stripId) { _, newId in
+                guard userInteracting,
+                      CACurrentMediaTime() >= suppressStripUpdatesUntil,
+                      let newId,
+                      newId != currentId else { return }
+                fireLightHaptic()
+                currentId = newId
+                if let idx = indexOf(newId) { maybeRecenter(for: idx) }
+            }
+            .onChange(of: currentId) { _, newId in
+                guard !userInteracting, let newId, newId != stripId else { return }
+                suppressStripUpdatesUntil = CACurrentMediaTime() + 0.3
+                if let idx = indexOf(newId) { maybeRecenter(for: idx) }
+                withAnimation(.snappy(duration: 0.2)) {
+                    stripId = newId
+                }
+            }
+        }
+        .frame(height: 48)
+    }
+}
+
+private struct FilmstripTile: View {
+    let entry: GalleryEntry
+    let selected: Bool
+    @State private var image: PlatformImage?
+
+    var body: some View {
+        // Constant 34×40 layout slot so scrolling inertia never shifts neighbors; active tile scales cleanly in place.
+        Color.white.opacity(0.12)
+            .frame(width: 34, height: 40)
+            .overlay {
+                if let image {
+                    Image(platformImage: image).resizable().scaledToFill()
+                }
+            }
+            .overlay {
+                if entry.isVideo {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.65), radius: 2)
+                }
+            }
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: selected ? 6 : 4, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: selected ? 6 : 4, style: .continuous)
+                    .strokeBorder(selected ? Color.white : Color.clear, lineWidth: 1.8)
+            )
+            .scaleEffect(selected ? 1.15 : 1.0)
+            .animation(.easeOut(duration: 0.14), value: selected)
+            .task(id: entry.id) {
+                for await img in ThumbnailPipeline.shared.images(for: entry, pixels: 100) {
+                    image = img
+                }
+            }
     }
 }

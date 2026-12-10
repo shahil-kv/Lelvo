@@ -227,7 +227,7 @@ struct NativePhotoGrid: UIViewRepresentable {
             }
             let header = UICollectionView.SupplementaryRegistration<PhotoSectionHeader>(elementKind: UICollectionView.elementKindSectionHeader) { [weak self] view, _, ip in
                 guard let self, let id = self.sectionIds[safe: ip.section], let s = self.sections[id] else { return }
-                view.configure(title: s.title, count: s.entries.count, large: self.parent.grouping != .day)
+                self.configureHeader(view, section: s)
             }
             let ds = UICollectionViewDiffableDataSource<String, String>(collectionView: cv) { cv, ip, id in
                 cv.dequeueConfiguredReusableCell(using: cell, for: ip, item: id)
@@ -287,15 +287,23 @@ struct NativePhotoGrid: UIViewRepresentable {
                 // Taken here, not when the build started: a large library builds in the background, and the user may
                 // have scrolled since.
                 let keep = keepTopTile ? self.screenPosition(of: self.topVisibleItem(cv), in: cv) : nil
-                self.entries = built.entries
-                self.sections = built.sections
-                self.sectionIds = built.sectionIds
-                self.dataSource?.apply(built.snapshot, animatingDifferences: false)
-                self.restore(keep, in: cv)
-                self.refreshMarks(cv, force: true)
-                // Same ids with new content (e.g. a backup finished): update visible tiles and headers in place.
-                self.refreshVisible()
-                self.preloadVisibleVideos()
+                let applyChanges = {
+                    self.entries = built.entries
+                    self.sections = built.sections
+                    self.sectionIds = built.sectionIds
+                    self.dataSource?.apply(built.snapshot, animatingDifferences: false)
+                    self.restore(keep, in: cv)
+                    self.refreshMarks(cv, force: true)
+                    // Same ids with new content (e.g. a backup finished): update visible tiles and headers in place.
+                    self.refreshVisible()
+                    self.preloadVisibleVideos()
+                }
+                if keepTopTile {
+                    // Smooth cross-dissolve when Day ↔ Month headers regroup after a pinch, instead of a jarring snap.
+                    UIView.transition(with: cv, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction], animations: applyChanges)
+                } else {
+                    applyChanges()
+                }
             }
         }
 
@@ -309,8 +317,34 @@ struct NativePhotoGrid: UIViewRepresentable {
             for ip in cv.indexPathsForVisibleSupplementaryElements(ofKind: UICollectionView.elementKindSectionHeader) {
                 guard let header = cv.supplementaryView(forElementKind: UICollectionView.elementKindSectionHeader, at: ip) as? PhotoSectionHeader,
                       let id = ids[safe: ip.section], let s = sections[id] else { continue }
-                header.configure(title: s.title, count: s.entries.count, large: parent.grouping != .day)
+                configureHeader(header, section: s)
             }
+        }
+
+        private func configureHeader(_ header: PhotoSectionHeader, section s: GallerySection) {
+            let activeSelection = swipe?.selection ?? parent.selection
+            let allSelected = !s.entries.isEmpty && s.entries.allSatisfy { activeSelection.contains($0.id) }
+            header.configure(
+                title: s.title,
+                count: s.entries.count,
+                large: parent.grouping != .day,
+                selecting: parent.selecting,
+                allSelected: allSelected,
+                onToggleSelect: { [weak self] in
+                    guard let self else { return }
+                    let sectionIds = s.entries.map(\.id)
+                    var next = self.parent.selection
+                    if sectionIds.allSatisfy({ next.contains($0) }) {
+                        next.subtract(sectionIds)
+                    } else {
+                        next.formUnion(sectionIds)
+                    }
+                    Haptics.selection()
+                    self.parent.selection = next
+                    if let cv = self.collectionView { self.syncSelection(cv) }
+                    self.refreshVisible()
+                }
+            )
         }
 
         /// SwiftUI owns the selection; mirror it into the collection view (selectItem doesn't call the delegate).
@@ -768,9 +802,15 @@ struct NativePhotoGrid: UIViewRepresentable {
         /// tile, velocity-driven swipe-down dismiss, 0 ms wait on rapid taps, and never touches `NavigationStack`.
         private func openViewer(_ entry: GalleryEntry, from cv: UICollectionView) {
             let t0 = CFAbsoluteTimeGetCurrent()
-            guard let root = cv.window?.rootViewController else {
+            guard let windowRoot = cv.window?.rootViewController else {
                 debugLog("Grid openViewer ABORT: no rootViewController")
                 return
+            }
+            // Present on the topmost presented controller so galleries opened inside a sheet
+            // never mount the viewer invisibly behind the sheet.
+            var root = windowRoot
+            while let presented = root.presentedViewController, !presented.isBeingDismissed {
+                root = presented
             }
             if let existing = activeOverlay {
                 if existing.isClosing {
@@ -1312,24 +1352,40 @@ extension EnvironmentValues {
 final class PhotoSectionHeader: UICollectionReusableView {
     private let title = UILabel()
     private let count = UILabel()
+    private let selectButton = UIButton(type: .system)
+    private var onToggleSelect: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         count.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
         count.textColor = .secondaryLabel
+        selectButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        selectButton.addTarget(self, action: #selector(handleSelectTap), for: .touchUpInside)
+        selectButton.isHidden = true
         addSubview(title)
         addSubview(count)
-        isAccessibilityElement = true
-        accessibilityTraits = .header
+        addSubview(selectButton)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func configure(title text: String, count n: Int, large: Bool) {
+    @objc private func handleSelectTap() {
+        onToggleSelect?()
+    }
+
+    func configure(title text: String, count n: Int, large: Bool, selecting: Bool = false, allSelected: Bool = false, onToggleSelect: (() -> Void)? = nil) {
         title.text = text
         title.font = large ? UIFont.systemFont(ofSize: 20, weight: .bold) : .preferredFont(forTextStyle: .headline)
         count.text = n.formatted()
-        accessibilityLabel = "\(text), \(n) \(n == 1 ? "item" : "items")"
+        count.isHidden = selecting
+        selectButton.isHidden = !selecting
+        self.onToggleSelect = onToggleSelect
+        if selecting {
+            selectButton.setTitle(allSelected ? "Deselect" : "Select All", for: .normal)
+            selectButton.accessibilityLabel = "\(allSelected ? "Deselect" : "Select all") in \(text)"
+        }
+        title.accessibilityTraits = .header
+        title.accessibilityLabel = "\(text), \(n) \(n == 1 ? "item" : "items")"
         setNeedsLayout()
     }
 
@@ -1337,8 +1393,12 @@ final class PhotoSectionHeader: UICollectionReusableView {
         super.layoutSubviews()
         title.sizeToFit()
         count.sizeToFit()
+        selectButton.sizeToFit()
         title.frame.origin = CGPoint(x: 14, y: bounds.height - title.frame.height - 8)
         count.frame.origin = CGPoint(x: bounds.width - count.frame.width - 14, y: title.frame.maxY - count.frame.height - 1)
+        let btnW = max(selectButton.bounds.width + 8, 44)
+        let btnH = max(selectButton.bounds.height, 34)
+        selectButton.frame = CGRect(x: bounds.width - btnW - 10, y: title.frame.midY - btnH / 2, width: btnW, height: btnH)
     }
 }
 

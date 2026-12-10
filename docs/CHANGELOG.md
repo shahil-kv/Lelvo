@@ -4,6 +4,13 @@ What's new in Lelvo for iPhone, Mac and Android, newest first. Get Lelvo on the
 [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone, or download Mac and Android builds
 from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
+## 1.4.0, 2026-12-10
+
+- **How Lelvo Works guide & contextual help (iPhone, Mac & Android):** a calm 4-page visual guide explaining where photos live, why deleting from your phone keeps your cloud copy safe, how to download everything back, and realistic backup speed expectations — available anytime from Backup and Settings, plus tappable cloud status pills in the viewer.
+- **Better organization & Free Up Space (iPhone, Mac & Android):** sort Videos and Free Up Space by **Largest files** (with file size and duration), browse a new **Not in an album** utility collection, bulk-select by day or month header in Select mode, and see a clear media-type storage breakdown plus a configurable local cache limit in Settings.
+- **Privacy & recovery upgrades (iPhone, Mac & Android):** one-tap **Share without location** (strips GPS metadata before sharing), a printable/saveable 1-page **Emergency Recovery Sheet** PDF in Encryption settings, Face ID / device lock on Recently Deleted, clear delete wording contrasting device-only vs. cloud deletion, and a standalone offline decryptor ([lelvo-decrypt](https://github.com/shahil-kv/lelvo-decrypt)) for Telegram Desktop exports.
+- **Calmer overnight backups & search polish (iPhone & Mac):** OLED-safe **Dim screen** mode during active backups, Background App Refresh guidance when off, newest/oldest search sorting with file-type and camera-model matching plus quick filter chips, and a "Verified in your cloud" row in photo Info.
+
 ## 1.3.0, 2026-12-07
 
 - **Google Drive backup (iPhone, Mac & Android):** back up your photos and videos with end-to-end encryption to a

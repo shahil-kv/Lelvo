@@ -83,6 +83,18 @@ struct RecoveryKeyView: View {
                         }
                         .buttonStyle(.plain)
                         .motion(Motion.tap, value: copied)
+                        #if os(iOS)
+                        if let pdfURL = RecoverySheetPDF.make(keyText: key.text, providerName: StorageWords.current.name) {
+                            ShareLink(item: pdfURL) {
+                                Label("Save or print recovery sheet (PDF)", systemImage: "doc.richtext")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(DS.ColorToken.brand)
+                                    .frame(maxWidth: .infinity).padding(.vertical, 11)
+                                    .background(DS.ColorToken.brandSoft, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        #endif
                         Text(canSaveToCloud
                              ? "Or paste it into a password manager or write it on paper."
                              : "Keep it in a password manager or write it on paper.")
@@ -632,3 +644,133 @@ struct IdentifiedKey: Identifiable {
     let key: RecoveryKey
     var id: String { key.text }
 }
+
+#if os(iOS)
+import UIKit
+
+/// Renders a clean 1-page printable Emergency Recovery Sheet PDF with the user's recovery key
+/// and plain-English restore steps so they (or family) never lose access to an encrypted library.
+enum RecoverySheetPDF {
+    static func make(keyText: String, providerName: String) -> URL? {
+        let pageRect = CGRect(x: 0, y: 0, width: 612, height: 792)
+        let renderer = UIGraphicsPDFRenderer(bounds: pageRect)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Lelvo-Recovery-Sheet.pdf")
+        let data = renderer.pdfData { ctx in
+            ctx.beginPage()
+            // Always draw explicit print-safe light-mode colors so Dark Mode on iPhone never produces white text on white paper.
+            UIColor.white.setFill()
+            ctx.fill(pageRect)
+
+            let inkPrimary = UIColor(white: 0.10, alpha: 1.0)
+            let inkSecondary = UIColor(white: 0.40, alpha: 1.0)
+            let brandViolet = UIColor(red: 78 / 255, green: 1 / 255, blue: 241 / 255, alpha: 1.0)
+            let keyCardFill = UIColor(white: 0.95, alpha: 1.0)
+            let keyCardBorder = UIColor(white: 0.82, alpha: 1.0)
+            let warnFill = UIColor(red: 1.0, green: 0.95, blue: 0.88, alpha: 1.0)
+            let warnBorder = UIColor(red: 0.90, green: 0.62, blue: 0.22, alpha: 0.55)
+            let warnInk = UIColor(red: 0.45, green: 0.24, blue: 0.02, alpha: 1.0)
+
+            let margin: CGFloat = 54
+            let contentW = pageRect.width - margin * 2
+            var y: CGFloat = 56
+
+            // Brand header bar
+            let badgeRect = CGRect(x: margin, y: y, width: 32, height: 32)
+            brandViolet.setFill()
+            UIBezierPath(roundedRect: badgeRect, cornerRadius: 8).fill()
+            "L".draw(at: CGPoint(x: margin + 10.5, y: y + 5), withAttributes: [
+                .font: UIFont.systemFont(ofSize: 18, weight: .bold),
+                .foregroundColor: UIColor.white
+            ])
+            "Lelvo Emergency Recovery Sheet".draw(at: CGPoint(x: margin + 44, y: y + 2), withAttributes: [
+                .font: UIFont.systemFont(ofSize: 23, weight: .bold),
+                .foregroundColor: inkPrimary
+            ])
+            y += 44
+
+            let dateStr = DateFormatter.localizedString(from: Date(), dateStyle: .long, timeStyle: .none)
+            "Created \(dateStr)  ·  Storage provider: \(providerName)".draw(at: CGPoint(x: margin, y: y), withAttributes: [
+                .font: UIFont.systemFont(ofSize: 12.5, weight: .medium),
+                .foregroundColor: inkSecondary
+            ])
+            y += 28
+
+            // Warning box
+            let warnRect = CGRect(x: margin, y: y, width: contentW, height: 68)
+            warnFill.setFill()
+            let warnPath = UIBezierPath(roundedRect: warnRect, cornerRadius: 10)
+            warnPath.fill()
+            warnBorder.setStroke()
+            warnPath.lineWidth = 1
+            warnPath.stroke()
+            "Keep this sheet in a safe place (such as a home safe or locked drawer). Anyone with your \(providerName) account and this key can unlock your encrypted Lelvo photos. Neither Lelvo nor \(providerName) has a copy."
+                .draw(in: warnRect.insetBy(dx: 14, dy: 12), withAttributes: [
+                    .font: UIFont.systemFont(ofSize: 12, weight: .medium),
+                    .foregroundColor: warnInk
+                ])
+            y += 92
+
+            let labelAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 11.5, weight: .bold),
+                .foregroundColor: inkSecondary
+            ]
+            "YOUR 52-CHARACTER RECOVERY KEY".draw(at: CGPoint(x: margin, y: y), withAttributes: labelAttrs)
+            y += 20
+
+            let keyRect = CGRect(x: margin, y: y, width: contentW, height: 86)
+            keyCardFill.setFill()
+            let keyPath = UIBezierPath(roundedRect: keyRect, cornerRadius: 12)
+            keyPath.fill()
+            keyCardBorder.setStroke()
+            keyPath.lineWidth = 1
+            keyPath.stroke()
+            let keyStyle = NSMutableParagraphStyle()
+            keyStyle.lineSpacing = 6
+            keyText.draw(in: keyRect.insetBy(dx: 18, dy: 18), withAttributes: [
+                .font: UIFont.monospacedSystemFont(ofSize: 15.5, weight: .bold),
+                .foregroundColor: inkPrimary,
+                .paragraphStyle: keyStyle
+            ])
+            y += 114
+
+            "HOW TO RESTORE YOUR PHOTOS ON A NEW DEVICE".draw(at: CGPoint(x: margin, y: y), withAttributes: labelAttrs)
+            y += 22
+
+            let steps = [
+                "1.  Install Lelvo on an iPhone, Mac, or Android phone (lelvo.app).",
+                "2.  Sign in to the same \(providerName) account where your library is stored.",
+                "3.  When asked for your passphrase, tap “Forgot passphrase?” and enter the recovery key above.",
+                "4.  Your photos, videos, albums, and dates will load automatically. Use “Save all to Photos” or “Download a copy” anytime."
+            ]
+            let bodyStyle = NSMutableParagraphStyle()
+            bodyStyle.lineSpacing = 3
+            let bodyAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 13, weight: .regular),
+                .foregroundColor: inkPrimary,
+                .paragraphStyle: bodyStyle
+            ]
+            for step in steps {
+                let rect = CGRect(x: margin, y: y, width: contentW, height: 42)
+                step.draw(in: rect, withAttributes: bodyAttrs)
+                y += 38
+            }
+
+            // Quiet footer
+            let footerLine = CGRect(x: margin, y: pageRect.height - 76, width: contentW, height: 0.75)
+            keyCardBorder.setFill()
+            ctx.fill(footerLine)
+            "Lelvo · End-to-end encrypted photo backup · Open format documented at lelvo.app"
+                .draw(at: CGPoint(x: margin, y: pageRect.height - 64), withAttributes: [
+                    .font: UIFont.systemFont(ofSize: 10.5, weight: .regular),
+                    .foregroundColor: inkSecondary
+                ])
+        }
+        do {
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
+    }
+}
+#endif

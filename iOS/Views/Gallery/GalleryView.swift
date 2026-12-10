@@ -1,4 +1,5 @@
 import SwiftUI
+import ImageIO
 import Photos
 import PhotosUI
 import LelvoCore
@@ -9,6 +10,8 @@ struct GalleryView: View {
     /// Opened from Collections as an album: its cover, dates and counts above the photos, with Play and Map, like
     /// Ente's album page. Not for search results or the timeline.
     var showsAlbumHeader = false
+    /// Reverses chronological order for search results when the user chooses Oldest first.
+    var oldestFirst = false
 
     @EnvironmentObject private var model: GalleryModel
     @EnvironmentObject private var app: AppModel
@@ -36,6 +39,7 @@ struct GalleryView: View {
     @State private var showJumpToDate = false
     /// Bumped when the filtered timeline is recomputed, so the grid knows its data changed.
     @State private var filteredVersion = 0
+    @State private var filterReady = false
     /// "Show Selected", like Photos: the items picked when it was tapped. Kept fixed while selecting, so unticking one
     /// doesn't make it jump out of the grid.
     @State private var shown: (entries: [GalleryEntry], sections: [GallerySection])?
@@ -49,8 +53,15 @@ struct GalleryView: View {
     private var grouping: GalleryModel.Grouping { GalleryModel.Grouping(columns: columns) }
     /// The timeline is already grouped by the model; filtered views (albums, Videos…) are computed once per
     /// library change off the main thread instead of on every render.
-    private var entries: [GalleryEntry] { shown?.entries ?? (activeFilter == nil ? model.entries : filtered.entries) }
-    private var sections: [GallerySection] { shown?.sections ?? (activeFilter == nil ? model.sections : filtered.sections) }
+    private var entries: [GalleryEntry] {
+        let base = shown?.entries ?? (activeFilter == nil ? model.entries : filtered.entries)
+        return oldestFirst ? Array(base.reversed()) : base
+    }
+    private var sections: [GallerySection] {
+        let base = shown?.sections ?? (activeFilter == nil ? model.sections : filtered.sections)
+        guard oldestFirst else { return base }
+        return base.reversed().map { GallerySection(id: $0.id, title: $0.title, entries: $0.entries.reversed()) }
+    }
     @State private var filtered: (entries: [GalleryEntry], sections: [GallerySection]) = ([], [])
     /// O(1) lookup by entry id so `selectedEntries` never scans a 50k-item library on every render.
     @State private var entryById: [String: GalleryEntry] = [:]
@@ -72,7 +83,7 @@ struct GalleryView: View {
 
     private var content: some View {
         Group {
-            if !model.loaded {
+            if !model.loaded || (activeFilter != nil && !filterReady) {
                 LibrarySkeleton(columns: columns)
             } else if entries.isEmpty {
                 if let activeFilter {
@@ -137,7 +148,7 @@ struct GalleryView: View {
         .toolbar { toolbar }
         // Like Photos: once something is picked, the tabs make way for the selection buttons.
         .toolbar(hasSelection ? .hidden : .visible, for: .tabBar)
-        .sheet(isPresented: $showLegend) { BadgeLegendView() }
+        .sheet(isPresented: $showLegend) { HowBackupWorksSheet() }
         .sheet(isPresented: $showSaveAll) {
             NavigationStack {
                 SaveAllToPhotosView()
@@ -188,13 +199,20 @@ struct GalleryView: View {
             let grouping = self.grouping
             let takenOut = self.takenOut
             let wantsHeader = showsAlbumHeader
+
+            if case .locked = filter {
+                var index: [String: GalleryEntry] = [:]
+                index.reserveCapacity(source.count)
+                for e in source { index[e.id] = e }
+                entryById = index
+                filtered = (source, GalleryModel.group(source, grouping: grouping))
+                filteredVersion += 1
+                filterReady = true
+                return
+            }
+
             let result = await Task.detached(priority: .userInitiated) { () -> ([GalleryEntry], [GallerySection], [String: GalleryEntry], AlbumHeaderFacts?) in
-                let list: [GalleryEntry]
-                if case .locked = filter {
-                    list = source
-                } else {
-                    list = filter.map { f in source.filter { f.matches($0) && !takenOut.contains($0.id) } } ?? source
-                }
+                let list = filter.map { f in source.filter { f.matches($0) && !takenOut.contains($0.id) } } ?? source
                 var index: [String: GalleryEntry] = [:]
                 index.reserveCapacity(list.count)
                 for e in list { index[e.id] = e }
@@ -209,6 +227,7 @@ struct GalleryView: View {
             if filter != nil {
                 filtered = (result.0, result.1)
                 filteredVersion += 1
+                filterReady = true
                 if result.3 != albumFacts { albumFacts = result.3 }
             }
         }
@@ -305,8 +324,13 @@ struct GalleryView: View {
     /// Changes whenever the sections the grid shows change (library reload, regrouping on pinch, filter results).
     private var gridVersion: Int {
         // Negative so it never matches a library or filter version; even/odd separates unfiltered from filtered.
-        if shown != nil { return -1 - shownVersion }
-        return activeFilter == nil ? model.sectionsRevision * 2 : filteredVersion * 2 + 1
+        let base: Int
+        if shown != nil {
+            base = -1 - shownVersion
+        } else {
+            base = activeFilter == nil ? model.sectionsRevision * 2 : filteredVersion * 2 + 1
+        }
+        return oldestFirst ? (base &* 2) &+ 1_000_003 : base
     }
 
     private var grid: some View {
@@ -473,7 +497,7 @@ struct GalleryView: View {
             ToolbarItem(placement: .topBarLeading) {
                 Menu {
                     if filter == nil {
-                        Section("Show") {
+                        Menu {
                             Button { menuFilter = nil } label: {
                                 Label("All Photos", systemImage: menuFilter == nil ? "checkmark" : "photo.on.rectangle")
                             }
@@ -486,23 +510,27 @@ struct GalleryView: View {
                             Button { menuFilter = .notBackedUp } label: {
                                 Label("Not backed up", systemImage: menuFilter == .notBackedUp ? "checkmark" : "icloud.slash")
                             }
+                        } label: {
+                            Label("Filter: \(menuFilter?.title ?? "All Photos")", systemImage: "line.3.horizontal.decrease.circle")
                         }
-                        Divider()
                     }
-                    // Actions first: below eight column sizes they fell off the bottom of the menu on an iPhone.
+                    Menu {
+                        Picker("Columns", selection: $columns) {
+                            ForEach([1, 2, 3, 4, 5, 6, 8, 10], id: \.self) { Text("\($0) column\($0 == 1 ? "" : "s")").tag($0) }
+                        }
+                    } label: {
+                        Label("Grid Size (\(columns))", systemImage: "square.grid.3x3")
+                    }
+                    Divider()
+                    if entries.count > 1 {
+                        Button { showJumpToDate = true } label: { Label("Jump to date", systemImage: "calendar") }
+                    }
                     if app.onboardingComplete {
                         Button { showSaveAll = true } label: {
                             Label("Save All to Photos", systemImage: "photo.on.rectangle.angled")
                         }
                     }
-                    if entries.count > 1 {
-                        Button { showJumpToDate = true } label: { Label("Jump to date", systemImage: "calendar") }
-                    }
-                    Button { showLegend = true } label: { Label("What the icons mean", systemImage: "info.circle") }
-                    Divider()
-                    Picker("Columns", selection: $columns) {
-                        ForEach([1, 2, 3, 4, 5, 6, 8, 10], id: \.self) { Text("\($0) column\($0 == 1 ? "" : "s")").tag($0) }
-                    }
+                    Button { showLegend = true } label: { Label("How backup works", systemImage: "questionmark.circle") }
                 } label: {
                     Image(systemName: menuFilter == .inCloud ? "checkmark.icloud.fill" : (menuFilter == .cloudOnly ? "icloud.fill" : (menuFilter == .notBackedUp ? "icloud.slash" : "square.grid.3x3")))
                 }
@@ -582,15 +610,17 @@ struct GalleryView: View {
                     let onDevice = chosen.filter { $0.asset != nil }
                     let backedUp = chosen.compactMap(\.item).filter { $0.status == .backedUp }
                     if !onDevice.isEmpty {
-                        Button("Remove \(onDevice.count.formatted()) from This iPhone", role: .destructive) { Task { await deleteFromDevice(onDevice) } }
+                        Button(backedUp.isEmpty ? "Remove \(onDevice.count.formatted()) from This iPhone" : "Remove \(onDevice.count.formatted()) from iPhone Only (Keep in Cloud)", role: .destructive) {
+                            Task { await deleteFromDevice(onDevice) }
+                        }
                     }
                     if !backedUp.isEmpty {
-                        Button(onDevice.isEmpty ? "Delete \(backedUp.count.formatted()) from Backup" : "Delete \(backedUp.count.formatted()) from Backup Only", role: .destructive) {
+                        Button(onDevice.isEmpty ? "Delete \(backedUp.count.formatted()) from Cloud (30-Day Trash)" : "Delete \(backedUp.count.formatted()) from Cloud Only (Keep on iPhone)", role: .destructive) {
                             Task { await deleteFromBackup(backedUp) }
                         }
                     }
                     if !onDevice.isEmpty && !backedUp.isEmpty {
-                        Button("Delete Everywhere", role: .destructive) { Task { await deleteEverywhere() } }
+                        Button("Delete from iPhone & Cloud", role: .destructive) { Task { await deleteEverywhere() } }
                     }
                     Button("Cancel", role: .cancel) {}
                 } message: {
@@ -636,6 +666,14 @@ struct GalleryView: View {
                     Label("Add to Album", systemImage: "rectangle.stack.badge.plus")
                 }
                 .disabled(chosen.isEmpty)
+                if chosen.contains(where: { !$0.isVideo }) {
+                    Button {
+                        busyTask?.cancel()
+                        busyTask = Task { await shareSelection(chosen, stripLocation: true) }
+                    } label: {
+                        Label("Share Without Location", systemImage: "location.slash")
+                    }
+                }
                 if let album = removableAlbum, !chosen.isEmpty {
                     Button { Task { await removeFromAlbum(chosen, album) } } label: {
                         Label("Remove from Album", systemImage: "rectangle.stack.badge.minus")
@@ -766,15 +804,23 @@ struct GalleryView: View {
         PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: top)
     }
 
-    private func shareSelection(_ entries: [GalleryEntry]) async {
-        busyMessage = "Preparing 1 of \(entries.count)…"
+    private func shareSelection(_ entries: [GalleryEntry], stripLocation: Bool = false) async {
+        busyMessage = stripLocation ? "Removing location (1 of \(entries.count))…" : "Preparing 1 of \(entries.count)…"
         defer { busyMessage = nil; busyTask = nil }
         var urls: [URL] = []
         var skipped = 0
         for (i, entry) in entries.enumerated() {
             if Task.isCancelled { return }
-            busyMessage = "Preparing \(i + 1) of \(entries.count)…"
-            do { urls.append(try await GalleryActions.shareableFile(for: entry)) }
+            busyMessage = stripLocation ? "Removing location (\(i + 1) of \(entries.count))…" : "Preparing \(i + 1) of \(entries.count)…"
+            do {
+                var url = try await GalleryActions.shareableFile(for: entry)
+                if stripLocation && !entry.isVideo {
+                    url = try await Task.detached(priority: .userInitiated) {
+                        Self.stripGPS(from: url)
+                    }.value
+                }
+                urls.append(url)
+            }
             catch is CancellationError { return }
             catch { skipped += 1 }
         }
@@ -784,6 +830,22 @@ struct GalleryView: View {
             alert = GalleryAlert(title: "Some items weren't shared",
                                  message: "\(skipped) item(s) couldn't be downloaded. Check your connection and try again.")
         }
+    }
+
+    private nonisolated static func stripGPS(from sourceURL: URL) -> URL {
+        guard let src = CGImageSourceCreateWithURL(sourceURL as CFURL, nil),
+              let uti = CGImageSourceGetType(src) else { return sourceURL }
+        let ext = sourceURL.pathExtension.isEmpty ? "jpg" : sourceURL.pathExtension
+        let base = sourceURL.deletingPathExtension().lastPathComponent
+        let destURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(base)-noloc-\(UUID().uuidString.prefix(6)).\(ext)")
+        guard let dst = CGImageDestinationCreateWithURL(destURL as CFURL, uti, 1, nil) else { return sourceURL }
+        CGImageDestinationAddImageFromSource(dst, src, 0, [kCGImagePropertyGPSDictionary: kCFNull as Any] as CFDictionary)
+        guard CGImageDestinationFinalize(dst) else {
+            try? FileManager.default.removeItem(at: destURL)
+            return sourceURL
+        }
+        return destURL
     }
 
     private func download(_ entries: [GalleryEntry]) async {

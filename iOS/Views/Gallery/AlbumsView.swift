@@ -139,6 +139,8 @@ final class CollectionsModel: ObservableObject {
         var smartCovers = Array<GalleryEntry?>(repeating: nil, count: smartTypes.count)
         var favCount = 0, videoCount = 0, liveCount = 0, inCloudCount = 0, cloudCount = 0, notBackedCount = 0, docCount = 0
         var favCover: GalleryEntry?, videoCover: GalleryEntry?, liveCover: GalleryEntry?, inCloudCover: GalleryEntry?, cloudCover: GalleryEntry?, notBackedCover: GalleryEntry?, docCover: GalleryEntry?
+        var notInAlbumIds = Set<String>()
+        var notInAlbumCover: GalleryEntry?
 
         let calendar = Calendar.current
         var days: [(Date, [GalleryEntry])] = []
@@ -196,6 +198,10 @@ final class CollectionsModel: ObservableObject {
             for idx in matchedAlbums {
                 albumCounts[idx] += 1; if albumCovers[idx] == nil { albumCovers[idx] = e }
             }
+            if matchedAlbums.isEmpty {
+                notInAlbumIds.insert(e.id)
+                if notInAlbumCover == nil { notInAlbumCover = e }
+            }
             var matchedSmart = Set<Int>()
             if let localId = e.asset?.localIdentifier, let idxs = assetToSmart[localId] {
                 matchedSmart.formUnion(idxs)
@@ -245,6 +251,7 @@ final class CollectionsModel: ObservableObject {
         ].compactMap { $0 }
         c.media = media.compactMap { $0 }
         c.documents = makeRow(.matching(title: "Documents and Receipts", ids: documents), "doc.text", count: docCount, cover: docCover)
+        c.notInAlbum = makeRow(.matching(title: "Not in an album", ids: notInAlbumIds), "rectangle.stack.badge.minus", count: notInAlbumIds.count, cover: notInAlbumCover)
         c.trashed = GalleryActions.trashedItems().count
         return c
     }
@@ -282,6 +289,7 @@ struct AlbumsView: View {
         var albums: [Row] = []
         var media: [Row] = []
         var documents: Row?
+        var notInAlbum: Row?
         var trashed = 0
         /// The newest photo with a location, for the map preview: (latitude, longitude).
         var mapCenter: (Double, Double)?
@@ -294,13 +302,12 @@ struct AlbumsView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 28) {
                     pinnedRow
-                    if app.onboardingComplete, !content.cloud.isEmpty { cloudSection }
                     if !memories.cards.isEmpty { memoriesRow }
                     if !content.days.isEmpty { coverRow("Recent Days", rows: content.days) }
                     if !content.albums.isEmpty { albumsSection }
                     placesSection
                     if !content.media.isEmpty { mediaSection }
-                    if app.onboardingComplete || ProStore.offered || content.documents != nil {
+                    if app.onboardingComplete || ProStore.offered || content.documents != nil || content.notInAlbum != nil {
                         groupedSection("Utilities") {
                             if ProStore.offered {
                                 if app.onboardingComplete {
@@ -311,12 +318,20 @@ struct AlbumsView: View {
                                 }
                                 linkRow("Smart Cleanup", symbol: "wand.and.stars", pro: true) { DuplicatesView() }
                             }
-                            if let docs = content.documents {
+                            if let notInAlbum = content.notInAlbum {
                                 if ProStore.offered { Divider().padding(.leading, 52) }
+                                linkRow(notInAlbum.filter.title, symbol: notInAlbum.symbol, count: notInAlbum.count) {
+                                    GalleryView(filter: notInAlbum.filter, embedInNavigation: false)
+                                }
+                            }
+                            if let docs = content.documents {
+                                if ProStore.offered || content.notInAlbum != nil { Divider().padding(.leading, 52) }
                                 linkRow(docs.filter.title, symbol: docs.symbol, count: docs.count) { GalleryView(filter: docs.filter, embedInNavigation: false) }
                             }
                             if app.onboardingComplete {
-                                if ProStore.offered || content.documents != nil { Divider().padding(.leading, 52) }
+                                if ProStore.offered || content.notInAlbum != nil || content.documents != nil { Divider().padding(.leading, 52) }
+                                linkRow("Largest files", symbol: "internaldrive") { LargestFilesView() }
+                                Divider().padding(.leading, 52)
                                 linkRow("Recently Deleted", symbol: "trash", count: content.trashed) { RecentlyDeletedView() }
                             }
                         }

@@ -123,8 +123,8 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     enum Grouping: Equatable {
         case day, month, year
-        /// Denser grids group more coarsely, like Photos.
-        init(columns: Int) { self = columns >= 8 ? .year : (columns >= 6 ? .month : .day) }
+        /// Denser grids group by month so date headers always stay visible instead of vanishing into a dateless wall.
+        init(columns: Int) { self = columns >= 6 ? .month : .day }
     }
 
     private var availabilityObserver: NSObjectProtocol?

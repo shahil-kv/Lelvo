@@ -128,8 +128,13 @@ struct BackupDashboardView: View {
     @AppStorage(Prefs.Key.keepAwakeDuringBackup) private var keepAwake = true
     @AppStorage(Prefs.Key.autoBackup) private var autoBackup = false
     @AppStorage(Prefs.Key.firstFullBackupAt) private var firstFullBackupAt: Double = 0
+    @AppStorage(Prefs.Key.howBackupWorksShown) private var howBackupWorksShown = false
     private var firstFullBackupDone: Bool { firstFullBackupAt > 0 }
     @State private var showAutomationGuide = false
+    @State private var showHowBackupWorks = false
+    #if os(iOS)
+    @State private var dimmedMode = false
+    #endif
 
     /// The first time nothing is left to send, so the Camera automation is offered when they trust Lelvo.
     private func markFirstFullBackup() {
@@ -162,6 +167,38 @@ struct BackupDashboardView: View {
                 BackgroundRefreshCard()
                 AutomationOfferCard(firstFullBackupDone: firstFullBackupDone, showGuide: $showAutomationGuide)
                 #endif
+                if !howBackupWorksShown {
+                    Section {
+                        HStack(spacing: 12) {
+                            Image(systemName: "sparkles")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(DS.ColorToken.brand)
+                                .frame(width: 34, height: 34)
+                                .background(DS.ColorToken.brandSoft, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("New to Lelvo? How backup works")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("30-sec visual guide: corner icons, freeing space & restoring.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 4)
+                            Button {
+                                withAnimation { howBackupWorksShown = true }
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 28, height: 28)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Dismiss guide card")
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture { showHowBackupWorks = true }
+                    }
+                }
                 Section {
                     statusHeader
                     if !activity.isRunning && !activity.isStarting,
@@ -198,6 +235,23 @@ struct BackupDashboardView: View {
                         }
                         .buttonStyle(.bordered)
                         .listRowSeparator(.hidden)
+                        #if os(iOS)
+                        Button {
+                            dimmedMode = true
+                        } label: {
+                            Label("Dim screen while backing up", systemImage: "moon.zzz.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.secondary)
+                        .listRowSeparator(.hidden)
+                        #endif
+                        if StorageWords.current.kind == .telegram {
+                            Text("Telegram’s free tier uploads at about 1 MB/s, so large videos take a little longer.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .listRowSeparator(.hidden)
+                        }
                     } else if activity.isStarting {
                         Button {} label: {
                             HStack(spacing: 8) {
@@ -403,13 +457,30 @@ struct BackupDashboardView: View {
                 }
             }
             .navigationTitle("Backup")
+            .toolbar {
+                ToolbarItem(placement: .automatic) {
+                    Button { showHowBackupWorks = true } label: {
+                        Image(systemName: "questionmark.circle")
+                    }
+                    .accessibilityLabel("How backup works")
+                }
+            }
             #if os(iOS)
             .settingsButton()
             #endif
+            .sheet(isPresented: $showHowBackupWorks, onDismiss: { howBackupWorksShown = true }) {
+                HowBackupWorksSheet()
+                    #if os(iOS)
+                    .presentationDetents([.large])
+                    #endif
+            }
             .navigationDestination(isPresented: $app.showFreeUpSpace) { FreeUpSpaceView() }
             #if os(iOS)
             .navigationDestination(isPresented: $showAutomationGuide) { AutomaticBackupExplainerView() }
             .sheet(isPresented: $showNudge) { AutoBackupNudgeSheet(backedUp: stats.backedUp) }
+            .fullScreenCover(isPresented: $dimmedMode) {
+                DimmedBackupOverlay(activity: activity) { dimmedMode = false }
+            }
             #endif
             .refreshable { stats.refresh() }
             .onAppear { stats.refresh() }
@@ -1321,3 +1392,76 @@ struct ToolLabel: View {
         .accessibilityElement(children: .combine)
     }
 }
+
+#if os(iOS)
+/// Ultra-dark OLED-safe screen for long first-time backups so the device stays awake without draining
+/// battery or lighting up a dark room. Restores the exact previous screen brightness on exit.
+private struct DimmedBackupOverlay: View {
+    @ObservedObject var activity: BackupActivity
+    let onWake: () -> Void
+    @State private var savedBrightness: CGFloat?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            VStack(spacing: 14) {
+                Image(systemName: "icloud.and.arrow.up")
+                    .font(.system(size: 30, weight: .light))
+                    .foregroundStyle(.white.opacity(0.45))
+
+                if activity.total > 0 {
+                    Text("\(activity.done.formatted()) of \(activity.total.formatted())")
+                        .font(.system(.title2, design: .rounded, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.75))
+                } else {
+                    Text("Backing up…")
+                        .font(.title3.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+
+                if let eta = activity.overallTimeLeft {
+                    Text(eta)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.45))
+                }
+
+                Text("Tap anywhere to wake")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.32))
+                    .padding(.top, 24)
+            }
+            .padding(32)
+        }
+        .statusBarHidden(true)
+        .contentShape(Rectangle())
+        .onTapGesture { wake() }
+        .onAppear {
+            if let screen = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first?.screen {
+                savedBrightness = screen.brightness
+                screen.brightness = min(screen.brightness, 0.06)
+            }
+        }
+        .onDisappear { restoreBrightness() }
+        .onChange(of: activity.isRunning) { _, running in
+            if !running { wake() }
+        }
+    }
+
+    private func restoreBrightness() {
+        guard let prev = savedBrightness else { return }
+        savedBrightness = nil
+        if let screen = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first?.screen {
+            screen.brightness = prev
+        }
+    }
+
+    private func wake() {
+        restoreBrightness()
+        onWake()
+    }
+}
+#endif

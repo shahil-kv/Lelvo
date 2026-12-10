@@ -268,8 +268,10 @@ any Telegram cloud chat, which isn't end-to-end encrypted ([Telegram FAQ](https:
 To move to encryption, create a new library (Settings → Library → New library) and back up into it.
 
 **Can I open my photos in the Telegram app?**
-No. Telegram holds only encrypted files, so only Lelvo with your passphrase can open them. You can download every
-original at any time with **Download a copy of your library**.
+No. Telegram holds only encrypted files, so only Lelvo—or the standalone offline tool [lelvo-decrypt](https://github.com/shahil-kv/lelvo-decrypt)—can open them with your passphrase or recovery key. Inside Lelvo you can download every original at any time with **Download a copy of your library**.
+
+**What if Lelvo disappears or Telegram blocks third-party apps?**
+Your photos stay recoverable. Export your private Telegram library channel from the official Telegram Desktop app (Machine-readable JSON + Files), then run [lelvo-decrypt](https://github.com/shahil-kv/lelvo-decrypt) offline with your passphrase or recovery key to restore every original photo, video, date and filename—without Lelvo and without any Telegram API key.
 
 **I forgot my passphrase.**
 Unlock with the recovery key you saved when you created the library, then set a new passphrase (Settings → Library → Passphrase and recovery key).

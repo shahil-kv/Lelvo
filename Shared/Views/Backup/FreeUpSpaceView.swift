@@ -20,6 +20,35 @@ struct FreeUpSpaceView: View {
     @State private var loadTask: Task<Void, Never>?
     @State private var verifyTask: Task<Void, Never>?
     @State private var isVisible = false
+    @State private var sortOrder: SortOrder = .largest
+
+    private enum SortOrder: String, CaseIterable, Identifiable {
+        case largest = "Largest"
+        case longest = "Longest videos"
+        case newest = "Newest"
+        var id: String { rawValue }
+    }
+
+    private var sortedVerified: [MediaItem] {
+        switch sortOrder {
+        case .largest:
+            return verified.sorted { ($0.fileSize + ($0.pairedVideoSize ?? 0)) > ($1.fileSize + ($1.pairedVideoSize ?? 0)) }
+        case .longest:
+            return verified
+                .filter { ($0.duration ?? 0) > 0 }
+                .sorted { ($0.duration ?? 0) > ($1.duration ?? 0) }
+        case .newest:
+            return verified.sorted { ($0.creationDate ?? .distantPast) > ($1.creationDate ?? .distantPast) }
+        }
+    }
+
+    private static func formatDuration(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
+    }
 
     private var service: FreeUpSpaceService { AppEnvironment.shared.freeUpSpace }
 
@@ -35,7 +64,7 @@ struct FreeUpSpaceView: View {
                             .font(.system(.largeTitle, design: .rounded, weight: .bold).monospacedDigit())
                             .foregroundStyle(DS.ColorToken.brand)
                             .contentTransition(.numericText(value: Double(shownBytes)))
-                        Text("Freed from \(freed.count.formatted()) item\(freed.count == 1 ? "" : "s"). They're still in \(StorageWords.current.yourLibrary) and in Lelvo. Empty Recently Deleted in Photos to get the space back now.")
+                        Text("Freed from \(freed.count.formatted()) item\(freed.count == 1 ? "" : "s"). They're still safe in \(StorageWords.current.yourLibrary) and in Lelvo. Empty Recently Deleted in Apple Photos to reclaim the space immediately; \(Device.name == "Mac" ? "macOS" : "iOS") may take a few minutes to update storage totals.")
                             .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     } else {
                         if !verified.isEmpty {
@@ -100,10 +129,44 @@ struct FreeUpSpaceView: View {
 
             if !verified.isEmpty {
                 Section("Safe to remove") {
-                    ForEach(verified.prefix(200)) { item in
-                        LabeledContent(item.filename, value: Format.bytes(item.fileSize + (item.pairedVideoSize ?? 0)))
+                    Picker("Sort by", selection: $sortOrder) {
+                        ForEach(SortOrder.allCases) { order in
+                            Text(order.rawValue).tag(order)
+                        }
                     }
-                    if verified.count > 200 { Text("…and \(verified.count - 200) more").foregroundStyle(.secondary) }
+                    .pickerStyle(.segmented)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+
+                    let list = sortedVerified
+                    if list.isEmpty {
+                        Text("No videos in this batch.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(list.prefix(200)) { item in
+                            HStack(spacing: 10) {
+                                Image(systemName: (item.duration ?? 0) > 0 ? "video.fill" : "photo.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 18)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.filename)
+                                        .font(.subheadline)
+                                        .lineLimit(1)
+                                    if let d = item.duration, d > 0 {
+                                        Text(Self.formatDuration(d))
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer(minLength: 8)
+                                Text(Format.bytes(item.fileSize + (item.pairedVideoSize ?? 0)))
+                                    .font(.subheadline.monospacedDigit().weight(.medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        if list.count > 200 { Text("…and \(list.count - 200) more").foregroundStyle(.secondary) }
+                    }
                 }
             }
         }
@@ -313,5 +376,259 @@ struct FreeUpSpaceView: View {
             }
             return out
         }.value
+    }
+}
+
+/// Browse backed-up photos and videos sorted by file size or video length so users can spot storage hogs fast.
+struct LargestFilesView: View {
+    @State private var items: [MediaItem] = []
+    @State private var loaded = false
+    @State private var mode: Mode = .largest
+    @State private var targetItem: MediaItem?
+    @State private var targetHasLocal = false
+    @State private var busy = false
+    @State private var alert: GalleryAlert?
+
+    private enum Mode: String, CaseIterable, Identifiable {
+        case largest = "Largest first"
+        case longest = "Longest videos"
+        var id: String { rawValue }
+    }
+
+    private var displayed: [MediaItem] {
+        switch mode {
+        case .largest:
+            return items.sorted { ($0.fileSize + ($0.pairedVideoSize ?? 0)) > ($1.fileSize + ($1.pairedVideoSize ?? 0)) }
+        case .longest:
+            return items.filter { ($0.duration ?? 0) > 0 }.sorted { ($0.duration ?? 0) > ($1.duration ?? 0) }
+        }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                Picker("Sort by", selection: $mode) {
+                    ForEach(Mode.allCases) { m in Text(m.rawValue).tag(m) }
+                }
+                .pickerStyle(.segmented)
+                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+            }
+
+            if !loaded {
+                Section {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Calculating file sizes…").foregroundStyle(.secondary)
+                    }
+                }
+            } else if displayed.isEmpty {
+                Section {
+                    ContentUnavailableView(
+                        mode == .longest ? "No Backed-Up Videos" : "No Backed-Up Files Yet",
+                        systemImage: mode == .longest ? "video.slash" : "internaldrive",
+                        description: Text("Backed-up photos and videos appear here sorted by size.")
+                    )
+                }
+            } else {
+                Section {
+                    ForEach(displayed.prefix(200)) { item in
+                        largestRow(item)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button(role: .destructive) { prepareDelete(item) } label: {
+                                    Label("Remove", systemImage: "trash")
+                                }
+                            }
+                    }
+                } header: {
+                    let total = displayed.reduce(Int64(0)) { $0 + $1.fileSize + ($1.pairedVideoSize ?? 0) }
+                    Text("\(displayed.count.formatted()) items · \(Format.bytes(total))")
+                } footer: {
+                    Text("Swipe left or tap the trash icon on any file to remove it from this \(Device.name), your cloud, or both.")
+                }
+            }
+        }
+        .navigationTitle("Largest Files")
+        .disabled(busy)
+        .confirmationDialog(
+            targetItem.map { "Remove \($0.filename)?" } ?? "Remove file?",
+            isPresented: Binding(get: { targetItem != nil }, set: { if !$0 { targetItem = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let item = targetItem {
+                if targetHasLocal {
+                    Button("Remove from This \(Device.name) Only (Keep in Cloud)", role: .destructive) {
+                        Task { await removeLocalOnly(item) }
+                    }
+                }
+                Button(targetHasLocal ? "Delete from Cloud Only (Keep on \(Device.name))" : "Delete from Cloud (30-Day Trash)", role: .destructive) {
+                    Task { await removeCloudOnly(item) }
+                }
+                if targetHasLocal {
+                    Button("Delete from \(Device.name) & Cloud", role: .destructive) {
+                        Task { await removeBoth(item) }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            }
+        } message: {
+            Text("Removing from this \(Device.name) keeps your encrypted cloud copy safe. Deleting from cloud moves it to Recently Deleted for 30 days.")
+        }
+        .alert(item: $alert) { a in Alert(title: Text(a.title), message: Text(a.message)) }
+        .task { await reload() }
+    }
+
+    private func reload() async {
+        let fetched = await Task.detached(priority: .utility) {
+            (try? AppEnvironment.shared.store.items(status: .backedUp)) ?? []
+        }.value
+        items = fetched
+        loaded = true
+    }
+
+    private func prepareDelete(_ item: MediaItem) {
+        let localId = item.localIdentifier
+        Task {
+            let hasLocal = await Task.detached(priority: .userInitiated) {
+                guard let id = localId else { return false }
+                return AppEnvironment.shared.photos.asset(localIdentifier: id) != nil
+            }.value
+            targetHasLocal = hasLocal
+            targetItem = item
+        }
+    }
+
+    private func removeLocalOnly(_ item: MediaItem) async {
+        guard let id = item.localIdentifier else { return }
+        busy = true
+        defer { busy = false; targetItem = nil }
+        do {
+            try await AppEnvironment.shared.photos.deleteAssets([id])
+            Haptics.success()
+            ToastCenter.shared.show(.success, "Removed from this \(Device.name)", detail: "Still safe in \(StorageWords.current.yourLibrary).")
+        } catch {
+            Haptics.error()
+            alert = GalleryAlert(title: "Couldn't remove from \(Device.name)", message: error.localizedDescription)
+        }
+    }
+
+    private func removeCloudOnly(_ item: MediaItem) async {
+        busy = true
+        defer { busy = false; targetItem = nil }
+        do {
+            try await GalleryActions.deleteFromCloud([item])
+            items.removeAll { $0.id == item.id }
+            Haptics.success()
+            ToastCenter.shared.show(.success, "Moved to Recently Deleted", detail: "Recoverable for 30 days.")
+        } catch {
+            Haptics.error()
+            alert = GalleryAlert(title: "Couldn't delete from cloud", message: error.localizedDescription)
+        }
+    }
+
+    private func removeBoth(_ item: MediaItem) async {
+        busy = true
+        defer { busy = false; targetItem = nil }
+        do {
+            if let id = item.localIdentifier {
+                try await AppEnvironment.shared.photos.deleteAssets([id])
+            }
+            try await GalleryActions.deleteFromCloud([item])
+            items.removeAll { $0.id == item.id }
+            Haptics.success()
+            ToastCenter.shared.show(.success, "Removed from \(Device.name) & cloud")
+        } catch {
+            Haptics.error()
+            alert = GalleryAlert(title: "Couldn't delete", message: error.localizedDescription)
+        }
+    }
+
+    private func largestRow(_ item: MediaItem) -> some View {
+        let isVideo = (item.duration ?? 0) > 0
+        let totalSize = item.fileSize + (item.pairedVideoSize ?? 0)
+        return HStack(spacing: 12) {
+            LargestFileThumb(item: item, durationLabel: isVideo ? formatDuration(item.duration ?? 0) : nil)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.filename)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    if let d = item.duration, d > 0 {
+                        Text(formatDuration(d))
+                    }
+                    if let date = item.creationDate {
+                        Text(Format.date(date, style: .medium, time: .none))
+                    }
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Text(Format.bytes(totalSize))
+                .font(.subheadline.monospacedDigit().weight(.semibold))
+                .foregroundStyle(DS.ColorToken.brand)
+            Button(role: .destructive) { prepareDelete(item) } label: {
+                Image(systemName: "trash")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Remove \(item.filename)")
+        }
+    }
+
+    private func formatDuration(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
+    }
+}
+
+private struct LargestFileThumb: View {
+    let item: MediaItem
+    let durationLabel: String?
+    @State private var image: PlatformImage?
+
+    var body: some View {
+        Color.tileBackground
+            .frame(width: 52, height: 52)
+            .overlay {
+                if let image {
+                    Image(platformImage: image).resizable().scaledToFill()
+                } else {
+                    Image(systemName: durationLabel != nil ? "video.fill" : "photo.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(alignment: .bottomTrailing) {
+                if let durationLabel {
+                    Text(durationLabel)
+                        .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1.5)
+                        .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .padding(3)
+                }
+            }
+            .task(id: item.id) {
+                let env = AppEnvironment.shared
+                let localId = item.localIdentifier
+                let local: PlatformImage? = await Task.detached(priority: .userInitiated) {
+                    guard let id = localId, let asset = env.photos.asset(localIdentifier: id) else { return nil }
+                    return await env.photos.image(for: asset, targetSize: CGSize(width: 156, height: 156), mode: .fastFormat)
+                }.value
+                if let local {
+                    image = local
+                } else {
+                    image = try? await env.media.thumbnail(for: item)
+                }
+            }
     }
 }
