@@ -49,6 +49,8 @@ enum Prefs {
         static let keepAwakeDuringBackup = "keepAwakeDuringBackup"
         /// The one-time "Found a bug? Tell me" note was closed, after the photos first appeared.
         static let communityNoteShown = "communityNoteShown"
+        /// The one-time 3-step "How backup works" visual guide was seen or skipped by a new user.
+        static let howBackupWorksShown = "howBackupWorksShown"
         static let secondCopyBookmark = "secondCopyBookmark"
         static let secondCopyVolume = "secondCopyVolume"
         /// Debug-only Plus unlock (also used from the paywall Toggle in DEBUG builds).
