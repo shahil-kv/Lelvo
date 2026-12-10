@@ -768,9 +768,15 @@ struct NativePhotoGrid: UIViewRepresentable {
         /// tile, velocity-driven swipe-down dismiss, 0 ms wait on rapid taps, and never touches `NavigationStack`.
         private func openViewer(_ entry: GalleryEntry, from cv: UICollectionView) {
             let t0 = CFAbsoluteTimeGetCurrent()
-            guard let root = cv.window?.rootViewController else {
+            guard let windowRoot = cv.window?.rootViewController else {
                 debugLog("Grid openViewer ABORT: no rootViewController")
                 return
+            }
+            // Present on the topmost presented controller so galleries opened inside a sheet
+            // (e.g. Settings → Locked Folder) never mount the viewer invisibly behind the sheet.
+            var root = windowRoot
+            while let presented = root.presentedViewController, !presented.isBeingDismissed {
+                root = presented
             }
             if let existing = activeOverlay {
                 if existing.isClosing {
