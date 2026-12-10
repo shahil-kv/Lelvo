@@ -4,6 +4,11 @@ What's new in Lelvo for iPhone, Mac and Android, newest first. Get Lelvo on the
 [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone, or download Mac and Android builds
 from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
+## 1.4.1, 2026-12-10
+
+- **Privacy & safety hardening (iPhone & Mac):** **Share without location** now refuses to share unstripped geotagged videos and stops cleanly if location stripping fails; Locked Folder items are excluded from **Largest files** and the **How Lelvo Works** guide; **Largest files** local deletions now verify each item in the cloud before removing the device copy.
+- **Performance & stability (iPhone & Mac):** Emergency Recovery Sheet PDF rendering now runs off the main thread, and caption duration/size parsing guards against out-of-range values.
+
 ## 1.4.0, 2026-12-10
 
 - **How Lelvo Works guide & contextual help (iPhone, Mac & Android):** a calm 4-page visual guide explaining where photos live, why deleting from your phone keeps your cloud copy safe, how to download everything back, and realistic backup speed expectations — available anytime from Backup and Settings, plus tappable cloud status pills in the viewer.
