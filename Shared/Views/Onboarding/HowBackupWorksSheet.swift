@@ -128,13 +128,27 @@ struct HowBackupWorksSheet: View {
         #endif
         .task {
             guard realPhotos.isEmpty, PhotoLibraryService.hasAccess else { return }
+            let pendingLockedIds = LockedFolderStore.shared.pendingLocalIds
+            let syncedLockedIds = LockedFolderStore.shared.syncedLockedIds
             let fetched = await Task.detached(priority: .userInitiated) { () -> [PlatformImage] in
+                var excludedLocalIds = pendingLockedIds
+                if let allBackedUp = try? AppEnvironment.shared.store.items(status: .backedUp) {
+                    for item in allBackedUp where item.locked == true || syncedLockedIds.contains(item.id) {
+                        if let localId = item.localIdentifier { excludedLocalIds.insert(localId) }
+                    }
+                }
+                if let allTrashed = try? AppEnvironment.shared.store.items(status: .trashed) {
+                    for item in allTrashed where item.locked == true || syncedLockedIds.contains(item.id) {
+                        if let localId = item.localIdentifier { excludedLocalIds.insert(localId) }
+                    }
+                }
                 let service = AppEnvironment.shared.photos
                 let assets = service.fetchAllAssets()
                 var out: [PlatformImage] = []
                 for idx in 0..<assets.count {
                     let asset = assets.object(at: idx)
                     if asset.mediaSubtypes.contains(.photoScreenshot) { continue }
+                    if excludedLocalIds.contains(asset.localIdentifier) { continue }
                     if let img = await service.image(for: asset, targetSize: CGSize(width: 440, height: 440), mode: .highQualityFormat) {
                         out.append(img)
                         if out.count >= 3 { break }

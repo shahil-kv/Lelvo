@@ -374,8 +374,26 @@ struct ViewerView: View {
         }
     }
 
+    private enum LocationStripError: LocalizedError {
+        case unsupportedVideo
+        case failed
+
+        var errorDescription: String? {
+            switch self {
+            case .unsupportedVideo:
+                return "Location can't be removed from videos yet."
+            case .failed:
+                return "Couldn't remove location metadata from this photo. Free up a little space and try again."
+            }
+        }
+    }
+
     private func shareCurrent(original: Bool = false, stripLocation: Bool = false) async {
         guard let current else { return }
+        if stripLocation && current.isVideo {
+            message = GalleryAlert(title: "Can't share without location", message: LocationStripError.unsupportedVideo.localizedDescription)
+            return
+        }
         let started = Transfer(verb: stripLocation ? "Removing location" : "Preparing to share", total: current.isCloudOnly ? current.item?.fileSize ?? 0 : 0)
         transfer = started
         defer { finish(started) }
@@ -401,14 +419,14 @@ struct ViewerView: View {
     private nonisolated static func stripGPSMetadata(from sourceURL: URL) throws -> URL {
         guard let src = CGImageSourceCreateWithURL(sourceURL as CFURL, nil),
               let uti = CGImageSourceGetType(src) else {
-            return sourceURL
+            throw LocationStripError.failed
         }
         let ext = sourceURL.pathExtension.isEmpty ? "jpg" : sourceURL.pathExtension
         let base = sourceURL.deletingPathExtension().lastPathComponent
         let destURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(base)-no-location-\(UUID().uuidString.prefix(6)).\(ext)")
         guard let dst = CGImageDestinationCreateWithURL(destURL as CFURL, uti, 1, nil) else {
-            return sourceURL
+            throw LocationStripError.failed
         }
         let stripOptions: [CFString: Any] = [
             kCGImagePropertyGPSDictionary: kCFNull as Any
@@ -416,7 +434,7 @@ struct ViewerView: View {
         CGImageDestinationAddImageFromSource(dst, src, 0, stripOptions as CFDictionary)
         guard CGImageDestinationFinalize(dst) else {
             try? FileManager.default.removeItem(at: destURL)
-            return sourceURL
+            throw LocationStripError.failed
         }
         return destURL
     }

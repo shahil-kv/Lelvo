@@ -42,8 +42,9 @@ struct FreeUpSpaceView: View {
         }
     }
 
-    private static func formatDuration(_ seconds: Double) -> String {
-        let total = max(0, Int(seconds.rounded()))
+    private static func formatDuration(_ seconds: Double) -> String? {
+        guard let whole = Int(exactly: seconds.rounded()) else { return nil }
+        let total = max(0, whole)
         let h = total / 3600
         let m = (total % 3600) / 60
         let s = total % 60
@@ -153,8 +154,8 @@ struct FreeUpSpaceView: View {
                                     Text(item.filename)
                                         .font(.subheadline)
                                         .lineLimit(1)
-                                    if let d = item.duration, d > 0 {
-                                        Text(Self.formatDuration(d))
+                                    if let d = item.duration, d > 0, let label = Self.formatDuration(d) {
+                                        Text(label)
                                             .font(.caption.monospacedDigit())
                                             .foregroundStyle(.secondary)
                                     }
@@ -478,8 +479,15 @@ struct LargestFilesView: View {
     }
 
     private func reload() async {
+        let lockedItemIds = LockedFolderStore.shared.syncedLockedIds
+        let pendingLockedLocalIds = LockedFolderStore.shared.pendingLocalIds
         let fetched = await Task.detached(priority: .utility) {
-            (try? AppEnvironment.shared.store.items(status: .backedUp)) ?? []
+            let all = (try? AppEnvironment.shared.store.items(status: .backedUp)) ?? []
+            return all.filter { item in
+                if item.locked == true || lockedItemIds.contains(item.id) { return false }
+                if let localId = item.localIdentifier, pendingLockedLocalIds.contains(localId) { return false }
+                return true
+            }
         }.value
         items = fetched
         loaded = true
@@ -502,9 +510,17 @@ struct LargestFilesView: View {
         busy = true
         defer { busy = false; targetItem = nil }
         do {
-            try await AppEnvironment.shared.photos.deleteAssets([id])
-            Haptics.success()
-            ToastCenter.shared.show(.success, "Removed from this \(Device.name)", detail: "Still safe in \(StorageWords.current.yourLibrary).")
+            let deleted = try await AppEnvironment.shared.freeUpSpace.delete([item])
+            if deleted.contains(id) {
+                Haptics.success()
+                ToastCenter.shared.show(.success, "Removed from this \(Device.name)", detail: "Still safe in \(StorageWords.current.yourLibrary).")
+            } else {
+                Haptics.error()
+                alert = GalleryAlert(
+                    title: "Kept on this \(Device.name)",
+                    message: "This item couldn't be freshly confirmed in \(StorageWords.current.yourLibrary), or has unbacked edits. Back up first and try again."
+                )
+            }
         } catch {
             Haptics.error()
             alert = GalleryAlert(title: "Couldn't remove from \(Device.name)", message: error.localizedDescription)
@@ -530,7 +546,15 @@ struct LargestFilesView: View {
         defer { busy = false; targetItem = nil }
         do {
             if let id = item.localIdentifier {
-                try await AppEnvironment.shared.photos.deleteAssets([id])
+                let deleted = try await AppEnvironment.shared.freeUpSpace.delete([item])
+                guard deleted.contains(id) else {
+                    Haptics.error()
+                    alert = GalleryAlert(
+                        title: "Kept on this \(Device.name)",
+                        message: "This item couldn't be freshly confirmed in \(StorageWords.current.yourLibrary), or has unbacked edits. Nothing was removed."
+                    )
+                    return
+                }
             }
             try await GalleryActions.deleteFromCloud([item])
             items.removeAll { $0.id == item.id }
@@ -552,8 +576,8 @@ struct LargestFilesView: View {
                     .font(.subheadline.weight(.medium))
                     .lineLimit(1)
                 HStack(spacing: 6) {
-                    if let d = item.duration, d > 0 {
-                        Text(formatDuration(d))
+                    if let d = item.duration, d > 0, let label = formatDuration(d) {
+                        Text(label)
                     }
                     if let date = item.creationDate {
                         Text(Format.date(date, style: .medium, time: .none))
@@ -578,8 +602,9 @@ struct LargestFilesView: View {
         }
     }
 
-    private func formatDuration(_ seconds: Double) -> String {
-        let total = max(0, Int(seconds.rounded()))
+    private func formatDuration(_ seconds: Double) -> String? {
+        guard let whole = Int(exactly: seconds.rounded()) else { return nil }
+        let total = max(0, whole)
         let h = total / 3600
         let m = (total % 3600) / 60
         let s = total % 60

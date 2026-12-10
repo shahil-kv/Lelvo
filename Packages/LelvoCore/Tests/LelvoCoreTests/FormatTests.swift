@@ -144,6 +144,14 @@ func sampleMeta() -> CaptionMeta {
         #expect(try CaptionCodec.decode(caption).n == "a.jpg")
     }
 
+    @Test func captionRejectsOutOfBoundsSize() throws {
+        let hash = String(repeating: "0", count: 64)
+        let huge = #"CG1:{"v":1,"id":"0b7c0e3e-6f1e-4c55-9a33-1f3f0c0a9d10","r":"o","k":"p","h":""# + hash + #"","n":"a.jpg","s":9223372036854775807}"#
+        let negative = #"CG1:{"v":1,"id":"0b7c0e3e-6f1e-4c55-9a33-1f3f0c0a9d10","r":"o","k":"p","h":""# + hash + #"","n":"a.jpg","s":-1}"#
+        #expect(throws: CaptionError.malformed) { try CaptionCodec.decode(huge) }
+        #expect(throws: CaptionError.malformed) { try CaptionCodec.decode(negative) }
+    }
+
     @Test func longCaptionsAreTrimmedToLimit() throws {
         var m = sampleMeta()
         m.a = (0..<60).map { "Album with a fairly long name \($0)" }
