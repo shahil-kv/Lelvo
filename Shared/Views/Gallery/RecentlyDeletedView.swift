@@ -10,12 +10,33 @@ struct RecentlyDeletedView: View {
     @State private var busyMessage: String?
     @State private var reloadTask: Task<Void, Never>?
     @State private var alert: GalleryAlert?
+    @State private var unlocked = !BiometricGate.canEvaluate
+    @State private var unlocking = false
+    @State private var authError: String?
+    @State private var didAutoPrompt = false
 
     private var selected: [MediaItem] { items.filter { selection.contains($0.id) } }
 
     var body: some View {
         Group {
-            if items.isEmpty {
+            if !unlocked {
+                ContentUnavailableView {
+                    Label("Recently Deleted", systemImage: "lock.fill")
+                } description: {
+                    Text("Unlock with \(BiometricGate.biometryTitle) to view deleted items.")
+                } actions: {
+                    Button {
+                        Task { await unlockTrash() }
+                    } label: {
+                        if unlocking { ProgressView() } else { Text("Unlock with \(BiometricGate.biometryTitle)") }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(unlocking)
+                    if let authError {
+                        Text(authError).font(.footnote).foregroundStyle(DS.ColorToken.destructive)
+                    }
+                }
+            } else if items.isEmpty {
                 ContentUnavailableView("No Recently Deleted Items", systemImage: "trash",
                                        description: Text("Items you delete from your backup stay here for 30 days before they're removed from \(StorageWords.current.yourLibrary)."))
             } else {
@@ -46,7 +67,7 @@ struct RecentlyDeletedView: View {
         .navigationTitle("Recently Deleted")
         .inlineNavigationTitle()
         .toolbar {
-            if !items.isEmpty {
+            if unlocked, !items.isEmpty {
                 #if os(macOS)
                 ToolbarItemGroup(placement: .primaryAction) {
                     let targets = selecting && !selection.isEmpty ? selected : items
@@ -89,7 +110,13 @@ struct RecentlyDeletedView: View {
             Text("This can't be undone. Photos still on this \(Device.name) aren't affected.")
         }
         .alert(item: $alert) { a in Alert(title: Text(a.title), message: Text(a.message)) }
-        .task { await reload() }
+        .task {
+            if !unlocked && !didAutoPrompt && BiometricGate.canEvaluate {
+                didAutoPrompt = true
+                await unlockTrash()
+            }
+            await reload()
+        }
         .onReceive(NotificationCenter.default.publisher(for: LibraryStore.didChange)) { _ in
             reloadTask?.cancel()
             reloadTask = Task {
@@ -98,7 +125,30 @@ struct RecentlyDeletedView: View {
                 await reload()
             }
         }
-        .onDisappear { reloadTask?.cancel() }
+        .onDisappear {
+            reloadTask?.cancel()
+            if BiometricGate.canEvaluate {
+                unlocked = false
+                didAutoPrompt = false
+            }
+        }
+    }
+
+    private func unlockTrash() async {
+        guard !unlocking else { return }
+        unlocking = true
+        authError = nil
+        defer { unlocking = false }
+        do {
+            try await BiometricGate.unlock(reason: "View Recently Deleted")
+            unlocked = true
+            Haptics.success()
+        } catch BiometricGate.Failure.cancelled {
+            // Quiet — user can tap Unlock again.
+        } catch {
+            authError = (error as? LocalizedError)?.errorDescription ?? "Couldn't unlock. Try again."
+            Haptics.error()
+        }
     }
 
     private var deleteTitle: String {

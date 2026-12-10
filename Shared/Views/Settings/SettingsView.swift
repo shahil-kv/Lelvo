@@ -110,70 +110,63 @@ struct SettingsView: View {
                         }
                         if ProStore.offered && pro.isPro {
                             NavigationLink { LockedFolderSettingsView() } label: {
-                                ToolLabel("Locked Folder", symbol: "lock.rectangle.stack.fill", tint: .indigo)
+                                ToolLabel("Locked Folder", symbol: "lock.rectangle.stack.fill", tint: DS.ColorToken.brand)
                             }
                         }
                     }
                 }
 
-                Section("Photos") {
+                Section("Photos & Data") {
                     NavigationLink { MemoriesSettingsView() } label: {
-                        ToolLabel("Memories", symbol: "sparkles.rectangle.stack.fill", tint: .orange)
+                        ToolLabel("Memories", symbol: "sparkles.rectangle.stack.fill", tint: DS.ColorToken.attention)
                     }
                     NavigationLink { StorageSettingsView() } label: {
                         LabeledContent { Text(usage.map { Format.bytes($0.thumbnails + $0.originals + $0.telegram) } ?? "…") } label: {
                             ToolLabel("Storage on this \(Device.name)", symbol: "internaldrive.fill", tint: .gray)
                         }
                     }
-                }
-
-                if app.onboardingComplete {
-                    Section {
-                        NavigationLink { SaveAllToPhotosView() } label: {
-                            ToolLabel("Save all to Photos", symbol: "photo.on.rectangle.angled", tint: .blue)
-                        }
+                    if app.onboardingComplete {
                         NavigationLink { ExportLibraryView() } label: {
-                            ToolLabel("Download a copy", "To Files or an external drive", symbol: "square.and.arrow.down.fill", tint: .blue)
+                            ToolLabel("Download a copy", "Export to Files or an external drive", symbol: "square.and.arrow.down.fill", tint: .teal)
                         }
-                    } header: { Text("Your data") } footer: {
-                        Text("Your library is never locked in.")
                     }
                 }
 
                 Section("Help") {
                     Link(destination: AppLinks.faq) {
-                        ToolLabel("Questions and answers", symbol: "questionmark", tint: .blue)
+                        ToolLabel("Questions and answers", symbol: "questionmark.circle.fill", tint: .teal)
                     }
                     Link(destination: AppLinks.community) {
-                        ToolLabel("Lelvo group on Telegram", "\(AppLinks.developerName) reads every message", symbol: "bubble.left.and.bubble.right.fill", tint: .blue)
+                        ToolLabel("Community on Telegram", "\(AppLinks.developerName) reads every message", symbol: "bubble.left.and.bubble.right.fill", tint: DS.ColorToken.brand)
                     }
-                    NavigationLink { FeedbackView(kind: .bug) } label: { ToolLabel("Report a problem", symbol: "ladybug.fill", tint: .orange) }
-                    NavigationLink { FeedbackView(kind: .idea) } label: { ToolLabel("Suggest a feature", symbol: "lightbulb.fill", tint: .orange) }
-                    NavigationLink { AboutView() } label: { ToolLabel("About", "Version, licenses and logs", symbol: "info", tint: .gray) }
+                    NavigationLink { FeedbackView(kind: .bug) } label: {
+                        ToolLabel("Send feedback", "Report a problem or suggest a feature", symbol: "envelope.fill", tint: DS.ColorToken.attention)
+                    }
+                    NavigationLink { AboutView() } label: {
+                        ToolLabel("About", "Version, licenses and logs", symbol: "info.circle.fill", tint: .gray)
+                    }
                 }
                 .foregroundStyle(.primary)
 
                 if app.onboardingComplete {
-                    Section("Account") {
+                    Section {
                         // Only when there's another kind to move to in this build (D-009: no rows that lead nowhere).
                         if OnboardingCopy.current.kinds.count > 1 {
                             Button { confirmSwitch = true } label: {
                                 ToolLabel("Change storage", "Sign out, then choose where to back up", symbol: "arrow.left.arrow.right", tint: .gray)
                             }
+                            .foregroundStyle(.primary)
                         }
                         Button { confirmReset = true } label: {
                             ToolLabel("Sign out", symbol: "rectangle.portrait.and.arrow.right", tint: .gray)
                         }
-                    }
-                    .foregroundStyle(.primary)
-
-                    Section {
+                        .foregroundStyle(.primary)
                         Button(role: .destructive) { deleting = true } label: {
-                            ToolLabel("Delete library", symbol: "trash.fill", tint: .red)
+                            ToolLabel("Delete library", symbol: "trash.fill", tint: DS.ColorToken.destructive)
                         }
-                        .foregroundStyle(.red)
+                        .foregroundStyle(DS.ColorToken.destructive)
                     } header: {
-                        Text("Danger zone").foregroundStyle(.red)
+                        Text("Account")
                     } footer: {
                         Text(StorageWords.current.deleteSummary(libraryName: libraryName, deviceName: Device.name))
                     }

@@ -36,6 +36,7 @@ struct GalleryView: View {
     @State private var showJumpToDate = false
     /// Bumped when the filtered timeline is recomputed, so the grid knows its data changed.
     @State private var filteredVersion = 0
+    @State private var filterReady = false
     /// "Show Selected", like Photos: the items picked when it was tapped. Kept fixed while selecting, so unticking one
     /// doesn't make it jump out of the grid.
     @State private var shown: (entries: [GalleryEntry], sections: [GallerySection])?
@@ -72,7 +73,7 @@ struct GalleryView: View {
 
     private var content: some View {
         Group {
-            if !model.loaded {
+            if !model.loaded || (activeFilter != nil && !filterReady) {
                 LibrarySkeleton(columns: columns)
             } else if entries.isEmpty {
                 if let activeFilter {
@@ -137,7 +138,7 @@ struct GalleryView: View {
         .toolbar { toolbar }
         // Like Photos: once something is picked, the tabs make way for the selection buttons.
         .toolbar(hasSelection ? .hidden : .visible, for: .tabBar)
-        .sheet(isPresented: $showLegend) { BadgeLegendView() }
+        .sheet(isPresented: $showLegend) { HowBackupWorksSheet() }
         .sheet(isPresented: $showSaveAll) {
             NavigationStack {
                 SaveAllToPhotosView()
@@ -188,13 +189,20 @@ struct GalleryView: View {
             let grouping = self.grouping
             let takenOut = self.takenOut
             let wantsHeader = showsAlbumHeader
+
+            if case .locked = filter {
+                var index: [String: GalleryEntry] = [:]
+                index.reserveCapacity(source.count)
+                for e in source { index[e.id] = e }
+                entryById = index
+                filtered = (source, GalleryModel.group(source, grouping: grouping))
+                filteredVersion += 1
+                filterReady = true
+                return
+            }
+
             let result = await Task.detached(priority: .userInitiated) { () -> ([GalleryEntry], [GallerySection], [String: GalleryEntry], AlbumHeaderFacts?) in
-                let list: [GalleryEntry]
-                if case .locked = filter {
-                    list = source
-                } else {
-                    list = filter.map { f in source.filter { f.matches($0) && !takenOut.contains($0.id) } } ?? source
-                }
+                let list = filter.map { f in source.filter { f.matches($0) && !takenOut.contains($0.id) } } ?? source
                 var index: [String: GalleryEntry] = [:]
                 index.reserveCapacity(list.count)
                 for e in list { index[e.id] = e }
@@ -209,6 +217,7 @@ struct GalleryView: View {
             if filter != nil {
                 filtered = (result.0, result.1)
                 filteredVersion += 1
+                filterReady = true
                 if result.3 != albumFacts { albumFacts = result.3 }
             }
         }
@@ -473,7 +482,7 @@ struct GalleryView: View {
             ToolbarItem(placement: .topBarLeading) {
                 Menu {
                     if filter == nil {
-                        Section("Show") {
+                        Menu {
                             Button { menuFilter = nil } label: {
                                 Label("All Photos", systemImage: menuFilter == nil ? "checkmark" : "photo.on.rectangle")
                             }
@@ -486,23 +495,27 @@ struct GalleryView: View {
                             Button { menuFilter = .notBackedUp } label: {
                                 Label("Not backed up", systemImage: menuFilter == .notBackedUp ? "checkmark" : "icloud.slash")
                             }
+                        } label: {
+                            Label("Filter: \(menuFilter?.title ?? "All Photos")", systemImage: "line.3.horizontal.decrease.circle")
                         }
-                        Divider()
                     }
-                    // Actions first: below eight column sizes they fell off the bottom of the menu on an iPhone.
+                    Menu {
+                        Picker("Columns", selection: $columns) {
+                            ForEach([1, 2, 3, 4, 5, 6, 8, 10], id: \.self) { Text("\($0) column\($0 == 1 ? "" : "s")").tag($0) }
+                        }
+                    } label: {
+                        Label("Grid Size (\(columns))", systemImage: "square.grid.3x3")
+                    }
+                    Divider()
+                    if entries.count > 1 {
+                        Button { showJumpToDate = true } label: { Label("Jump to date", systemImage: "calendar") }
+                    }
                     if app.onboardingComplete {
                         Button { showSaveAll = true } label: {
                             Label("Save All to Photos", systemImage: "photo.on.rectangle.angled")
                         }
                     }
-                    if entries.count > 1 {
-                        Button { showJumpToDate = true } label: { Label("Jump to date", systemImage: "calendar") }
-                    }
-                    Button { showLegend = true } label: { Label("What the icons mean", systemImage: "info.circle") }
-                    Divider()
-                    Picker("Columns", selection: $columns) {
-                        ForEach([1, 2, 3, 4, 5, 6, 8, 10], id: \.self) { Text("\($0) column\($0 == 1 ? "" : "s")").tag($0) }
-                    }
+                    Button { showLegend = true } label: { Label("How backup works", systemImage: "questionmark.circle") }
                 } label: {
                     Image(systemName: menuFilter == .inCloud ? "checkmark.icloud.fill" : (menuFilter == .cloudOnly ? "icloud.fill" : (menuFilter == .notBackedUp ? "icloud.slash" : "square.grid.3x3")))
                 }
