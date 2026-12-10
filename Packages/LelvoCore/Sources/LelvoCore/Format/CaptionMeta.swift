@@ -158,6 +158,8 @@ public enum CaptionCodec {
         do { meta = try JSONDecoder().decode(CaptionMeta.self, from: data) } catch { throw CaptionError.malformed }
         guard meta.v == 1 else { throw CaptionError.unsupportedVersion(meta.v) }
         guard UUID(uuidString: meta.id) != nil, meta.h.count == 64 else { throw CaptionError.malformed }
+        // Bound resource size (0 .. 1 TB) so summing sizes across items/parts can never overflow Int64.
+        guard meta.s >= 0, meta.s <= 1_000_000_000_000 else { throw CaptionError.malformed }
         return meta
     }
 }

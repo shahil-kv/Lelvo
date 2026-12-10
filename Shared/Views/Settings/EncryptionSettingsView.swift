@@ -11,6 +11,9 @@ struct RecoveryKeyView: View {
     @State private var cloudSaveFailed = false
     @State private var cloudBounce = 0
     @State private var confirmSkipSave = false
+    #if os(iOS)
+    @State private var recoverySheetURL: URL?
+    #endif
 
     private var isSavedToCloud: Bool { initiallySavedToCloud || savedToCloud }
     private var hasSavedAnywhere: Bool { isSavedToCloud || copied }
@@ -84,7 +87,7 @@ struct RecoveryKeyView: View {
                         .buttonStyle(.plain)
                         .motion(Motion.tap, value: copied)
                         #if os(iOS)
-                        if let pdfURL = RecoverySheetPDF.make(keyText: key.text, providerName: StorageWords.current.name) {
+                        if let pdfURL = recoverySheetURL {
                             ShareLink(item: pdfURL) {
                                 Label("Save or print recovery sheet (PDF)", systemImage: "doc.richtext")
                                     .font(.subheadline.weight(.semibold))
@@ -145,6 +148,16 @@ struct RecoveryKeyView: View {
                  ? "Saving to iCloud Keychain lets you reset a forgotten passphrase in one tap on this or a new iPhone."
                  : "Make sure you have copied or written down your recovery key before continuing.")
         }
+        #if os(iOS)
+        .task(id: key.text) {
+            let text = key.text
+            let provider = StorageWords.current.name
+            let url = await Task.detached(priority: .utility) {
+                RecoverySheetPDF.make(keyText: text, providerName: provider)
+            }.value
+            recoverySheetURL = url
+        }
+        #endif
     }
 
     /// Highlighted recommended action: plain explanation of what iCloud Keychain does + smooth saved transition.

@@ -804,19 +804,38 @@ struct GalleryView: View {
         PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: top)
     }
 
+    private enum LocationStripError: LocalizedError {
+        case unsupportedVideo
+        case failed
+
+        var errorDescription: String? {
+            switch self {
+            case .unsupportedVideo:
+                return "Location can't be removed from videos yet."
+            case .failed:
+                return "Couldn't remove location metadata from this photo. Free up a little space and try again."
+            }
+        }
+    }
+
     private func shareSelection(_ entries: [GalleryEntry], stripLocation: Bool = false) async {
         busyMessage = stripLocation ? "Removing location (1 of \(entries.count))…" : "Preparing 1 of \(entries.count)…"
         defer { busyMessage = nil; busyTask = nil }
         var urls: [URL] = []
         var skipped = 0
+        var skippedVideos = 0
         for (i, entry) in entries.enumerated() {
             if Task.isCancelled { return }
+            if stripLocation && entry.isVideo {
+                skippedVideos += 1
+                continue
+            }
             busyMessage = stripLocation ? "Removing location (\(i + 1) of \(entries.count))…" : "Preparing \(i + 1) of \(entries.count)…"
             do {
                 var url = try await GalleryActions.shareableFile(for: entry)
-                if stripLocation && !entry.isVideo {
+                if stripLocation {
                     url = try await Task.detached(priority: .userInitiated) {
-                        Self.stripGPS(from: url)
+                        try Self.stripGPS(from: url)
                     }.value
                 }
                 urls.append(url)
@@ -826,24 +845,35 @@ struct GalleryView: View {
         }
         if Task.isCancelled { return }
         if !urls.isEmpty { share = ShareItems(urls: urls) }
-        if skipped > 0 {
-            alert = GalleryAlert(title: "Some items weren't shared",
-                                 message: "\(skipped) item(s) couldn't be downloaded. Check your connection and try again.")
+        if skippedVideos > 0 || skipped > 0 {
+            var parts: [String] = []
+            if skippedVideos > 0 {
+                parts.append("\(skippedVideos) video(s) were left out because location can't be removed from videos yet.")
+            }
+            if skipped > 0 {
+                parts.append(stripLocation
+                             ? "\(skipped) photo(s) couldn't have location removed."
+                             : "\(skipped) item(s) couldn't be downloaded. Check your connection and try again.")
+            }
+            alert = GalleryAlert(title: urls.isEmpty ? "Nothing was shared" : "Some items weren't shared",
+                                 message: parts.joined(separator: " "))
         }
     }
 
-    private nonisolated static func stripGPS(from sourceURL: URL) -> URL {
+    private nonisolated static func stripGPS(from sourceURL: URL) throws -> URL {
         guard let src = CGImageSourceCreateWithURL(sourceURL as CFURL, nil),
-              let uti = CGImageSourceGetType(src) else { return sourceURL }
+              let uti = CGImageSourceGetType(src) else { throw LocationStripError.failed }
         let ext = sourceURL.pathExtension.isEmpty ? "jpg" : sourceURL.pathExtension
         let base = sourceURL.deletingPathExtension().lastPathComponent
         let destURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(base)-noloc-\(UUID().uuidString.prefix(6)).\(ext)")
-        guard let dst = CGImageDestinationCreateWithURL(destURL as CFURL, uti, 1, nil) else { return sourceURL }
+        guard let dst = CGImageDestinationCreateWithURL(destURL as CFURL, uti, 1, nil) else {
+            throw LocationStripError.failed
+        }
         CGImageDestinationAddImageFromSource(dst, src, 0, [kCGImagePropertyGPSDictionary: kCFNull as Any] as CFDictionary)
         guard CGImageDestinationFinalize(dst) else {
             try? FileManager.default.removeItem(at: destURL)
-            return sourceURL
+            throw LocationStripError.failed
         }
         return destURL
     }
