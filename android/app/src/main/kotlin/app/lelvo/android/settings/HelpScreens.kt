@@ -49,6 +49,7 @@ internal object AppLinks {
     const val REPOSITORY = "https://github.com/shahil-kv/Lelvo"
     const val FAQ = "https://github.com/shahil-kv/Lelvo/blob/main/docs/FAQ.md"
     const val PRIVACY = "https://lelvo.app/privacy"
+    const val TERMS = "https://lelvo.app/terms"
     const val LICENSE = "https://www.gnu.org/licenses/gpl-3.0.html"
     const val DEVELOPER_NAME = "Shahil"
     const val DEVELOPER_EMAIL = "support@lelvo.app"
@@ -266,6 +267,7 @@ internal fun AboutScreen(onFeedback: (Feedback.Kind) -> Unit, onAcknowledgements
         SectionDivider()
         SectionHeader("Legal")
         SettingRow("Privacy policy", icon = R.drawable.ic_lock) { openLink(context, AppLinks.PRIVACY) }
+        SettingRow("Terms of use", icon = R.drawable.ic_description) { openLink(context, AppLinks.TERMS) }
         SectionDivider()
         SectionHeader("Free and open source")
         Text(

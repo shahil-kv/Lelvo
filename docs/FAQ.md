@@ -236,9 +236,7 @@ That's Telegram's anti-spam limit on messaging people who don't have your number
 Lelvo says so and suggests using an existing channel or another account.
 
 **My phone number was banned.**
-Telegram bans numbers for breaking its [Terms of Service](https://telegram.org/tos). Lelvo can't sign in to a
-banned number. Normal personal backup doesn't cause bans: Lelvo only posts to your own private channel, paces
-its uploads, and does what Telegram asks.
+Telegram bans numbers under its [Terms of Service](https://telegram.org/tos) and automated anti-abuse systems, which Lelvo doesn't control. Lelvo can't sign in to a banned number. Lelvo only posts to your own private channel, paces its uploads and follows Telegram's limits, but we can't guarantee Telegram won't restrict or ban an account. Keep a second copy of anything you can't afford to lose.
 
 **I ended the Lelvo session from Telegram → Devices.**
 Lelvo shows the sign-in screen again. Sign in with the same account and your library is still there.

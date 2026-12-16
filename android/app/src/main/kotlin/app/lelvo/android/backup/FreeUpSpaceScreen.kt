@@ -197,7 +197,7 @@ fun FreeUpSpaceScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mo
                 ValueRow("Backed up and on this phone", list?.size?.let { "%,d".format(it) } ?: "…")
                 ValueRow("Checked, safe to remove", "%,d".format(verified.size))
                 ValueRow("Space you can free", Formatter.formatShortFileSize(context, FreeUpSpace.bytes(verified)))
-                Note("Before anything is offered, Lelvo checks in ${app.library.words.name} that every part of it is really there. Items not fully backed up, or changed after their backup, are never offered.")
+                Note("Before anything is offered, Lelvo checks in ${app.library.words.name} that every part of it is really there. Items not fully backed up, or changed after their backup, are never offered. Keep a second copy of anything you can't afford to lose: ${app.library.words.name} can suspend or close accounts under its own terms.")
             }
             item("actions") {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

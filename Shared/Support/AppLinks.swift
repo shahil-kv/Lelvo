@@ -5,6 +5,7 @@ enum AppLinks {
     static let repository = URL.literal("https://github.com/shahil-kv/Lelvo")
     static let faq = URL.literal("https://github.com/shahil-kv/Lelvo/blob/main/docs/FAQ.md")
     static let privacyPolicy = URL.literal("https://lelvo.app/privacy")
+    static let termsOfUse = URL.literal("https://lelvo.app/terms")
     static let license = URL.literal("https://www.gnu.org/licenses/gpl-3.0.html")
     /// The chat login codes arrive in: Telegram's official service account (blue tick), number 42777 for every user.
     /// Hardcoded because sign-in happens before the app can ask Telegram anything. Tested on iPhone: opens the chat

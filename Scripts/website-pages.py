@@ -2,6 +2,7 @@
 """Builds the website's text pages from the repository's Markdown, so each exists in one place only:
 
     PRIVACY.md         → website/privacy.html    (the App Store privacy policy URL)
+    TERMS.md           → website/terms.html      (terms of use)
     docs/CHANGELOG.md  → website/changelog.html
     docs/ABOUT.md      → website/about.html
 
@@ -18,7 +19,7 @@ REPO = "https://github.com/shahil-kv/Lelvo/blob/main/"
 # Pages the apps open (Settings → Privacy policy) are built bare: no site menu, footer links or "Support" page. Store
 # payment rules (Google Play Payments policy, Apple 3.1.1) treat a donation page reachable from inside the app as an
 # in-app payment, so nothing on these pages may lead there.
-BARE = {"privacy"}
+BARE = {"privacy", "terms"}
 WORDMARK_LINK = '<a class="wordmark" href="./" aria-label="Lelvo home">'
 
 # (source, path, search title, description). The search title is the <title>: 30-60 characters with what the page is
@@ -26,6 +27,8 @@ WORDMARK_LINK = '<a class="wordmark" href="./" aria-label="Lelvo home">'
 PAGES = [
     ("PRIVACY.md", "privacy", "Lelvo privacy policy: no servers, your photos stay yours",
      "Lelvo's privacy policy: Lelvo has no servers and never receives your data. Your photos go encrypted from your device to your own storage provider."),
+    ("TERMS.md", "terms", "Lelvo terms of use: open-source software, your own storage",
+     "Lelvo's terms of use: open-source photo backup provided as is, third-party storage responsibility, encryption keys and limitation of liability."),
     ("docs/CHANGELOG.md", "changelog", "Lelvo changelog: what's new for iPhone, Mac and Android",
      "What's new in each version of Lelvo for iPhone, Mac and Android: new features and fixes in the free photo backup to your own storage provider."),
     ("docs/ABOUT.md", "about", "About Lelvo: encrypted photo backup to your own provider",

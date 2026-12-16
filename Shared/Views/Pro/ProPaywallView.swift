@@ -83,9 +83,15 @@ struct ProPaywallView: View {
                     .font(.subheadline)
                     .frame(maxWidth: .infinity)
 
-                    Text("Backup, restore, encryption and Free Up Space stay free. Cancel anytime in Settings → Apple ID → Subscriptions.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Backup, restore, encryption and Free Up Space stay free. Cancel anytime in Settings → Apple ID → Subscriptions.")
+                        HStack(spacing: 12) {
+                            Link("Terms of use", destination: AppLinks.termsOfUse)
+                            Link("Privacy policy", destination: AppLinks.privacyPolicy)
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 }
                 .padding(20)
             }
