@@ -702,8 +702,8 @@ struct FailedItemsView: View {
                                 Spacer(minLength: 4)
                                 Button {
                                     alert = GalleryAlert(
-                                        title: "Why backup needs temporary space",
-                                        message: "Before uploading, Lelvo makes a temporary encrypted copy on this \(Device.name)—and for videos, a smaller fast-streaming copy—so your original is never sent unencrypted. Once the upload finishes, those temporary files are deleted automatically. Free up space on this \(Device.name) (or use Free up space for items already backed up), then tap Retry."
+                                        title: "Why this needs temporary \(Device.name) space",
+                                        message: "Your \(Device.name) is low on storage — not \(libraryName).\n\nBefore uploading, Lelvo makes a temporary encrypted copy on this \(Device.name) (and for videos, a smaller fast-streaming copy) so your unencrypted original never leaves your device. Lelvo has no servers and never keeps a copy: the temporary files are deleted automatically the moment the upload finishes.\n\nFree up space on this \(Device.name) (or use Free up space for items already backed up), then tap Retry."
                                     )
                                 } label: {
                                     Image(systemName: "info.circle")

@@ -645,11 +645,13 @@ private fun FailedScreen(app: LelvoApp, items: List<LibraryItem>, onBack: () -> 
     var showSpaceInfo by remember { mutableStateOf(false) }
     if (showSpaceInfo) AlertDialog(
         onDismissRequest = { showSpaceInfo = false },
-        title = { Text("Why backup needs temporary space") },
+        title = { Text("Why this needs temporary phone space") },
         text = {
             Text(
-                "Before uploading, Lelvo makes a temporary encrypted copy on this phone—and for videos, a smaller fast-streaming copy—so your original is never sent unencrypted. " +
-                    "Once the upload finishes, those temporary files are deleted automatically. Free up space on this phone (or use Free up space for items already backed up), then tap Retry.",
+                "Your phone is low on storage — not $libraryName.\n\n" +
+                    "Before uploading, Lelvo makes a temporary encrypted copy on this phone (and for videos, a smaller fast-streaming copy) so your unencrypted original never leaves your phone. " +
+                    "Lelvo has no servers and never keeps a copy: the temporary files are deleted automatically the moment the upload finishes.\n\n" +
+                    "Free up space on this phone (or use Free up space for items already backed up), then tap Retry.",
             )
         },
         confirmButton = { TextButton(onClick = { showSpaceInfo = false }) { Text("OK") } },
