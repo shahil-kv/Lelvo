@@ -252,11 +252,38 @@ final class LibraryService: @unchecked Sendable {
     /// Channels the user owns or administers, marking ones that already hold a Lelvo header.
     func candidateChannels() async throws -> [ChannelChoice] {
         let api = try td.api()
-        _ = try? await api.loadChats(chatList: .chatListMain, limit: 500)
-        let chats: Chats
-        do { chats = try await api.getChats(chatList: .chatListMain, limit: 500) } catch { throw error.asTD }
+        var ids: [Int64] = []
+        var seen = Set<Int64>()
+        func add(_ id: Int64) {
+            if seen.insert(id).inserted { ids.append(id) }
+        }
+        // Check server-side hashtag matches first so real Lelvo libraries sit at the front even if the account has many chats.
+        if let found = try? await api.searchMessages(chatList: nil, chatTypeFilter: nil, filter: nil, limit: 50,
+                                                     maxDate: 0, minDate: 0, offset: "", query: "#cloudgallery-library") {
+            for msg in found.messages { add(msg.chatId) }
+        }
+        // TDLib's `loadChats` loads one server page per call and answers 404 when the list is exhausted.
+        // Loop over both Main and Archive so an empty or archived library isn't missed on a fresh device.
+        for list in [ChatList.chatListMain, ChatList.chatListArchive] {
+            if Task.isCancelled { break }
+            for _ in 0..<10 {
+                if Task.isCancelled { break }
+                do {
+                    _ = try await api.loadChats(chatList: list, limit: 100)
+                } catch {
+                    break
+                }
+            }
+        }
+        // Main chat list must succeed so a failed lookup is never mistaken for "no existing library".
+        let mainChats: Chats
+        do { mainChats = try await api.getChats(chatList: .chatListMain, limit: 500) } catch { throw error.asTD }
+        for id in mainChats.chatIds { add(id) }
+        if let archived = try? await api.getChats(chatList: .chatListArchive, limit: 500) {
+            for id in archived.chatIds { add(id) }
+        }
         var out: [ChannelChoice] = []
-        for id in chats.chatIds {
+        for id in ids {
             guard let chat = try? await td.chat(id), case .chatTypeSupergroup(let sg) = chat.type, sg.isChannel,
                   let group = try? await api.getSupergroup(supergroupId: sg.supergroupId) else { continue }
             switch group.status {
@@ -313,6 +340,28 @@ final class LibraryService: @unchecked Sendable {
             do { _ = try await api.setChatPhoto(chatId: chatId, photo: photo) } catch {
                 AppLog.shared.warn("Setting the library photo failed: \(error.asTD.localizedDescription)")
             }
+        }
+        // Mute notifications so backup uploads don't buzz the user's other Telegram devices.
+        let muted = ChatNotificationSettings(
+            disableMentionNotifications: true,
+            disablePinnedMessageNotifications: true,
+            muteFor: Int(Int32.max),
+            muteStories: true,
+            showPreview: false,
+            showStoryPoster: false,
+            soundId: 0,
+            storySoundId: 0,
+            useDefaultDisableMentionNotifications: false,
+            useDefaultDisablePinnedMessageNotifications: false,
+            useDefaultMuteFor: false,
+            useDefaultMuteStories: true,
+            useDefaultShowPreview: true,
+            useDefaultShowStoryPoster: true,
+            useDefaultSound: true,
+            useDefaultStorySound: true
+        )
+        do { _ = try await api.setChatNotificationSettings(chatId: chatId, notificationSettings: muted) } catch {
+            appLog("Library not muted in Telegram: \(error.asTD.localizedDescription)")
         }
         // Telegram refuses when the user's pinned chats are full; it never unpins another chat, so a refusal just
         // leaves the library unpinned.

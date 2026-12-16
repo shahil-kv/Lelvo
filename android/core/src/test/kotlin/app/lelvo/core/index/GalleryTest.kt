@@ -156,6 +156,12 @@ class ScrubberTicksTest {
         kotlin.test.assertTrue(ticks.all { it.fraction in 0.0..1.0 })
     }
 
+    @kotlin.test.Test fun tinyTopYearDoesNotHideLargerYearBelowIt() {
+        val m = marks(2026 to 0.0, 2025 to 0.01, 2024 to 0.25, 2023 to 0.55, 2022 to 0.78)
+        val ticks = ScrubberTicks.make(m, 15)
+        kotlin.test.assertEquals(listOf(2025, 2024, 2023, 2022), ticks.map { it.year })
+    }
+
     @kotlin.test.Test fun shortLibrariesGetNoMarks() {
         kotlin.test.assertFalse(ScrubberTicks.isLongEnough(3000.0, 800.0))
         kotlin.test.assertTrue(ScrubberTicks.isLongEnough(8000.0, 800.0))

@@ -5,7 +5,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
@@ -48,13 +47,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.unit.Dp
 import app.lelvo.android.R
 import app.lelvo.core.index.ScrubberMark
-import app.lelvo.core.index.ScrubberTicks
-import kotlin.math.floor
 import kotlinx.coroutines.delay
 
 /** One section for the scrubber: its title and the grid index of its header. */
@@ -88,11 +82,21 @@ internal fun DateScrubber(
     var visible by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
+    var dragStartFraction by remember { mutableFloatStateOf(0f) }
+    var dragStartY by remember { mutableFloatStateOf(0f) }
     var current by remember { mutableIntStateOf(-1) }
     val latest by rememberUpdatedState(sections)
     val grid by rememberUpdatedState(state)
     val jump by rememberUpdatedState(onFraction)
     val openJump by rememberUpdatedState(onJumpToDate)
+    val libStart by rememberUpdatedState(libraryStart)
+    val libCount by rememberUpdatedState(libraryCount)
+    val loaded by rememberUpdatedState(loadedCount)
+
+    fun liveFraction(): Float {
+        val scrolled = scrollFraction(grid)
+        return if (libCount <= 0) scrolled else ((libStart + scrolled * loaded) / libCount).coerceIn(0f, 1f)
+    }
 
     LaunchedEffect(state.isScrollInProgress, dragging) {
         if (state.isScrollInProgress || dragging) visible = true else { delay(1_500); visible = false }
@@ -107,9 +111,8 @@ internal fun DateScrubber(
             .semantics { contentDescription = "Date scrubber. Drag to jump to a date" }
             .then(if (open) Modifier.pointerInput(Unit) {
                 val thumb = 44.dp.toPx()
-                fun place(y: Float, draggingNow: Boolean) {
-                    val track = (size.height - thumb).coerceAtLeast(1f)
-                    dragFraction = ((y - thumb / 2f) / track).coerceIn(0f, 1f)
+                fun applyFraction(fraction: Float, draggingNow: Boolean) {
+                    dragFraction = fraction.coerceIn(0f, 1f)
                     val report = jump
                     if (report != null) {
                         report(dragFraction, draggingNow)
@@ -125,8 +128,15 @@ internal fun DateScrubber(
                 }
                 detectVerticalDragGestures(
                     onDragStart = { offset ->
+                        val track = (size.height - thumb).coerceAtLeast(1f)
+                        val live = liveFraction()
+                        val thumbCenterY = live * track + thumb / 2f
+                        val nearHandle = kotlin.math.abs(offset.y - thumbCenterY) <= thumb * 1.25f
+                        // Anchor to the handle's current position so grabbing it never jumps the grid.
+                        dragStartFraction = if (nearHandle) live else ((offset.y - thumb / 2f) / track).coerceIn(0f, 1f)
+                        dragStartY = offset.y
                         dragging = true
-                        place(offset.y, true)
+                        applyFraction(dragStartFraction, true)
                     },
                     onDragEnd = {
                         jump?.invoke(dragFraction, false)
@@ -140,7 +150,9 @@ internal fun DateScrubber(
                     },
                 ) { change, _ ->
                     change.consume()
-                    place(change.position.y, true)
+                    val track = (size.height - thumb).coerceAtLeast(1f)
+                    val delta = (change.position.y - dragStartY) / track
+                    applyFraction(dragStartFraction + delta, true)
                 }
             } else Modifier),
     ) {
@@ -148,22 +160,9 @@ internal fun DateScrubber(
         val thumb = 44.dp
         val track = with(density) { (maxHeight - thumb).toPx().coerceAtLeast(1f) }
         // Read scrollFraction inside the layout-phase offset lambda so scrolling doesn't recompose DateScrubber every frame.
-        fun currentFraction(): Float = if (dragging) dragFraction else {
-            val scrolled = scrollFraction(state)
-            if (libraryCount <= 0) scrolled
-            else ((libraryStart + scrolled * loadedCount) / libraryCount).coerceIn(0f, 1f)
-        }
-        // Year marks only on long libraries (more than 8 viewports): item count over what one screen shows.
-        val longLibrary by remember(state, libraryCount) {
-            derivedStateOf {
-                val shown = state.layoutInfo.visibleItemsInfo.size
-                libraryCount > 0 && shown > 0 && ScrubberTicks.isLongEnough(libraryCount.toDouble(), shown.toDouble())
-            }
-        }
-        if (yearMarks.isNotEmpty() && longLibrary && alpha > 0f) {
-            val labels = remember(yearMarks, maxHeight) { ScrubberTicks.make(yearMarks, floor(maxHeight.value / 28f).toInt()) }
-            YearMarks(labels, thumb, maxHeight, Modifier.align(Alignment.TopEnd).alpha(alpha))
-        }
+        fun currentFraction(): Float = if (dragging) dragFraction else liveFraction()
+        // Intentionally no vertical year ruler over mobile photos (matches Google Photos / iOS): the single floating
+        // pill next to the handle stays clear without showing conflicting years over the grid.
         Row(
             Modifier
                 .align(Alignment.TopEnd)
@@ -202,28 +201,6 @@ internal fun DateScrubber(
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Icon(painterResource(R.drawable.ic_unfold), contentDescription = null, modifier = Modifier.size(16.dp))
                 }
-            }
-        }
-    }
-}
-
-/** Small year labels with a short tick, placed where the thumb's centre sits for that fraction. Not focusable. */
-@Composable
-private fun YearMarks(marks: List<ScrubberMark>, thumb: Dp, height: Dp, modifier: Modifier = Modifier) {
-    val color = MaterialTheme.colorScheme.onSurfaceVariant
-    val track = (height - thumb).coerceAtLeast(1.dp)
-    Box(modifier.fillMaxHeight().width(44.dp).clearAndSetSemantics { }) {
-        for (mark in marks) {
-            Row(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .wrapContentWidth(Alignment.End, unbounded = true)
-                    .offset(y = track * mark.fraction.toFloat() + thumb / 2 - 8.dp)
-                    .padding(end = 32.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(mark.year.toString(), style = MaterialTheme.typography.labelSmall, color = color, maxLines = 1)
-                Box(Modifier.padding(start = 3.dp).size(width = 5.dp, height = 1.dp).background(color))
             }
         }
     }

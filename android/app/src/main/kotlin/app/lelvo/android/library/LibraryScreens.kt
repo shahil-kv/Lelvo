@@ -301,8 +301,8 @@ fun LibraryScreen(setup: LibrarySetup, onChosen: () -> Unit, onCreated: (Recover
 
     when {
         creating -> NewLibraryPage(setup, onBack = { creating = false }, onCreated = { creating = false; onCreated(it) })
-        setup.loading && setup.channels.isEmpty() -> Searching(setup.forDrive)
-        setup.error != null && setup.channels.isEmpty() -> OnboardingPage(
+        setup.loading && libraries.isEmpty() -> Searching(setup.forDrive)
+        setup.error != null && libraries.isEmpty() -> OnboardingPage(
             icon = R.drawable.ic_wifi_off,
             title = if (setup.forDrive) "Couldn't check your Google Drive" else "Couldn't check your channels",
             subtitle = "We need to look for an existing library before creating a new one.",

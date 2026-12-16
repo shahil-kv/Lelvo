@@ -15,17 +15,20 @@ struct TakeoutImportView: View {
     @State private var deleteID: String?
     @State private var deleteNotMedia: [String] = []
     @State private var deleteSeparate: [String] = []
+    @State private var confirmingCancel = false
     @State private var fixtureLoading = false
 
     /// Files the guide already picked. `fresh` clears a finished import first, so a new export starts clean.
     private let pending: [URL]
     private let fresh: Bool
+    private let folderImport: Bool
     @State private var pendingHandled = false
 
-    init(pending: [URL] = [], fresh: Bool = false) {
+    init(pending: [URL] = [], fresh: Bool = false, folderImport: Bool = false) {
         importer = AppEnvironment.shared.importer
         self.pending = pending
         self.fresh = fresh
+        self.folderImport = folderImport
     }
 
     /// What the screen is about right now. Each step shows its own summary and one main button.
@@ -42,7 +45,14 @@ struct TakeoutImportView: View {
                 if !pending.isEmpty, !pendingHandled {
                     pendingHandled = true
                     Task {
-                        if fresh { await importer.clear() }
+                        if fresh {
+                            do {
+                                try await importer.clear()
+                            } catch {
+                                addError = error.localizedDescription
+                                return
+                            }
+                        }
                         await addAccessing(pending)
                     }
                 }
@@ -103,6 +113,16 @@ struct TakeoutImportView: View {
             .alert(deleteError ?? "", isPresented: showDeleteError) {
                 Button("OK", role: .cancel) { deleteError = nil }
             }
+            .confirmationDialog("Cancel this import?", isPresented: $confirmingCancel, titleVisibility: .visible) {
+                Button("Cancel import", role: .destructive) {
+                    Task { await clearImport() }
+                }
+                Button("Keep", role: .cancel) {}
+            } message: {
+                Text(settled > 0
+                     ? "Photos already imported stay in your library. Nothing on your \(Device.name) or drive is deleted."
+                     : "Removes this selection from the import queue. Nothing on your \(Device.name) or drive is deleted.")
+            }
     }
 
     // MARK: - State
@@ -133,13 +153,17 @@ struct TakeoutImportView: View {
 
     private var hasFiles: Bool { !model.sources.isEmpty || model.photos + model.videos > 0 }
 
+    private var isFolderOnly: Bool {
+        model.sources.isEmpty ? folderImport : model.sources.allSatisfy { $0.kind != "zip" }
+    }
+
     private var showsNextZip: Bool {
         step == .finished || model.sources.contains { $0.finished && $0.kind == "zip" }
     }
 
     /// Only useful once a zip is done or a photo is waiting for a date from another zip.
     private var showsAllFiles: Bool {
-        guard hasFiles, !importer.allFilesAdded else { return false }
+        guard !isFolderOnly, hasFiles, !importer.allFilesAdded else { return false }
         if step == .finished { return true }
         guard step == .ready || step == .resumable else { return false }
         return model.waiting > 0 || model.sources.contains(where: \.finished)
@@ -408,7 +432,7 @@ struct TakeoutImportView: View {
         case .ready, .resumable:
             Section {
                 prominentButton(step == .resumable ? "Resume import" : "Start import") { importer.start() }
-                    .disabled(spaceIsShort || model.photos + model.videos == 0)
+                    .disabled(spaceIsShort || model.photos + model.videos == 0 || readyWorkCount == 0)
             } footer: {
                 Text(startFooter)
             }
@@ -452,10 +476,20 @@ struct TakeoutImportView: View {
             ForEach(model.sources) { source in
                 sourceRow(source)
             }
-            Button(showsNextZip ? "Add the next zip" : "Add another zip", action: choose)
+            Button(isFolderOnly ? "Add another folder" : (showsNextZip ? "Add the next zip" : "Add another zip"), action: choose)
                 .disabled(isImporting || isCataloguing)
+            if step == .ready || step == .resumable || (step == .finished && isFolderOnly) {
+                Button(step == .finished ? "Clear list" : "Cancel import", role: step == .finished ? nil : .destructive) {
+                    if step == .finished || settled == 0 {
+                        Task { await clearImport() }
+                    } else {
+                        confirmingCancel = true
+                    }
+                }
+                .disabled(isImporting || isCataloguing)
+            }
         } header: {
-            Text(model.sources.count == 1 ? "File" : "Files")
+            Text(isFolderOnly ? (model.sources.count == 1 ? "Folder" : "Folders") : (model.sources.count == 1 ? "File" : "Files"))
         }
     }
 
@@ -611,6 +645,18 @@ struct TakeoutImportView: View {
         await add(kept.map(\.url))
     }
 
+    private var readyWorkCount: Int {
+        (importer.counts[.pending] ?? 0) + (importer.counts[.failed] ?? 0) + (importer.counts[.uploading] ?? 0)
+    }
+
+    private func clearImport() async {
+        do {
+            try await importer.clear()
+        } catch {
+            deleteError = error.localizedDescription
+        }
+    }
+
     private func add(_ urls: [URL]) async {
         guard !urls.isEmpty else { return }
         do {
@@ -646,7 +692,7 @@ struct TakeoutImportView: View {
         guard TakeoutFixture.enabled, !fixtureLoading else { return }
         fixtureLoading = true
         defer { fixtureLoading = false }
-        await importer.clear()
+        try? await importer.clear()
         let url: URL
         do {
             url = try await Task.detached { try TakeoutFixture.make() }.value

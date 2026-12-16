@@ -410,7 +410,7 @@ struct MacBackupView: View {
                     Divider().padding(.leading, DS.Spacing.md)
 
                     NavigationLink { ImportSourcesView() } label: {
-                        toolRow("Import from Google Photos or Drive", symbol: "photo.stack", tint: DS.ColorToken.attention)
+                        toolRow("Import from a folder, drive or Google", symbol: "photo.stack", tint: DS.ColorToken.attention)
                     }
                     .buttonStyle(.plain)
 

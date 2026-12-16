@@ -102,8 +102,8 @@ struct RootView: View {
         .motion(Motion.standard, value: model.onboardingComplete)
         .motion(Motion.standard, value: model.introDone)
 
-        // While a backup runs with Lelvo open, the iPhone doesn't auto-lock: on iOS 26, a locked phone that goes to
-        // sleep stops background tasks (an iOS bug Apple has acknowledged), which paused long backups.
+        // Keep the screen awake anywhere in the app while a backup is actively running; when paused or finished,
+        // the iPhone returns to its normal auto-lock setting.
         .onChange(of: activity.isRunning, initial: true) { _, running in IdleTimerHold.set("backup", running && keepAwake) }
         .onChange(of: keepAwake) { _, on in IdleTimerHold.set("backup", on && activity.isRunning) }
         .onChange(of: scenePhase) { _, phase in

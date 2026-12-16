@@ -3,6 +3,7 @@ package app.lelvo.android.settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -11,6 +12,9 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -73,8 +77,30 @@ internal fun BackupOptionsScreen(prefs: Prefs, onAlbums: () -> Unit, onRulesChan
     val albumMode by produceState(prefs.albumMode) { prefs.changes().collect { value = prefs.albumMode } }
 
     SettingsPage("Backup options", onBack) {
-        SectionHeader("What Back up now includes")
-        SettingRow("Back up", media.title) { picking = "media" }
+        SectionHeader("What to back up")
+        val mediaOptions = listOf(
+            Prefs.MediaFilter.All to "Both",
+            Prefs.MediaFilter.Photos to "Photos",
+            Prefs.MediaFilter.Videos to "Videos",
+        )
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            mediaOptions.forEachIndexed { index, (option, label) ->
+                SegmentedButton(
+                    selected = media == option,
+                    onClick = {
+                        if (media != option) {
+                            media = option
+                            prefs.mediaFilter = option
+                            onRulesChanged(false)
+                        }
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(index, mediaOptions.size),
+                ) { Text(label) }
+            }
+        }
+        Footnote("Applies to both automatic backup and Back up now. Choose Photos to back up photos only.")
         ToggleRow("Include screenshots", null, screenshots) { screenshots = it; prefs.includeScreenshots = it; onRulesChanged(false) }
         SettingRow("Albums", albumMode.title, onClick = onAlbums)
         ToggleRow("Only photos taken after a date", null, dateFrom != null) { on ->

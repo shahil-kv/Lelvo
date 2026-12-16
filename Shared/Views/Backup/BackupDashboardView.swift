@@ -226,26 +226,29 @@ struct BackupDashboardView: View {
                         }
                     }
                     if activity.isRunning {
-                        Button(role: .destructive) {
-                            debugLog("UI tap: Pause backup")
-                            AppEnvironment.shared.engine.pause()
-                            ToastCenter.shared.show(.info, "Pausing the backup")
-                        } label: {
-                            Label("Pause backup", systemImage: "pause.circle.fill").frame(maxWidth: .infinity)
+                        HStack(spacing: 10) {
+                            Button(role: .destructive) {
+                                debugLog("UI tap: Pause backup")
+                                AppEnvironment.shared.engine.pause()
+                                ToastCenter.shared.show(.info, "Pausing the backup")
+                            } label: {
+                                Label("Pause backup", systemImage: "pause.circle.fill").frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            #if os(iOS)
+                            Button {
+                                dimmedMode = true
+                            } label: {
+                                Image(systemName: "moon.zzz.fill")
+                                    .frame(width: 24, height: 22)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.secondary)
+                            .accessibilityLabel("Dim screen while backing up")
+                            .help("Dim screen while backing up")
+                            #endif
                         }
-                        .buttonStyle(.bordered)
                         .listRowSeparator(.hidden)
-                        #if os(iOS)
-                        Button {
-                            dimmedMode = true
-                        } label: {
-                            Label("Dim screen while backing up", systemImage: "moon.zzz.fill")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(.secondary)
-                        .listRowSeparator(.hidden)
-                        #endif
                         if StorageWords.current.kind == .telegram {
                             Text("Telegram’s free tier uploads at about 1 MB/s, so large videos take a little longer.")
                                 .font(.caption)
@@ -438,7 +441,7 @@ struct BackupDashboardView: View {
                         ToolLabel("Save all to Photos", "Download \(StorageWords.current.yourLibrary) here", symbol: "square.and.arrow.down.on.square", tint: .teal)
                     }
                     NavigationLink { ImportSourcesView() } label: {
-                        ToolLabel("Import", "From Google Photos or Google Drive", symbol: "photo.stack", tint: DS.ColorToken.attention)
+                        ToolLabel("Import", "From a folder, drive or Google Photos", symbol: "photo.stack", tint: DS.ColorToken.attention)
                     }
                     #if os(iOS)
                     NavigationLink { AutomaticBackupExplainerView() } label: {

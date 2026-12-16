@@ -218,6 +218,13 @@ import LelvoCore
         #expect(ticks.allSatisfy { $0.fraction >= 0 && $0.fraction <= 1 })
     }
 
+    @Test func tinyTopYearDoesNotHideLargerYearBelowIt() {
+        // Two photos in 2026 at the very top, then a large 2025 section before 2024.
+        let m = marks([(2026, 0), (2025, 0.01), (2024, 0.25), (2023, 0.55), (2022, 0.78)])
+        let ticks = ScrubberTicks.make(marks: m, maxLabels: 15)
+        #expect(ticks.map(\.year) == [2025, 2024, 2023, 2022])
+    }
+
     @Test func shortLibrariesGetNoMarks() {
         #expect(!ScrubberTicks.isLongEnough(contentHeight: 3000, viewportHeight: 800))
         #expect(ScrubberTicks.isLongEnough(contentHeight: 8000, viewportHeight: 800))

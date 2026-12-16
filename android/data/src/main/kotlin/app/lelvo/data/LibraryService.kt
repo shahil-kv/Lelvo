@@ -232,10 +232,31 @@ class LibraryService(
 
     /** Channels this account owns or administers, libraries first (iOS `candidateChannels`). */
     suspend fun candidateChannels(): List<ChannelChoice> = withContext(Dispatchers.IO) {
-        runCatching { td.send(TdApi.LoadChats(TdApi.ChatListMain(), 500)) }
-        val chats = td.send(TdApi.GetChats(TdApi.ChatListMain(), 500))
+        val ids = LinkedHashSet<Long>()
+        // Check server-side hashtag matches first so real Lelvo libraries sit at the front even if the account has many chats.
+        runCatching {
+            td.send(TdApi.SearchMessages(null, "#cloudgallery-library", "", 50, null, null, 0, 0))
+        }.getOrNull()?.messages?.forEach { ids += it.chatId }
+        // TDLib's LoadChats loads one server page per call and answers 404 when the list is exhausted.
+        // Loop over both Main and Archive so an empty or archived library isn't missed on a fresh device.
+        for (list in listOf(TdApi.ChatListMain(), TdApi.ChatListArchive())) {
+            for (page in 0 until 10) {
+                val ok = try {
+                    td.send(TdApi.LoadChats(list, 100))
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
+                if (!ok) break
+            }
+        }
+        // Main chat list must succeed so a failed lookup is never mistaken for "no existing library".
+        td.send(TdApi.GetChats(TdApi.ChatListMain(), 500)).chatIds.forEach { ids += it }
+        runCatching { td.send(TdApi.GetChats(TdApi.ChatListArchive(), 500)) }.getOrNull()?.chatIds?.forEach { ids += it }
         val out = ArrayList<ChannelChoice>()
-        for (id in chats.chatIds) {
+        for (id in ids) {
             val chat = runCatching { td.send(TdApi.GetChat(id)) }.getOrNull() ?: continue
             val sg = chat.type as? TdApi.ChatTypeSupergroup ?: continue
             if (!sg.isChannel) continue
@@ -283,6 +304,20 @@ class LibraryService(
             context.resources.openRawResource(R.raw.library_photo).use { input -> file.outputStream().use { input.copyTo(it) } }
             td.send(TdApi.SetChatPhoto(chatId, TdApi.InputChatPhotoStatic(TdApi.InputFileLocal(file.absolutePath))))
         }.onFailure { if (it is CancellationException) throw it; AppLog.warn("Setting the library photo failed") }
+        // Mute notifications so backup uploads don't buzz the user's other Telegram devices.
+        runCatching {
+            val muted = TdApi.ChatNotificationSettings(
+                false, Int.MAX_VALUE,
+                true, 0L,
+                true, false,
+                true, true,
+                true, 0L,
+                true, false,
+                false, true,
+                false, true,
+            )
+            td.send(TdApi.SetChatNotificationSettings(chatId, muted))
+        }.onFailure { if (it is CancellationException) throw it; AppLog.info("Library not muted in Telegram") }
         // Telegram refuses when the user's pinned chats are full; it never unpins another chat, so a refusal just
         // leaves the library unpinned.
         runCatching { td.send(TdApi.ToggleChatIsPinned(TdApi.ChatListMain(), chatId, true)) }
