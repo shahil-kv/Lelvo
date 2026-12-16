@@ -381,6 +381,7 @@ struct AboutView: View {
                 NavigationLink { FeedbackView(kind: .idea) } label: { Label("Suggest a feature", systemImage: "lightbulb") }
                 #endif
                 Link(destination: AppLinks.privacyPolicy) { Label("Privacy policy", systemImage: "hand.raised") }
+                Link(destination: AppLinks.termsOfUse) { Label("Terms of use", systemImage: "doc.plaintext") }
                 NavigationLink { LogsView() } label: { Label("Logs", systemImage: "doc.text.magnifyingglass") }
             } header: {
                 #if os(macOS)

@@ -105,7 +105,7 @@ struct FreeUpSpaceView: View {
                         .foregroundStyle(verified.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
                 }
             } footer: {
-                Text("Before anything is offered, Lelvo checks in \(StorageWords.current.name) that every part of it is really there. Items not fully backed up, or edited after their backup, are never offered.")
+                Text("Before anything is offered, Lelvo checks in \(StorageWords.current.name) that every part of it is really there. Items not fully backed up, or edited after their backup, are never offered. Keep a second copy of anything you can't afford to lose: \(StorageWords.current.name) can suspend or close accounts under its own terms.")
             }
 
             Section {
