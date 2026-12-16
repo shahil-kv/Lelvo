@@ -71,8 +71,213 @@ class LibraryScanner(
     @Volatile private var lastFull: Triple<String, Long, Summary>? = null
     @Volatile private var lastRecent: Triple<String, Long, Summary>? = null
 
+    data class InitialScanResult(
+        val summary: Summary,
+        val continuingInBackground: Boolean,
+    )
+
     /** Reads every message/object of the library and rebuilds the index from it. */
     suspend fun fullScan(progress: (Int) -> Unit = {}): Summary = scan(full = true, progress)
+
+    /**
+     * Reads the newest batch of the library (1 page of 200 on Drive, 2 pages of 100 on Telegram) so onboarding can
+     * open the timeline within seconds, then continues restoring remaining pages in the background.
+     */
+    suspend fun scanInitial(
+        onBackgroundBatch: (suspend () -> Unit)? = null,
+        progress: (Int) -> Unit = {},
+    ): InitialScanResult = withContext(Dispatchers.IO) {
+        gate.withLock {
+            val (loc, provider) = storage.currentPinnedLocation() ?: throw LibraryException.notALibrary
+            val keys = library.keys ?: throw LibraryException.wrongPassphrase
+            if (library.location != loc) throw StorageError.NoLibrary
+            if (store.meta(LIBRARY) != loc.key) {
+                store.meta(LIBRARY)?.let { choices?.save(it, store) }
+                store.deleteAll()
+                store.setMeta(LIBRARY, loc.key)
+                if (choices?.restore(loc.key, store) == true) {
+                    onChoicesRestored?.invoke()
+                }
+            }
+            if (loc is LibraryLocation.Drive) {
+                library.repairDriveHeaderOnce()
+                val scanned = scanDriveProvider(provider, keys.captionKey, progress, pageSize = 200, maxPages = 1)
+                if (library.location != loc) throw StorageError.NoLibrary
+                var s = applyDriveBatch(loc, provider, keys.master, keys.captionKey, scanned, covered = scanned.reachedEnd)
+                if (scanned.reachedEnd || scanned.lastCursor == null) {
+                    AppLog.info("Initial Drive restore finished in 1 page: ${s.messages} objects, ${s.items} items")
+                    followDriveChanges()
+                    return@withLock InitialScanResult(s, continuingInBackground = false)
+                }
+                val nextCursor = scanned.lastCursor
+                AppLog.info("Initial Drive restore batch ready (${s.messages} files found); continuing in background")
+                scope.launch { continueDriveRestore(loc, provider, keys.master, keys.captionKey, nextCursor, onBackgroundBatch) }
+                return@withLock InitialScanResult(s, continuingInBackground = true)
+            }
+            val chatId = (loc as LibraryLocation.Telegram).chatId
+            val allowSnapshot = !store.hasCloudParts()
+            val scanned = scanProvider(
+                provider = provider,
+                captionKey = keys.captionKey,
+                stopAtMessageId = 0L,
+                allowSnapshot = allowSnapshot,
+                pagePaceMs = if (td.isFreshLoginSession) 600L else 250L,
+                readSnapshot = { caption, ref -> readSnapshot(provider, caption, ref, keys.master, keys.captionKey) },
+                progress = progress,
+                maxPages = 2,
+            )
+            if (library.chatId != chatId) throw StorageError.NoLibrary
+            var s = Summary(
+                messages = scanned.messages,
+                unreadable = scanned.unreadable,
+                trashNotes = scanned.trash.size,
+                metaNotes = scanned.meta.size,
+                snapshots = scanned.snapshots,
+            )
+            readTrashNotes(provider, scanned.trash, keys.master, keys.captionKey)
+            val newMetaIds = readMetaNotes(provider, scanned.meta, keys.master, keys.captionKey)
+            scanned.fromSnapshot?.let { snapshot ->
+                val cloud = ArrayList(scanned.cloud)
+                val read = cloud.map { it.messageId }.toHashSet()
+                cloud += snapshot.messages.filter { it.messageId !in read }
+                s = merge(cloud, full = false, s)
+                applyTrashNotes(messagesSeen = false)
+                applyMetaNotes(only = null)
+                if (scanned.newest > 0) store.setMeta(LAST_SCAN, scanned.newest.toString())
+                val delayFresh = td.isFreshLoginSession
+                scope.launch {
+                    if (delayFresh) delay(60_000L)
+                    runCatching { scan(full = true) }
+                }
+                return@withLock InitialScanResult(s.copy(fromSnapshot = true), continuingInBackground = false)
+            }
+            val covered = scanned.reachedEnd
+            s = merge(scanned.cloud, full = covered, s)
+            applyTrashNotes(messagesSeen = covered)
+            applyMetaNotes(only = if (covered) null else newMetaIds + scanned.cloud.map { it.meta.id })
+            if (scanned.newest > 0) store.setMeta(LAST_SCAN, scanned.newest.toString())
+            if (covered) {
+                store.setMeta(LAST_FULL_SCAN_AT, System.currentTimeMillis().toString())
+                store.setMeta(REPAIRED, "1")
+                lastFull = Triple(loc.key, System.currentTimeMillis(), s)
+                return@withLock InitialScanResult(s, continuingInBackground = false)
+            }
+            val nextCursor = scanned.lastCursor ?: return@withLock InitialScanResult(s, continuingInBackground = false)
+            AppLog.info("Initial Telegram restore batch ready (${s.messages} files found); continuing in background")
+            scope.launch { continueTelegramRestore(loc, provider, keys.master, keys.captionKey, nextCursor, onBackgroundBatch) }
+            InitialScanResult(s, continuingInBackground = true)
+        }
+    }
+
+    private suspend fun applyDriveBatch(
+        loc: LibraryLocation.Drive,
+        provider: StorageProvider,
+        master: ByteArray,
+        captionKey: ByteArray,
+        scanned: DriveScanResult,
+        covered: Boolean,
+    ): Summary {
+        var s = Summary(
+            messages = scanned.objects,
+            unreadable = scanned.unreadable,
+            trashNotes = scanned.trash.size,
+            metaNotes = scanned.meta.size,
+        )
+        if (scanned.trash.isNotEmpty()) readTrashNotes(provider, scanned.trash, master, captionKey)
+        val newMetaIds = if (scanned.meta.isEmpty()) emptySet() else readMetaNotes(provider, scanned.meta, master, captionKey)
+        s = merge(scanned.cloud, full = covered, summary = s).copy(orphans = 0)
+        applyTrashNotes(messagesSeen = covered)
+        applyMetaNotes(only = if (covered) null else newMetaIds + scanned.cloud.map { it.meta.id })
+        val newestMs = scanned.newestEpochMs
+        val seenUpToMs = store.meta(DRIVE_SEEN_UP_TO)?.toLongOrNull()
+        if (newestMs != null && newestMs > (seenUpToMs ?: Long.MIN_VALUE)) {
+            store.setMeta(DRIVE_SEEN_UP_TO, newestMs.toString())
+        }
+        if (covered) {
+            store.setMeta(LAST_FULL_SCAN_AT, System.currentTimeMillis().toString())
+            store.setMeta(REPAIRED, "1")
+            lastFull = Triple(loc.key, System.currentTimeMillis(), s)
+        }
+        return s
+    }
+
+    private suspend fun continueDriveRestore(
+        loc: LibraryLocation.Drive,
+        provider: StorageProvider,
+        master: ByteArray,
+        captionKey: ByteArray,
+        startCursor: ListCursor,
+        onBatch: (suspend () -> Unit)?,
+    ) {
+        runCatching {
+            var cursor: ListCursor? = startCursor
+            while (cursor != null) {
+                gate.withLock {
+                    if (library.location != loc) return
+                    val scanned = scanDriveProvider(provider, captionKey, pageSize = 1000, startAfter = cursor, maxPages = 1)
+                    if (library.location != loc) return
+                    applyDriveBatch(loc, provider, master, captionKey, scanned, covered = false)
+                    cursor = if (scanned.reachedEnd) null else scanned.lastCursor
+                    if (cursor == null) {
+                        store.setMeta(LAST_FULL_SCAN_AT, System.currentTimeMillis().toString())
+                        store.setMeta(REPAIRED, "1")
+                        applyTrashNotes(messagesSeen = false)
+                        applyMetaNotes(only = null)
+                        followDriveChanges()
+                        AppLog.info("Background Drive restore finished")
+                    }
+                }
+                onBatch?.invoke()
+            }
+        }.onFailure {
+            if (it is CancellationException) throw it
+            AppLog.warn("Background Drive restore stopped: ${it.message}")
+        }
+    }
+
+    private suspend fun continueTelegramRestore(
+        loc: LibraryLocation.Telegram,
+        provider: StorageProvider,
+        master: ByteArray,
+        captionKey: ByteArray,
+        startCursor: ListCursor,
+        onBatch: (suspend () -> Unit)?,
+    ) {
+        runCatching {
+            var cursor: ListCursor? = startCursor
+            while (cursor != null) {
+                gate.withLock {
+                    if (library.chatId != loc.chatId) return
+                    val scanned = scanProvider(
+                        provider = provider,
+                        captionKey = captionKey,
+                        startAfter = cursor,
+                        pagePaceMs = if (td.isFreshLoginSession) 600L else 250L,
+                        maxPages = 2,
+                    )
+                    if (library.chatId != loc.chatId) return
+                    val s = Summary(messages = scanned.messages, unreadable = scanned.unreadable)
+                    readTrashNotes(provider, scanned.trash, master, captionKey)
+                    val newMetaIds = readMetaNotes(provider, scanned.meta, master, captionKey)
+                    merge(scanned.cloud, full = false, s)
+                    applyTrashNotes(messagesSeen = false)
+                    applyMetaNotes(only = newMetaIds + scanned.cloud.map { it.meta.id })
+                    cursor = if (scanned.reachedEnd) null else scanned.lastCursor
+                    if (cursor == null) {
+                        store.setMeta(LAST_FULL_SCAN_AT, System.currentTimeMillis().toString())
+                        store.setMeta(REPAIRED, "1")
+                        applyTrashNotes(messagesSeen = false)
+                        applyMetaNotes(only = null)
+                        AppLog.info("Background Telegram restore finished")
+                    }
+                }
+                onBatch?.invoke()
+            }
+        }.onFailure {
+            if (it is CancellationException) throw it
+            AppLog.warn("Background Telegram restore stopped: ${it.message}")
+        }
+    }
 
     /**
      * `full == false` only reads messages newer than the last scan (on Drive, always lists the whole folder).
@@ -675,6 +880,7 @@ class LibraryScanner(
             readSnapshot: (suspend (caption: String, ref: ObjectRef) -> IndexSnapshot.Body?)? = null,
             progress: (Int) -> Unit = {},
             sleep: suspend (Long) -> Unit = { delay(it) },
+            maxPages: Int? = null,
         ): ProviderScanResult {
             val cloud = ArrayList<CloudMessage>()
             val trash = ArrayList<FoundNote>()
@@ -689,11 +895,13 @@ class LibraryScanner(
             var emptyInARow = 0
             var reachedEnd = false
             var syntheticId = 1L
+            var pagesFetched = 0
 
             scan@ while (true) {
                 // Gentle pacing between history pages so a freshly logged-in session doesn't burst getChatHistory calls.
                 if (cursor != startAfter) sleep(pagePaceMs)
                 val page = retryingRateLimit(sleep) { provider.list(after = cursor, pageSize = pageSize) }
+                pagesFetched++
                 for (obj in page.objects) {
                     val telegramId = obj.ref.telegramMessageId
                     val msgId = telegramId ?: obj.ref.id.toLongOrNull() ?: syntheticId++
@@ -742,6 +950,7 @@ class LibraryScanner(
                 if (emptyInARow > ScanPaging.MAX_EMPTY_PAGES_IN_A_ROW) break@scan
                 cursor = next
                 lastCursor = next
+                if (maxPages != null && pagesFetched >= maxPages) break@scan
             }
             return ProviderScanResult(
                 cloud = cloud,
@@ -765,6 +974,7 @@ class LibraryScanner(
             val newestEpochMs: Long? = null,
             val trash: List<FoundNote> = emptyList(),
             val meta: List<FoundNote> = emptyList(),
+            val lastCursor: ListCursor? = null,
         )
 
         /**
@@ -779,25 +989,33 @@ class LibraryScanner(
             progress: (Int) -> Unit = {},
             pageSize: Int = 1000,
             createdAfter: java.time.Instant? = null,
+            startAfter: ListCursor? = null,
+            maxPages: Int? = null,
         ): DriveScanResult {
             val all = ArrayList<StoredObject>()
-            var cursor: ListCursor? = null
+            var cursor: ListCursor? = startAfter
+            var lastCursor: ListCursor? = startAfter
             var reachedEnd = false
+            var pagesFetched = 0
             while (true) {
                 val page = if (createdAfter != null) {
                     provider.listCreatedAfter(createdAfter = createdAfter, after = cursor, pageSize = pageSize)
                 } else {
                     provider.list(after = cursor, pageSize = pageSize)
                 }
+                pagesFetched++
                 all += page.objects
                 progress(all.size)
                 val next = page.next
                 if (next == null) {
                     reachedEnd = true
+                    lastCursor = null
                     break
                 }
                 if (next == cursor) break
                 cursor = next
+                lastCursor = next
+                if (maxPages != null && pagesFetched >= maxPages) break
             }
             val newestEpochMs = all.maxOfOrNull { it.date.toEpochMilli() }
             val keyed = all.map { DriveFormat.OrderKey(it.date, it.ref.id) to it }
@@ -836,6 +1054,7 @@ class LibraryScanner(
                 newestEpochMs = newestEpochMs,
                 trash = trash,
                 meta = meta,
+                lastCursor = lastCursor,
             )
         }
 

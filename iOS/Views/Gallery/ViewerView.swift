@@ -163,44 +163,42 @@ struct ViewerView: View {
         let locked = isLockedEntry(current)
         let cloudDeleted = current.map { deletedCloudIds.contains($0.id) } ?? false
         let alreadySaved = current.map { savedIds.contains($0.id) } ?? false
-        return ZStack {
-            if let current {
-                VStack(spacing: 1) {
-                    Text(Format.date(current.date, style: .medium, time: .none)).font(.subheadline.weight(.semibold))
-                    HStack(spacing: 4) {
-                        Text(Format.date(current.date, style: .none, time: .short))
-                        Image(systemName: current.badge.symbol).foregroundStyle(current.badge.tint)
-                            .accessibilityLabel(current.badge.label)
-                    }
-                    .font(.caption)
-                }
-                .foregroundStyle(.white)
+        return CenteredBarLayout(spacing: 10) {
+            Button {
+                NotificationCenter.default.post(name: .viewerWillClose, object: "close button")
+                close()
+            } label: {
+                Image(systemName: "xmark").font(.body.weight(.semibold)).foregroundStyle(.white)
+                    .frame(width: 36, height: 36).background(.white.opacity(0.14), in: Circle())
             }
-            HStack(spacing: 10) {
-                Button {
-                    NotificationCenter.default.post(name: .viewerWillClose, object: "close button")
-                    close()
-                } label: {
-                    Image(systemName: "xmark").font(.body.weight(.semibold)).foregroundStyle(.white)
-                        .frame(width: 36, height: 36).background(.white.opacity(0.14), in: Circle())
+            .accessibilityLabel("Close")
+
+            Group {
+                if let current {
+                    VStack(spacing: 1) {
+                        Text(Format.date(current.date, style: .medium, time: .none))
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        HStack(spacing: 4) {
+                            Text(Format.date(current.date, style: .none, time: .short))
+                                .lineLimit(1)
+                            Image(systemName: current.badge.symbol).foregroundStyle(current.badge.tint)
+                                .accessibilityLabel(current.badge.label)
+                        }
+                        .font(.caption)
+                    }
+                    .foregroundStyle(.white)
+                } else {
+                    Color.clear.frame(width: 0, height: 0)
                 }
-                .accessibilityLabel("Close")
-                Spacer()
+            }
+
+            HStack(spacing: 10) {
                 if let currentId, let session = videos.sessions[currentId] {
                     VideoQualityMenu(session: session)
                 }
                 if !locked, let current {
-                    let favorite = isFavorite(current)
-                    Button { toggleFavorite(current) } label: {
-                        Image(systemName: favorite ? "heart.fill" : "heart")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(favorite ? Color.red : .white)
-                            .frame(width: 36, height: 36)
-                            .background(.white.opacity(0.14), in: Circle())
-                    }
-                    .accessibilityLabel(favorite ? "Remove from Favorites" : "Add to Favorites")
-                    .disabled(current.asset == nil && (cloudDeleted || current.item?.status != .backedUp))
-
                     Menu {
                         Button("Info", systemImage: "info.circle") { showInfo = true }
                         if !current.isVideo {
@@ -270,6 +268,18 @@ struct ViewerView: View {
                     .accessibilityLabel("Share")
                     Spacer()
                 }
+                if !locked, let current {
+                    let favorite = isFavorite(current)
+                    Button { toggleFavorite(current) } label: {
+                        Image(systemName: favorite ? "heart.fill" : "heart")
+                            .foregroundStyle(favorite ? Color.red : .white)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(favorite ? "Remove from Favorites" : "Add to Favorites")
+                    .disabled(current.asset == nil && (cloudDeleted || current.item?.status != .backedUp))
+                    Spacer()
+                }
                 Button { showInfo = true } label: {
                     Image(systemName: "info.circle")
                         .frame(width: 44, height: 44)
@@ -289,7 +299,7 @@ struct ViewerView: View {
             }
             .font(.title3)
             .foregroundStyle(.white)
-            .padding(.horizontal, 36)
+            .padding(.horizontal, 28)
             .padding(.bottom, 6)
         }
         .padding(.top, 12)
@@ -2271,5 +2281,55 @@ private struct FilmstripTile: View {
                     image = img
                 }
             }
+    }
+}
+
+/// Places a bar's middle view at the exact horizontal center whenever it fits between the leading and trailing views,
+/// and nudges it inward only if a narrow screen or large Dynamic Type would otherwise cause an overlap.
+private struct CenteredBarLayout: Layout {
+    var spacing: CGFloat = 10
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 3 else {
+            return subviews.first?.sizeThatFits(proposal) ?? .zero
+        }
+        let left = subviews[0].sizeThatFits(.unspecified)
+        let right = subviews[2].sizeThatFits(.unspecified)
+        let totalWidth = proposal.width ?? (left.width + right.width + spacing * 2)
+        let centerMax = max(0, totalWidth - left.width - right.width - spacing * 2)
+        let center = subviews[1].sizeThatFits(ProposedViewSize(width: centerMax, height: proposal.height))
+        let height = max(left.height, max(center.height, right.height))
+        return CGSize(width: proposal.width ?? (left.width + center.width + right.width + spacing * 2), height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 3 else { return }
+        let leftSize = subviews[0].sizeThatFits(.unspecified)
+        let rightSize = subviews[2].sizeThatFits(.unspecified)
+        let centerMax = max(0, bounds.width - leftSize.width - rightSize.width - spacing * 2)
+        let centerSize = subviews[1].sizeThatFits(ProposedViewSize(width: centerMax, height: bounds.height))
+
+        let midY = bounds.midY
+        subviews[0].place(
+            at: CGPoint(x: bounds.minX, y: midY),
+            anchor: .leading,
+            proposal: ProposedViewSize(leftSize)
+        )
+        subviews[2].place(
+            at: CGPoint(x: bounds.maxX, y: midY),
+            anchor: .trailing,
+            proposal: ProposedViewSize(rightSize)
+        )
+
+        let minCenterX = bounds.minX + leftSize.width + spacing + centerSize.width / 2
+        let maxCenterX = bounds.maxX - rightSize.width - spacing - centerSize.width / 2
+        let centerX = minCenterX <= maxCenterX
+            ? min(max(bounds.midX, minCenterX), maxCenterX)
+            : (minCenterX + maxCenterX) / 2
+        subviews[1].place(
+            at: CGPoint(x: centerX, y: midY),
+            anchor: .center,
+            proposal: ProposedViewSize(width: centerMax, height: centerSize.height)
+        )
     }
 }

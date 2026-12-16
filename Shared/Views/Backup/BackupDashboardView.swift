@@ -698,6 +698,21 @@ struct FailedItemsView: View {
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
+                            if !item.isStrandedInCloud, item.lastError?.hasPrefix("Not enough free space") == true {
+                                Spacer(minLength: 4)
+                                Button {
+                                    alert = GalleryAlert(
+                                        title: "Why this needs temporary \(Device.name) space",
+                                        message: "Your \(Device.name) is low on storage — not \(libraryName).\n\nBefore uploading, Lelvo makes a temporary encrypted copy on this \(Device.name) (and for videos, a smaller fast-streaming copy) so your unencrypted original never leaves your device. Lelvo has no servers and never keeps a copy: the temporary files are deleted automatically the moment the upload finishes.\n\nFree up space on this \(Device.name) (or use Free up space for items already backed up), then tap Retry."
+                                    )
+                                } label: {
+                                    Image(systemName: "info.circle")
+                                        .font(.body)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Why backup needs temporary space")
+                            }
                         }
                         .swipeActions {
                             if item.localIdentifier != nil {

@@ -131,6 +131,9 @@ class LibrarySetup(
     /** What the scan found, at the start of the photos step's line (iOS `info`). */
     var found by mutableStateOf<String?>(null)
         private set
+    /** True when the initial restore returned the first batch and older pages are still loading in the background. */
+    var restoringMore by mutableStateOf(false)
+        private set
     private var scanJob: Job? = null
 
     val libraries: List<ChannelChoice> get() = channels.filter { it.isLibrary }
@@ -242,20 +245,29 @@ class LibrarySetup(
         then()
     }
 
-    /** Reads the whole channel into the index (iOS `scan(full:)`). Read-only on Telegram. */
+    /** Reads the first batch of the library into the index so the timeline opens fast, then continues in the background. */
     fun scan() {
         if (scanDone || scanJob?.isActive == true) return
         error = null
         scanned = 0
+        restoringMore = false
         scanJob = scope.launch {
             try {
-                val items = if (scanner != null) {
-                    scanner.fullScan { n -> scope.launch { scanned = n } }.items.also { relink() }
+                if (scanner != null) {
+                    val result = scanner.scanInitial(onBackgroundBatch = { relink() }) { n -> scope.launch { scanned = n } }
+                    relink()
+                    restoringMore = result.continuingInBackground
+                    val items = maxOf(result.summary.items, result.summary.messages)
+                    found = when {
+                        result.continuingInBackground ->
+                            "Found ${NumberFormat.getIntegerInstance().format(items)}+ files so far. The rest of your library will finish restoring while you browse."
+                        result.summary.items == 0 -> "Your library is empty: a fresh start."
+                        else -> "Found ${NumberFormat.getIntegerInstance().format(result.summary.items)} ${if (result.summary.items == 1) "item" else "items"} in your library."
+                    }
                 } else {
                     for (i in 1..40) { delay(50); scanned = i * 31 }
-                    1_240
+                    found = "Found 1,240 items in your library."
                 }
-                found = if (items == 0) "Your library is empty: a fresh start." else "Found ${NumberFormat.getIntegerInstance().format(items)} ${if (items == 1) "item" else "items"} in your library."
                 scanDone = true
             } catch (e: CancellationException) {
                 throw e

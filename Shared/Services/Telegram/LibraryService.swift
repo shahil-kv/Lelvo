@@ -791,14 +791,14 @@ final class LibraryService: @unchecked Sendable {
     /// Reads the newest pages of the library so onboarding can open the gallery within seconds, then continues
     /// restoring older pages in the background while persisting each batch to SQLite.
     func scanInitial(initialPages: Int = 2, progress: ((Int) -> Void)? = nil) async throws -> InitialScanResult {
-        if case .drive? = location {
-            let summary = try await scan(full: true, progress: progress)
-            return InitialScanResult(summary: summary, continuingInBackground: false)
-        }
         await scanGate.acquire()
         let result: InitialScanResult
         do {
-            result = try await scanChannelProgressive(maxPages: initialPages, progress: progress)
+            if case .drive? = location {
+                result = try await scanDriveProgressive(maxPages: 1, progress: progress)
+            } else {
+                result = try await scanChannelProgressive(maxPages: initialPages, progress: progress)
+            }
         } catch {
             await scanGate.release()
             throw error
@@ -812,7 +812,7 @@ final class LibraryService: @unchecked Sendable {
 
     /// Resumes an interrupted or ongoing progressive restore in the background without blocking the UI.
     func resumeRestoreInBackground() {
-        guard hasPendingRestore, isUnlocked, location?.telegramChatId != nil else { return }
+        guard hasPendingRestore, isUnlocked, let startedLocation = location else { return }
         let token = UUID()
         let claimed: Bool = lock.withLock {
             guard backgroundRestoreToken == nil else { return false }
@@ -840,8 +840,14 @@ final class LibraryService: @unchecked Sendable {
                 await scanGate.acquire()
                 let result: InitialScanResult
                 do {
-                    result = try await scanChannelProgressive(maxPages: nil) { n in
-                        Task { @MainActor in RestoreActivity.shared.found = n }
+                    if case .drive = startedLocation {
+                        result = try await scanDriveProgressive(maxPages: nil) { n in
+                            Task { @MainActor in RestoreActivity.shared.found = n }
+                        }
+                    } else {
+                        result = try await scanChannelProgressive(maxPages: nil) { n in
+                            Task { @MainActor in RestoreActivity.shared.found = n }
+                        }
                     }
                 } catch {
                     await scanGate.release()
@@ -1256,6 +1262,113 @@ final class LibraryService: @unchecked Sendable {
                 lock.withLock { _ = headerCheckedFor.remove(location.key) }
             }
         }
+    }
+
+    /// Reads Google Drive in pages so onboarding can open the timeline within seconds, then continues restoring
+    /// remaining pages in the background while persisting each batch to SQLite.
+    private func scanDriveProgressive(maxPages: Int?, progress: ((Int) -> Void)?) async throws -> InitialScanResult {
+        guard let startedLocation = location, case .drive = startedLocation else { throw LibraryError.noLibrary }
+        guard isUnlocked else { throw LibraryError.locked }
+        guard let provider = AppEnvironment.shared.storage(for: startedLocation) as? DriveProvider else { throw StorageError.authExpired }
+
+        repairDriveHeaderOnce(provider, location: startedLocation)
+        var cursor: ListCursor? = store.meta(Self.restoreCursorKey).map(ListCursor.init)
+        let resumeCount = Int(store.meta(Self.restoreCountKey) ?? "") ?? 0
+        var summary = ScanSummary()
+        summary.messages = resumeCount
+        var newestSeen = store.meta(Self.driveSeenUpToKey).flatMap(Double.init).map(Foundation.Date.init(timeIntervalSince1970:)) ?? .distantPast
+        var reachedEnd = false
+        var pagesFetched = 0
+
+        while true {
+            try Task.checkCancellation()
+            guard self.location == startedLocation else {
+                appLog("Progressive Drive restore aborted: library changed")
+                return InitialScanResult(summary: summary, continuingInBackground: false)
+            }
+            // Fetch a small first batch so the timeline opens right away, then larger pages in the background.
+            let pageSize = maxPages != nil ? 200 : 1000
+            let page = try await provider.list(after: cursor, pageSize: pageSize)
+            pagesFetched += 1
+            summary.messages += page.objects.count
+
+            let keyed = page.objects.map { (DriveFormat.OrderKey(created: $0.date, fileId: $0.ref.id), $0) }
+            let ranks = DriveFormat.orderedRanks(keyed.map(\.0))
+            var pageCloud: [CloudMessage] = []
+            var pageTrash: [StoredObject] = []
+            var pageMeta: [StoredObject] = []
+            for (key, object) in keyed {
+                if object.date > newestSeen { newestSeen = object.date }
+                let caption = object.meta.caption
+                if TrashLog.isNote(caption) { pageTrash.append(object); continue }
+                if MetaLog.isNote(caption) { pageMeta.append(object); continue }
+                guard CaptionCodec.isLelvo(caption) else { continue }
+                do {
+                    let meta = try CaptionCodec.decode(caption, captionKey: captionKey)
+                    pageCloud.append(CloudMessage(messageId: ranks[key] ?? 0, meta: meta, fileId: "", uniqueId: "", size: object.size,
+                                                  objectRef: object.ref))
+                } catch {
+                    summary.unreadable += 1
+                }
+            }
+
+            guard self.location == startedLocation else {
+                appLog("Progressive Drive restore discarded: library changed")
+                return InitialScanResult(summary: summary, continuingInBackground: false)
+            }
+
+            if !pageCloud.isEmpty {
+                var pageSummary = ScanSummary()
+                try merge(cloud: pageCloud, full: false, summary: &pageSummary)
+                AppEnvironment.shared.engine.relinkRestoredItems()
+                summary.items += pageSummary.items
+                summary.incomplete += pageSummary.incomplete
+            }
+            if !pageTrash.isEmpty {
+                try await readDriveTrashNotes(pageTrash, provider: provider)
+                try applyTrashNotes(messagesSeen: false)
+            }
+            let newMetaIds = pageMeta.isEmpty ? Set<String>() : try await readDriveMetaNotes(pageMeta, provider: provider)
+            if !newMetaIds.isEmpty || !pageCloud.isEmpty {
+                try applyMetaNotes(only: newMetaIds.union(pageCloud.map(\.meta.id)))
+            }
+            if newestSeen > .distantPast {
+                store.setMeta(Self.driveSeenUpToKey, String(newestSeen.timeIntervalSince1970))
+            }
+
+            if let next = page.next {
+                cursor = next
+                store.setMeta(Self.restoreCursorKey, next.value)
+                store.setMeta(Self.restoreCountKey, String(summary.messages))
+            } else {
+                reachedEnd = true
+                break
+            }
+
+            progress?(summary.messages)
+            if let maxPages, pagesFetched >= maxPages {
+                appLog("Initial Drive restore batch ready after \(pagesFetched) page (\(summary.messages) files found); continuing in background")
+                return InitialScanResult(summary: summary, continuingInBackground: true)
+            }
+        }
+
+        if reachedEnd {
+            store.setMeta(Self.restoreCursorKey, nil)
+            store.setMeta(Self.restoreCountKey, nil)
+            store.setMeta(Self.lastFullScanAtKey, String(Foundation.Date().timeIntervalSince1970))
+            store.setMeta(Self.repairedKey, "1")
+            try applyTrashNotes(messagesSeen: false)
+            try applyMetaNotes(only: nil)
+            let found = summary
+            lock.withLock {
+                lastFullScan = (startedLocation.key, Foundation.Date(), found)
+                lastRecentScan = (startedLocation.key, Foundation.Date(), found)
+            }
+            progress?(summary.messages)
+            appLog("Progressive Drive restore finished: \(summary.messages) objects scanned")
+            await followDriveChanges(provider)
+        }
+        return InitialScanResult(summary: summary, continuingInBackground: !reachedEnd && hasPendingRestore)
     }
 
     private func scanDrive(full requestedFull: Bool, progress: ((Int) -> Void)?) async throws -> ScanSummary {
