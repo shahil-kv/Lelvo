@@ -1155,6 +1155,9 @@ struct StorageSettingsView: View {
                 LabeledContent("Thumbnails", value: usage.map { Format.bytes($0.thumbnails) } ?? "…")
                 LabeledContent("Viewed photos", value: usage.map { Format.bytes($0.originals) } ?? "…")
                 LabeledContent(StorageWords.current.cachedFilesLabel, value: usage.map { Format.bytes($0.telegram) } ?? "…")
+                if let staging = usage?.staging, staging > 0 {
+                    LabeledContent("Temporary upload files", value: Format.bytes(staging))
+                }
                 Button(clearing ? "Clearing…" : "Clear", role: .destructive) {
                     clearing = true
                     Task {

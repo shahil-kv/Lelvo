@@ -509,6 +509,14 @@ final class TDService: @unchecked Sendable {
             setAuth(.ready)
             appLog("Telegram session ready")
             networkChanged(to: NetworkStatus.shared.kind)
+            Task.detached(priority: .utility) { [weak self] in
+                guard let self else { return }
+                _ = try? await client.setOption(
+                    name: "enable_storage_optimizer",
+                    value: .optionValueBoolean(OptionValueBoolean(value: true))
+                )
+                await self.optimizeStorage(maxBytes: Prefs.mediaCacheBytes)
+            }
         case .authorizationStateLoggingOut:
             lock.withLock { sessionWatch.loggingOut() }
             setAuth(.loggingOut)
