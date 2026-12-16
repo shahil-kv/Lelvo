@@ -163,7 +163,7 @@ struct ViewerView: View {
         let locked = isLockedEntry(current)
         let cloudDeleted = current.map { deletedCloudIds.contains($0.id) } ?? false
         let alreadySaved = current.map { savedIds.contains($0.id) } ?? false
-        return HStack(spacing: 10) {
+        return CenteredBarLayout(spacing: 10) {
             Button {
                 NotificationCenter.default.post(name: .viewerWillClose, object: "close button")
                 close()
@@ -173,25 +173,25 @@ struct ViewerView: View {
             }
             .accessibilityLabel("Close")
 
-            if let current {
-                VStack(spacing: 1) {
-                    Text(Format.date(current.date, style: .medium, time: .none))
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    HStack(spacing: 4) {
-                        Text(Format.date(current.date, style: .none, time: .short))
+            Group {
+                if let current {
+                    VStack(spacing: 1) {
+                        Text(Format.date(current.date, style: .medium, time: .none))
+                            .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
-                        Image(systemName: current.badge.symbol).foregroundStyle(current.badge.tint)
-                            .accessibilityLabel(current.badge.label)
+                            .minimumScaleFactor(0.8)
+                        HStack(spacing: 4) {
+                            Text(Format.date(current.date, style: .none, time: .short))
+                                .lineLimit(1)
+                            Image(systemName: current.badge.symbol).foregroundStyle(current.badge.tint)
+                                .accessibilityLabel(current.badge.label)
+                        }
+                        .font(.caption)
                     }
-                    .font(.caption)
+                    .foregroundStyle(.white)
+                } else {
+                    Color.clear.frame(width: 0, height: 0)
                 }
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .layoutPriority(-1)
-            } else {
-                Spacer()
             }
 
             HStack(spacing: 10) {
@@ -2281,5 +2281,55 @@ private struct FilmstripTile: View {
                     image = img
                 }
             }
+    }
+}
+
+/// Places a bar's middle view at the exact horizontal center whenever it fits between the leading and trailing views,
+/// and nudges it inward only if a narrow screen or large Dynamic Type would otherwise cause an overlap.
+private struct CenteredBarLayout: Layout {
+    var spacing: CGFloat = 10
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 3 else {
+            return subviews.first?.sizeThatFits(proposal) ?? .zero
+        }
+        let left = subviews[0].sizeThatFits(.unspecified)
+        let right = subviews[2].sizeThatFits(.unspecified)
+        let totalWidth = proposal.width ?? (left.width + right.width + spacing * 2)
+        let centerMax = max(0, totalWidth - left.width - right.width - spacing * 2)
+        let center = subviews[1].sizeThatFits(ProposedViewSize(width: centerMax, height: proposal.height))
+        let height = max(left.height, max(center.height, right.height))
+        return CGSize(width: proposal.width ?? (left.width + center.width + right.width + spacing * 2), height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 3 else { return }
+        let leftSize = subviews[0].sizeThatFits(.unspecified)
+        let rightSize = subviews[2].sizeThatFits(.unspecified)
+        let centerMax = max(0, bounds.width - leftSize.width - rightSize.width - spacing * 2)
+        let centerSize = subviews[1].sizeThatFits(ProposedViewSize(width: centerMax, height: bounds.height))
+
+        let midY = bounds.midY
+        subviews[0].place(
+            at: CGPoint(x: bounds.minX, y: midY),
+            anchor: .leading,
+            proposal: ProposedViewSize(leftSize)
+        )
+        subviews[2].place(
+            at: CGPoint(x: bounds.maxX, y: midY),
+            anchor: .trailing,
+            proposal: ProposedViewSize(rightSize)
+        )
+
+        let minCenterX = bounds.minX + leftSize.width + spacing + centerSize.width / 2
+        let maxCenterX = bounds.maxX - rightSize.width - spacing - centerSize.width / 2
+        let centerX = minCenterX <= maxCenterX
+            ? min(max(bounds.midX, minCenterX), maxCenterX)
+            : (minCenterX + maxCenterX) / 2
+        subviews[1].place(
+            at: CGPoint(x: centerX, y: midY),
+            anchor: .center,
+            proposal: ProposedViewSize(width: centerMax, height: centerSize.height)
+        )
     }
 }

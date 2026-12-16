@@ -1309,6 +1309,8 @@ private struct QuestionsSheet: View {
 struct FirstBackupView: View {
     /// Items found in the library that was just restored; nil or 0 for a new or empty library.
     var restored: Int?
+    /// True when older pages of the library are still restoring in the background.
+    var restoringMore = false
     let done: () -> Void
 
     enum Phase: Equatable { case choosing, uploading, safe, alreadySafe, nothing, stuck(String) }
@@ -1360,11 +1362,15 @@ struct FirstBackupView: View {
                 .symbolEffect(.bounce, value: shownCount > 0)
             Text("Welcome back").font(.system(size: 34, weight: .bold))
             VStack(alignment: .leading, spacing: 2) {
-                Text(shownCount, format: .number)
+                Text(restoringMore ? "\(shownCount.formatted())+" : shownCount.formatted())
                     .font(.system(size: 52, weight: .heavy, design: .rounded)).monospacedDigit()
                     .foregroundStyle(Color.accentColor)
                     .contentTransition(.numericText(value: Double(shownCount)))
-                Text("photos and videos are in \(StorageWords.current.yourLibrary)").foregroundStyle(.secondary)
+                Text(restoringMore
+                     ? "photos and videos found so far — the rest will finish restoring in the background while you browse."
+                     : "photos and videos are in \(StorageWords.current.yourLibrary)")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             photoGrid(selectable: false)
             Label("A green cloud means that photo on this \(Device.name) is already in your library.\(autoBackup ? "" : " Back up now sends the rest.")",

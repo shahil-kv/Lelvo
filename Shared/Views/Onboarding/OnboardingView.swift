@@ -17,6 +17,8 @@ final class OnboardingModel: ObservableObject {
     @Published var introPage = 0
     /// Items found when an existing library was restored, for the welcome-back ending.
     @Published var restoredItems: Int?
+    /// True when the initial restore returned the first batch and older pages are still loading in the background.
+    @Published var restoringMore = false
     @Published var apiId = ""
     @Published var apiHash = ""
     @Published var phone = ""
@@ -532,8 +534,9 @@ final class OnboardingModel: ObservableObject {
             // photos never appear as "not backed up" (it otherwise waited for the next app activation).
             let env = self.env
             _ = await Task.detached(priority: .userInitiated) { env.engine.relinkRestoredItems() }.value
+            self.restoringMore = result.continuingInBackground
             if result.continuingInBackground {
-                self.info = "Found \(result.summary.messages.formatted()) files so far. The rest of your library will finish restoring while you browse."
+                self.info = "Found \(result.summary.messages.formatted())+ files so far. The rest of your library will finish restoring while you browse."
                 self.restoredItems = max(result.summary.items, result.summary.messages)
             } else {
                 self.info = result.summary.items == 0 ? "Your library is empty: a fresh start." : "Found \(result.summary.items.formatted()) \(result.summary.items == 1 ? "item" : "items") in your library."
@@ -646,7 +649,7 @@ struct OnboardingView: View {
                 case .scanning: scanning
                 case .photos:
                     if !DemoMode.isActive, m.photoStatus == .authorized || m.photoStatus == .limited {
-                        FirstBackupView(restored: m.restoredItems) { app.finishOnboarding() }
+                        FirstBackupView(restored: m.restoredItems, restoringMore: m.restoringMore) { app.finishOnboarding() }
                     } else {
                         photos
                     }
