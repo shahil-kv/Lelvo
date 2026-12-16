@@ -246,14 +246,6 @@ struct StorageChooserSheet: View {
                             .platformHover()
                         }
                     }
-
-                    if hasDrive {
-                        Text(copy.driveSetup.footnote)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: .infinity)
-                    }
                 }
                 .padding(.horizontal, DS.Spacing.lg)
                 .padding(.bottom, DS.Spacing.md)
@@ -275,11 +267,21 @@ struct StorageChooserSheet: View {
                         .controlSize(.large)
                         .accessibilityIdentifier("storage-continue")
 
-                        Text(legalNotice)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
+                        VStack(spacing: 4) {
+                            Text(legalNotice)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            Text(hasDrive
+                                 ? "Not affiliated with or endorsed by Telegram or Google."
+                                 : "Not affiliated with or endorsed by Telegram.")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     .padding(.horizontal, DS.Spacing.lg)
                     .padding(.top, DS.Spacing.sm)

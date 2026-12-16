@@ -163,44 +163,42 @@ struct ViewerView: View {
         let locked = isLockedEntry(current)
         let cloudDeleted = current.map { deletedCloudIds.contains($0.id) } ?? false
         let alreadySaved = current.map { savedIds.contains($0.id) } ?? false
-        return ZStack {
+        return HStack(spacing: 10) {
+            Button {
+                NotificationCenter.default.post(name: .viewerWillClose, object: "close button")
+                close()
+            } label: {
+                Image(systemName: "xmark").font(.body.weight(.semibold)).foregroundStyle(.white)
+                    .frame(width: 36, height: 36).background(.white.opacity(0.14), in: Circle())
+            }
+            .accessibilityLabel("Close")
+
             if let current {
                 VStack(spacing: 1) {
-                    Text(Format.date(current.date, style: .medium, time: .none)).font(.subheadline.weight(.semibold))
+                    Text(Format.date(current.date, style: .medium, time: .none))
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                     HStack(spacing: 4) {
                         Text(Format.date(current.date, style: .none, time: .short))
+                            .lineLimit(1)
                         Image(systemName: current.badge.symbol).foregroundStyle(current.badge.tint)
                             .accessibilityLabel(current.badge.label)
                     }
                     .font(.caption)
                 }
                 .foregroundStyle(.white)
-            }
-            HStack(spacing: 10) {
-                Button {
-                    NotificationCenter.default.post(name: .viewerWillClose, object: "close button")
-                    close()
-                } label: {
-                    Image(systemName: "xmark").font(.body.weight(.semibold)).foregroundStyle(.white)
-                        .frame(width: 36, height: 36).background(.white.opacity(0.14), in: Circle())
-                }
-                .accessibilityLabel("Close")
+                .frame(maxWidth: .infinity)
+                .layoutPriority(-1)
+            } else {
                 Spacer()
+            }
+
+            HStack(spacing: 10) {
                 if let currentId, let session = videos.sessions[currentId] {
                     VideoQualityMenu(session: session)
                 }
                 if !locked, let current {
-                    let favorite = isFavorite(current)
-                    Button { toggleFavorite(current) } label: {
-                        Image(systemName: favorite ? "heart.fill" : "heart")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(favorite ? Color.red : .white)
-                            .frame(width: 36, height: 36)
-                            .background(.white.opacity(0.14), in: Circle())
-                    }
-                    .accessibilityLabel(favorite ? "Remove from Favorites" : "Add to Favorites")
-                    .disabled(current.asset == nil && (cloudDeleted || current.item?.status != .backedUp))
-
                     Menu {
                         Button("Info", systemImage: "info.circle") { showInfo = true }
                         if !current.isVideo {
@@ -270,6 +268,18 @@ struct ViewerView: View {
                     .accessibilityLabel("Share")
                     Spacer()
                 }
+                if !locked, let current {
+                    let favorite = isFavorite(current)
+                    Button { toggleFavorite(current) } label: {
+                        Image(systemName: favorite ? "heart.fill" : "heart")
+                            .foregroundStyle(favorite ? Color.red : .white)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(favorite ? "Remove from Favorites" : "Add to Favorites")
+                    .disabled(current.asset == nil && (cloudDeleted || current.item?.status != .backedUp))
+                    Spacer()
+                }
                 Button { showInfo = true } label: {
                     Image(systemName: "info.circle")
                         .frame(width: 44, height: 44)
@@ -289,7 +299,7 @@ struct ViewerView: View {
             }
             .font(.title3)
             .foregroundStyle(.white)
-            .padding(.horizontal, 36)
+            .padding(.horizontal, 28)
             .padding(.bottom, 6)
         }
         .padding(.top, 12)

@@ -184,14 +184,7 @@ fun StorageChooserSheet(
                     onInfo = { infoKind = card.kind },
                 )
             }
-            if (visibleCards.any { it.kind == StorageKind.OwnCloud }) {
-                Text(
-                    copy.driveSetup.footnote,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                )
-            }
+            val hasDrive = visibleCards.any { it.kind == StorageKind.OwnCloud }
             if (activeCard != null) {
                 Spacer(Modifier.height(6.dp))
                 Button(
@@ -217,12 +210,24 @@ fun StorageChooserSheet(
                         append(".")
                     }
                 }
-                Text(
-                    legalNotice,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        legalNotice,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                    Text(
+                        if (hasDrive) "Not affiliated with or endorsed by Telegram or Google."
+                        else "Not affiliated with or endorsed by Telegram.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                }
             }
         }
     }
