@@ -154,7 +154,7 @@ struct TakeoutImportView: View {
     private var hasFiles: Bool { !model.sources.isEmpty || model.photos + model.videos > 0 }
 
     private var isFolderOnly: Bool {
-        folderImport || (!model.sources.isEmpty && model.sources.allSatisfy { $0.kind != "zip" })
+        model.sources.isEmpty ? folderImport : model.sources.allSatisfy { $0.kind != "zip" }
     }
 
     private var showsNextZip: Bool {
