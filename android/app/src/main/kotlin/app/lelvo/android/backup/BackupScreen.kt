@@ -207,14 +207,8 @@ fun BackupScreen(
         Page.SecondCopy -> return SecondCopyScreen(app, back, modifier)
         Page.Main -> Unit
     }
-    // While a backup runs and Lelvo is open, the screen stays on (iOS "Keep iPhone awake").
     val context = androidx.compose.ui.platform.LocalContext.current
     var keepAwake by remember { mutableStateOf(app.prefs.keepAwakeDuringBackup) }
-    if (activity.isRunning && keepAwake) androidx.compose.runtime.DisposableEffect(Unit) {
-        val window = (context as? android.app.Activity)?.window
-        KeepScreenOnHold.set(window, "backup", true)
-        onDispose { KeepScreenOnHold.set(window, "backup", false) }
-    }
     val access = remember(stats) { app.photos.status() }
     var offerAuto by remember { mutableStateOf(!isDemo && !app.prefs.autoBackup && !app.prefs.autoBackupAsked) }
 

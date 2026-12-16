@@ -73,8 +73,43 @@ internal fun BackupOptionsScreen(prefs: Prefs, onAlbums: () -> Unit, onRulesChan
     val albumMode by produceState(prefs.albumMode) { prefs.changes().collect { value = prefs.albumMode } }
 
     SettingsPage("Backup options", onBack) {
-        SectionHeader("What Back up now includes")
-        SettingRow("Back up", media.title) { picking = "media" }
+        SectionHeader("What to back up")
+        ToggleRow(
+            "Photos",
+            if (media == Prefs.MediaFilter.Photos) "Turn on Videos to turn off Photos." else null,
+            media != Prefs.MediaFilter.Videos,
+        ) { on ->
+            val next = if (on) {
+                if (media == Prefs.MediaFilter.Videos) Prefs.MediaFilter.All else Prefs.MediaFilter.Photos
+            } else if (media == Prefs.MediaFilter.All) {
+                Prefs.MediaFilter.Videos
+            } else {
+                media
+            }
+            if (next != media) {
+                media = next
+                prefs.mediaFilter = next
+                onRulesChanged(false)
+            }
+        }
+        ToggleRow(
+            "Videos",
+            if (media == Prefs.MediaFilter.Videos) "Turn on Photos to turn off Videos." else "Turn off to back up photos only.",
+            media != Prefs.MediaFilter.Photos,
+        ) { on ->
+            val next = if (on) {
+                if (media == Prefs.MediaFilter.Photos) Prefs.MediaFilter.All else Prefs.MediaFilter.Videos
+            } else if (media == Prefs.MediaFilter.All) {
+                Prefs.MediaFilter.Photos
+            } else {
+                media
+            }
+            if (next != media) {
+                media = next
+                prefs.mediaFilter = next
+                onRulesChanged(false)
+            }
+        }
         ToggleRow("Include screenshots", null, screenshots) { screenshots = it; prefs.includeScreenshots = it; onRulesChanged(false) }
         SettingRow("Albums", albumMode.title, onClick = onAlbums)
         ToggleRow("Only photos taken after a date", null, dateFrom != null) { on ->

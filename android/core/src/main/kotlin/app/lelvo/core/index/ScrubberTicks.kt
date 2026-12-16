@@ -14,7 +14,8 @@ object ScrubberTicks {
 
     /**
      * [marks] in track order (top first), one per section. Consecutive marks of the same year become one label at the
-     * first of them; labels closer than one slot (`1 / maxLabels` of the track) to the last kept one are dropped.
+     * first of them; when two adjacent years are closer than one slot (`1 / maxLabels` of the track), the one spanning
+     * more of the timeline wins so a tiny top year doesn't hide a full year right below it.
      */
     fun make(marks: List<ScrubberMark>, maxLabels: Int): List<ScrubberMark> {
         if (maxLabels <= 0) return emptyList()
@@ -25,13 +26,21 @@ object ScrubberTicks {
             yearStarts += ScrubberMark(mark.year, mark.fraction.coerceIn(0.0, 1.0))
         }
         val slot = 1.0 / maxLabels
-        val kept = ArrayList<ScrubberMark>()
-        for (mark in yearStarts) {
+        val kept = ArrayList<Pair<ScrubberMark, Double>>()
+        for (i in yearStarts.indices) {
+            val mark = yearStarts[i]
+            val nextFraction = if (i + 1 < yearStarts.size) yearStarts[i + 1].fraction else 1.0
+            val span = (nextFraction - mark.fraction).coerceAtLeast(0.0)
             val last = kept.lastOrNull()
-            if (last != null && mark.fraction - last.fraction < slot) continue
-            kept += mark
+            if (last != null && mark.fraction - last.first.fraction < slot) {
+                if (span > last.second + 1e-9) {
+                    kept[kept.lastIndex] = mark to span
+                }
+                continue
+            }
+            kept += mark to span
         }
-        return kept
+        return kept.map { it.first }
     }
 
     /** Whether the library is long enough to draw marks at all. */

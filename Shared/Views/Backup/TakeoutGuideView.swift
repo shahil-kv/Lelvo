@@ -1,10 +1,18 @@
 import SwiftUI
 
-/// Which Google product the Takeout guide is for. The steps are the same apart from the one thing to select.
+/// Which import source the guide is for: an external drive/folder, Google Photos, or Google Drive Takeout.
 enum TakeoutSource {
-    case photos, drive
+    case folder, photos, drive
 
-    var navigationTitle: String { self == .photos ? "Google Photos" : "Google Drive" }
+    var navigationTitle: String {
+        switch self {
+        case .folder: return "Folder or drive"
+        case .photos: return "Google Photos"
+        case .drive: return "Google Drive"
+        }
+    }
+
+    var isTakeout: Bool { self != .folder }
 
     fileprivate var selectOnly: String { self == .photos ? "Google Photos" : "Drive" }
 }
@@ -29,7 +37,17 @@ struct TakeoutGuideView: View {
     }
 
     private var steps: [Step] {
-        [
+        if source == .folder {
+            return [
+                Step(id: 1, title: "Connect your drive or folder",
+                     text: "Plug in an external drive or SD card, or have a folder of photos and videos ready on this \(Device.name)."),
+                Step(id: 2, title: "Pick the folder",
+                     text: "Tap **Choose files** and pick one or more folders. Nothing is moved or deleted from your drive."),
+                Step(id: 3, title: "Encrypted and matched",
+                     text: "Each photo and video is encrypted before upload and matched by its fingerprint so nothing uploads twice."),
+            ]
+        }
+        return [
             Step(id: 1, title: "Ask Google for a copy",
                  text: "In Google Takeout, tap **Deselect all** and select only **\(source.selectOnly)**. Choose **.zip** and **2 GB**, then create the export."),
             Step(id: 2, title: "Download the zips",
@@ -40,7 +58,14 @@ struct TakeoutGuideView: View {
     }
 
     private var limits: [String] {
-        [
+        if source == .folder {
+            return [
+                "Subfolders are included automatically, and non-media files are skipped.",
+                "Capture dates come from each photo's EXIF metadata, falling back to the file's modified date when none is present.",
+                "Keep the drive connected and Lelvo open until the import finishes. If it stops, plug the drive back in to resume.",
+            ]
+        }
+        return [
             "Photos saved in Google's \"Storage saver\" quality are smaller copies, so they won't match the originals on this \(Device.name) and can appear twice.",
             "For some edited photos Google only exports the edit. Whatever Google gives is imported.",
             "Pixel motion photos import as a still for now.",
@@ -54,10 +79,12 @@ struct TakeoutGuideView: View {
                 ForEach(steps) { step in
                     stepRow(step)
                 }
-                Button {
-                    if let url = URL(string: "https://takeout.google.com") { PlatformActions.open(url) }
-                } label: {
-                    Label("Open Google Takeout", systemImage: "arrow.up.right.square")
+                if source.isTakeout {
+                    Button {
+                        if let url = URL(string: "https://takeout.google.com") { PlatformActions.open(url) }
+                    } label: {
+                        Label("Open Google Takeout", systemImage: "arrow.up.right.square")
+                    }
                 }
             } footer: {
                 Text("Use Wi-Fi and keep Lelvo open while it imports.")
@@ -88,7 +115,7 @@ struct TakeoutGuideView: View {
             .padding(.vertical, 8)
         }
         .navigationDestination(item: $destination) { target in
-            TakeoutImportView(pending: target.urls, fresh: target.fresh)
+            TakeoutImportView(pending: target.urls, fresh: target.fresh, folderImport: source == .folder)
         }
     }
 

@@ -974,6 +974,36 @@ struct BackupOptionsView: View {
     @AppStorage(Prefs.Key.autoBackup) private var autoBackup = false
     @State private var notificationsDenied = false
 
+    private var currentMediaFilter: Prefs.MediaFilter {
+        Prefs.MediaFilter(rawValue: mediaFilter) ?? .all
+    }
+
+    private var backUpPhotos: Binding<Bool> {
+        Binding(
+            get: { currentMediaFilter != .videos },
+            set: { on in
+                if on {
+                    mediaFilter = (currentMediaFilter == .videos ? Prefs.MediaFilter.all : .photos).rawValue
+                } else if currentMediaFilter == .all {
+                    mediaFilter = Prefs.MediaFilter.videos.rawValue
+                }
+            }
+        )
+    }
+
+    private var backUpVideos: Binding<Bool> {
+        Binding(
+            get: { currentMediaFilter != .photos },
+            set: { on in
+                if on {
+                    mediaFilter = (currentMediaFilter == .photos ? Prefs.MediaFilter.all : .videos).rawValue
+                } else if currentMediaFilter == .all {
+                    mediaFilter = Prefs.MediaFilter.photos.rawValue
+                }
+            }
+        )
+    }
+
     // The few choices most people make sit on top; the rest is one tap away under More options, like Photos settings.
     var body: some View {
         Form {
@@ -992,12 +1022,15 @@ struct BackupOptionsView: View {
             }
 
             Section {
-                Picker("Back up", selection: $mediaFilter) {
-                    ForEach(Prefs.MediaFilter.allCases) { Text($0.title).tag($0.rawValue) }
-                }
+                Toggle("Photos", isOn: backUpPhotos)
+                    .disabled(currentMediaFilter == .photos)
+                Toggle("Videos", isOn: backUpVideos)
+                    .disabled(currentMediaFilter == .videos)
                 NavigationLink("Albums") { AlbumPickerView() }
                 Toggle("Screenshots", isOn: $includeScreenshots)
-            } header: { Text("What to back up") }
+            } header: { Text("What to back up") } footer: {
+                Text("Applies to both automatic backup and Back up now. Turn off Videos to back up photos only.")
+            }
 
             #if os(iOS)
             Section {

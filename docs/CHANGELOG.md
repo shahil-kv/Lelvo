@@ -4,6 +4,14 @@ What's new in Lelvo for iPhone, Mac and Android, newest first. Get Lelvo on the
 [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone, or download Mac and Android builds
 from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
+## 1.4.2, 2026-12-16
+
+- **Reliable cross-device library discovery & muted library channels (iPhone, iPad, Mac & Android):** signing in on another device (such as an iPad) now reliably finds existing Telegram libraries even when no photos have been backed up yet, when the channel is archived, or when it sits deep in the chat list (by searching `#cloudgallery-library`, paging through Main and Archive chats, and falling back to the channel description if reading the pinned message fails). Newly created Telegram library channels are also muted automatically so uploads don't trigger notifications on other devices. The cloud storage format is unchanged and 100% compatible with all existing libraries.
+- **Cleaner timeline date scrubber (iPhone, iPad & Android):** removed conflicting floating year labels over the grid, switched the scrubber bubble to a calm **Month + Year** label tracked at the handle's exact position, and anchored handle drags to your finger so scrubbing never jumps.
+- **Separate Photos & Videos backup switches (iPhone, iPad, Mac & Android):** Settings › Backup options now shows separate **Photos** and **Videos** switches so you can back up photos only (or videos only) for both automatic and manual backups without extra clutter.
+- **Import from a folder or external drive (iPhone, iPad & Mac):** the Import screen now includes **Folder or external drive** so you can back up photos and videos straight from an external hard drive, SD card, or local folder — with preview before uploading, one-tap **Cancel import** / **Clear list**, and automatic date handling for folders without Takeout sidecars.
+- **Calmer active-backup UI & app-wide keep-awake (iPhone, iPad & Android):** added a subtle live **`Backing up · X of Y`** pill at the top of the Photos timeline, tucked **Dim screen** into a compact moon button beside **Pause backup**, and kept the screen awake anywhere in the app while backing up (returning to normal auto-lock as soon as backup pauses or finishes).
+
 ## 1.4.1, 2026-12-10
 
 - **Privacy & safety hardening (iPhone & Mac):** **Share without location** now refuses to share unstripped geotagged videos and stops cleanly if location stripping fails; Locked Folder items are excluded from **Largest files** and the **How Lelvo Works** guide; **Largest files** local deletions now verify each item in the cloud before removing the device copy.

@@ -701,10 +701,19 @@ struct NativePhotoGrid: UIViewRepresentable {
             }
         }
 
-        /// The date at the top of the screen, from the layout rather than whichever cells happen to be visible.
+        private static let scrubberMonthFormat: DateFormatter = {
+            let f = DateFormatter()
+            f.setLocalizedDateFormatFromTemplate("MMM yyyy")
+            return f
+        }()
+
+        /// The month and year at the scrubber handle's vertical position (top of screen at the start, bottom at the end),
+        /// from the layout rather than whichever cells happen to be visible.
         private func topSectionTitle(_ scrollView: UIScrollView) -> String {
             guard !sectionIds.isEmpty, let cv = scrollView as? UICollectionView else { return "" }
-            let y = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+            let visibleHeight = max(0, scrollView.bounds.height - scrollView.adjustedContentInset.top - scrollView.adjustedContentInset.bottom)
+            let fraction = min(max(parent.motion.fraction, 0), 1)
+            let y = scrollView.contentOffset.y + scrollView.adjustedContentInset.top + fraction * visibleHeight
             // Only sections the collection view already has: a scroll can arrive (a safe area change, an album's cover
             // going under the bars) while a new snapshot is still being applied, and asking UIKit for a header past its
             // last section aborts the app.
@@ -718,8 +727,11 @@ struct NativePhotoGrid: UIViewRepresentable {
                 )?.frame else { break }
                 if frame.minY <= y { found = mid; lo = mid + 1 } else { hi = mid - 1 }
             }
-            guard let id = sectionIds[safe: found] else { return "" }
-            return sections[id]?.title ?? ""
+            guard let id = sectionIds[safe: found], let section = sections[id] else { return "" }
+            if let date = section.entries.first?.date {
+                return Self.scrubberMonthFormat.string(from: date)
+            }
+            return section.title
         }
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {

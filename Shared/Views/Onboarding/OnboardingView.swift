@@ -858,9 +858,9 @@ private struct LibraryScreen: View {
 
     var body: some View {
         Group {
-            if m.loadingChannels && m.channels.isEmpty {
+            if m.loadingChannels && libraries.isEmpty {
                 searching
-            } else if m.error != nil && m.channels.isEmpty {
+            } else if m.error != nil && libraries.isEmpty {
                 OnboardingPage(icon: "wifi.exclamationmark", title: "Couldn't check \(place)",
                                subtitle: "We need to look for an existing library before creating a new one.",
                                m: m, button: .init(title: "Try again", enabled: true) { m.loadChannels() }) {

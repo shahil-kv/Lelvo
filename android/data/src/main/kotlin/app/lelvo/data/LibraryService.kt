@@ -232,10 +232,33 @@ class LibraryService(
 
     /** Channels this account owns or administers, libraries first (iOS `candidateChannels`). */
     suspend fun candidateChannels(): List<ChannelChoice> = withContext(Dispatchers.IO) {
-        runCatching { td.send(TdApi.LoadChats(TdApi.ChatListMain(), 500)) }
-        val chats = td.send(TdApi.GetChats(TdApi.ChatListMain(), 500))
+        val ids = LinkedHashSet<Long>()
+        // TDLib's LoadChats loads one server page per call and answers 404 when the list is exhausted.
+        // Loop over both Main and Archive so an empty or archived library isn't missed on a fresh device.
+        for (list in listOf(TdApi.ChatListMain(), TdApi.ChatListArchive())) {
+            for (page in 0 until 10) {
+                val ok = try {
+                    td.send(TdApi.LoadChats(list, 100))
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
+                if (!ok) break
+            }
+            runCatching { td.send(TdApi.GetChats(list, 500)) }.getOrNull()?.chatIds?.forEach { ids += it }
+        }
+        // Fallback: server-side hashtag search finds libraries even when buried past 500 chats or archived.
+        runCatching {
+            td.send(TdApi.SearchMessages(null, "#cloudgallery-library", "", 50, null, null, 0, 0))
+        }.getOrNull()?.messages?.forEach { ids += it.chatId }
+        if (ids.isEmpty()) {
+            // Surface any real network/auth error from Telegram when nothing could be loaded.
+            td.send(TdApi.GetChats(TdApi.ChatListMain(), 500)).chatIds.forEach { ids += it }
+        }
         val out = ArrayList<ChannelChoice>()
-        for (id in chats.chatIds) {
+        for (id in ids) {
             val chat = runCatching { td.send(TdApi.GetChat(id)) }.getOrNull() ?: continue
             val sg = chat.type as? TdApi.ChatTypeSupergroup ?: continue
             if (!sg.isChannel) continue
@@ -283,6 +306,20 @@ class LibraryService(
             context.resources.openRawResource(R.raw.library_photo).use { input -> file.outputStream().use { input.copyTo(it) } }
             td.send(TdApi.SetChatPhoto(chatId, TdApi.InputChatPhotoStatic(TdApi.InputFileLocal(file.absolutePath))))
         }.onFailure { if (it is CancellationException) throw it; AppLog.warn("Setting the library photo failed") }
+        // Mute notifications so backup uploads don't buzz the user's other Telegram devices.
+        runCatching {
+            val muted = TdApi.ChatNotificationSettings(
+                false, Int.MAX_VALUE,
+                true, 0L,
+                true, false,
+                true, true,
+                true, 0L,
+                true, false,
+                false, true,
+                false, true,
+            )
+            td.send(TdApi.SetChatNotificationSettings(chatId, muted))
+        }.onFailure { if (it is CancellationException) throw it; AppLog.info("Library not muted in Telegram") }
         // Telegram refuses when the user's pinned chats are full; it never unpins another chat, so a refusal just
         // leaves the library unpinned.
         runCatching { td.send(TdApi.ToggleChatIsPinned(TdApi.ChatListMain(), chatId, true)) }
@@ -304,16 +341,28 @@ class LibraryService(
      */
     suspend fun readHeader(chatId: Long, waitOutFlood: Boolean = true): HeaderResult {
         runCatching { td.send(TdApi.OpenChat(chatId)) }
-        val pinned = pinnedMessage(chatId, waitOutFlood)
+        var pinnedError: TelegramException? = null
+        val pinned = try {
+            pinnedMessage(chatId, waitOutFlood)
+        } catch (e: TelegramException) {
+            pinnedError = e
+            null
+        }
         val text = (pinned?.content as? TdApi.MessageText)?.text?.text
         if (text != null) {
             val r = LibraryHeader.parse(text)
             if (r !is HeaderResult.Missing) return r
         }
         val chat = waitingOutFlood(waitOutFlood) { td.send(TdApi.GetChat(chatId)) }
-        val sg = chat.type as? TdApi.ChatTypeSupergroup ?: return HeaderResult.Missing
+        val sg = chat.type as? TdApi.ChatTypeSupergroup ?: run {
+            pinnedError?.let { throw it }
+            return HeaderResult.Missing
+        }
         val info = waitingOutFlood(waitOutFlood) { td.send(TdApi.GetSupergroupFullInfo(sg.supergroupId)) }
-        return LibraryHeader.parse(info.description)
+        val parsed = LibraryHeader.parse(info.description)
+        if (parsed !is HeaderResult.Missing) return parsed
+        pinnedError?.let { throw it }
+        return HeaderResult.Missing
     }
 
     /** The pinned message, or null when there is none (TDLib answers 404). Other errors throw. */

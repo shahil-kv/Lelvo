@@ -252,11 +252,40 @@ final class LibraryService: @unchecked Sendable {
     /// Channels the user owns or administers, marking ones that already hold a Lelvo header.
     func candidateChannels() async throws -> [ChannelChoice] {
         let api = try td.api()
-        _ = try? await api.loadChats(chatList: .chatListMain, limit: 500)
-        let chats: Chats
-        do { chats = try await api.getChats(chatList: .chatListMain, limit: 500) } catch { throw error.asTD }
+        var ids: [Int64] = []
+        var seen = Set<Int64>()
+        func add(_ id: Int64) {
+            if seen.insert(id).inserted { ids.append(id) }
+        }
+        // Check server-side hashtag matches first so real Lelvo libraries sit at the front even if the account has many chats.
+        if let found = try? await api.searchMessages(chatList: nil, chatTypeFilter: nil, filter: nil, limit: 50,
+                                                     maxDate: 0, minDate: 0, offset: "", query: "#cloudgallery-library") {
+            for msg in found.messages { add(msg.chatId) }
+        }
+        // TDLib's `loadChats` loads one server page per call and answers 404 when the list is exhausted.
+        // Loop over both Main and Archive so an empty or archived library isn't missed on a fresh device.
+        for list in [ChatList.chatListMain, ChatList.chatListArchive] {
+            if Task.isCancelled { break }
+            for _ in 0..<10 {
+                if Task.isCancelled { break }
+                do {
+                    _ = try await api.loadChats(chatList: list, limit: 100)
+                } catch {
+                    break
+                }
+            }
+            if let chats = try? await api.getChats(chatList: list, limit: 500) {
+                for id in chats.chatIds { add(id) }
+            }
+        }
+        if ids.isEmpty {
+            // Surface any real network/auth error from Telegram when nothing could be loaded.
+            let chats: Chats
+            do { chats = try await api.getChats(chatList: .chatListMain, limit: 500) } catch { throw error.asTD }
+            for id in chats.chatIds { add(id) }
+        }
         var out: [ChannelChoice] = []
-        for id in chats.chatIds {
+        for id in ids {
             guard let chat = try? await td.chat(id), case .chatTypeSupergroup(let sg) = chat.type, sg.isChannel,
                   let group = try? await api.getSupergroup(supergroupId: sg.supergroupId) else { continue }
             switch group.status {
@@ -314,6 +343,28 @@ final class LibraryService: @unchecked Sendable {
                 AppLog.shared.warn("Setting the library photo failed: \(error.asTD.localizedDescription)")
             }
         }
+        // Mute notifications so backup uploads don't buzz the user's other Telegram devices.
+        let muted = ChatNotificationSettings(
+            disableMentionNotifications: true,
+            disablePinnedMessageNotifications: true,
+            muteFor: Int(Int32.max),
+            muteStories: true,
+            showPreview: false,
+            showStoryPoster: false,
+            soundId: 0,
+            storySoundId: 0,
+            useDefaultDisableMentionNotifications: false,
+            useDefaultDisablePinnedMessageNotifications: false,
+            useDefaultMuteFor: false,
+            useDefaultMuteStories: true,
+            useDefaultShowPreview: true,
+            useDefaultShowStoryPoster: true,
+            useDefaultSound: true,
+            useDefaultStorySound: true
+        )
+        do { _ = try await api.setChatNotificationSettings(chatId: chatId, notificationSettings: muted) } catch {
+            appLog("Library not muted in Telegram: \(error.asTD.localizedDescription)")
+        }
         // Telegram refuses when the user's pinned chats are full; it never unpins another chat, so a refusal just
         // leaves the library unpinned.
         do { _ = try await api.toggleChatIsPinned(chatId: chatId, chatList: .chatListMain, isPinned: true) } catch {
@@ -343,15 +394,26 @@ final class LibraryService: @unchecked Sendable {
         let api = try td.api()
         await td.ensureChat(chatId)
         let waits = waitOutFlood ? 3 : 0
-        if let pinned = try await Self.unlessNotFound(waits: waits, { try await api.getChatPinnedMessage(chatId: chatId) }),
-           case .messageText(let t) = pinned.content {
-            let parsed = LibraryHeader.parseResult(t.text.text)
-            if parsed != .missing { return parsed }
+        var pinnedError: Swift.Error?
+        do {
+            if let pinned = try await Self.unlessNotFound(waits: waits, { try await api.getChatPinnedMessage(chatId: chatId) }),
+               case .messageText(let t) = pinned.content {
+                let parsed = LibraryHeader.parseResult(t.text.text)
+                if parsed != .missing { return parsed }
+            }
+        } catch {
+            pinnedError = error
         }
         let chat = try await Self.waitingOutFlood(waits: waits) { try await self.td.chat(chatId) }
-        guard case .chatTypeSupergroup(let sg) = chat.type else { return .missing }
+        guard case .chatTypeSupergroup(let sg) = chat.type else {
+            if let pinnedError { throw pinnedError }
+            return .missing
+        }
         let info = try await Self.waitingOutFlood(waits: waits) { try await api.getSupergroupFullInfo(supergroupId: sg.supergroupId) }
-        return LibraryHeader.parseResult(info.description)
+        let parsed = LibraryHeader.parseResult(info.description)
+        if parsed != .missing { return parsed }
+        if let pinnedError { throw pinnedError }
+        return .missing
     }
 
     /// The pinned message, or nil when there is none (TDLib answers 404). Other errors throw.

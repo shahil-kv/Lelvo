@@ -16,6 +16,7 @@ struct GalleryView: View {
     @EnvironmentObject private var model: GalleryModel
     @EnvironmentObject private var app: AppModel
     @ObservedObject private var restore = RestoreActivity.shared
+    @ObservedObject private var backup = BackupActivity.shared
     @AppStorage(Prefs.Key.gridColumns) private var columns = 4
     @State private var selecting = false
     @State private var selection = Set<String>()
@@ -380,8 +381,34 @@ struct GalleryView: View {
                 .padding(.vertical, 6)
                 .background(.bar)
                 .animation(Motion.standard, value: restore.showsBanner)
+            } else if filter == nil && backup.isRunning {
+                Button {
+                    app.selectedTab = .backup
+                } label: {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text(backupPillText)
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.regularMaterial, in: Capsule())
+                    .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+                .padding(.bottom, 6)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .animation(Motion.standard, value: backup.isRunning)
+                .accessibilityLabel(backupPillText)
+                .accessibilityHint("Opens the Backup tab")
             }
         }
+    }
+
+    private var backupPillText: String {
+        guard backup.total > 0 else { return "Backing up…" }
+        return "Backing up · \(backup.done.formatted()) of \(backup.total.formatted())"
     }
 
     private var albumHeader: AnyView? {
@@ -1054,11 +1081,11 @@ struct DateScrubber: View {
     let jump: (CGFloat) -> Void
     @State private var dragging = false
     @State private var dragFraction: CGFloat = 0
+    @State private var dragStartFraction: CGFloat = 0
+    @State private var dragStartY: CGFloat = 0
     @State private var lastTitle = ""
     @State private var visible = false
     @State private var hideTask: Task<Void, Never>?
-    /// Year labels for the current marks and track height, made once per change rather than per frame.
-    @State private var ticks: [ScrubberMark] = []
 
     private let thumbHeight: CGFloat = 44
 
@@ -1068,39 +1095,29 @@ struct DateScrubber: View {
             let bottom = max(geo.safeAreaInsets.bottom, 8)
             let track = max(geo.size.height - thumbHeight - 8 - bottom, 1)
             let f = dragging ? dragFraction : min(max(motion.fraction, 0), 1)
+            let thumbCenterY = 8 + f * track + thumbHeight / 2
             Color.clear
                 .contentShape(Rectangle())
-                .overlay(alignment: .topTrailing) {
-                    // Only the trailing edge: ticks and years sit left of the handle, never over the photos' centre.
-                    ZStack(alignment: .topTrailing) {
-                        ForEach(ticks, id: \.year) { mark in
-                            HStack(spacing: 3) {
-                                Text(String(mark.year))
-                                    .font(.caption2)
-                                    .foregroundStyle(Color(uiColor: .secondaryLabel))
-                                    .lineLimit(1)
-                                    .fixedSize()
-                                Capsule().fill(Color(uiColor: .tertiaryLabel)).frame(width: 6, height: 1.5)
-                            }
-                            .offset(y: 8 + thumbHeight / 2 + CGFloat(mark.fraction) * track - 8)
-                        }
-                    }
-                    .padding(.trailing, 34)
-                    .opacity(visible || dragging ? 1 : 0)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                }
-                .onAppear { ticks = makeTicks(track) }
-                .onChange(of: track) { _, t in ticks = makeTicks(t) }
-                .onChange(of: motion.yearMarks) { _, _ in ticks = makeTicks(track) }
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { v in
                             guard visible || dragging else { return }
-                            if !dragging { dragging = true }
-                            // Finger position on the edge. The handle used to grow sideways to fit the date, which
-                            // moved this coordinate and jumped the grid.
-                            dragFraction = min(max((v.location.y - 8 - thumbHeight / 2) / track, 0), 1)
+                            hideTask?.cancel()
+                            if !dragging {
+                                dragging = true
+                                let nearHandle = abs(v.startLocation.y - thumbCenterY) <= thumbHeight * 1.25
+                                if nearHandle {
+                                    // Anchor to the handle's current position so grabbing it never jumps the grid.
+                                    dragStartFraction = min(max(motion.fraction, 0), 1)
+                                    dragStartY = v.startLocation.y
+                                } else {
+                                    let tapped = min(max((v.startLocation.y - 8 - thumbHeight / 2) / track, 0), 1)
+                                    dragStartFraction = tapped
+                                    dragStartY = v.startLocation.y
+                                }
+                            }
+                            let delta = (v.location.y - dragStartY) / track
+                            dragFraction = min(max(dragStartFraction + delta, 0), 1)
                             jump(dragFraction)
                         }
                         .onEnded { _ in
@@ -1119,9 +1136,10 @@ struct DateScrubber: View {
                     HStack(spacing: 8) {
                         if dragging, !motion.topTitle.isEmpty {
                             Text(motion.topTitle)
-                                .font(.subheadline.weight(.semibold))
+                                .font(.subheadline.weight(.semibold).monospacedDigit())
                                 .padding(.horizontal, 12).padding(.vertical, 7)
                                 .background(.regularMaterial, in: Capsule())
+                                .shadow(color: .black.opacity(0.25), radius: 4, y: 1)
                                 .transition(.opacity)
                         }
                         Capsule()
@@ -1149,10 +1167,6 @@ struct DateScrubber: View {
         }
         .accessibilityLabel("Date scrubber")
         .accessibilityHint("Drag to jump to a date")
-    }
-
-    private func makeTicks(_ track: CGFloat) -> [ScrubberMark] {
-        ScrubberTicks.make(marks: motion.yearMarks, maxLabels: Int(track / 28))
     }
 
     private func scheduleHide() {

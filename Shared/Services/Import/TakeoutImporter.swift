@@ -243,6 +243,12 @@ final class TakeoutImporter: ObservableObject {
         message = control.stopMessage
     }
 
+    /// Used by folder/drive imports (which have no Takeout JSON sidecars in other zips) before `add(urls:)` catalogues.
+    func markAllFilesAdded() {
+        TakeoutImportMemory.allFilesAdded = true
+        allFilesAdded = true
+    }
+
     func allFilesAdded() async {
         TakeoutImportMemory.allFilesAdded = true
         allFilesAdded = true
