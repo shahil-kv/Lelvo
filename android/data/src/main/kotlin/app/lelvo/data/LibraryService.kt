@@ -233,6 +233,10 @@ class LibraryService(
     /** Channels this account owns or administers, libraries first (iOS `candidateChannels`). */
     suspend fun candidateChannels(): List<ChannelChoice> = withContext(Dispatchers.IO) {
         val ids = LinkedHashSet<Long>()
+        // Check server-side hashtag matches first so real Lelvo libraries sit at the front even if the account has many chats.
+        runCatching {
+            td.send(TdApi.SearchMessages(null, "#cloudgallery-library", "", 50, null, null, 0, 0))
+        }.getOrNull()?.messages?.forEach { ids += it.chatId }
         // TDLib's LoadChats loads one server page per call and answers 404 when the list is exhausted.
         // Loop over both Main and Archive so an empty or archived library isn't missed on a fresh device.
         for (list in listOf(TdApi.ChatListMain(), TdApi.ChatListArchive())) {
@@ -247,16 +251,10 @@ class LibraryService(
                 }
                 if (!ok) break
             }
-            runCatching { td.send(TdApi.GetChats(list, 500)) }.getOrNull()?.chatIds?.forEach { ids += it }
         }
-        // Fallback: server-side hashtag search finds libraries even when buried past 500 chats or archived.
-        runCatching {
-            td.send(TdApi.SearchMessages(null, "#cloudgallery-library", "", 50, null, null, 0, 0))
-        }.getOrNull()?.messages?.forEach { ids += it.chatId }
-        if (ids.isEmpty()) {
-            // Surface any real network/auth error from Telegram when nothing could be loaded.
-            td.send(TdApi.GetChats(TdApi.ChatListMain(), 500)).chatIds.forEach { ids += it }
-        }
+        // Main chat list must succeed so a failed lookup is never mistaken for "no existing library".
+        td.send(TdApi.GetChats(TdApi.ChatListMain(), 500)).chatIds.forEach { ids += it }
+        runCatching { td.send(TdApi.GetChats(TdApi.ChatListArchive(), 500)) }.getOrNull()?.chatIds?.forEach { ids += it }
         val out = ArrayList<ChannelChoice>()
         for (id in ids) {
             val chat = runCatching { td.send(TdApi.GetChat(id)) }.getOrNull() ?: continue
@@ -341,28 +339,16 @@ class LibraryService(
      */
     suspend fun readHeader(chatId: Long, waitOutFlood: Boolean = true): HeaderResult {
         runCatching { td.send(TdApi.OpenChat(chatId)) }
-        var pinnedError: TelegramException? = null
-        val pinned = try {
-            pinnedMessage(chatId, waitOutFlood)
-        } catch (e: TelegramException) {
-            pinnedError = e
-            null
-        }
+        val pinned = pinnedMessage(chatId, waitOutFlood)
         val text = (pinned?.content as? TdApi.MessageText)?.text?.text
         if (text != null) {
             val r = LibraryHeader.parse(text)
             if (r !is HeaderResult.Missing) return r
         }
         val chat = waitingOutFlood(waitOutFlood) { td.send(TdApi.GetChat(chatId)) }
-        val sg = chat.type as? TdApi.ChatTypeSupergroup ?: run {
-            pinnedError?.let { throw it }
-            return HeaderResult.Missing
-        }
+        val sg = chat.type as? TdApi.ChatTypeSupergroup ?: return HeaderResult.Missing
         val info = waitingOutFlood(waitOutFlood) { td.send(TdApi.GetSupergroupFullInfo(sg.supergroupId)) }
-        val parsed = LibraryHeader.parse(info.description)
-        if (parsed !is HeaderResult.Missing) return parsed
-        pinnedError?.let { throw it }
-        return HeaderResult.Missing
+        return LibraryHeader.parse(info.description)
     }
 
     /** The pinned message, or null when there is none (TDLib answers 404). Other errors throw. */

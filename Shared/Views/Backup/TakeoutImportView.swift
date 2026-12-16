@@ -45,8 +45,14 @@ struct TakeoutImportView: View {
                 if !pending.isEmpty, !pendingHandled {
                     pendingHandled = true
                     Task {
-                        if fresh { await importer.clear() }
-                        if folderImport { importer.markAllFilesAdded() }
+                        if fresh {
+                            do {
+                                try await importer.clear()
+                            } catch {
+                                addError = error.localizedDescription
+                                return
+                            }
+                        }
                         await addAccessing(pending)
                     }
                 }
@@ -109,7 +115,7 @@ struct TakeoutImportView: View {
             }
             .confirmationDialog("Cancel this import?", isPresented: $confirmingCancel, titleVisibility: .visible) {
                 Button("Cancel import", role: .destructive) {
-                    Task { await importer.clear() }
+                    Task { await clearImport() }
                 }
                 Button("Keep", role: .cancel) {}
             } message: {
@@ -425,18 +431,8 @@ struct TakeoutImportView: View {
             }
         case .ready, .resumable:
             Section {
-                prominentButton(step == .resumable ? "Resume import" : "Start import") {
-                    let readyWork = (importer.counts[.pending] ?? 0) + (importer.counts[.failed] ?? 0) + (importer.counts[.uploading] ?? 0)
-                    if readyWork == 0, (importer.counts[.waitingForDetails] ?? 0) > 0 {
-                        Task {
-                            await importer.allFilesAdded()
-                            importer.start()
-                        }
-                    } else {
-                        importer.start()
-                    }
-                }
-                    .disabled(spaceIsShort || model.photos + model.videos == 0)
+                prominentButton(step == .resumable ? "Resume import" : "Start import") { importer.start() }
+                    .disabled(spaceIsShort || model.photos + model.videos == 0 || readyWorkCount == 0)
             } footer: {
                 Text(startFooter)
             }
@@ -485,7 +481,7 @@ struct TakeoutImportView: View {
             if step == .ready || step == .resumable || (step == .finished && isFolderOnly) {
                 Button(step == .finished ? "Clear list" : "Cancel import", role: step == .finished ? nil : .destructive) {
                     if step == .finished || settled == 0 {
-                        Task { await importer.clear() }
+                        Task { await clearImport() }
                     } else {
                         confirmingCancel = true
                     }
@@ -649,12 +645,20 @@ struct TakeoutImportView: View {
         await add(kept.map(\.url))
     }
 
+    private var readyWorkCount: Int {
+        (importer.counts[.pending] ?? 0) + (importer.counts[.failed] ?? 0) + (importer.counts[.uploading] ?? 0)
+    }
+
+    private func clearImport() async {
+        do {
+            try await importer.clear()
+        } catch {
+            deleteError = error.localizedDescription
+        }
+    }
+
     private func add(_ urls: [URL]) async {
         guard !urls.isEmpty else { return }
-        let allFolders = urls.allSatisfy { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
-        if folderImport || allFolders {
-            importer.markAllFilesAdded()
-        }
         do {
             try await importer.add(urls: urls)
         } catch {
@@ -688,7 +692,7 @@ struct TakeoutImportView: View {
         guard TakeoutFixture.enabled, !fixtureLoading else { return }
         fixtureLoading = true
         defer { fixtureLoading = false }
-        await importer.clear()
+        try? await importer.clear()
         let url: URL
         do {
             url = try await Task.detached { try TakeoutFixture.make() }.value

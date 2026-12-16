@@ -38,13 +38,16 @@ struct TakeoutGuideView: View {
 
     private var steps: [Step] {
         if source == .folder {
+            let step3Text = AppEnvironment.shared.library.isEncrypted
+                ? "Each photo and video is encrypted before upload and matched by its fingerprint so nothing uploads twice."
+                : "Each photo and video is uploaded as an original file and matched by its fingerprint so nothing uploads twice."
             return [
                 Step(id: 1, title: "Connect your drive or folder",
                      text: "Plug in an external drive or SD card, or have a folder of photos and videos ready on this \(Device.name)."),
                 Step(id: 2, title: "Pick the folder",
                      text: "Tap **Choose files** and pick one or more folders. Nothing is moved or deleted from your drive."),
-                Step(id: 3, title: "Encrypted and matched",
-                     text: "Each photo and video is encrypted before upload and matched by its fingerprint so nothing uploads twice."),
+                Step(id: 3, title: AppEnvironment.shared.library.isEncrypted ? "Encrypted and matched" : "Uploaded and matched",
+                     text: step3Text),
             ]
         }
         return [

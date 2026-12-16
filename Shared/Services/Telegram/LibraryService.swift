@@ -274,15 +274,13 @@ final class LibraryService: @unchecked Sendable {
                     break
                 }
             }
-            if let chats = try? await api.getChats(chatList: list, limit: 500) {
-                for id in chats.chatIds { add(id) }
-            }
         }
-        if ids.isEmpty {
-            // Surface any real network/auth error from Telegram when nothing could be loaded.
-            let chats: Chats
-            do { chats = try await api.getChats(chatList: .chatListMain, limit: 500) } catch { throw error.asTD }
-            for id in chats.chatIds { add(id) }
+        // Main chat list must succeed so a failed lookup is never mistaken for "no existing library".
+        let mainChats: Chats
+        do { mainChats = try await api.getChats(chatList: .chatListMain, limit: 500) } catch { throw error.asTD }
+        for id in mainChats.chatIds { add(id) }
+        if let archived = try? await api.getChats(chatList: .chatListArchive, limit: 500) {
+            for id in archived.chatIds { add(id) }
         }
         var out: [ChannelChoice] = []
         for id in ids {
@@ -394,26 +392,15 @@ final class LibraryService: @unchecked Sendable {
         let api = try td.api()
         await td.ensureChat(chatId)
         let waits = waitOutFlood ? 3 : 0
-        var pinnedError: Swift.Error?
-        do {
-            if let pinned = try await Self.unlessNotFound(waits: waits, { try await api.getChatPinnedMessage(chatId: chatId) }),
-               case .messageText(let t) = pinned.content {
-                let parsed = LibraryHeader.parseResult(t.text.text)
-                if parsed != .missing { return parsed }
-            }
-        } catch {
-            pinnedError = error
+        if let pinned = try await Self.unlessNotFound(waits: waits, { try await api.getChatPinnedMessage(chatId: chatId) }),
+           case .messageText(let t) = pinned.content {
+            let parsed = LibraryHeader.parseResult(t.text.text)
+            if parsed != .missing { return parsed }
         }
         let chat = try await Self.waitingOutFlood(waits: waits) { try await self.td.chat(chatId) }
-        guard case .chatTypeSupergroup(let sg) = chat.type else {
-            if let pinnedError { throw pinnedError }
-            return .missing
-        }
+        guard case .chatTypeSupergroup(let sg) = chat.type else { return .missing }
         let info = try await Self.waitingOutFlood(waits: waits) { try await api.getSupergroupFullInfo(supergroupId: sg.supergroupId) }
-        let parsed = LibraryHeader.parseResult(info.description)
-        if parsed != .missing { return parsed }
-        if let pinnedError { throw pinnedError }
-        return .missing
+        return LibraryHeader.parseResult(info.description)
     }
 
     /// The pinned message, or nil when there is none (TDLib answers 404). Other errors throw.
