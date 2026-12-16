@@ -34,14 +34,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import app.lelvo.android.R
+import app.lelvo.android.settings.AppLinks
+import app.lelvo.android.settings.openLink
 import app.lelvo.android.ui.theme.Lelvo
 import app.lelvo.core.onboarding.OnboardingCopy
 import app.lelvo.core.onboarding.StorageCardCopy
@@ -193,6 +201,28 @@ fun StorageChooserSheet(
                 ) {
                     Text("Continue with ${activeCard.chooserTitle}", style = MaterialTheme.typography.titleSmall)
                 }
+                val context = LocalContext.current
+                val accent = Lelvo.colors.accent
+                val legalNotice = remember(accent) {
+                    val linkStyle = TextLinkStyles(style = SpanStyle(color = accent, fontWeight = FontWeight.SemiBold))
+                    buildAnnotatedString {
+                        append("By continuing, you agree to the ")
+                        withLink(LinkAnnotation.Clickable("terms", linkStyle) { openLink(context, AppLinks.TERMS) }) {
+                            append("Terms\u00A0of\u00A0use")
+                        }
+                        append(" and ")
+                        withLink(LinkAnnotation.Clickable("privacy", linkStyle) { openLink(context, AppLinks.PRIVACY) }) {
+                            append("Privacy\u00A0policy")
+                        }
+                        append(".")
+                    }
+                }
+                Text(
+                    legalNotice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
             }
         }
     }

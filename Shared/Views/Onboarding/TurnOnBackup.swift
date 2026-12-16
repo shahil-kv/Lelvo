@@ -132,6 +132,23 @@ struct StorageChooserSheet: View {
         GoogleSignIn.oauth != nil ? [.telegram, .drive] : [.telegram]
     }
 
+    private var legalNotice: AttributedString {
+        var text = AttributedString("By continuing, you agree to the ")
+        var terms = AttributedString("Terms\u{00A0}of\u{00A0}use")
+        terms.link = AppLinks.termsOfUse
+        terms.foregroundColor = Color.brandAccent
+        terms.font = .caption.weight(.semibold)
+        var privacy = AttributedString("Privacy\u{00A0}policy")
+        privacy.link = AppLinks.privacyPolicy
+        privacy.foregroundColor = Color.brandAccent
+        privacy.font = .caption.weight(.semibold)
+        text.append(terms)
+        text.append(AttributedString(" and "))
+        text.append(privacy)
+        text.append(AttributedString("."))
+        return text
+    }
+
     var body: some View {
         let rows = copy.storageRows.filter { Self.signInReady.contains($0.kind) }
         let hasDrive = rows.contains { $0.kind == .drive }
@@ -244,7 +261,7 @@ struct StorageChooserSheet: View {
             }
             .safeAreaInset(edge: .bottom) {
                 if let activeRow {
-                    VStack(spacing: 0) {
+                    VStack(spacing: DS.Spacing.sm) {
                         Button {
                             Haptics.start()
                             choose(activeRow.kind)
@@ -257,6 +274,12 @@ struct StorageChooserSheet: View {
                         .buttonStyle(.borderedProminent)
                         .controlSize(.large)
                         .accessibilityIdentifier("storage-continue")
+
+                        Text(legalNotice)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(.horizontal, DS.Spacing.lg)
                     .padding(.top, DS.Spacing.sm)
