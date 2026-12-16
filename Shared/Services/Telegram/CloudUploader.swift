@@ -18,7 +18,7 @@ struct NotEnoughSpaceError: LocalizedError {
     let needed: Int64
 
     var errorDescription: String? {
-        "Not enough free space to back up this item. Free up \(ByteCountFormatter.string(fromByteCount: needed, countStyle: .file)) and tap Retry."
+        "Not enough free space on this \(Device.name). Free up \(ByteCountFormatter.string(fromByteCount: needed, countStyle: .file)) on your \(Device.name) and tap Retry."
     }
 }
 

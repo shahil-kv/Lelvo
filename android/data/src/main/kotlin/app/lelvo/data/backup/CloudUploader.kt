@@ -36,7 +36,7 @@ class Resource(val role: String, val size: Long, val meta: CaptionMeta, val open
 
 /** Not enough free space for the part being uploaded: the user frees space first, so it isn't retried at once. */
 class NotEnoughSpaceException(val needed: Long) : Exception(
-    "Not enough free space to back up this item. Free up ${(needed + (1L shl 20) - 1) shr 20} MB and tap Retry.",
+    "Not enough free space on this phone. Free up ${(needed + (1L shl 20) - 1) shr 20} MB on your phone and tap Retry.",
 )
 
 /** Storage confirmed a part with a different size than was sent. */

@@ -642,6 +642,18 @@ private fun FailedScreen(app: LelvoApp, items: List<LibraryItem>, onBack: () -> 
         },
         dismissButton = { TextButton(onClick = { confirmStranded = false }) { Text("Cancel") } },
     )
+    var showSpaceInfo by remember { mutableStateOf(false) }
+    if (showSpaceInfo) AlertDialog(
+        onDismissRequest = { showSpaceInfo = false },
+        title = { Text("Why backup needs temporary space") },
+        text = {
+            Text(
+                "Before uploading, Lelvo makes a temporary encrypted copy on this phone—and for videos, a smaller fast-streaming copy—so your original is never sent unencrypted. " +
+                    "Once the upload finishes, those temporary files are deleted automatically. Free up space on this phone (or use Free up space for items already backed up), then tap Retry.",
+            )
+        },
+        confirmButton = { TextButton(onClick = { showSpaceInfo = false }) { Text("OK") } },
+    )
     val format = remember { DateFormat.getDateInstance(DateFormat.MEDIUM) }
     Scaffold(modifier, topBar = {
         TopAppBar(
@@ -683,16 +695,28 @@ private fun FailedScreen(app: LelvoApp, items: List<LibraryItem>, onBack: () -> 
                             Text(meta, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     },
-                    trailingContent = item.localId?.takeIf { android.os.Build.VERSION.SDK_INT >= 30 }?.let { id ->
-                        {
-                            IconButton(onClick = {
-                                scope.launch {
-                                    val uri = withContext(Dispatchers.IO) { app.backup.phone.file(id)?.uri } ?: return@launch
-                                    pendingDelete = item
-                                    val pi = android.provider.MediaStore.createTrashRequest(context.contentResolver, listOf(uri), true)
-                                    trash.launch(androidx.activity.result.IntentSenderRequest.Builder(pi.intentSender).build())
+                    trailingContent = {
+                        val isLowSpace = !item.isStrandedInCloud && item.lastError?.startsWith("Not enough free space") == true
+                        val canDelete = item.localId != null && android.os.Build.VERSION.SDK_INT >= 30
+                        if (isLowSpace || canDelete) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (isLowSpace) {
+                                    IconButton(onClick = { showSpaceInfo = true }) {
+                                        Icon(painterResource(R.drawable.ic_info), contentDescription = "Why backup needs temporary space")
+                                    }
                                 }
-                            }) { Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete from this phone") }
+                                if (canDelete) {
+                                    val id = item.localId!!
+                                    IconButton(onClick = {
+                                        scope.launch {
+                                            val uri = withContext(Dispatchers.IO) { app.backup.phone.file(id)?.uri } ?: return@launch
+                                            pendingDelete = item
+                                            val pi = android.provider.MediaStore.createTrashRequest(context.contentResolver, listOf(uri), true)
+                                            trash.launch(androidx.activity.result.IntentSenderRequest.Builder(pi.intentSender).build())
+                                        }
+                                    }) { Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete from this phone") }
+                                }
+                            }
                         }
                     },
                 )
