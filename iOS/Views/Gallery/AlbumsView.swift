@@ -517,17 +517,17 @@ struct AlbumsView: View {
             LazyVGrid(columns: columns, spacing: 8) {
                 ForEach(content.media) { row in
                     NavigationLink { GalleryView(filter: row.filter, embedInNavigation: false) } label: {
-                        HStack(spacing: 10) {
+                        HStack(spacing: 9) {
                             Image(systemName: row.symbol)
-                                .font(.body.weight(.semibold))
+                                .font(.body.weight(.medium))
                                 .foregroundStyle(.tint)
-                                .frame(width: 24)
+                                .frame(width: 22)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(row.filter.title)
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
+                                    .minimumScaleFactor(0.75)
                                 Text(row.count.formatted())
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
@@ -536,7 +536,7 @@ struct AlbumsView: View {
                             }
                             Spacer(minLength: 0)
                         }
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 11)
                         .padding(.vertical, 10)
                         .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
                         .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
@@ -616,7 +616,7 @@ private struct MapPreview: View {
                     Image(systemName: "map").font(.largeTitle).foregroundStyle(.secondary)
                 }
             }
-            .overlay(alignment: .bottomLeading) {
+            .overlay(alignment: .topTrailing) {
                 Label("Map", systemImage: "map")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)

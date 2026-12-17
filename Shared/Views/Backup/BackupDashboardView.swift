@@ -409,7 +409,7 @@ struct BackupDashboardView: View {
                     .padding(.vertical, 6)
                     CloudSpaceRow()
                     NavigationLink { FailedItemsView() } label: {
-                        statRow("Failed", stats.failed, "exclamationmark.icloud.fill", stats.failed > 0 ? .red : .secondary)
+                        statRow("Failed", stats.failed, "exclamationmark.icloud", stats.failed > 0 ? .red : Color.primary.opacity(0.72))
                     }
                     if stats.skipped > 0 {
                         NavigationLink { SkippedPhotosView() } label: {
@@ -626,11 +626,17 @@ struct BackupDashboardView: View {
     }
 
     private func statRow(_ title: String, _ value: Int, _ icon: String, _ color: Color) -> some View {
-        HStack {
-            Label { Text(title) } icon: { Image(systemName: icon).foregroundStyle(color) }
+        HStack(spacing: 14) {
+            Image(systemName: icon)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(color)
+                .frame(width: 24, height: 24)
+            Text(title)
             Spacer()
-            Text("\(value)").monospacedDigit().foregroundStyle(.secondary)
+            Text(value.formatted()).monospacedDigit().foregroundStyle(.secondary)
         }
+        .padding(.vertical, 2)
+        .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] + 38 }
         .accessibilityElement(children: .combine)
     }
 }
