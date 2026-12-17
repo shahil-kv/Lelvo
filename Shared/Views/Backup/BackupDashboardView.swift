@@ -1394,8 +1394,8 @@ struct ToolLabel: View {
     var body: some View {
         HStack(spacing: 14) {
             Image(systemName: symbol)
-                .font(.system(size: 17, weight: .regular))
-                .foregroundStyle(tint == DS.ColorToken.destructive ? DS.ColorToken.destructive : .secondary)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(tint == DS.ColorToken.destructive ? DS.ColorToken.destructive : Color.primary.opacity(0.72))
                 .frame(width: 24, height: 24)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
@@ -1403,6 +1403,7 @@ struct ToolLabel: View {
             }
         }
         .padding(.vertical, 2)
+        .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] + 38 }
         .accessibilityElement(children: .combine)
     }
 }

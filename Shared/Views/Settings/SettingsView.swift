@@ -68,7 +68,7 @@ struct SettingsView: View {
                 if ProStore.offered {
                     Section {
                         NavigationLink { ProPaywallView() } label: {
-                            ToolLabel("Lelvo Pro", pro.isPro ? "Active" : "More tools for your library", symbol: "star.fill",
+                            ToolLabel("Lelvo Pro", pro.isPro ? "Active" : "More tools for your library", symbol: "star",
                                       tint: DS.ColorToken.brand)
                         }
                     }
@@ -78,10 +78,11 @@ struct SettingsView: View {
                 if app.onboardingComplete {
                     Section {
                         Toggle(isOn: $autoBackup) {
-                            ToolLabel("Automatic backup", symbol: "icloud.and.arrow.up.fill", tint: .accentColor)
+                            ToolLabel("Automatic backup", symbol: "icloud.and.arrow.up", tint: .accentColor)
                         }
                         #if os(iOS)
                         .onChange(of: autoBackup) { _, on in
+                            Haptics.selection()
                             if on { BackgroundTasks.scheduleAll() }
                         }
                         #endif
@@ -101,17 +102,17 @@ struct SettingsView: View {
                                     Text(env.library.needsHeaderUpgrade ? "Add key" : "End-to-end")
                                         .foregroundStyle(env.library.needsHeaderUpgrade ? DS.ColorToken.attention : .secondary)
                                 } label: {
-                                    ToolLabel("Encryption", symbol: "lock.fill", tint: DS.ColorToken.verified)
+                                    ToolLabel("Encryption", symbol: "lock", tint: DS.ColorToken.verified)
                                 }
                             }
                         } else {
                             LabeledContent { Text("Standard") } label: {
-                                ToolLabel("Encryption", symbol: "lock.open.fill", tint: .gray)
+                                ToolLabel("Encryption", symbol: "lock.open", tint: .gray)
                             }
                         }
                         if ProStore.offered && pro.isPro {
                             NavigationLink { LockedFolderSettingsView() } label: {
-                                ToolLabel("Locked Folder", symbol: "lock.rectangle.stack.fill", tint: DS.ColorToken.brand)
+                                ToolLabel("Locked Folder", symbol: "lock.rectangle.stack", tint: DS.ColorToken.brand)
                             }
                         }
                     }
@@ -122,23 +123,26 @@ struct SettingsView: View {
                         ToolLabel("Memories", symbol: "photo.on.rectangle.angled", tint: DS.ColorToken.attention)
                     }
                     NavigationLink { StorageSettingsView() } label: {
-                        LabeledContent { Text(usage.map { Format.bytes($0.thumbnails + $0.originals + $0.telegram) } ?? "…") } label: {
-                            ToolLabel("Storage on this \(Device.name)", symbol: "internaldrive.fill", tint: .gray)
+                        LabeledContent {
+                            Text(usage.map { Format.bytes($0.thumbnails + $0.originals + $0.telegram) } ?? "…")
+                                .monospacedDigit()
+                        } label: {
+                            ToolLabel("Storage on this \(Device.name)", symbol: "internaldrive", tint: .gray)
                         }
                     }
                     if app.onboardingComplete {
                         NavigationLink { ExportLibraryView() } label: {
-                            ToolLabel("Download a copy", symbol: "square.and.arrow.down.fill", tint: .teal)
+                            ToolLabel("Download a copy", symbol: "square.and.arrow.down", tint: .teal)
                         }
                     }
                 }
 
                 Section {
                     NavigationLink { HelpSupportView(showHowBackupWorks: $showHowBackupWorks) } label: {
-                        ToolLabel("Help & support", symbol: "questionmark.circle.fill", tint: .teal)
+                        ToolLabel("Help & support", symbol: "questionmark.circle", tint: .teal)
                     }
                     NavigationLink { AboutView() } label: {
-                        ToolLabel("About", symbol: "info.circle.fill", tint: .gray)
+                        ToolLabel("About", symbol: "info.circle", tint: .gray)
                     }
                 }
                 .foregroundStyle(.primary)
@@ -157,7 +161,7 @@ struct SettingsView: View {
                         }
                         .foregroundStyle(.primary)
                         Button(role: .destructive) { deleting = true } label: {
-                            ToolLabel("Delete library", symbol: "trash.fill", tint: DS.ColorToken.destructive)
+                            ToolLabel("Delete library", symbol: "trash", tint: DS.ColorToken.destructive)
                         }
                         .foregroundStyle(DS.ColorToken.destructive)
                     } header: {
@@ -171,7 +175,14 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             // Opened as a sheet from the gear in Photos.
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        Haptics.selection()
+                        dismiss()
+                    }
+                }
+            }
             .disabled(busy)
             .overlay { if busy { ProgressView().padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)) } }
             .onAppear { refreshUsage() }
@@ -235,10 +246,11 @@ struct SettingsView: View {
     }
 
     private var backupSummary: String {
-        var parts: [String] = [Prefs.MediaFilter(rawValue: mediaFilter)?.title ?? "Photos and videos"]
-        if wifiOnly { parts.append(photosOnMobile ? "videos on Wi-Fi" : "Wi-Fi") }
-        if chargingOnly { parts.append("charging") }
-        return parts.joined(separator: ", ")
+        let filter = Prefs.MediaFilter(rawValue: mediaFilter) ?? .all
+        var parts: [String] = [filter == .all && wifiOnly && photosOnMobile ? "All" : filter.title]
+        if wifiOnly { parts.append(photosOnMobile ? "Videos on Wi-Fi" : "Wi-Fi only") }
+        if chargingOnly { parts.append("Charging") }
+        return parts.joined(separator: " · ")
     }
 
     private func refreshUsage() {
@@ -355,11 +367,11 @@ struct HelpSupportView: View {
         Form {
             Section("Guides") {
                 Button { showHowBackupWorks = true } label: {
-                    ToolLabel("How backup works", symbol: "book.pages.fill", tint: DS.ColorToken.brand)
+                    ToolLabel("How backup works", symbol: "book.pages", tint: DS.ColorToken.brand)
                 }
                 .foregroundStyle(.primary)
                 Link(destination: AppLinks.faq) {
-                    ToolLabel("Questions and answers", symbol: "questionmark.circle.fill", tint: .teal)
+                    ToolLabel("Questions and answers", symbol: "questionmark.circle", tint: .teal)
                 }
                 .foregroundStyle(.primary)
             }
@@ -368,30 +380,32 @@ struct HelpSupportView: View {
                 Link(destination: AppLinks.whatsappCommunity) {
                     HStack(spacing: 14) {
                         WhatsAppGlyph()
-                            .fill(Color.secondary, style: FillStyle(eoFill: true))
+                            .fill(Color.primary.opacity(0.72), style: FillStyle(eoFill: true))
                             .frame(width: 19, height: 19)
                             .frame(width: 24, height: 24)
                         Text("WhatsApp community")
                     }
                     .padding(.vertical, 2)
+                    .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] + 38 }
                 }
                 .foregroundStyle(.primary)
                 Link(destination: AppLinks.community) {
                     HStack(spacing: 14) {
                         TelegramGlyph()
-                            .fill(Color.secondary, style: FillStyle(eoFill: true))
+                            .fill(Color.primary.opacity(0.72), style: FillStyle(eoFill: true))
                             .frame(width: 19, height: 19)
                             .frame(width: 24, height: 24)
                         Text("Telegram community")
                     }
                     .padding(.vertical, 2)
+                    .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] + 38 }
                 }
                 .foregroundStyle(.primary)
             }
 
             Section("Contact") {
                 NavigationLink { FeedbackView(kind: .bug) } label: {
-                    ToolLabel("Send feedback", symbol: "envelope.fill", tint: DS.ColorToken.attention)
+                    ToolLabel("Send feedback", symbol: "envelope", tint: DS.ColorToken.attention)
                 }
             }
         }

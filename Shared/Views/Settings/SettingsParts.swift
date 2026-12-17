@@ -20,10 +20,17 @@ struct AccountCard: View {
                 Text(name)
                     .font(.headline)
                     .lineLimit(1)
-                Text("\(storage) · \(library)")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    if name != "Not connected" && name != "…" {
+                        Circle()
+                            .fill(DS.ColorToken.verified)
+                            .frame(width: 7, height: 7)
+                    }
+                    Text("\(storage) · \(library)")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
         }
         .padding(.vertical, 3)
