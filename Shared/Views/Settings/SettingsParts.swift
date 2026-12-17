@@ -74,7 +74,7 @@ struct SettingsFooter: View {
 
 // MARK: - Monochrome 24×24 social glyphs (even-odd filled, zero external assets)
 
-private struct TelegramGlyph: Shape {
+struct TelegramGlyph: Shape {
     func path(in rect: CGRect) -> Path {
         let sx = rect.width / 24, sy = rect.height / 24
         func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + x * sx, y: rect.minY + y * sy) }
@@ -98,7 +98,7 @@ private struct TelegramGlyph: Shape {
     }
 }
 
-private struct WhatsAppGlyph: Shape {
+struct WhatsAppGlyph: Shape {
     func path(in rect: CGRect) -> Path {
         let sx = rect.width / 24, sy = rect.height / 24
         func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + x * sx, y: rect.minY + y * sy) }

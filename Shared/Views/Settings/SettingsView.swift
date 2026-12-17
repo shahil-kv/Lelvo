@@ -365,12 +365,26 @@ struct HelpSupportView: View {
             }
 
             Section("Community") {
-                Link(destination: AppLinks.community) {
-                    ToolLabel("Telegram community", symbol: "paperplane.fill", tint: Color(red: 0.16, green: 0.63, blue: 0.87))
+                Link(destination: AppLinks.whatsappCommunity) {
+                    HStack(spacing: 14) {
+                        WhatsAppGlyph()
+                            .fill(Color.secondary, style: FillStyle(eoFill: true))
+                            .frame(width: 19, height: 19)
+                            .frame(width: 24, height: 24)
+                        Text("WhatsApp community")
+                    }
+                    .padding(.vertical, 2)
                 }
                 .foregroundStyle(.primary)
-                Link(destination: AppLinks.whatsappCommunity) {
-                    ToolLabel("WhatsApp community", symbol: "bubble.left.and.bubble.right.fill", tint: DS.ColorToken.verified)
+                Link(destination: AppLinks.community) {
+                    HStack(spacing: 14) {
+                        TelegramGlyph()
+                            .fill(Color.secondary, style: FillStyle(eoFill: true))
+                            .frame(width: 19, height: 19)
+                            .frame(width: 24, height: 24)
+                        Text("Telegram community")
+                    }
+                    .padding(.vertical, 2)
                 }
                 .foregroundStyle(.primary)
             }

@@ -367,9 +367,9 @@ private fun HelpSupportScreen(
             SettingRow("Questions and answers", icon = R.drawable.ic_help, showChevron = true) { openLink(context, AppLinks.FAQ) }
         }
         SettingsGroup(title = "Community") {
-            SettingRow("Telegram community", icon = R.drawable.ic_social_telegram, showChevron = true) { openLink(context, AppLinks.COMMUNITY) }
-            RowDivider()
             SettingRow("WhatsApp community", icon = R.drawable.ic_social_whatsapp, showChevron = true) { openLink(context, AppLinks.WHATSAPP_COMMUNITY) }
+            RowDivider()
+            SettingRow("Telegram community", icon = R.drawable.ic_social_telegram, showChevron = true) { openLink(context, AppLinks.COMMUNITY) }
         }
         SettingsGroup(title = "Contact") {
             SettingRow("Report a problem", icon = R.drawable.ic_error, showChevron = true) { onFeedback(Feedback.Kind.Bug) }

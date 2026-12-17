@@ -1377,7 +1377,7 @@ private struct DuplicateThumb: View {
     }
 }
 
-/// A Tools row like Settings: a coloured symbol tile, a title and one short line saying what it does.
+/// A calm, studio-crafted Settings/Tools row: monochrome glyph (red only for destructive actions), title, and optional detail.
 struct ToolLabel: View {
     let title: String
     let detail: String?
@@ -1391,21 +1391,18 @@ struct ToolLabel: View {
         self.tint = tint
     }
 
-    @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 28
-
     var body: some View {
-        HStack(spacing: 13) {
+        HStack(spacing: 14) {
             Image(systemName: symbol)
-                .font(.system(size: tile * 0.5, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: tile, height: tile)
-                .background(tint.gradient, in: RoundedRectangle(cornerRadius: tile * 0.25, style: .continuous))
+                .font(.system(size: 17, weight: .regular))
+                .foregroundStyle(tint == DS.ColorToken.destructive ? DS.ColorToken.destructive : .secondary)
+                .frame(width: 24, height: 24)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                 if let detail { Text(detail).font(.footnote).foregroundStyle(.secondary).lineLimit(2) }
             }
         }
-        .padding(.vertical, 1)
+        .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
     }
 }
