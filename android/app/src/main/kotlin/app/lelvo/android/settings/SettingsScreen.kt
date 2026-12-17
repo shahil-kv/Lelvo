@@ -187,7 +187,7 @@ private fun Main(
         }
 
         SettingsGroup(title = "Photos") {
-            SettingRow("Memories", icon = R.drawable.ic_auto_awesome, showChevron = true) { open(Page.Memories) }
+            SettingRow("Memories", icon = R.drawable.ic_photo_library, showChevron = true) { open(Page.Memories) }
             val isPro by app.pro.isPro.collectAsState()
             if (ProStore.OFFERED) {
                 RowDivider()
@@ -202,14 +202,14 @@ private fun Main(
                 // Also under Backup → Tools; here so it's easy to find (owner, 2026-12-01).
                 SettingRow("Save all to this phone", icon = R.drawable.ic_photo_library, showChevron = true) { open(Page.SaveAll) }
                 RowDivider()
-                SettingRow("Download a copy", "To a folder or a USB drive", icon = R.drawable.ic_download, showChevron = true) { open(Page.DownloadCopy) }
+                SettingRow("Download a copy", icon = R.drawable.ic_download, showChevron = true) { open(Page.DownloadCopy) }
             }
         }
 
         SettingsGroup(title = "Help") {
             SettingRow("Questions and answers", icon = R.drawable.ic_help, showChevron = true) { openLink(context, AppLinks.FAQ) }
             RowDivider()
-            SettingRow("Lelvo group on Telegram", "Shahil reads every message", icon = R.drawable.ic_chat, showChevron = true) {
+            SettingRow("Community on Telegram", icon = R.drawable.ic_chat, showChevron = true) {
                 openLink(context, AppLinks.COMMUNITY)
             }
             RowDivider()
@@ -219,7 +219,7 @@ private fun Main(
             RowDivider()
             SettingRow("Logs", icon = R.drawable.ic_description, showChevron = true) { open(Page.Logs) }
             RowDivider()
-            SettingRow("About", "Version and licences", icon = R.drawable.ic_info_outline, showChevron = true) { open(Page.About) }
+            SettingRow("About", icon = R.drawable.ic_info_outline, showChevron = true) { open(Page.About) }
         }
 
         if (onCoreCheck != null || onBackgroundLab != null || onScrollLab != null) {

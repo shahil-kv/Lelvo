@@ -46,6 +46,8 @@ Full roadmap and visual rules: [`docs/redesign/PLAN.md`](PLAN.md).
 
 ## Session Log
 
+- **2026-12-17 (Session 5 — Android Settings parity):**
+  - `SettingsScreen.kt` & `DesignTokens.kt` (Android): replaced `ic_auto_awesome` (sparkles) with `ic_photo_library` on Memories, trimmed verbose Settings subtitles to match iOS/macOS, and removed artificial hairline `BorderStroke` from `LelvoSectionCard` so Settings cards use pure Material 3 tonal elevation.
 - **2026-12-17 (Session 4 — 3-page Welcome Intro redesign):**
   - `IntroView.swift` (iOS & macOS) and `IntroScreen.kt` (Android): streamlined the Welcome Intro from 5 pages to 3 focused pages (1. Drifting `PhotoWall` Hook → 2. Interactive `SealArt` Encryption → 3. Photo Access & Your Memories), removing the SaaS comparison table (`ComparePage`) and rainbow bento grid (`FeaturesPage`), and replacing the boxed `64×64`/`56dp` pre-permission icon tile with a bare hierarchical glyph.
 - **2026-12-17 (Session 3 — Wave 2 cross-platform polish):**
