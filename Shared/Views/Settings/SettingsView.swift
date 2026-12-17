@@ -994,15 +994,12 @@ struct BackupOptionsView: View {
 
             Section {
                 Picker("Back up", selection: $mediaFilter) {
-                    Text("Both").tag(Prefs.MediaFilter.all.rawValue)
-                    Text("Photos").tag(Prefs.MediaFilter.photos.rawValue)
-                    Text("Videos").tag(Prefs.MediaFilter.videos.rawValue)
+                    ForEach(Prefs.MediaFilter.allCases) { Text($0.title).tag($0.rawValue) }
                 }
-                .pickerStyle(.segmented)
                 NavigationLink("Albums") { AlbumPickerView() }
                 Toggle("Screenshots", isOn: $includeScreenshots)
             } header: { Text("What to back up") } footer: {
-                Text("Applies to both automatic backup and Back up now. Choose Photos to back up photos only.")
+                Text("Applies to both automatic backup and Back up now. Choose Photos only to skip videos.")
             }
 
             #if os(iOS)

@@ -4,6 +4,13 @@ What's new in Lelvo for iPhone, Mac and Android, newest first. Get Lelvo on the
 [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone, or download Mac and Android builds
 from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
+## 1.4.3, 2026-12-17
+
+- **Local storage & cache cleanup (iPhone, iPad & Mac):** fixes local cache and upload staging buildup (including leftover TDLib and temporary files) so Lelvo's on-device storage stays bounded and clears cleanly.
+- **Reliable viewer delete & fresh-install sign-in (iPhone, iPad & Mac):** fixes deleting local and cloud items from the photo viewer and wipes stale Keychain state on a fresh install.
+- **Clearer Backup options media picker (iPhone, iPad, Mac & Android):** replaces the segmented Photos/Videos bar with a labeled **Back up** row (`Photos and videos`, `Photos only`, `Videos only`) so it no longer looks like separate tabs for Albums and Screenshots.
+- **Faster Drive restore & clearer low-space errors (iPhone, iPad, Mac & Android):** adds progressive Google Drive restore with "found so far" status, clarifies device vs. cloud storage in low-space errors, and adds a legal notice footer to the storage chooser.
+
 ## 1.4.2, 2026-12-16
 
 - **Reliable cross-device library discovery & muted library channels (iPhone, iPad, Mac & Android):** signing in on another device (such as an iPad) now reliably finds existing Telegram libraries even when no photos have been backed up yet, when the channel is archived, or when it sits deep in the chat list (by searching `#cloudgallery-library`, paging through Main and Archive chats, and falling back to the channel description if reading the pinned message fails). Newly created Telegram library channels are also muted automatically so uploads don't trigger notifications on other devices. The cloud storage format is unchanged and 100% compatible with all existing libraries.
