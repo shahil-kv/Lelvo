@@ -20,6 +20,7 @@ import com.lambdapioneer.argon2kt.Argon2Kt
 import com.lambdapioneer.argon2kt.Argon2Mode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.drinkless.tdlib.TdApi
 import java.io.File
@@ -232,15 +233,44 @@ class LibraryService(
 
     /** Channels this account owns or administers, libraries first (iOS `candidateChannels`). */
     suspend fun candidateChannels(): List<ChannelChoice> = withContext(Dispatchers.IO) {
-        val ids = LinkedHashSet<Long>()
-        // Check server-side hashtag matches first so real Lelvo libraries sit at the front even if the account has many chats.
-        runCatching {
+        val seen = HashSet<Long>()
+        suspend fun inspect(chatIds: Iterable<Long>): List<ChannelChoice> {
+            val found = ArrayList<ChannelChoice>()
+            for (id in chatIds) {
+                ensureActive()
+                if (!seen.add(id)) continue
+                val chat = runCatching { td.send(TdApi.GetChat(id)) }.getOrNull() ?: continue
+                val sg = chat.type as? TdApi.ChatTypeSupergroup ?: continue
+                if (!sg.isChannel) continue
+                val group = runCatching { td.send(TdApi.GetSupergroup(sg.supergroupId)) }.getOrNull() ?: continue
+                if (group.status !is TdApi.ChatMemberStatusCreator && group.status !is TdApi.ChatMemberStatusAdministrator) continue
+                // One unreadable channel shouldn't hide the rest; it's listed, and opening it reads the header again.
+                // No waiting here: one slowed-down channel would hold the whole list for minutes. Opening it waits.
+                val header = try { readHeader(id, waitOutFlood = false) } catch (_: TelegramException) { HeaderResult.Damaged }
+                val h = (header as? HeaderResult.Found)?.header
+                val isLibrary = header !is HeaderResult.Missing
+                found += ChannelChoice(id, LibraryNames.plain(chat.title), isLibrary, h?.encrypted == true)
+            }
+            return found
+        }
+
+        // Fast path: server-side hashtag search finds real Lelvo libraries (including empty, archived, or deep channels)
+        // in under a second without paging through hundreds of unrelated chats.
+        val out = ArrayList<ChannelChoice>()
+        val hashtagIds = runCatching {
             td.send(TdApi.SearchMessages(null, "#cloudgallery-library", "", 50, null, null, 0, 0))
-        }.getOrNull()?.messages?.forEach { ids += it.chatId }
-        // TDLib's LoadChats loads one server page per call and answers 404 when the list is exhausted.
-        // Loop over both Main and Archive so an empty or archived library isn't missed on a fresh device.
-        for (list in listOf(TdApi.ChatListMain(), TdApi.ChatListArchive())) {
-            for (page in 0 until 10) {
+        }.getOrNull()?.messages?.map { it.chatId }.orEmpty()
+        if (hashtagIds.isNotEmpty()) {
+            out += inspect(hashtagIds)
+            if (out.any { it.isLibrary }) {
+                return@withContext out.sortedWith(compareBy({ if (it.isLibrary) 0 else 1 }, { it.title.lowercase() }))
+            }
+        }
+
+        // Fallback when hashtag search returned no libraries: load a bounded slice of Main and Archive.
+        for ((list, pages) in listOf(TdApi.ChatListMain() to 2, TdApi.ChatListArchive() to 1)) {
+            for (page in 0 until pages) {
+                ensureActive()
                 val ok = try {
                     td.send(TdApi.LoadChats(list, 100))
                     true
@@ -253,22 +283,10 @@ class LibraryService(
             }
         }
         // Main chat list must succeed so a failed lookup is never mistaken for "no existing library".
-        td.send(TdApi.GetChats(TdApi.ChatListMain(), 500)).chatIds.forEach { ids += it }
-        runCatching { td.send(TdApi.GetChats(TdApi.ChatListArchive(), 500)) }.getOrNull()?.chatIds?.forEach { ids += it }
-        val out = ArrayList<ChannelChoice>()
-        for (id in ids) {
-            val chat = runCatching { td.send(TdApi.GetChat(id)) }.getOrNull() ?: continue
-            val sg = chat.type as? TdApi.ChatTypeSupergroup ?: continue
-            if (!sg.isChannel) continue
-            val group = runCatching { td.send(TdApi.GetSupergroup(sg.supergroupId)) }.getOrNull() ?: continue
-            if (group.status !is TdApi.ChatMemberStatusCreator && group.status !is TdApi.ChatMemberStatusAdministrator) continue
-            // One unreadable channel shouldn't hide the rest; it's listed, and opening it reads the header again.
-            // No waiting here: one slowed-down channel would hold the whole list for minutes. Opening it waits.
-            val found = try { readHeader(id, waitOutFlood = false) } catch (e: TelegramException) { HeaderResult.Damaged }
-            val h = (found as? HeaderResult.Found)?.header
-            val isLibrary = found !is HeaderResult.Missing
-            out += ChannelChoice(id, LibraryNames.plain(chat.title), isLibrary, h?.encrypted == true)
-        }
+        val fallbackIds = ArrayList<Long>()
+        td.send(TdApi.GetChats(TdApi.ChatListMain(), 200)).chatIds.forEach { fallbackIds += it }
+        runCatching { td.send(TdApi.GetChats(TdApi.ChatListArchive(), 100)) }.getOrNull()?.chatIds?.forEach { fallbackIds += it }
+        out += inspect(fallbackIds)
         out.sortedWith(compareBy({ if (it.isLibrary) 0 else 1 }, { it.title.lowercase() }))
     }
 
