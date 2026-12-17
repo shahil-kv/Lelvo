@@ -296,7 +296,7 @@ struct HowBackupWorksSheet: View {
                         } label: {
                             Label(
                                 simulatedFreed ? "Reset demo" : "Tap to simulate Free up space",
-                                systemImage: simulatedFreed ? "arrow.counterclockwise" : "sparkles"
+                                systemImage: simulatedFreed ? "arrow.counterclockwise" : "internaldrive"
                             )
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(simulatedFreed ? .primary : DS.ColorToken.brand)

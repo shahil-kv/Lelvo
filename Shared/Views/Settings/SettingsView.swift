@@ -68,7 +68,7 @@ struct SettingsView: View {
                 if ProStore.offered {
                     Section {
                         NavigationLink { ProPaywallView() } label: {
-                            ToolLabel("Lelvo Pro", pro.isPro ? "On" : "More tools for your library", symbol: "sparkles",
+                            ToolLabel("Lelvo Pro", pro.isPro ? "Active" : "More tools for your library", symbol: "star.fill",
                                       tint: DS.ColorToken.brand)
                         }
                     }
@@ -119,7 +119,7 @@ struct SettingsView: View {
 
                 Section("Photos & Data") {
                     NavigationLink { MemoriesSettingsView() } label: {
-                        ToolLabel("Memories", symbol: "sparkles.rectangle.stack.fill", tint: DS.ColorToken.attention)
+                        ToolLabel("Memories", symbol: "photo.on.rectangle.angled", tint: DS.ColorToken.attention)
                     }
                     NavigationLink { StorageSettingsView() } label: {
                         LabeledContent { Text(usage.map { Format.bytes($0.thumbnails + $0.originals + $0.telegram) } ?? "…") } label: {
@@ -128,26 +128,26 @@ struct SettingsView: View {
                     }
                     if app.onboardingComplete {
                         NavigationLink { ExportLibraryView() } label: {
-                            ToolLabel("Download a copy", "Export to Files or an external drive", symbol: "square.and.arrow.down.fill", tint: .teal)
+                            ToolLabel("Download a copy", symbol: "square.and.arrow.down.fill", tint: .teal)
                         }
                     }
                 }
 
                 Section("Help") {
                     Button { showHowBackupWorks = true } label: {
-                        ToolLabel("How backup works", "Visual guide to icons, freeing space and restoring", symbol: "sparkles", tint: DS.ColorToken.brand)
+                        ToolLabel("How backup works", symbol: "book.pages.fill", tint: DS.ColorToken.brand)
                     }
                     Link(destination: AppLinks.faq) {
                         ToolLabel("Questions and answers", symbol: "questionmark.circle.fill", tint: .teal)
                     }
                     Link(destination: AppLinks.community) {
-                        ToolLabel("Community on Telegram", "\(AppLinks.developerName) reads every message", symbol: "bubble.left.and.bubble.right.fill", tint: DS.ColorToken.brand)
+                        ToolLabel("Community on Telegram", symbol: "bubble.left.and.bubble.right.fill", tint: DS.ColorToken.brand)
                     }
                     NavigationLink { FeedbackView(kind: .bug) } label: {
-                        ToolLabel("Send feedback", "Report a problem or suggest a feature", symbol: "envelope.fill", tint: DS.ColorToken.attention)
+                        ToolLabel("Send feedback", symbol: "envelope.fill", tint: DS.ColorToken.attention)
                     }
                     NavigationLink { AboutView() } label: {
-                        ToolLabel("About", "Version, licenses and logs", symbol: "info.circle.fill", tint: .gray)
+                        ToolLabel("About", symbol: "info.circle.fill", tint: .gray)
                     }
                 }
                 .foregroundStyle(.primary)
@@ -157,7 +157,7 @@ struct SettingsView: View {
                         // Only when there's another kind to move to in this build (D-009: no rows that lead nowhere).
                         if OnboardingCopy.current.kinds.count > 1 {
                             Button { confirmSwitch = true } label: {
-                                ToolLabel("Change storage", "Sign out, then choose where to back up", symbol: "arrow.left.arrow.right", tint: .gray)
+                                ToolLabel("Change storage", symbol: "arrow.left.arrow.right", tint: .gray)
                             }
                             .foregroundStyle(.primary)
                         }

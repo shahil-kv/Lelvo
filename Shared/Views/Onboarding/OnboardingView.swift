@@ -1067,23 +1067,25 @@ struct PassphraseSetup: View {
     /// Three short lines and a tick that has to be tapped. A paragraph next to a switch read like terms and conditions:
     /// people flipped the switch without reading it, and this is the one thing they must know.
     private var warning: some View {
-        let tint: Color = acknowledged ? DS.ColorToken.verified : .orange
+        let tint: Color = acknowledged ? DS.ColorToken.verified : DS.ColorToken.attention
         return VStack(alignment: .leading, spacing: 14) {
             Label("Only you can unlock your photos", systemImage: acknowledged ? "checkmark.shield.fill" : "lock.shield.fill")
                 .font(.headline)
                 .labelStyle(WarningTitleStyle(tint: tint))
             VStack(alignment: .leading, spacing: 10) {
-                point("key.fill", "Your passphrase opens your library on every device.", tint: tint)
-                point("key.horizontal.fill", "Next you'll get a recovery key, for when you forget it.", tint: tint)
+                point("key.fill", "Your passphrase opens your library on every device.", tint: .secondary)
+                point("key.horizontal.fill", "Next you'll get a recovery key, for when you forget it.", tint: .secondary)
                 point("exclamationmark.triangle.fill", "**Lose both, and your photos are gone for good.** Nobody can reset them. Not Lelvo, not \(StorageWords.current.name).", tint: tint)
             }
             Button {
                 Haptics.selection()
-                withAnimation(Motion.tap) { acknowledged.toggle() }
+                withAnimation(.snappy(duration: 0.24)) { acknowledged.toggle() }
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: acknowledged ? "checkmark.circle.fill" : "circle")
-                        .font(.title2).foregroundStyle(acknowledged ? DS.ColorToken.verified : .secondary)
+                        .font(.title3)
+                        .foregroundStyle(acknowledged ? DS.ColorToken.verified : .secondary)
+                        .contentTransition(.symbolEffect(.replace))
                     Text("I understand. I'll keep both safe.")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(acknowledged ? DS.ColorToken.verified : .primary)
@@ -1091,7 +1093,7 @@ struct PassphraseSetup: View {
                 }
                 .padding(12)
                 .background(
-                    acknowledged ? DS.ColorToken.verified.opacity(0.14) : Color.primary.opacity(0.06),
+                    acknowledged ? DS.ColorToken.verified.opacity(0.12) : DS.ColorToken.surfaceSubtle,
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                 )
                 .contentShape(Rectangle())
@@ -1100,8 +1102,7 @@ struct PassphraseSetup: View {
             .accessibilityAddTraits(acknowledged ? .isSelected : [])
         }
         .padding(16)
-        .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(tint.opacity(0.35), lineWidth: 1))
+        .background(DS.ColorToken.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .motion(Motion.tap, value: acknowledged)
     }
 
@@ -1170,13 +1171,21 @@ private struct OnboardingPage<Content: View>: View {
                         if let art {
                             art.padding(.bottom, 6)
                         } else {
-                            Image(systemName: icon).font(.system(size: 34, weight: .semibold)).foregroundStyle(.tint)
-                                .frame(width: 64, height: 64)
-                                .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            Image(systemName: icon)
+                                .font(.system(size: 36, weight: .medium))
+                                .foregroundStyle(.tint)
+                                .symbolRenderingMode(.hierarchical)
+                                .padding(.bottom, 2)
                                 .accessibilityHidden(true)
                         }
-                        Text(title).font(.system(size: 32, weight: .bold)).fixedSize(horizontal: false, vertical: true)
-                        Text(richSubtitle ?? AttributedString(subtitle)).font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text(title)
+                            .font(.system(size: 30, weight: .bold))
+                            .tracking(-0.3)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(richSubtitle ?? AttributedString(subtitle))
+                            .font(.body)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     content
                     if let error = m.error { ErrorBanner(message: error) }

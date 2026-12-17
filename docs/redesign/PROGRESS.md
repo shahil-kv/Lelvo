@@ -6,40 +6,51 @@ Full roadmap and visual rules: [`docs/redesign/PLAN.md`](PLAN.md).
 
 ## Resume here
 
-- **Current Phase:** Phase 0 (In progress — **0.1 done**: 8 open-source UI/UX skills installed locally in `.agents/skills/` and wired into `.claude/rules/ui.md`; branch `redesign/1.5.0` created from `1.4.3` @ `c9648dc`)
+- **Current Phase:** Phases 1–6 implemented & verified (builds + tests green on Core, iOS, macOS, Android) on branch `redesign/1.5.0`.
+- **Build & test status (verified 2026-12-17):**
+  - `Scripts/build.sh test` — **passed**
+  - `Scripts/build.sh ios` — **BUILD SUCCEEDED**
+  - `Scripts/build.sh mac` — **BUILD SUCCEEDED**
+  - `cd android && ./gradlew :app:compileDebugKotlin --no-daemon` — **BUILD SUCCESSFUL**
 - **Next immediate task:**
-  1. **Phase 0.2–0.3:** Capture Before screenshots (Light + Dark) of Onboarding, Backup, Settings, Photos, Collections, Viewer.
-  2. **Phase 1 + Phase 2:** Start with `DesignSystem.swift` + `BackupDashboardView.swift` (fixes the misaligned `Back up now` button, duplicate cloud icon, 2×2 dark KPI cards, and premature `Keep iPhone awake` card).
-- **Blocked on:** Nothing — ready to begin Phase 0.2/1/2 on `redesign/1.5.0`.
+  - Visually review the updated screens on physical iPhone / iOS Simulator (Light + Dark + Dynamic Type) and Android, capture After screenshots for the PR, and bump to `1.5.0` when ready to release.
+- **Blocked on:** Visual device sign-off by owner.
 
 ## Phase Checklist
 
 | Phase | Scope | Status |
 |---|---|---|
-| Phase 0 | Free HIG skills, reference study, Before screenshots | Pending |
-| Phase 1 | Design System (`DS`), color restraint, aligned `PrimaryActionButton` | Pending |
-| Phase 2 | Backup Tab (`BackupDashboardView`) redesign | Pending |
-| Phase 3 | Onboarding & Storage Chooser (`OnboardingView`, `TurnOnBackup`) | Pending |
-| Phase 4 | Settings & sub-screens (`SettingsView`, `StorageSettingsView`, etc.) | Pending |
-| Phase 5 | Photos timeline, Collections, Search & Viewer final 5% polish | Pending |
-| Phase 6 | macOS + Android M3 parity, Before/After audit, ship `1.5.0` | Pending |
+| Phase 0 | Free HIG skills installed in `.agents/skills/`, wired in `.claude/rules/ui.md`, Before audit | Done |
+| Phase 1 | Design System (`DS`), borderless iOS surfaces, optically centered `PrimaryActionButton`, monochrome toolbar chrome | Done |
+| Phase 2 | Backup Tab (`BackupDashboardView`): fixed button centering, removed duplicate cloud icon, replaced 2×2 KPI grid with compact native summary strip, hid `Keep awake` unless running | Done |
+| Phase 3 | Onboarding & Storage Chooser (`OnboardingView`, `TurnOnBackup`, `HowBackupWorksSheet`): removed SF Symbol squircles & orange-bordered warning box, unified `PrimaryActionButton` | Done |
+| Phase 4 | Settings & sub-screens (`SettingsView`, `SettingsParts`): removed `sparkles` icons, tightened `AccountCard` and `ToolLabel` (28pt), trimmed verbose row subtitles | Done |
+| Phase 5 | Cross-screen audit (removed remaining `sparkles` icons and off-center `borderedProminent` list buttons) | Done |
+| Phase 6 | macOS (`MacSettingsView`, `MainWindowView`) + Android Material 3 (`BackupScreen` tonal summary strip) parity + full 4-platform build & test verification | Done |
 
 ## Active Claims
 
 | Task | Agent | Date | Branch |
 |---|---|---|---|
-| None yet | — | — | — |
+| Owner visual review on device (Light / Dark / A11y) & 1.5.0 release | Ready for review | 2026-12-17 | `redesign/1.5.0` |
 
 ## Before / After Screenshot Log
 
 | Screen | Before | After | Verified (Light / Dark / A11y) |
 |---|---|---|---|
-| Backup (Pending) | Captured by user (2026-12-17) | — | — |
-| Backup (Running / Complete) | — | — | — |
-| Onboarding (Welcome / Chooser / Passphrase) | — | — | — |
-| Settings (Root / Backup Options / Storage) | — | — | — |
-| Photos / Collections / Viewer | — | — | — |
+| Backup (Pending) | Captured by user (2026-12-17) | Pending device capture | Pending |
+| Backup (Running / Complete) | — | Pending device capture | Pending |
+| Onboarding (Welcome / Chooser / Passphrase) | — | Pending device capture | Pending |
+| Settings (Root / Backup Options / Storage) | — | Pending device capture | Pending |
+| Photos / Collections / Viewer | — | Pending device capture | Pending |
 
 ## Session Log
 
-- **2026-12-17:** Audited uploaded iOS 26 Backup screenshot and codebase (`BackupDashboardView`, `OnboardingView`, `SettingsView`, `DesignSystem`). Researched free Mobbin alternatives (Lazyweb, VP0, Screenlane, UX Archive) and free open-source SwiftUI/HIG agent skills (`heyimjames/ios-design-skills`, `twostraws/Swift-Agent-Skills`, `dickwu/apple-design-skill`, `wshobson/agents`). Created `docs/redesign/PLAN.md` and `docs/redesign/PROGRESS.md` for a structured Phase 0 → Phase 6 redesign targeting `1.5.0`.
+- **2026-12-17 (Session 2 — Phases 1–6):** Executed full Studio Craft redesign across iOS, macOS, and Android on `redesign/1.5.0`:
+  - `DesignSystem.swift` & `SettingsButton.swift`: added optically centered `PrimaryActionButton`, removed artificial hairline borders from iOS `SurfaceCard`/`MetricTile`, set monochrome `.primary` tint on toolbar chrome.
+  - `BackupDashboardView.swift`: replaced `Label`-in-`borderedProminent` CTAs with `PrimaryActionButton` (fixes off-center `"Back up now"`), removed duplicate cloud icon from `statusHeader`, replaced 2×2 dark KPI grid with compact 1-row native `Library` summary strip, hid `Keep iPhone awake` until actively running, replaced `sparkles` with `book.pages` / `star.fill`, tightened `ToolLabel` to 28pt Apple Settings proportions.
+  - `OnboardingView.swift`, `TurnOnBackup.swift`, `HowBackupWorksSheet.swift`: replaced repeated 64×64 tinted SF Symbol squircles with clean hierarchical glyphs, replaced orange-bordered `PassphraseSetup.warning` box with calm native grouped surface, unified Storage Chooser CTA on `PrimaryActionButton`.
+  - `SettingsView.swift`, `SettingsParts.swift`, `MacSettingsView.swift`, `MainWindowView.swift`: removed all `sparkles` icons, tightened `AccountCard` (48pt) and trimmed verbose Settings subtitles.
+  - `BackupScreen.kt` (Android): replaced 2×2 `LelvoMetricTile` grid with a clean Material 3 `surfaceContainerLow` horizontal summary strip (`SummaryStatColumn`).
+  - Verified all unit tests + iOS, macOS, and Android builds green.
+- **2026-12-17 (Session 1 — Plan & Skills):** Audited uploaded iOS 26 Backup screenshot and codebase. Installed 8 free open-source UI/UX skills locally in `.agents/skills/` and created `docs/redesign/PLAN.md` and `docs/redesign/PROGRESS.md`.

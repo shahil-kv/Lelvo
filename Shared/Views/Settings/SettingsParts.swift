@@ -7,18 +7,18 @@ struct AccountCard: View {
     let library: String
     let isDrive: Bool
 
-    @ScaledMetric(relativeTo: .title2) private var avatar: CGFloat = 52
+    @ScaledMetric(relativeTo: .title2) private var avatar: CGFloat = 48
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 13) {
             Image(systemName: isDrive ? "externaldrive.fill" : "paperplane.fill")
                 .font(.system(size: avatar * 0.40, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: avatar, height: avatar)
                 .background((isDrive ? Color.green : Color(red: 0.16, green: 0.63, blue: 0.87)).gradient, in: Circle())
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(name)
-                    .font(.title3.weight(.semibold))
+                    .font(.headline)
                     .lineLimit(1)
                 Text("\(storage) · \(library)")
                     .font(.subheadline)
@@ -26,7 +26,7 @@ struct AccountCard: View {
                     .lineLimit(1)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 3)
         .accessibilityElement(children: .combine)
     }
 }

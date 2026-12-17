@@ -34,7 +34,7 @@ struct MacSettingsView: View {
             case .backup: return "icloud.and.arrow.up"
             case .libraries: return "photo.stack"
             case .encryption: return "lock.shield"
-            case .memories: return "sparkles"
+            case .memories: return "photo.on.rectangle.angled"
             case .locked: return "lock.fill"
             case .storage: return "internaldrive"
             case .saveAll: return "photo.on.rectangle.angled"

@@ -69,7 +69,6 @@ import app.lelvo.android.R
 import app.lelvo.android.shell.LelvoTopBar
 import app.lelvo.android.shell.Messages
 import app.lelvo.android.ui.theme.Lelvo
-import app.lelvo.android.ui.theme.LelvoMetricTile
 import app.lelvo.android.ui.theme.LelvoSpacing
 import app.lelvo.core.backup.BackupCounts
 import app.lelvo.core.backup.RunStopCause
@@ -326,48 +325,40 @@ fun BackupScreen(
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(start = LelvoSpacing.md, top = LelvoSpacing.sm, bottom = LelvoSpacing.sm).semantics { heading() },
                 )
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = LelvoSpacing.md),
-                    verticalArrangement = Arrangement.spacedBy(LelvoSpacing.xs),
+                val pendingCount = stats.counts.pending(app.prefs.autoBackup)
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = LelvoSpacing.md, vertical = 4.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(LelvoSpacing.xs),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp, horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        LelvoMetricTile(
-                            title = "On this phone",
+                        SummaryStatColumn(
+                            title = "On phone",
                             count = if (stats.ready) stats.onPhone else 0,
-                            iconRes = R.drawable.ic_phone,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
                         )
-                        LelvoMetricTile(
+                        SummaryStatColumn(
                             title = "Backed up",
                             count = if (stats.ready) stats.backedUp else 0,
-                            iconRes = R.drawable.ic_cloud_done,
                             tint = Lelvo.colors.green,
                             modifier = Modifier.weight(1f),
                         )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(LelvoSpacing.xs),
-                    ) {
-                        LelvoMetricTile(
-                            title = "Only in cloud",
+                        SummaryStatColumn(
+                            title = "Cloud only",
                             count = if (stats.ready) stats.cloudOnly else 0,
-                            iconRes = R.drawable.ic_cloud,
-                            tint = Lelvo.colors.accent,
                             modifier = Modifier.weight(1f),
                         )
-                        val pendingCount = stats.counts.pending(app.prefs.autoBackup)
-                        LelvoMetricTile(
-                            title = "Waiting",
-                            count = if (stats.ready) pendingCount else 0,
-                            iconRes = R.drawable.ic_schedule,
-                            tint = if (pendingCount > 0) Lelvo.colors.orange else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                        )
+                        if (pendingCount > 0) {
+                            SummaryStatColumn(
+                                title = "Waiting",
+                                count = if (stats.ready) pendingCount else 0,
+                                tint = Lelvo.colors.orange,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
                 // Always shown, as on iOS: "Failed 0" is the reassurance people look for.
@@ -808,6 +799,33 @@ private fun AutomaticBackupOffer(onTurnOn: () -> Unit, onNotNow: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SummaryStatColumn(
+    title: String,
+    count: Int,
+    modifier: Modifier = Modifier,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = count.toString(),
+            style = MaterialTheme.typography.titleMedium,
+            color = tint,
+            maxLines = 1,
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
     }
 }
 
