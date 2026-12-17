@@ -22,3 +22,7 @@ paths:
 - New launch arguments for tests go inside `#if DEBUG`.
 - Check the change in the simulator or on a device; the pull request needs before and after screenshots.
 - Motion, haptics and screen states (loading, empty, error, success): follow the `polishing-ui` skill.
+- For any UI/UX design or redesign work, consult the visual rules in `docs/redesign/PLAN.md` and the locally installed
+  design skills in `.agents/skills/` (`apple-design-skill`, `the-final-5-percent`, `camera-and-photos`,
+  `interaction-primitives`, `mobile-ios-design`, `macos-app-design`, `mobile-android-design`,
+  `visual-design-foundations`) before writing layout code.
