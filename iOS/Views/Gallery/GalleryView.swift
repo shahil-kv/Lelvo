@@ -213,12 +213,25 @@ struct GalleryView: View {
             }
 
             let result = await Task.detached(priority: .userInitiated) { () -> ([GalleryEntry], [GallerySection], [String: GalleryEntry], AlbumHeaderFacts?) in
-                let list = filter.map { f in source.filter { f.matches($0) && !takenOut.contains($0.id) } } ?? source
+                let list: [GalleryEntry]
+                let sections: [GallerySection]
+                if case .recentlySaved(let order)? = filter {
+                    var byLocalId: [String: GalleryEntry] = [:]
+                    byLocalId.reserveCapacity(source.count)
+                    for e in source where !takenOut.contains(e.id) {
+                        if let localId = e.asset?.localIdentifier { byLocalId[localId] = e }
+                    }
+                    list = order.compactMap { byLocalId[$0] }
+                    sections = list.isEmpty ? [] : [GallerySection(id: "recentlySaved", title: "", entries: list)]
+                } else {
+                    list = filter.map { f in source.filter { f.matches($0) && !takenOut.contains($0.id) } } ?? source
+                    sections = filter == nil ? [] : GalleryModel.group(list, grouping: grouping)
+                }
                 var index: [String: GalleryEntry] = [:]
                 index.reserveCapacity(list.count)
                 for e in list { index[e.id] = e }
                 let facts = wantsHeader && !list.isEmpty ? AlbumHeaderFacts.make(list) : nil
-                return (list, filter == nil ? [] : GalleryModel.group(list, grouping: grouping), index, facts)
+                return (list, sections, index, facts)
             }.value
             entryById = result.2
             if selecting, !selection.isEmpty {
