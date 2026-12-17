@@ -1108,40 +1108,50 @@ struct StorageSettingsView: View {
                         let w = max(geo.size.width, 1)
                         HStack(spacing: 2) {
                             if mb.videoBytes > 0 {
-                                RoundedRectangle(cornerRadius: 4)
+                                Rectangle()
                                     .fill(DS.ColorToken.brand)
                                     .frame(width: max(6, w * CGFloat(mb.videoBytes) / CGFloat(mb.total)))
                             }
                             if mb.photoBytes > 0 {
-                                RoundedRectangle(cornerRadius: 4)
+                                Rectangle()
                                     .fill(Color.teal)
                                     .frame(width: max(6, w * CGFloat(mb.photoBytes) / CGFloat(mb.total)))
                             }
                             if mb.liveBytes > 0 {
-                                RoundedRectangle(cornerRadius: 4)
+                                Rectangle()
                                     .fill(DS.ColorToken.attention)
                                     .frame(width: max(6, w * CGFloat(mb.liveBytes) / CGFloat(mb.total)))
                             }
                         }
+                        .clipShape(Capsule())
                     }
-                    .frame(height: 10)
+                    .frame(height: 12)
                     .padding(.vertical, 4)
 
                     LabeledContent {
                         Text("\(mb.videoCount.formatted()) · \(Format.bytes(mb.videoBytes))").monospacedDigit().foregroundStyle(.secondary)
                     } label: {
-                        Label("Videos", systemImage: "video.fill").foregroundStyle(DS.ColorToken.brand)
+                        HStack(spacing: 8) {
+                            Circle().fill(DS.ColorToken.brand).frame(width: 9, height: 9)
+                            Text("Videos")
+                        }
                     }
                     LabeledContent {
                         Text("\(mb.photoCount.formatted()) · \(Format.bytes(mb.photoBytes))").monospacedDigit().foregroundStyle(.secondary)
                     } label: {
-                        Label("Photos", systemImage: "photo.fill").foregroundStyle(.teal)
+                        HStack(spacing: 8) {
+                            Circle().fill(Color.teal).frame(width: 9, height: 9)
+                            Text("Photos")
+                        }
                     }
                     if mb.liveCount > 0 {
                         LabeledContent {
                             Text("\(mb.liveCount.formatted()) · \(Format.bytes(mb.liveBytes))").monospacedDigit().foregroundStyle(.secondary)
                         } label: {
-                            Label("Live Photos", systemImage: "livephoto").foregroundStyle(DS.ColorToken.attention)
+                            HStack(spacing: 8) {
+                                Circle().fill(DS.ColorToken.attention).frame(width: 9, height: 9)
+                                Text("Live Photos")
+                            }
                         }
                     }
                 } header: { Text("Backed-up library breakdown") } footer: {

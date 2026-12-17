@@ -309,6 +309,7 @@ private struct PageHeader: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.system(size: large ? largeTitleSize : titleSize, weight: .bold))
+                .tracking(-0.4)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
             Text(text)

@@ -46,6 +46,11 @@ Full roadmap and visual rules: [`docs/redesign/PLAN.md`](PLAN.md).
 
 ## Session Log
 
+- **2026-12-17 (Session 3 — Wave 2 cross-platform polish):**
+  - `IntroView.swift`: refined `PageHeader` display tracking (`-0.4`) across the 5-page Welcome Intro.
+  - `SettingsView.swift` (`StorageSettingsView`): Apple iPhone Storage-style pill-clipped segmented storage bar (`12pt`) with crisp dot legend rows.
+  - `MacBackupView.swift`: removed duplicate icon badge overlay on `CatchingMark` next to `StatusPill`.
+  - `OnboardingKit.kt` & `StorageChooserSheet.kt` (Android): replaced 64dp/56dp tinted icon squircles with clean bare 36dp Material 3 vector glyphs and removed artificial hairline border on `TurnOnBackupCard`.
 - **2026-12-17 (Session 2 — Phases 1–6):** Executed full Studio Craft redesign across iOS, macOS, and Android on `redesign/1.5.0`:
   - `DesignSystem.swift` & `SettingsButton.swift`: added optically centered `PrimaryActionButton`, removed artificial hairline borders from iOS `SurfaceCard`/`MetricTile`, set monochrome `.primary` tint on toolbar chrome.
   - `BackupDashboardView.swift`: replaced `Label`-in-`borderedProminent` CTAs with `PrimaryActionButton` (fixes off-center `"Back up now"`), removed duplicate cloud icon from `statusHeader`, replaced 2×2 dark KPI grid with compact 1-row native `Library` summary strip, hid `Keep iPhone awake` until actively running, replaced `sparkles` with `book.pages` / `star.fill`, tightened `ToolLabel` to 28pt Apple Settings proportions.
