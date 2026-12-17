@@ -57,6 +57,7 @@ private sealed interface Page {
     data object SaveAll : Page
     data object Encryption : Page
     data object Logs : Page
+    data object HelpSupport : Page
     data class Feedback(val kind: app.lelvo.core.support.Feedback.Kind) : Page
     data object About : Page
     data object Acknowledgements : Page
@@ -100,6 +101,11 @@ fun SettingsScreen(
                     Page.SaveAll -> SaveAllScreen(app, back)
                     Page.Encryption -> EncryptionScreen(app, onBack = back)
                     Page.Logs -> LogsScreen(onBack = back)
+                    Page.HelpSupport -> HelpSupportScreen(
+                        onFeedback = { open(Page.Feedback(it)) },
+                        onLogs = { open(Page.Logs) },
+                        onBack = back,
+                    )
                     is Page.Feedback -> FeedbackScreen(page.kind, onLogs = { open(Page.Logs) }, onBack = back)
                     Page.About -> AboutScreen(onFeedback = { open(Page.Feedback(it)) }, onAcknowledgements = { open(Page.Acknowledgements) }, onBack = back)
                     Page.Acknowledgements -> AcknowledgementsScreen(onBack = back)
@@ -206,18 +212,8 @@ private fun Main(
             }
         }
 
-        SettingsGroup(title = "Help") {
-            SettingRow("Questions and answers", icon = R.drawable.ic_help, showChevron = true) { openLink(context, AppLinks.FAQ) }
-            RowDivider()
-            SettingRow("Community on Telegram", icon = R.drawable.ic_chat, showChevron = true) {
-                openLink(context, AppLinks.COMMUNITY)
-            }
-            RowDivider()
-            SettingRow("Report a problem", icon = R.drawable.ic_error, showChevron = true) { open(Page.Feedback(Feedback.Kind.Bug)) }
-            RowDivider()
-            SettingRow("Suggest a feature", icon = R.drawable.ic_edit, showChevron = true) { open(Page.Feedback(Feedback.Kind.Idea)) }
-            RowDivider()
-            SettingRow("Logs", icon = R.drawable.ic_description, showChevron = true) { open(Page.Logs) }
+        SettingsGroup {
+            SettingRow("Help & support", icon = R.drawable.ic_help, showChevron = true) { open(Page.HelpSupport) }
             RowDivider()
             SettingRow("About", icon = R.drawable.ic_info_outline, showChevron = true) { open(Page.About) }
         }
@@ -359,13 +355,65 @@ private fun AccountCard(name: String, storage: String, library: String, drive: B
     }
 }
 
-/** The end of Settings: the mark, the version and that the code is open (iOS `SettingsFooter`). */
+@Composable
+private fun HelpSupportScreen(
+    onFeedback: (Feedback.Kind) -> Unit,
+    onLogs: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    SettingsPage("Help & support", onBack) {
+        SettingsGroup(title = "Guides") {
+            SettingRow("Questions and answers", icon = R.drawable.ic_help, showChevron = true) { openLink(context, AppLinks.FAQ) }
+        }
+        SettingsGroup(title = "Community") {
+            SettingRow("Telegram community", icon = R.drawable.ic_social_telegram, showChevron = true) { openLink(context, AppLinks.COMMUNITY) }
+            RowDivider()
+            SettingRow("WhatsApp community", icon = R.drawable.ic_social_whatsapp, showChevron = true) { openLink(context, AppLinks.WHATSAPP_COMMUNITY) }
+        }
+        SettingsGroup(title = "Contact") {
+            SettingRow("Report a problem", icon = R.drawable.ic_error, showChevron = true) { onFeedback(Feedback.Kind.Bug) }
+            RowDivider()
+            SettingRow("Suggest a feature", icon = R.drawable.ic_edit, showChevron = true) { onFeedback(Feedback.Kind.Idea) }
+            RowDivider()
+            SettingRow("Logs", icon = R.drawable.ic_description, showChevron = true) { onLogs() }
+        }
+    }
+}
+
+/** The end of Settings: monochrome community/social row, the mark and version (iOS `SettingsFooter`). */
 @Composable
 private fun SettingsFooter() {
-    Column(Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 24.dp), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val socials = listOf(
+        Triple(R.drawable.ic_social_telegram, "Telegram", AppLinks.COMMUNITY),
+        Triple(R.drawable.ic_social_whatsapp, "WhatsApp", AppLinks.WHATSAPP_COMMUNITY),
+        Triple(R.drawable.ic_social_instagram, "Instagram", AppLinks.INSTAGRAM),
+        Triple(R.drawable.ic_social_x, "X", AppLinks.X_PROFILE),
+        Triple(R.drawable.ic_social_github, "GitHub", AppLinks.REPOSITORY),
+    )
+    Column(
+        Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 28.dp),
+        horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+    ) {
+        androidx.compose.foundation.layout.Row(
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            modifier = Modifier.padding(bottom = 14.dp),
+        ) {
+            socials.forEach { (iconRes, label, url) ->
+                androidx.compose.material3.IconButton(onClick = { openLink(context, url) }) {
+                    androidx.compose.material3.Icon(
+                        painterResource(iconRes),
+                        contentDescription = label,
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
+                    )
+                }
+            }
+        }
         app.lelvo.android.brand.StaticMark()
-        Text("Lelvo", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
         Text("Version $displayVersion · Free and open source", style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
     }
 }

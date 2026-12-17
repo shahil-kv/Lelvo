@@ -46,6 +46,9 @@ Full roadmap and visual rules: [`docs/redesign/PLAN.md`](PLAN.md).
 
 ## Session Log
 
+- **2026-12-17 (Session 6 — Ente-style Help & Support + monochrome social footer):**
+  - `AppLinks.swift` & `HelpScreens.kt`: added clean tracking-free links for Telegram, WhatsApp community, Instagram (`lelvo.app`), X (`shahileee`), and GitHub (`shahil-kv/Lelvo`).
+  - `SettingsView.swift`, `SettingsParts.swift` (iOS & macOS) and `SettingsScreen.kt` + 5 vector drawables (Android): consolidated the 5–6 row Help section into 2 clean rows (**Help & support** → Guides, Telegram/WhatsApp communities, Feedback; and **About**), and added an Ente-style monochrome social icon row centered above the version footer.
 - **2026-12-17 (Session 5 — Android Settings parity):**
   - `SettingsScreen.kt` & `DesignTokens.kt` (Android): replaced `ic_auto_awesome` (sparkles) with `ic_photo_library` on Memories, trimmed verbose Settings subtitles to match iOS/macOS, and removed artificial hairline `BorderStroke` from `LelvoSectionCard` so Settings cards use pure Material 3 tonal elevation.
 - **2026-12-17 (Session 4 — 3-page Welcome Intro redesign):**

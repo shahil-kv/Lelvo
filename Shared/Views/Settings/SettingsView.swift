@@ -133,18 +133,9 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("Help") {
-                    Button { showHowBackupWorks = true } label: {
-                        ToolLabel("How backup works", symbol: "book.pages.fill", tint: DS.ColorToken.brand)
-                    }
-                    Link(destination: AppLinks.faq) {
-                        ToolLabel("Questions and answers", symbol: "questionmark.circle.fill", tint: .teal)
-                    }
-                    Link(destination: AppLinks.community) {
-                        ToolLabel("Community on Telegram", symbol: "bubble.left.and.bubble.right.fill", tint: DS.ColorToken.brand)
-                    }
-                    NavigationLink { FeedbackView(kind: .bug) } label: {
-                        ToolLabel("Send feedback", symbol: "envelope.fill", tint: DS.ColorToken.attention)
+                Section {
+                    NavigationLink { HelpSupportView(showHowBackupWorks: $showHowBackupWorks) } label: {
+                        ToolLabel("Help & support", symbol: "questionmark.circle.fill", tint: .teal)
                     }
                     NavigationLink { AboutView() } label: {
                         ToolLabel("About", symbol: "info.circle.fill", tint: .gray)
@@ -354,6 +345,43 @@ struct LogsView: View {
         #if os(iOS)
         .sheet(item: $share) { ActivityView(items: $0.urls) }
         #endif
+    }
+}
+
+struct HelpSupportView: View {
+    @Binding var showHowBackupWorks: Bool
+
+    var body: some View {
+        Form {
+            Section("Guides") {
+                Button { showHowBackupWorks = true } label: {
+                    ToolLabel("How backup works", symbol: "book.pages.fill", tint: DS.ColorToken.brand)
+                }
+                .foregroundStyle(.primary)
+                Link(destination: AppLinks.faq) {
+                    ToolLabel("Questions and answers", symbol: "questionmark.circle.fill", tint: .teal)
+                }
+                .foregroundStyle(.primary)
+            }
+
+            Section("Community") {
+                Link(destination: AppLinks.community) {
+                    ToolLabel("Telegram community", symbol: "paperplane.fill", tint: Color(red: 0.16, green: 0.63, blue: 0.87))
+                }
+                .foregroundStyle(.primary)
+                Link(destination: AppLinks.whatsappCommunity) {
+                    ToolLabel("WhatsApp community", symbol: "bubble.left.and.bubble.right.fill", tint: DS.ColorToken.verified)
+                }
+                .foregroundStyle(.primary)
+            }
+
+            Section("Contact") {
+                NavigationLink { FeedbackView(kind: .bug) } label: {
+                    ToolLabel("Send feedback", symbol: "envelope.fill", tint: DS.ColorToken.attention)
+                }
+            }
+        }
+        .navigationTitle("Help & support")
     }
 }
 
