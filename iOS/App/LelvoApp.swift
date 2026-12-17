@@ -38,6 +38,16 @@ struct LelvoApp: App {
     @State private var loggedFirstAppear = false
 
     init() {
+        // iOS keeps Keychain items across Delete App + reinstall, while UserDefaults is wiped.
+        // Run before anything else (even before didFinishLaunching) so no service sees stale tokens.
+        // Never wipes on an in-place upgrade (where onboardingComplete or introDone is already set).
+        let defaults = UserDefaults.standard
+        if !defaults.bool(forKey: Prefs.Key.installedMarker) {
+            if !defaults.bool(forKey: Prefs.Key.onboardingComplete) && !defaults.bool(forKey: Prefs.Key.introDone) {
+                KeychainStore.wipe()
+            }
+            defaults.set(true, forKey: Prefs.Key.installedMarker)
+        }
         UITestSupport.prepareIfNeeded()
         #if DEBUG
         ScrollBenchmark.runIfRequested()

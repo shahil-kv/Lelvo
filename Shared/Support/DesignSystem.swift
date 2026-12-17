@@ -87,7 +87,7 @@ struct StatusPill: View {
     }
 }
 
-/// Quiet desktop/mobile surface card with hairline stroke and zero heavy drop shadows.
+/// Quiet desktop/mobile surface card: native grouped surface on iOS, hairline border on macOS only.
 struct SurfaceCard<Content: View>: View {
     var padding: CGFloat = DS.Spacing.md
     var radius: CGFloat = DS.Radius.lg
@@ -97,10 +97,66 @@ struct SurfaceCard<Content: View>: View {
         content()
             .padding(padding)
             .background(DS.ColorToken.surface, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+            #if os(macOS)
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .strokeBorder(DS.ColorToken.hairline, lineWidth: 0.75)
             )
+            #endif
+    }
+}
+
+/// Optically centered primary/secondary action button that never shifts off-center inside SwiftUI List rows.
+/// Replaces raw `Label` inside `.buttonStyle(.borderedProminent)` (which clips/offsets icons in iOS inset Lists).
+struct PrimaryActionButton: View {
+    enum Style { case prominent, secondary, destructive }
+
+    let title: String
+    var symbol: String? = nil
+    var style: Style = .prominent
+    var busy: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if busy {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(foreground)
+                } else if let symbol {
+                    Image(systemName: symbol)
+                        .font(.body.weight(.semibold))
+                }
+                Text(title)
+                    .font(.body.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(foreground)
+            .frame(maxWidth: .infinity)
+            .frame(minHeight: 48)
+            .padding(.horizontal, 16)
+            .background(background, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+    }
+
+    private var foreground: Color {
+        switch style {
+        case .prominent: .white
+        case .secondary: .primary
+        case .destructive: DS.ColorToken.destructive
+        }
+    }
+
+    private var background: Color {
+        switch style {
+        case .prominent: DS.ColorToken.brand
+        case .secondary: DS.ColorToken.surfaceSubtle
+        case .destructive: DS.ColorToken.destructive.opacity(0.14)
+        }
     }
 }
 
@@ -158,10 +214,12 @@ struct MetricTile: View {
             RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                 .fill(hovering ? DS.ColorToken.surfaceSubtle : DS.ColorToken.surface)
         )
+        #if os(macOS)
         .overlay(
             RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                 .strokeBorder(DS.ColorToken.hairline, lineWidth: 0.75)
         )
+        #endif
         .contentShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
         .accessibilityElement(children: .combine)
     }

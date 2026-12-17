@@ -11,8 +11,11 @@ private struct SettingsButtonModifier: ViewModifier {
             .toolbar {
                 if !hidden {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button { showing = true } label: { Image(systemName: "gearshape") }
-                            .accessibilityLabel("Settings")
+                        Button { showing = true } label: {
+                            Image(systemName: "gearshape")
+                                .foregroundStyle(.primary)
+                        }
+                        .accessibilityLabel("Settings")
                     }
                 }
             }

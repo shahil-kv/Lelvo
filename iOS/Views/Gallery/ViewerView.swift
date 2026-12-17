@@ -62,8 +62,9 @@ struct ViewerView: View {
     @State private var showInfo = false
     /// Favorites changed here, shown at once: Photos and the index report the change a moment later.
     @State private var favoriteOverrides: [String: Bool] = [:]
-    /// Entries saved to Photos or deleted from cloud during this viewer session (since `entries` is a snapshot).
+    /// Entries saved to Photos or deleted from device/cloud during this viewer session (since `entries` is a snapshot).
     @State private var savedIds: Set<String> = []
+    @State private var deletedDeviceIds: Set<String> = []
     @State private var deletedCloudIds: Set<String> = []
     @State private var share: ShareItems?
     @State private var message: GalleryAlert?
@@ -151,12 +152,6 @@ struct ViewerView: View {
         }
         .sheet(item: $share) { ActivityView(items: $0.urls).presentationDetents([.medium, .large]) }
         .alert(item: $message) { a in Alert(title: Text(a.title), message: Text(a.message)) }
-        .alert("Delete from your backup?", isPresented: $confirmDelete) {
-            Button("Cancel", role: .cancel) {}
-            Button("Delete from Backup", role: .destructive) { Task { await deleteCurrent() } }
-        } message: {
-            Text("It moves to Recently Deleted in Lelvo and is removed from \(StorageWords.current.yourLibrary) after 30 days. If it's still on this iPhone, it stays there.")
-        }
     }
 
     private var topBar: some View {
@@ -227,6 +222,7 @@ struct ViewerView: View {
                             .frame(width: 36, height: 36)
                             .background(.white.opacity(0.14), in: Circle())
                     }
+                    .opacity(transfer != nil ? 0.35 : 1)
                     .disabled(transfer != nil)
                     .accessibilityLabel("More")
                 }
@@ -252,7 +248,11 @@ struct ViewerView: View {
 
     private var bottomBar: some View {
         let locked = isLockedEntry(current)
+        let deviceDeleted = current.map { deletedDeviceIds.contains($0.id) } ?? false
         let cloudDeleted = current.map { deletedCloudIds.contains($0.id) } ?? false
+        let hasDeviceCopy = current?.asset != nil && !deviceDeleted
+        let hasCloudCopy = AppModel.shared.onboardingComplete && !cloudDeleted && current?.item?.status == .backedUp
+        let canDelete = hasDeviceCopy || hasCloudCopy
         return VStack(spacing: 10) {
             if entries.count > 1 {
                 ViewerFilmstrip(entries: entries, currentId: $currentId)
@@ -264,20 +264,23 @@ struct ViewerView: View {
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
+                    .opacity(transfer != nil ? 0.35 : 1)
                     .disabled(transfer != nil)
                     .accessibilityLabel("Share")
                     Spacer()
                 }
                 if !locked, let current {
                     let favorite = isFavorite(current)
+                    let favoriteDisabled = current.asset == nil && (cloudDeleted || current.item?.status != .backedUp)
                     Button { toggleFavorite(current) } label: {
                         Image(systemName: favorite ? "heart.fill" : "heart")
                             .foregroundStyle(favorite ? Color.red : .white)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
+                    .opacity(favoriteDisabled ? 0.35 : 1)
                     .accessibilityLabel(favorite ? "Remove from Favorites" : "Add to Favorites")
-                    .disabled(current.asset == nil && (cloudDeleted || current.item?.status != .backedUp))
+                    .disabled(favoriteDisabled)
                     Spacer()
                 }
                 Button { showInfo = true } label: {
@@ -286,15 +289,37 @@ struct ViewerView: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Info")
-                if !locked, AppModel.shared.onboardingComplete {
+                if !locked {
                     Spacer()
                     Button(role: .destructive) { confirmDelete = true } label: {
                         Image(systemName: "trash")
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
-                    .accessibilityLabel("Delete from cloud")
-                    .disabled(cloudDeleted || current?.item?.status != .backedUp)
+                    .opacity(canDelete && !busy ? 1 : 0.35)
+                    .accessibilityLabel("Delete")
+                    .disabled(!canDelete || busy)
+                    .confirmationDialog(deleteDialogTitle(hasDevice: hasDeviceCopy, hasCloud: hasCloudCopy),
+                                        isPresented: $confirmDelete, titleVisibility: .visible) {
+                        if hasDeviceCopy {
+                            Button(hasCloudCopy ? "Remove from iPhone Only (Keep in Cloud)" : "Remove from This iPhone", role: .destructive) {
+                                Task { await deleteCurrentFromDevice(keepCloud: hasCloudCopy) }
+                            }
+                        }
+                        if hasCloudCopy {
+                            Button(hasDeviceCopy ? "Delete from Cloud Only (Keep on iPhone)" : "Delete from Cloud (30-Day Trash)", role: .destructive) {
+                                Task { await deleteCurrentFromCloud(keepDevice: hasDeviceCopy) }
+                            }
+                        }
+                        if hasDeviceCopy && hasCloudCopy {
+                            Button("Delete from iPhone & Cloud", role: .destructive) {
+                                Task { await deleteCurrentEverywhere() }
+                            }
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text(deleteDialogMessage(hasDevice: hasDeviceCopy, hasCloud: hasCloudCopy))
+                    }
                 }
             }
             .font(.title3)
@@ -531,18 +556,83 @@ struct ViewerView: View {
     }
 
 
-    private func deleteCurrent() async {
+    private func deleteDialogTitle(hasDevice: Bool, hasCloud: Bool) -> String {
+        switch (hasDevice, hasCloud) {
+        case (true, true): return "Delete Photo or Video?"
+        case (true, false): return "Remove from This iPhone?"
+        case (false, true): return "Delete from Your Backup?"
+        case (false, false): return "Delete?"
+        }
+    }
+
+    private func deleteDialogMessage(hasDevice: Bool, hasCloud: Bool) -> String {
+        switch (hasDevice, hasCloud) {
+        case (true, true):
+            return "Choose whether to remove it from Apple Photos on this iPhone, from \(StorageWords.current.yourLibrary) (kept in Recently Deleted for 30 days), or both."
+        case (true, false):
+            return "It isn't backed up yet. Removing it moves it to Recently Deleted in Apple Photos for 30 days."
+        case (false, true):
+            return "It moves to Recently Deleted in Lelvo and is removed from \(StorageWords.current.yourLibrary) after 30 days."
+        case (false, false):
+            return ""
+        }
+    }
+
+    private func deleteCurrentFromDevice(keepCloud: Bool) async {
+        guard let entry = current, let localId = entry.asset?.localIdentifier else { return }
+        let entryId = entry.id
+        busy = true
+        defer { busy = false }
+        do {
+            try await AppEnvironment.shared.photos.deleteAssets([localId])
+            deletedDeviceIds.insert(entryId)
+            Haptics.success()
+            if !keepCloud { close() }
+        } catch let error as NSError where error.domain == PHPhotosErrorDomain && error.code == PHPhotosError.userCancelled.rawValue {
+            // Cancelled in iOS's own confirmation: nothing happened.
+        } catch {
+            Haptics.error()
+            message = GalleryAlert(title: "Couldn't remove", message: "Photos couldn't delete it. Try again from the Photos app.")
+        }
+    }
+
+    private func deleteCurrentFromCloud(keepDevice: Bool) async {
         guard let entry = current, let item = entry.item else { return }
         let entryId = entry.id
-        let wasCloudOnly = entry.isCloudOnly
         busy = true
         defer { busy = false }
         do {
             try await GalleryActions.deleteFromCloud([item])
             deletedCloudIds.insert(entryId)
             Haptics.success()
-            if wasCloudOnly { close() }
+            if !keepDevice { close() }
         } catch {
+            Haptics.error()
+            message = GalleryAlert(title: "Couldn't delete", message: error.localizedDescription)
+        }
+    }
+
+    private func deleteCurrentEverywhere() async {
+        guard let entry = current else { return }
+        let entryId = entry.id
+        busy = true
+        defer { busy = false }
+        do {
+            if let asset = entry.asset, !deletedDeviceIds.contains(entryId) {
+                try await AppEnvironment.shared.photos.deleteAssets([asset.localIdentifier])
+                // Record immediately so a subsequent cloud failure never leaves the UI offering "Keep on iPhone".
+                deletedDeviceIds.insert(entryId)
+            }
+            if let item = entry.item, item.status == .backedUp, !deletedCloudIds.contains(entryId) {
+                try await GalleryActions.deleteFromCloud([item])
+                deletedCloudIds.insert(entryId)
+            }
+            Haptics.success()
+            close()
+        } catch let error as NSError where error.domain == PHPhotosErrorDomain && error.code == PHPhotosError.userCancelled.rawValue {
+            // Cancelled in iOS's own confirmation: nothing happened.
+        } catch {
+            Haptics.error()
             message = GalleryAlert(title: "Couldn't delete", message: error.localizedDescription)
         }
     }

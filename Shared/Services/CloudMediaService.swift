@@ -245,11 +245,13 @@ final class CloudMediaService: @unchecked Sendable {
         let thumbnails: Int64
         let originals: Int64
         let telegram: Int64
-        var total: Int64 { thumbnails + originals + telegram }
+        let staging: Int64
+        var total: Int64 { thumbnails + originals + telegram + staging }
     }
 
     var cacheUsage: CacheUsage {
-        CacheUsage(thumbnails: env.thumbnailCache.totalSize, originals: env.originalsCache.totalSize, telegram: env.td.storageUsage())
+        CacheUsage(thumbnails: env.thumbnailCache.totalSize, originals: env.originalsCache.totalSize,
+                   telegram: env.td.storageUsage(), staging: env.stagingUsage())
     }
 
     func clearCaches() async {
@@ -257,10 +259,11 @@ final class CloudMediaService: @unchecked Sendable {
         env.thumbnailCache.clear()
         env.originalsCache.clear()
         await env.td.clearAllFiles()
+        env.clearStagingIfIdle()
         env.reader.forgetCaches()
         CopiedFiles.clear()
         let left = cacheUsage
-        appLog("Cleared caches: \(Format.bytes(left.total)) left (thumbnails \(Format.bytes(left.thumbnails)), viewed \(Format.bytes(left.originals)), Telegram \(Format.bytes(left.telegram)))")
+        appLog("Cleared caches: \(Format.bytes(left.total)) left (thumbnails \(Format.bytes(left.thumbnails)), viewed \(Format.bytes(left.originals)), Telegram \(Format.bytes(left.telegram)), staging \(Format.bytes(left.staging)))")
     }
 
     func trimMemory() { memory.removeAllObjects() }

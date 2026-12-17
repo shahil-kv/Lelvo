@@ -50,6 +50,8 @@ struct GalleryEntry: Identifiable, Equatable, Hashable {
 enum GalleryFilter: Hashable {
     case videos, livePhotos, favorites, inCloud, cloudOnly, notBackedUp
     case album(title: String, localIds: Set<String>)
+    /// Photos in the order they were added/saved to this device (AirDrop, downloads, saves), newest saved first.
+    case recentlySaved(localIds: [String])
     /// Search results and other fixed sets of timeline entries, by entry id.
     case matching(title: String, ids: Set<String>)
     /// Locked folder (synced `MediaItem.locked` + pending phone-only; source is `GalleryModel.allEntries`).
@@ -64,6 +66,7 @@ enum GalleryFilter: Hashable {
         case .cloudOnly: return "Only in the cloud"
         case .notBackedUp: return "Not backed up"
         case .album(let t, _): return t
+        case .recentlySaved: return "Recently Saved"
         case .matching(let t, _): return t
         case .locked: return "Locked"
         }
@@ -87,6 +90,8 @@ enum GalleryFilter: Hashable {
         case .locked: return true // caller already restricted the source to locked ids
         case .album(let title, let ids):
             return e.asset.map { ids.contains($0.localIdentifier) } == true || e.item?.albums?.contains(title) == true
+        case .recentlySaved(let order):
+            return e.asset.map { order.contains($0.localIdentifier) } == true
         }
     }
 }

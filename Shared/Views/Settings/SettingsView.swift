@@ -68,7 +68,7 @@ struct SettingsView: View {
                 if ProStore.offered {
                     Section {
                         NavigationLink { ProPaywallView() } label: {
-                            ToolLabel("Lelvo Pro", pro.isPro ? "On" : "More tools for your library", symbol: "sparkles",
+                            ToolLabel("Lelvo Pro", pro.isPro ? "Active" : "More tools for your library", symbol: "star",
                                       tint: DS.ColorToken.brand)
                         }
                     }
@@ -78,10 +78,11 @@ struct SettingsView: View {
                 if app.onboardingComplete {
                     Section {
                         Toggle(isOn: $autoBackup) {
-                            ToolLabel("Automatic backup", symbol: "icloud.and.arrow.up.fill", tint: .accentColor)
+                            ToolLabel("Automatic backup", symbol: "icloud.and.arrow.up", tint: .accentColor)
                         }
                         #if os(iOS)
                         .onChange(of: autoBackup) { _, on in
+                            Haptics.selection()
                             if on { BackgroundTasks.scheduleAll() }
                         }
                         #endif
@@ -101,17 +102,17 @@ struct SettingsView: View {
                                     Text(env.library.needsHeaderUpgrade ? "Add key" : "End-to-end")
                                         .foregroundStyle(env.library.needsHeaderUpgrade ? DS.ColorToken.attention : .secondary)
                                 } label: {
-                                    ToolLabel("Encryption", symbol: "lock.fill", tint: DS.ColorToken.verified)
+                                    ToolLabel("Encryption", symbol: "lock", tint: DS.ColorToken.verified)
                                 }
                             }
                         } else {
                             LabeledContent { Text("Standard") } label: {
-                                ToolLabel("Encryption", symbol: "lock.open.fill", tint: .gray)
+                                ToolLabel("Encryption", symbol: "lock.open", tint: .gray)
                             }
                         }
                         if ProStore.offered && pro.isPro {
                             NavigationLink { LockedFolderSettingsView() } label: {
-                                ToolLabel("Locked Folder", symbol: "lock.rectangle.stack.fill", tint: DS.ColorToken.brand)
+                                ToolLabel("Locked Folder", symbol: "lock.rectangle.stack", tint: DS.ColorToken.brand)
                             }
                         }
                     }
@@ -119,35 +120,29 @@ struct SettingsView: View {
 
                 Section("Photos & Data") {
                     NavigationLink { MemoriesSettingsView() } label: {
-                        ToolLabel("Memories", symbol: "sparkles.rectangle.stack.fill", tint: DS.ColorToken.attention)
+                        ToolLabel("Memories", symbol: "photo.on.rectangle.angled", tint: DS.ColorToken.attention)
                     }
                     NavigationLink { StorageSettingsView() } label: {
-                        LabeledContent { Text(usage.map { Format.bytes($0.thumbnails + $0.originals + $0.telegram) } ?? "…") } label: {
-                            ToolLabel("Storage on this \(Device.name)", symbol: "internaldrive.fill", tint: .gray)
+                        LabeledContent {
+                            Text(usage.map { Format.bytes($0.thumbnails + $0.originals + $0.telegram) } ?? "…")
+                                .monospacedDigit()
+                        } label: {
+                            ToolLabel("Storage on this \(Device.name)", symbol: "internaldrive", tint: .gray)
                         }
                     }
                     if app.onboardingComplete {
                         NavigationLink { ExportLibraryView() } label: {
-                            ToolLabel("Download a copy", "Export to Files or an external drive", symbol: "square.and.arrow.down.fill", tint: .teal)
+                            ToolLabel("Download a copy", symbol: "square.and.arrow.down", tint: .teal)
                         }
                     }
                 }
 
-                Section("Help") {
-                    Button { showHowBackupWorks = true } label: {
-                        ToolLabel("How backup works", "Visual guide to icons, freeing space and restoring", symbol: "sparkles", tint: DS.ColorToken.brand)
-                    }
-                    Link(destination: AppLinks.faq) {
-                        ToolLabel("Questions and answers", symbol: "questionmark.circle.fill", tint: .teal)
-                    }
-                    Link(destination: AppLinks.community) {
-                        ToolLabel("Community on Telegram", "\(AppLinks.developerName) reads every message", symbol: "bubble.left.and.bubble.right.fill", tint: DS.ColorToken.brand)
-                    }
-                    NavigationLink { FeedbackView(kind: .bug) } label: {
-                        ToolLabel("Send feedback", "Report a problem or suggest a feature", symbol: "envelope.fill", tint: DS.ColorToken.attention)
+                Section {
+                    NavigationLink { HelpSupportView(showHowBackupWorks: $showHowBackupWorks) } label: {
+                        ToolLabel("Help & support", symbol: "questionmark.circle", tint: .teal)
                     }
                     NavigationLink { AboutView() } label: {
-                        ToolLabel("About", "Version, licenses and logs", symbol: "info.circle.fill", tint: .gray)
+                        ToolLabel("About", symbol: "info.circle", tint: .gray)
                     }
                 }
                 .foregroundStyle(.primary)
@@ -157,7 +152,7 @@ struct SettingsView: View {
                         // Only when there's another kind to move to in this build (D-009: no rows that lead nowhere).
                         if OnboardingCopy.current.kinds.count > 1 {
                             Button { confirmSwitch = true } label: {
-                                ToolLabel("Change storage", "Sign out, then choose where to back up", symbol: "arrow.left.arrow.right", tint: .gray)
+                                ToolLabel("Change storage", symbol: "arrow.left.arrow.right", tint: .gray)
                             }
                             .foregroundStyle(.primary)
                         }
@@ -166,7 +161,7 @@ struct SettingsView: View {
                         }
                         .foregroundStyle(.primary)
                         Button(role: .destructive) { deleting = true } label: {
-                            ToolLabel("Delete library", symbol: "trash.fill", tint: DS.ColorToken.destructive)
+                            ToolLabel("Delete library", symbol: "trash", tint: DS.ColorToken.destructive)
                         }
                         .foregroundStyle(DS.ColorToken.destructive)
                     } header: {
@@ -180,7 +175,14 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             // Opened as a sheet from the gear in Photos.
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        Haptics.selection()
+                        dismiss()
+                    }
+                }
+            }
             .disabled(busy)
             .overlay { if busy { ProgressView().padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)) } }
             .onAppear { refreshUsage() }
@@ -244,10 +246,11 @@ struct SettingsView: View {
     }
 
     private var backupSummary: String {
-        var parts: [String] = [Prefs.MediaFilter(rawValue: mediaFilter)?.title ?? "Photos and videos"]
-        if wifiOnly { parts.append(photosOnMobile ? "videos on Wi-Fi" : "Wi-Fi") }
-        if chargingOnly { parts.append("charging") }
-        return parts.joined(separator: ", ")
+        let filter = Prefs.MediaFilter(rawValue: mediaFilter) ?? .all
+        var parts: [String] = [filter == .all && wifiOnly && photosOnMobile ? "All" : filter.title]
+        if wifiOnly { parts.append(photosOnMobile ? "Videos on Wi-Fi" : "Wi-Fi only") }
+        if chargingOnly { parts.append("Charging") }
+        return parts.joined(separator: " · ")
     }
 
     private func refreshUsage() {
@@ -354,6 +357,59 @@ struct LogsView: View {
         #if os(iOS)
         .sheet(item: $share) { ActivityView(items: $0.urls) }
         #endif
+    }
+}
+
+struct HelpSupportView: View {
+    @Binding var showHowBackupWorks: Bool
+
+    var body: some View {
+        Form {
+            Section("Guides") {
+                Button { showHowBackupWorks = true } label: {
+                    ToolLabel("How backup works", symbol: "book.pages", tint: DS.ColorToken.brand)
+                }
+                .foregroundStyle(.primary)
+                Link(destination: AppLinks.faq) {
+                    ToolLabel("Questions and answers", symbol: "questionmark.circle", tint: .teal)
+                }
+                .foregroundStyle(.primary)
+            }
+
+            Section("Community") {
+                Link(destination: AppLinks.whatsappCommunity) {
+                    HStack(spacing: 14) {
+                        WhatsAppGlyph()
+                            .fill(Color.primary.opacity(0.72), style: FillStyle(eoFill: true))
+                            .frame(width: 19, height: 19)
+                            .frame(width: 24, height: 24)
+                        Text("WhatsApp community")
+                    }
+                    .padding(.vertical, 2)
+                    .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] + 38 }
+                }
+                .foregroundStyle(.primary)
+                Link(destination: AppLinks.community) {
+                    HStack(spacing: 14) {
+                        TelegramGlyph()
+                            .fill(Color.primary.opacity(0.72), style: FillStyle(eoFill: true))
+                            .frame(width: 19, height: 19)
+                            .frame(width: 24, height: 24)
+                        Text("Telegram community")
+                    }
+                    .padding(.vertical, 2)
+                    .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] + 38 }
+                }
+                .foregroundStyle(.primary)
+            }
+
+            Section("Contact") {
+                NavigationLink { FeedbackView(kind: .bug) } label: {
+                    ToolLabel("Send feedback", symbol: "envelope", tint: DS.ColorToken.attention)
+                }
+            }
+        }
+        .navigationTitle("Help & support")
     }
 }
 
@@ -994,15 +1050,12 @@ struct BackupOptionsView: View {
 
             Section {
                 Picker("Back up", selection: $mediaFilter) {
-                    Text("Both").tag(Prefs.MediaFilter.all.rawValue)
-                    Text("Photos").tag(Prefs.MediaFilter.photos.rawValue)
-                    Text("Videos").tag(Prefs.MediaFilter.videos.rawValue)
+                    ForEach(Prefs.MediaFilter.allCases) { Text($0.title).tag($0.rawValue) }
                 }
-                .pickerStyle(.segmented)
                 NavigationLink("Albums") { AlbumPickerView() }
                 Toggle("Screenshots", isOn: $includeScreenshots)
             } header: { Text("What to back up") } footer: {
-                Text("Applies to both automatic backup and Back up now. Choose Photos to back up photos only.")
+                Text("Applies to both automatic backup and Back up now. Choose Photos only to skip videos.")
             }
 
             #if os(iOS)
@@ -1111,40 +1164,50 @@ struct StorageSettingsView: View {
                         let w = max(geo.size.width, 1)
                         HStack(spacing: 2) {
                             if mb.videoBytes > 0 {
-                                RoundedRectangle(cornerRadius: 4)
+                                Rectangle()
                                     .fill(DS.ColorToken.brand)
                                     .frame(width: max(6, w * CGFloat(mb.videoBytes) / CGFloat(mb.total)))
                             }
                             if mb.photoBytes > 0 {
-                                RoundedRectangle(cornerRadius: 4)
+                                Rectangle()
                                     .fill(Color.teal)
                                     .frame(width: max(6, w * CGFloat(mb.photoBytes) / CGFloat(mb.total)))
                             }
                             if mb.liveBytes > 0 {
-                                RoundedRectangle(cornerRadius: 4)
+                                Rectangle()
                                     .fill(DS.ColorToken.attention)
                                     .frame(width: max(6, w * CGFloat(mb.liveBytes) / CGFloat(mb.total)))
                             }
                         }
+                        .clipShape(Capsule())
                     }
-                    .frame(height: 10)
+                    .frame(height: 12)
                     .padding(.vertical, 4)
 
                     LabeledContent {
                         Text("\(mb.videoCount.formatted()) · \(Format.bytes(mb.videoBytes))").monospacedDigit().foregroundStyle(.secondary)
                     } label: {
-                        Label("Videos", systemImage: "video.fill").foregroundStyle(DS.ColorToken.brand)
+                        HStack(spacing: 8) {
+                            Circle().fill(DS.ColorToken.brand).frame(width: 9, height: 9)
+                            Text("Videos")
+                        }
                     }
                     LabeledContent {
                         Text("\(mb.photoCount.formatted()) · \(Format.bytes(mb.photoBytes))").monospacedDigit().foregroundStyle(.secondary)
                     } label: {
-                        Label("Photos", systemImage: "photo.fill").foregroundStyle(.teal)
+                        HStack(spacing: 8) {
+                            Circle().fill(Color.teal).frame(width: 9, height: 9)
+                            Text("Photos")
+                        }
                     }
                     if mb.liveCount > 0 {
                         LabeledContent {
                             Text("\(mb.liveCount.formatted()) · \(Format.bytes(mb.liveBytes))").monospacedDigit().foregroundStyle(.secondary)
                         } label: {
-                            Label("Live Photos", systemImage: "livephoto").foregroundStyle(DS.ColorToken.attention)
+                            HStack(spacing: 8) {
+                                Circle().fill(DS.ColorToken.attention).frame(width: 9, height: 9)
+                                Text("Live Photos")
+                            }
                         }
                     }
                 } header: { Text("Backed-up library breakdown") } footer: {
@@ -1155,6 +1218,9 @@ struct StorageSettingsView: View {
                 LabeledContent("Thumbnails", value: usage.map { Format.bytes($0.thumbnails) } ?? "…")
                 LabeledContent("Viewed photos", value: usage.map { Format.bytes($0.originals) } ?? "…")
                 LabeledContent(StorageWords.current.cachedFilesLabel, value: usage.map { Format.bytes($0.telegram) } ?? "…")
+                if let staging = usage?.staging, staging > 0 {
+                    LabeledContent("Temporary upload files", value: Format.bytes(staging))
+                }
                 Button(clearing ? "Clearing…" : "Clear", role: .destructive) {
                     clearing = true
                     Task {

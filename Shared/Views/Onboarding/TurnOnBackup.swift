@@ -99,11 +99,7 @@ struct TurnOnBackupCard: View {
             .accessibilityIdentifier("turnOnBackup")
         }
         .padding(DS.Spacing.md)
-        .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
-                .strokeBorder(DS.ColorToken.hairline, lineWidth: 0.5)
-        )
+        .background(DS.ColorToken.surface, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
         .accessibilityElement(children: .contain)
         #endif
     }
@@ -159,15 +155,14 @@ struct StorageChooserSheet: View {
                 VStack(spacing: DS.Spacing.lg) {
                     VStack(spacing: DS.Spacing.xs) {
                         Image(systemName: "lock.icloud.fill")
-                            .font(.system(size: 26, weight: .semibold))
+                            .font(.system(size: 38, weight: .medium))
                             .foregroundStyle(DS.ColorToken.brand)
-                            .frame(width: 56, height: 56)
-                            .background(DS.ColorToken.brandSoft, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
+                            .symbolRenderingMode(.hierarchical)
                             .accessibilityHidden(true)
                         Text(copy.chooserTitle)
                             .font(.title2.bold())
                             .multilineTextAlignment(.center)
-                            .padding(.top, 6)
+                            .padding(.top, 4)
                         Text(copy.chooserSubtitle)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
@@ -254,17 +249,10 @@ struct StorageChooserSheet: View {
             .safeAreaInset(edge: .bottom) {
                 if let activeRow {
                     VStack(spacing: DS.Spacing.sm) {
-                        Button {
+                        PrimaryActionButton(title: "Continue with \(activeRow.chooserTitle)") {
                             Haptics.start()
                             choose(activeRow.kind)
-                        } label: {
-                            Text("Continue with \(activeRow.chooserTitle)")
-                                .font(.body.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 4)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
                         .accessibilityIdentifier("storage-continue")
 
                         VStack(spacing: 4) {

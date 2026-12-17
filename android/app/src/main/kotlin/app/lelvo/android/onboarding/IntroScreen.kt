@@ -187,7 +187,7 @@ internal fun IntroScreenContent(
     onPage: (Int) -> Unit,
     onFinish: () -> Unit,
 ) {
-    val steps = copy.steps
+    val steps = listOf(IntroStep.Hook, IntroStep.Privacy, IntroStep.Memories)
     val clampedStart = start.coerceIn(0, steps.lastIndex)
     val pager = rememberPagerState(initialPage = clampedStart) { steps.size }
     val scope = rememberCoroutineScope()
@@ -1227,20 +1227,12 @@ private fun MemoriesPage(
     ) {
         when (status) {
             PhotoAccess.Status.NotAsked -> {
-                Box(
-                    Modifier
-                        .size(56.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Lelvo.colors.accentSoft),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painterResource(R.drawable.ic_photo_library),
-                        contentDescription = null,
-                        modifier = Modifier.size(30.dp),
-                        tint = Lelvo.colors.accent,
-                    )
-                }
+                Icon(
+                    painterResource(R.drawable.ic_photo_library),
+                    contentDescription = null,
+                    modifier = Modifier.size(38.dp),
+                    tint = Lelvo.colors.accent,
+                )
                 Spacer(Modifier.height(16.dp))
                 PageTitle(copy.numbersTitle)
                 Spacer(Modifier.height(8.dp))
@@ -1271,20 +1263,12 @@ private fun MemoriesPage(
                 }
             }
             PhotoAccess.Status.Denied -> {
-                Box(
-                    Modifier
-                        .size(56.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Lelvo.colors.orange.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painterResource(R.drawable.ic_photo_library),
-                        contentDescription = null,
-                        modifier = Modifier.size(30.dp),
-                        tint = Lelvo.colors.orange,
-                    )
-                }
+                Icon(
+                    painterResource(R.drawable.ic_photo_library),
+                    contentDescription = null,
+                    modifier = Modifier.size(38.dp),
+                    tint = Lelvo.colors.orange,
+                )
                 Spacer(Modifier.height(16.dp))
                 PageTitle(copy.numbersDeniedTitle)
                 Spacer(Modifier.height(8.dp))

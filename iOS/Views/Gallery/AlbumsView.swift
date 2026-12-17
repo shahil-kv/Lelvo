@@ -10,6 +10,8 @@ final class CollectionsModel: ObservableObject {
     @Published private(set) var content = AlbumsView.Content()
     private var albums: [(title: String, ids: Set<String>)] = []
     private var smartTypes: [(title: String, symbol: String, ids: Set<String>)] = []
+    /// PhotoKit `.smartAlbumRecentlyAdded` localIdentifiers in newest-saved-first order (AirDrop, downloads, saves).
+    private var recentlySavedIds: [String] = []
     private var albumsStale = true
     private var revision = -1
     private var wanted = -1
@@ -69,9 +71,10 @@ final class CollectionsModel: ObservableObject {
             forceAgain = false
             if reloadAlbums {
                 let types = Self.smartAlbums
-                let (loaded, smart) = await Task.detached(priority: .utility) { () -> ([(title: String, ids: Set<String>)], [(title: String, symbol: String, ids: Set<String>)]) in
+                let (loaded, smart, recentIds) = await Task.detached(priority: .utility) { () -> ([(title: String, ids: Set<String>)], [(title: String, symbol: String, ids: Set<String>)], [String]) in
                     var byTitle: [String: Set<String>] = [:]
                     var smart: [(title: String, symbol: String, ids: Set<String>)] = []
+                    var recentIds: [String] = []
                     if PhotoLibraryService.hasAccess {
                         PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil).enumerateObjects { c, _, _ in
                             var ids = Set<String>()
@@ -85,17 +88,24 @@ final class CollectionsModel: ObservableObject {
                             }
                             if !ids.isEmpty { smart.append((title, symbol, ids)) }
                         }
+                        // PhotoKit returns Recently Added oldest-saved → newest-saved; reverse so newest AirDropped/saved is first.
+                        var ascending: [String] = []
+                        PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .smartAlbumRecentlyAdded, options: nil).enumerateObjects { c, _, _ in
+                            PHAsset.fetchAssets(in: c, options: nil).enumerateObjects { a, _, _ in ascending.append(a.localIdentifier) }
+                        }
+                        recentIds = ascending.reversed()
                     }
                     let albums = byTitle.map { (title: $0.key, ids: $0.value) }.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-                    return (albums, smart)
+                    return (albums, smart, recentIds)
                 }.value
                 self.albums = loaded
                 self.smartTypes = smart
+                self.recentlySavedIds = recentIds
             }
-            let albums = self.albums, smartTypes = self.smartTypes
+            let albums = self.albums, smartTypes = self.smartTypes, recentIds = self.recentlySavedIds
             let store = AppEnvironment.shared.store
             let computed = await Task.detached(priority: .utility) {
-                Self.compute(entries: entries, albums: albums, smartTypes: smartTypes, store: store)
+                Self.compute(entries: entries, albums: albums, smartTypes: smartTypes, recentlySavedIds: recentIds, store: store)
             }.value
             self.revision = rev
             self.content = computed
@@ -107,6 +117,7 @@ final class CollectionsModel: ObservableObject {
         entries: [GalleryEntry],
         albums: [(title: String, ids: Set<String>)],
         smartTypes: [(title: String, symbol: String, ids: Set<String>)],
+        recentlySavedIds: [String],
         store: LibraryStore
     ) -> AlbumsView.Content {
         var c = AlbumsView.Content()
@@ -252,6 +263,22 @@ final class CollectionsModel: ObservableObject {
         c.media = media.compactMap { $0 }
         c.documents = makeRow(.matching(title: "Documents and Receipts", ids: documents), "doc.text", count: docCount, cover: docCover)
         c.notInAlbum = makeRow(.matching(title: "Not in an album", ids: notInAlbumIds), "rectangle.stack.badge.minus", count: notInAlbumIds.count, cover: notInAlbumCover)
+        if !recentlySavedIds.isEmpty {
+            var entryByLocalId: [String: GalleryEntry] = [:]
+            entryByLocalId.reserveCapacity(entries.count)
+            for e in entries {
+                if let localId = e.asset?.localIdentifier { entryByLocalId[localId] = e }
+            }
+            let ordered = recentlySavedIds.filter { entryByLocalId[$0] != nil }
+            if let firstId = ordered.first {
+                c.recentlySaved = AlbumsView.Content.Row(
+                    filter: .recentlySaved(localIds: ordered),
+                    symbol: "square.and.arrow.down.fill",
+                    count: ordered.count,
+                    cover: entryByLocalId[firstId]
+                )
+            }
+        }
         c.trashed = GalleryActions.trashedItems().count
         return c
     }
@@ -290,6 +317,7 @@ struct AlbumsView: View {
         var media: [Row] = []
         var documents: Row?
         var notInAlbum: Row?
+        var recentlySaved: Row?
         var trashed = 0
         /// The newest photo with a location, for the map preview: (latitude, longitude).
         var mapCenter: (Double, Double)?
@@ -370,8 +398,8 @@ struct AlbumsView: View {
         }
     }
 
-    /// Shortcuts to what people open most, like Photos' pinned collections: Favorites, Videos, the map and Recently
-    /// Deleted, each one tap away.
+    /// Shortcuts to what people open most, like Photos' pinned collections: Favorites, Recently Saved, Videos and
+    /// Recently Deleted, each one tap away. (Map sits directly in the full-width Places card below.)
     private var pinnedRow: some View {
         let count = app.onboardingComplete ? 4 : 3
         let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: typeSize.isAccessibilitySize ? 2 : count)
@@ -379,11 +407,11 @@ struct AlbumsView: View {
             pinnedTile("Favorites", symbol: "heart.fill", cover: content.favorites?.cover) {
                 GalleryView(filter: .favorites, embedInNavigation: false, showsAlbumHeader: true)
             }
+            pinnedTile("Recently Saved", symbol: "square.and.arrow.down.fill", cover: content.recentlySaved?.cover) {
+                GalleryView(filter: content.recentlySaved?.filter ?? .recentlySaved(localIds: []), embedInNavigation: false)
+            }
             pinnedTile("Videos", symbol: "play.fill", cover: content.videos?.cover) {
                 GalleryView(filter: .videos, embedInNavigation: false)
-            }
-            pinnedTile("Map", symbol: "map.fill", cover: nil) {
-                PhotoMapView { filter in GalleryView(filter: filter, embedInNavigation: false) }
             }
             if app.onboardingComplete {
                 pinnedTile("Recently Deleted", symbol: "trash.fill", cover: nil) { RecentlyDeletedView() }
@@ -517,17 +545,17 @@ struct AlbumsView: View {
             LazyVGrid(columns: columns, spacing: 8) {
                 ForEach(content.media) { row in
                     NavigationLink { GalleryView(filter: row.filter, embedInNavigation: false) } label: {
-                        HStack(spacing: 10) {
+                        HStack(spacing: 9) {
                             Image(systemName: row.symbol)
-                                .font(.body.weight(.semibold))
+                                .font(.body.weight(.medium))
                                 .foregroundStyle(.tint)
-                                .frame(width: 24)
+                                .frame(width: 22)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(row.filter.title)
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
+                                    .minimumScaleFactor(0.75)
                                 Text(row.count.formatted())
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
@@ -536,7 +564,7 @@ struct AlbumsView: View {
                             }
                             Spacer(minLength: 0)
                         }
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 11)
                         .padding(.vertical, 10)
                         .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
                         .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
@@ -616,7 +644,7 @@ private struct MapPreview: View {
                     Image(systemName: "map").font(.largeTitle).foregroundStyle(.secondary)
                 }
             }
-            .overlay(alignment: .bottomLeading) {
+            .overlay(alignment: .topTrailing) {
                 Label("Map", systemImage: "map")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)

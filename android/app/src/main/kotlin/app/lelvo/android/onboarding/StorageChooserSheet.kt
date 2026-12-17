@@ -69,7 +69,6 @@ fun TurnOnBackupCard(
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = androidx.compose.foundation.BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
@@ -149,20 +148,12 @@ fun StorageChooserSheet(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(
-                Modifier
-                    .size(56.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Lelvo.colors.accentSoft),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    painterResource(R.drawable.ic_lock),
-                    contentDescription = null,
-                    modifier = Modifier.size(26.dp),
-                    tint = Lelvo.colors.accent,
-                )
-            }
+            Icon(
+                painterResource(R.drawable.ic_lock),
+                contentDescription = null,
+                modifier = Modifier.size(36.dp),
+                tint = Lelvo.colors.accent,
+            )
             Text(
                 copy.chooserTitle,
                 style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),

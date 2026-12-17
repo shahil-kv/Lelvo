@@ -108,15 +108,6 @@ struct MacBackupView: View {
                         status: state == .complete ? .complete : state == .running ? .working : (state == .failures || state == .stopped) ? .attention : .idle,
                         width: 72
                     )
-                    .overlay(alignment: .bottomTrailing) {
-                        if state != .complete && state != .running {
-                            Image(systemName: icon)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(tint)
-                                .background(Circle().fill(DS.ColorToken.surface).padding(-3))
-                                .offset(x: 4, y: 4)
-                        }
-                    }
 
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: DS.Spacing.xs) {

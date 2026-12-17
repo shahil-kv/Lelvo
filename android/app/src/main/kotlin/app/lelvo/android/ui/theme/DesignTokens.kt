@@ -103,7 +103,6 @@ fun LelvoSectionCard(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(LelvoRadius.lg),
         color = containerColor,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
     ) {
         Column(content = content)
     }

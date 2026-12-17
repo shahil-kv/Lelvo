@@ -251,23 +251,59 @@ final class LibraryService: @unchecked Sendable {
 
     /// Channels the user owns or administers, marking ones that already hold a Lelvo header.
     func candidateChannels() async throws -> [ChannelChoice] {
+        let started = Date()
         let api = try td.api()
-        var ids: [Int64] = []
         var seen = Set<Int64>()
-        func add(_ id: Int64) {
-            if seen.insert(id).inserted { ids.append(id) }
+
+        func inspect(_ chatIds: [Int64], inlineHeaders: [Int64: LibraryHeader] = [:]) async throws -> [ChannelChoice] {
+            var found: [ChannelChoice] = []
+            for id in chatIds {
+                try Task.checkCancellation()
+                guard seen.insert(id).inserted else { continue }
+                guard let chat = try? await td.chat(id), case .chatTypeSupergroup(let sg) = chat.type, sg.isChannel,
+                      let group = try? await api.getSupergroup(supergroupId: sg.supergroupId) else { continue }
+                switch group.status {
+                case .chatMemberStatusCreator, .chatMemberStatusAdministrator: break
+                default: continue
+                }
+                let header: LibraryHeader?
+                if let inline = inlineHeaders[id] {
+                    header = inline
+                } else {
+                    header = await readHeader(chatId: id)
+                }
+                found.append(ChannelChoice(id: id, title: LibraryNames.plain(chat.title), isLibrary: header != nil, encrypted: header?.encrypted == true))
+            }
+            return found
         }
-        // Check server-side hashtag matches first so real Lelvo libraries sit at the front even if the account has many chats.
+
+        // Fast path: server-side hashtag search finds real Lelvo libraries (including empty, archived, or deep channels)
+        // in under a second without paging through hundreds of unrelated chats. Parse the returned header inline to
+        // avoid extra per-channel network round trips.
+        var out: [ChannelChoice] = []
         if let found = try? await api.searchMessages(chatList: nil, chatTypeFilter: nil, filter: nil, limit: 50,
                                                      maxDate: 0, minDate: 0, offset: "", query: "#cloudgallery-library") {
-            for msg in found.messages { add(msg.chatId) }
+            var inlineHeaders: [Int64: LibraryHeader] = [:]
+            for msg in found.messages {
+                if case .messageText(let t) = msg.content,
+                   case .found(let h) = LibraryHeader.parseResult(t.text.text) {
+                    inlineHeaders[msg.chatId] = h
+                }
+            }
+            let matches = try await inspect(found.messages.map(\.chatId), inlineHeaders: inlineHeaders)
+            out.append(contentsOf: matches)
+            if out.contains(where: \.isLibrary) {
+                appLog(String(format: "Library discovery: hashtag fast path found %d library(s) in %.2f s",
+                              out.filter(\.isLibrary).count, Date().timeIntervalSince(started)))
+                return out.sorted { ($0.isLibrary ? 0 : 1, $0.title) < ($1.isLibrary ? 0 : 1, $1.title) }
+            }
         }
-        // TDLib's `loadChats` loads one server page per call and answers 404 when the list is exhausted.
-        // Loop over both Main and Archive so an empty or archived library isn't missed on a fresh device.
-        for list in [ChatList.chatListMain, ChatList.chatListArchive] {
-            if Task.isCancelled { break }
-            for _ in 0..<10 {
-                if Task.isCancelled { break }
+
+        // Fallback when hashtag search returned no libraries (brand-new user or unindexed channel):
+        // load a bounded slice of Main and Archive instead of paging through 1,000+ chats.
+        for (list, pages) in [(ChatList.chatListMain, 2), (ChatList.chatListArchive, 1)] {
+            for _ in 0..<pages {
+                try Task.checkCancellation()
                 do {
                     _ = try await api.loadChats(chatList: list, limit: 100)
                 } catch {
@@ -277,22 +313,14 @@ final class LibraryService: @unchecked Sendable {
         }
         // Main chat list must succeed so a failed lookup is never mistaken for "no existing library".
         let mainChats: Chats
-        do { mainChats = try await api.getChats(chatList: .chatListMain, limit: 500) } catch { throw error.asTD }
-        for id in mainChats.chatIds { add(id) }
-        if let archived = try? await api.getChats(chatList: .chatListArchive, limit: 500) {
-            for id in archived.chatIds { add(id) }
+        do { mainChats = try await api.getChats(chatList: .chatListMain, limit: 200) } catch { throw error.asTD }
+        var fallbackIds = mainChats.chatIds
+        if let archived = try? await api.getChats(chatList: .chatListArchive, limit: 100) {
+            fallbackIds.append(contentsOf: archived.chatIds)
         }
-        var out: [ChannelChoice] = []
-        for id in ids {
-            guard let chat = try? await td.chat(id), case .chatTypeSupergroup(let sg) = chat.type, sg.isChannel,
-                  let group = try? await api.getSupergroup(supergroupId: sg.supergroupId) else { continue }
-            switch group.status {
-            case .chatMemberStatusCreator, .chatMemberStatusAdministrator: break
-            default: continue
-            }
-            let header = await readHeader(chatId: id)
-            out.append(ChannelChoice(id: id, title: LibraryNames.plain(chat.title), isLibrary: header != nil, encrypted: header?.encrypted == true))
-        }
+        out.append(contentsOf: try await inspect(fallbackIds))
+        appLog(String(format: "Library discovery: fallback inspected %d chat(s), found %d library(s) in %.2f s",
+                      fallbackIds.count, out.filter(\.isLibrary).count, Date().timeIntervalSince(started)))
         return out.sorted { ($0.isLibrary ? 0 : 1, $0.title) < ($1.isLibrary ? 0 : 1, $1.title) }
     }
 

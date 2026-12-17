@@ -4,6 +4,14 @@ What's new in Lelvo for iPhone, Mac and Android, newest first. Get Lelvo on the
 [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone, or download Mac and Android builds
 from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
+## 1.4.3, 2026-12-17
+
+- **Redesigned Backup, Settings & 3-page Onboarding (iPhone, iPad, Mac & Android):** cleaner Backup tab with an optically centered primary action button, compact single-row library summary strip, and progressive `Keep awake` disclosure; calm monochrome Settings with text-aligned dividers, consolidated **Help & support** + **About**, and a monochrome community/social footer (**Telegram**, **WhatsApp**, **Instagram**, **X**, **GitHub**); and a streamlined 3-page Welcome Intro (**PhotoWall** → **Encryption Seal** → **Your Memories**).
+- **Recently Saved collection (iPhone & iPad):** replaces the duplicate pinned Map shortcut with **Recently Saved** (ordered newest saved/AirDropped first) so AirDropped photos, WhatsApp saves, and downloads are one tap away at the top of Collections.
+- **Instant Telegram library discovery (iPhone, iPad, Mac & Android):** inspects `#cloudgallery-library` matches first with inline header parsing and strict cancellation checks so existing libraries appear in under a second instead of paging through hundreds of unrelated chats.
+- **Local storage, viewer delete & fresh-install fixes (iPhone, iPad & Mac):** fixes local TDLib/staging cache buildup, fixes deleting local and cloud items from the photo viewer, clears stale Keychain state on fresh install, and restores the labeled **Back up** media picker (`Photos and videos`, `Photos only`, `Videos only`).
+- **Clearer library setup & Drive restore (iPhone, iPad, Mac & Android):** adds clear progress labels while creating, unlocking, or opening an encrypted library, progressive Google Drive restore with "found so far" status, and a cleaner pill-clipped Storage breakdown bar.
+
 ## 1.4.2, 2026-12-16
 
 - **Reliable cross-device library discovery & muted library channels (iPhone, iPad, Mac & Android):** signing in on another device (such as an iPad) now reliably finds existing Telegram libraries even when no photos have been backed up yet, when the channel is archived, or when it sits deep in the chat list (by searching `#cloudgallery-library`, paging through Main and Archive chats, and falling back to the channel description if reading the pinned message fails). Newly created Telegram library channels are also muted automatically so uploads don't trigger notifications on other devices. The cloud storage format is unchanged and 100% compatible with all existing libraries.

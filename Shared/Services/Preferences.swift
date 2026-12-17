@@ -5,6 +5,8 @@ import LelvoCore
 enum Prefs {
     enum Key {
         static let onboardingComplete = "onboardingComplete"
+        /// Set on first launch of an install. Absent on a fresh install after Delete App (while iOS Keychain survives).
+        static let installedMarker = "installedMarker"
         /// The welcome pages were seen. With no library yet, Lelvo opens on this device's photos (D-008).
         static let introDone = "introDone"
         static let wifiOnly = "wifiOnly"

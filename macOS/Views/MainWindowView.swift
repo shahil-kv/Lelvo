@@ -52,7 +52,7 @@ enum SidebarItem: Hashable {
         case .locked: return "lock.fill"
         case .search: return "magnifyingglass"
         case .map: return "map"
-        case .memories: return "sparkles"
+        case .memories: return "photo.on.rectangle.angled"
         }
     }
 

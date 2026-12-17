@@ -55,6 +55,12 @@ internal object AppLinks {
     const val DEVELOPER_EMAIL = "support@lelvo.app"
     /** The Lelvo group on Telegram: bugs, ideas and help, read by the founder. */
     const val COMMUNITY = "https://t.me/lelvo_chat"
+    /** The Lelvo community on WhatsApp. */
+    const val WHATSAPP_COMMUNITY = "https://chat.whatsapp.com/D9CeS2TPXwQ5HZU4QgffXi"
+    /** Official Instagram page (tracking params stripped). */
+    const val INSTAGRAM = "https://www.instagram.com/lelvo.app"
+    /** Founder's X profile (tracking params stripped). */
+    const val X_PROFILE = "https://x.com/shahileee"
     /**
      * The template pinned at the top of each topic. A message link opens its topic in Telegram, scrolled to the
      * template, just above where the user pastes. If those pinned messages are ever deleted, these need new numbers.
