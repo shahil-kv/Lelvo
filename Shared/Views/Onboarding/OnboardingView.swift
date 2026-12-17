@@ -727,7 +727,7 @@ struct OnboardingView: View {
     private var unlock: some View {
         OnboardingPage(icon: "lock.shield.fill", title: "Unlock your library",
                        subtitle: "This library is end-to-end encrypted. Enter its passphrase, or reset it with your recovery key.",
-                       m: m, button: .init(title: "Unlock", enabled: !m.passphrase.isEmpty) { m.unlock() }) {
+                       m: m, button: .init(title: "Unlock", enabled: !m.passphrase.isEmpty, busyTitle: "Unlocking your library…") { m.unlock() }) {
             VStack(alignment: .leading, spacing: 14) {
                 OnboardingField(placeholder: "Passphrase or recovery key", text: $m.passphrase, secure: true, content: .password, autofocus: true) {
                     if !m.passphrase.isEmpty { m.unlock() }
@@ -875,7 +875,7 @@ private struct LibraryScreen: View {
                                subtitle: libraries.count == 1
                                  ? "We found your library in \(place). Restore it to see everything you've backed up."
                                  : "We found \(libraries.count) libraries in \(place). Choose the one to use on this \(Device.name).",
-                               m: m, button: .init(title: "Restore “\(chosen.title)”", enabled: true) { m.choose(chosen) }) {
+                               m: m, button: .init(title: "Restore “\(chosen.title)”", enabled: true, busyTitle: "Opening library…") { m.choose(chosen) }) {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(libraries) { c in
                             LibraryCard(title: c.title, encrypted: c.encrypted, selected: c.id == chosen.id,
@@ -891,7 +891,7 @@ private struct LibraryScreen: View {
                                subtitle: words.createLibraryDescription,
                                m: m, button: .init(title: "Create my library",
                                                    enabled: m.newPassphraseProblem == nil && !m.newLibraryName.trimmingCharacters(in: .whitespaces).isEmpty,
-                                                   busyTitle: "Locking your library…") {
+                                                   busyTitle: "Creating encrypted library…") {
                                    m.createLibrary()
                                }) {
                     VStack(alignment: .leading, spacing: 18) {

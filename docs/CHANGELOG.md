@@ -4,12 +4,13 @@ What's new in Lelvo for iPhone, Mac and Android, newest first. Get Lelvo on the
 [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone, or download Mac and Android builds
 from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
-## 1.4.3, 2026-12-17
+## 1.5.0, 2026-12-17
 
-- **Local storage & cache cleanup (iPhone, iPad & Mac):** fixes local cache and upload staging buildup (including leftover TDLib and temporary files) so Lelvo's on-device storage stays bounded and clears cleanly.
-- **Reliable viewer delete & fresh-install sign-in (iPhone, iPad & Mac):** fixes deleting local and cloud items from the photo viewer and wipes stale Keychain state on a fresh install.
-- **Clearer Backup options media picker (iPhone, iPad, Mac & Android):** replaces the segmented Photos/Videos bar with a labeled **Back up** row (`Photos and videos`, `Photos only`, `Videos only`) so it no longer looks like separate tabs for Albums and Screenshots.
-- **Faster Drive restore & clearer low-space errors (iPhone, iPad, Mac & Android):** adds progressive Google Drive restore with "found so far" status, clarifies device vs. cloud storage in low-space errors, and adds a legal notice footer to the storage chooser.
+- **Redesigned Backup, Settings & 3-page Onboarding (iPhone, iPad, Mac & Android):** cleaner Backup tab with an optically centered primary action button, compact single-row library summary strip, and progressive `Keep awake` disclosure; calm monochrome Settings with text-aligned dividers, consolidated **Help & support** + **About**, and a monochrome community/social footer (**Telegram**, **WhatsApp**, **Instagram**, **X**, **GitHub**); and a streamlined 3-page Welcome Intro (**PhotoWall** → **Encryption Seal** → **Your Memories**).
+- **Recently Saved collection (iPhone & iPad):** replaces the duplicate pinned Map shortcut with **Recently Saved** (ordered newest saved/AirDropped first) so AirDropped photos, WhatsApp saves, and downloads are one tap away at the top of Collections.
+- **Instant Telegram library discovery (iPhone, iPad, Mac & Android):** inspects `#cloudgallery-library` matches first with inline header parsing and strict cancellation checks so existing libraries appear in under a second instead of paging through hundreds of unrelated chats.
+- **Local storage, viewer delete & fresh-install fixes (iPhone, iPad & Mac):** fixes local TDLib/staging cache buildup, fixes deleting local and cloud items from the photo viewer, clears stale Keychain state on fresh install, and restores the labeled **Back up** media picker (`Photos and videos`, `Photos only`, `Videos only`).
+- **Clearer library setup & Drive restore (iPhone, iPad, Mac & Android):** adds clear progress labels while creating, unlocking, or opening an encrypted library, progressive Google Drive restore with "found so far" status, and a cleaner pill-clipped Storage breakdown bar.
 
 ## 1.4.2, 2026-12-16
 
