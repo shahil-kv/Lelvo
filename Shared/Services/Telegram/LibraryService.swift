@@ -251,10 +251,11 @@ final class LibraryService: @unchecked Sendable {
 
     /// Channels the user owns or administers, marking ones that already hold a Lelvo header.
     func candidateChannels() async throws -> [ChannelChoice] {
+        let started = Date()
         let api = try td.api()
         var seen = Set<Int64>()
 
-        func inspect(_ chatIds: [Int64]) async throws -> [ChannelChoice] {
+        func inspect(_ chatIds: [Int64], inlineHeaders: [Int64: LibraryHeader] = [:]) async throws -> [ChannelChoice] {
             var found: [ChannelChoice] = []
             for id in chatIds {
                 try Task.checkCancellation()
@@ -265,20 +266,35 @@ final class LibraryService: @unchecked Sendable {
                 case .chatMemberStatusCreator, .chatMemberStatusAdministrator: break
                 default: continue
                 }
-                let header = await readHeader(chatId: id)
+                let header: LibraryHeader?
+                if let inline = inlineHeaders[id] {
+                    header = inline
+                } else {
+                    header = await readHeader(chatId: id)
+                }
                 found.append(ChannelChoice(id: id, title: LibraryNames.plain(chat.title), isLibrary: header != nil, encrypted: header?.encrypted == true))
             }
             return found
         }
 
         // Fast path: server-side hashtag search finds real Lelvo libraries (including empty, archived, or deep channels)
-        // in under a second without paging through hundreds of unrelated chats.
+        // in under a second without paging through hundreds of unrelated chats. Parse the returned header inline to
+        // avoid extra per-channel network round trips.
         var out: [ChannelChoice] = []
         if let found = try? await api.searchMessages(chatList: nil, chatTypeFilter: nil, filter: nil, limit: 50,
                                                      maxDate: 0, minDate: 0, offset: "", query: "#cloudgallery-library") {
-            let matches = try await inspect(found.messages.map(\.chatId))
+            var inlineHeaders: [Int64: LibraryHeader] = [:]
+            for msg in found.messages {
+                if case .messageText(let t) = msg.content,
+                   case .found(let h) = LibraryHeader.parseResult(t.text.text) {
+                    inlineHeaders[msg.chatId] = h
+                }
+            }
+            let matches = try await inspect(found.messages.map(\.chatId), inlineHeaders: inlineHeaders)
             out.append(contentsOf: matches)
             if out.contains(where: \.isLibrary) {
+                appLog(String(format: "Library discovery: hashtag fast path found %d library(s) in %.2f s",
+                              out.filter(\.isLibrary).count, Date().timeIntervalSince(started)))
                 return out.sorted { ($0.isLibrary ? 0 : 1, $0.title) < ($1.isLibrary ? 0 : 1, $1.title) }
             }
         }
@@ -303,6 +319,8 @@ final class LibraryService: @unchecked Sendable {
             fallbackIds.append(contentsOf: archived.chatIds)
         }
         out.append(contentsOf: try await inspect(fallbackIds))
+        appLog(String(format: "Library discovery: fallback inspected %d chat(s), found %d library(s) in %.2f s",
+                      fallbackIds.count, out.filter(\.isLibrary).count, Date().timeIntervalSince(started)))
         return out.sorted { ($0.isLibrary ? 0 : 1, $0.title) < ($1.isLibrary ? 0 : 1, $1.title) }
     }
 

@@ -256,6 +256,7 @@ class LibraryService(
 
         // Fast path: server-side hashtag search finds real Lelvo libraries (including empty, archived, or deep channels)
         // in under a second without paging through hundreds of unrelated chats.
+        val startedMs = android.os.SystemClock.elapsedRealtime()
         val out = ArrayList<ChannelChoice>()
         val hashtagIds = runCatching {
             td.send(TdApi.SearchMessages(null, "#cloudgallery-library", "", 50, null, null, 0, 0))
@@ -263,6 +264,7 @@ class LibraryService(
         if (hashtagIds.isNotEmpty()) {
             out += inspect(hashtagIds)
             if (out.any { it.isLibrary }) {
+                AppLog.info("Library discovery: hashtag fast path found ${out.count { it.isLibrary }} library(s) in ${android.os.SystemClock.elapsedRealtime() - startedMs} ms")
                 return@withContext out.sortedWith(compareBy({ if (it.isLibrary) 0 else 1 }, { it.title.lowercase() }))
             }
         }
@@ -287,6 +289,7 @@ class LibraryService(
         td.send(TdApi.GetChats(TdApi.ChatListMain(), 200)).chatIds.forEach { fallbackIds += it }
         runCatching { td.send(TdApi.GetChats(TdApi.ChatListArchive(), 100)) }.getOrNull()?.chatIds?.forEach { fallbackIds += it }
         out += inspect(fallbackIds)
+        AppLog.info("Library discovery: fallback inspected ${fallbackIds.size} chat(s), found ${out.count { it.isLibrary }} library(s) in ${android.os.SystemClock.elapsedRealtime() - startedMs} ms")
         out.sortedWith(compareBy({ if (it.isLibrary) 0 else 1 }, { it.title.lowercase() }))
     }
 
