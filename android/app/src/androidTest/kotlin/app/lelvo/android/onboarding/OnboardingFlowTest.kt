@@ -69,25 +69,15 @@ class OnboardingFlowTest {
         compose.onNodeWithTag("intro_hook_fineprint").assertIsDisplayed()
         compose.onNodeWithText("Get started").performClick()
 
-        // Page 2: Compare
-        compose.onNodeWithText("How Lelvo compares").assertIsDisplayed()
-        compose.onNodeWithText("Keep a second copy on a drive (on Mac)").assertIsDisplayed()
-        compose.onNodeWithTag("intro_primary_button").performClick()
-
-        // Page 3: Features
-        compose.onNodeWithText("Everything in one app").assertIsDisplayed()
-        compose.onNodeWithText("Every original, backed up").assertIsDisplayed()
-        compose.onNodeWithTag("intro_primary_button").performClick()
-
-        // Page 4: Privacy
+        // Page 2: Privacy
         compose.onNodeWithText("End-to-end encrypted.\nAlways.").assertIsDisplayed()
         compose.onNodeWithText("An account you already have").assertIsDisplayed()
         compose.onNodeWithTag("intro_primary_button").performClick()
 
-        // Page 5: Permission prompt first ("Continue"), then Memories cover & counts ("Start using Lelvo")
+        // Page 3: Permission prompt first ("Continue"), then Memories cover & counts ("Start using Lelvo")
         compose.onNodeWithText("Your library in numbers").assertIsDisplayed()
         compose.onNodeWithText("Continue").performClick()
-        assertTrue("Permission prompt should be requested on page 5", permissionAsked)
+        assertTrue("Permission prompt should be requested on page 3", permissionAsked)
 
         compose.waitForIdle()
         compose.onNodeWithText("12,408").assertIsDisplayed()
@@ -99,66 +89,12 @@ class OnboardingFlowTest {
     }
 
     @Test
-    fun page2FullComparisonSheetShowsAllGroups() {
+    fun page2QuestionsSheetExpandsFaqAnswer() {
         compose.setContent {
             LelvoTheme {
                 IntroScreenContent(
                     copy = OnboardingCopy.release,
                     start = 1,
-                    status = PhotoAccess.Status.NotAsked,
-                    motion = MotionTier.Off,
-                    loadStats = { sampleStats },
-                    loadRecent = { emptyList() },
-                    onAskPermission = {},
-                    onPage = {},
-                    onFinish = {},
-                )
-            }
-        }
-
-        compose.onNodeWithTag("intro_compare_full_link").performScrollTo().performClick()
-        compose.waitForIdle()
-        compose.onNodeWithText("Lelvo and other photo clouds").assertIsDisplayed()
-        compose.onNodeWithText("Privacy").assertIsDisplayed()
-        compose.onNodeWithText("Storage").assertIsDisplayed()
-        compose.onNodeWithText("Where others are ahead").performScrollTo()
-        compose.waitForIdle()
-        compose.onNodeWithText("Where others are ahead").assertExists()
-    }
-
-    @Test
-    fun page3TileOpensDetailAndEverythingSheets() {
-        compose.setContent {
-            LelvoTheme {
-                IntroScreenContent(
-                    copy = OnboardingCopy.release,
-                    start = 2,
-                    status = PhotoAccess.Status.NotAsked,
-                    motion = MotionTier.Off,
-                    loadStats = { sampleStats },
-                    loadRecent = { emptyList() },
-                    onAskPermission = {},
-                    onPage = {},
-                    onFinish = {},
-                )
-            }
-        }
-
-        compose.onNodeWithTag("intro_feature_tile_0").performClick()
-        compose.onNodeWithText("The same files you took, at full quality, with their dates, places, albums, favorites and Motion Photos. Big videos are split automatically.")
-            .assertIsDisplayed()
-        compose.onAllNodesWithText("See everything Lelvo does").onLast().performClick()
-        compose.onNodeWithText("Everything Lelvo does").assertIsDisplayed()
-        compose.onNodeWithText("Backup").assertIsDisplayed()
-    }
-
-    @Test
-    fun page4QuestionsSheetExpandsFaqAnswer() {
-        compose.setContent {
-            LelvoTheme {
-                IntroScreenContent(
-                    copy = OnboardingCopy.release,
-                    start = 3,
                     status = PhotoAccess.Status.NotAsked,
                     motion = MotionTier.Off,
                     loadStats = { sampleStats },
@@ -178,13 +114,13 @@ class OnboardingFlowTest {
     }
 
     @Test
-    fun page5DeniedStateStillAllowsEnteringApp() {
+    fun page3DeniedStateStillAllowsEnteringApp() {
         var finished = false
         compose.setContent {
             LelvoTheme {
                 IntroScreenContent(
                     copy = OnboardingCopy.release,
-                    start = 4,
+                    start = 2,
                     status = PhotoAccess.Status.Denied,
                     motion = MotionTier.Off,
                     loadStats = { sampleStats },

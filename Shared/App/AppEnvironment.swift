@@ -160,7 +160,7 @@ final class AppEnvironment: @unchecked Sendable {
         let keys: [URLResourceKey] = [.contentModificationDateKey]
         let env = AppEnvironment.shared
         let staging = env.stagingDirectory
-        let idleAge: TimeInterval = env.engine.isRunning ? age : 0
+        let idleAge: TimeInterval = env.engine.hasActiveUploadWork ? age : 0
         let raw = staging.appendingPathComponent("raw", isDirectory: true)
         for url in (try? fm.contentsOfDirectory(at: raw, includingPropertiesForKeys: keys)) ?? [] {
             let date = (try? url.resourceValues(forKeys: Set(keys)))?.contentModificationDate
@@ -192,11 +192,12 @@ final class AppEnvironment: @unchecked Sendable {
         return total
     }
 
-    /// Reclaims temporary upload staging when no backup is running (called from Settings → Storage → Clear).
+    /// Reclaims temporary upload staging when no backup or import is running (called from Settings → Storage → Clear).
     func clearStagingIfIdle() {
         Self.removeOldShareCopies(olderThan: 0)
-        Self.removeStaleStagingFiles(olderThan: engine.isRunning ? 2 * 60 * 60 : 0)
-        guard !engine.isRunning else { return }
+        let active = engine.hasActiveUploadWork
+        Self.removeStaleStagingFiles(olderThan: active ? 2 * 60 * 60 : 0)
+        guard !active else { return }
         let kept = stagingDirectory.appendingPathComponent("kept", isDirectory: true)
         try? FileManager.default.removeItem(at: kept)
     }

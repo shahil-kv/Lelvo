@@ -618,9 +618,15 @@ struct ViewerView: View {
         busy = true
         defer { busy = false }
         do {
-            _ = try await GalleryActions.deleteEverywhere([entry])
-            deletedDeviceIds.insert(entryId)
-            deletedCloudIds.insert(entryId)
+            if let asset = entry.asset, !deletedDeviceIds.contains(entryId) {
+                try await AppEnvironment.shared.photos.deleteAssets([asset.localIdentifier])
+                // Record immediately so a subsequent cloud failure never leaves the UI offering "Keep on iPhone".
+                deletedDeviceIds.insert(entryId)
+            }
+            if let item = entry.item, item.status == .backedUp, !deletedCloudIds.contains(entryId) {
+                try await GalleryActions.deleteFromCloud([item])
+                deletedCloudIds.insert(entryId)
+            }
             Haptics.success()
             close()
         } catch let error as NSError where error.domain == PHPhotosErrorDomain && error.code == PHPhotosError.userCancelled.rawValue {
