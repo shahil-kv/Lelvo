@@ -4,6 +4,11 @@ What's new in Lelvo for iPhone, Mac and Android, newest first. Get Lelvo on the
 [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone, or download Mac and Android builds
 from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
+## 1.4.4, 2026-12-21
+
+- **Smoother, cooler backups for large libraries (iPhone, iPad & Mac):** fixes UI lag, high CPU, phone heat, and out-of-memory crashes during active backups on libraries with 10,000+ photos and videos by skipping redundant grid snapshot rebuilds when item IDs haven't changed, deferring timeline/search/memories/collections refreshes while on the Backup tab, spacing visible timeline refreshes adaptively, and serializing fast-version video encodes with per-frame memory draining.
+- **Better on-device diagnostics (iPhone, iPad & Mac):** adds privacy-safe memory footprint, thermal state, and lifecycle diagnostics to the local support log so future stability issues can be diagnosed quickly.
+
 ## 1.4.3, 2026-12-17
 
 - **Redesigned Backup, Settings & 3-page Onboarding (iPhone, iPad, Mac & Android):** cleaner Backup tab with an optically centered primary action button, compact single-row library summary strip, and progressive `Keep awake` disclosure; calm monochrome Settings with text-aligned dividers, consolidated **Help & support** + **About**, and a monochrome community/social footer (**Telegram**, **WhatsApp**, **Instagram**, **X**, **GitHub**); and a streamlined 3-page Welcome Intro (**PhotoWall** → **Encryption Seal** → **Your Memories**).
