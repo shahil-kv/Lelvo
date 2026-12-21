@@ -51,9 +51,7 @@ final class SearchModel: ObservableObject {
             h.combine(e.id)
             h.combine(e.date)
             h.combine(e.isFavorite)
-            // Only cloud-only entries rely on `item.filename` for search; hashing it for on-phone assets
-            // invalidated the entire 20k-item inverted index on every single photo uploaded during backup.
-            if e.asset == nil { h.combine(e.item?.filename) }
+            h.combine(e.item?.filename)
             if let albums = e.item?.albums, !albums.isEmpty { h.combine(albums) }
         }
         return h.finalize()

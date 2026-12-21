@@ -113,6 +113,9 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     @Published private(set) var revision = 0
     /// Bumped whenever `sections` changes (reload or regrouping), for views that mirror them.
     @Published private(set) var sectionsRevision = 0
+    /// Bumped whenever Locked Folder filtering changes `entries`, so derived views purge locked items immediately
+    /// even when ordinary backup refreshes are deferred.
+    @Published private(set) var lockedRevision = 0
     @Published var authorization = PhotoLibraryService.authorizationStatus
 
     private let env = AppEnvironment.shared
@@ -368,6 +371,7 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             self.sections = sections
             sectionsRevision += 1
             revision += 1
+            lockedRevision += 1
             loaded = true
         }
     }

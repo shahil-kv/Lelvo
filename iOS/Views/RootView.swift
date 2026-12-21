@@ -60,6 +60,18 @@ struct RootView: View {
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                     if model.selectedTab != .search { search.trimMemory() }
                 }
+                .onChange(of: gallery.lockedRevision) { _, _ in
+                    guard gallery.loaded else { return }
+                    // Locked Folder removals must reach Search, Memories, and Collections immediately even
+                    // while ordinary backup refreshes are deferred.
+                    let entries = gallery.entries, rev = gallery.revision
+                    search.update(entries: entries)
+                    Task {
+                        async let m: Void = memories.refresh(entries: entries, revision: rev)
+                        async let c: Void = collections.refresh(entries: entries, revision: rev)
+                        _ = await (m, c)
+                    }
+                }
                 .task(id: DerivedRefreshKey(revision: gallery.revision, tab: model.selectedTab, backupActive: activity.isRunning || activity.isStarting)) {
                     guard gallery.loaded else { return }
                     let busy = activity.isRunning || activity.isStarting
@@ -68,7 +80,7 @@ struct RootView: View {
                     // Defer full-library Search/Memories/Collections rebuilds while backup is actively uploading
                     // unless the user is viewing that tab; they catch up cleanly when backup ends or on tab switch.
                     if !busy || tab == .search { search.update(entries: entries) }
-                    let refreshMemories = !busy || tab == .gallery
+                    let refreshMemories = !busy || tab == .gallery || tab == .collections
                     let refreshCollections = !busy || tab == .collections
                     async let m: Void = refreshMemories ? memories.refresh(entries: entries, revision: rev) : ()
                     async let c: Void = refreshCollections ? collections.refresh(entries: entries, revision: rev) : ()

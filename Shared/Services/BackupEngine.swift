@@ -905,6 +905,8 @@ final class BackupEngine: @unchecked Sendable {
                 $0.lastSummary = summary
             }
             if userStarted { await announce(summary) }
+            // Launch skipped foreground search indexing expecting this backup to run; resume it when blocked.
+            if PhotoLibraryService.hasAccess { env.search.indexInForeground() }
             return summary
         }
         let claim: () -> Bool = { [self] in

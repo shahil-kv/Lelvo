@@ -197,12 +197,24 @@ struct MainWindowView: View {
         .onChange(of: activity.isRunning || activity.isStarting, initial: true) { _, busy in
             gallery.setBackupActive(busy)
         }
-        .task(id: MacDerivedRefreshKey(revision: gallery.revision, backupActive: activity.isRunning || activity.isStarting)) {
+        .onChange(of: gallery.lockedRevision) { _, _ in
+            guard gallery.loaded else { return }
+            let entries = gallery.entries, rev = gallery.revision
+            search.update(entries: entries)
+            Task {
+                async let idx: Void = index.refresh(entries: entries, revision: rev)
+                async let mem: Void = memories.refresh(entries: entries, revision: rev)
+                _ = await (idx, mem)
+            }
+        }
+        .task(id: MacDerivedRefreshKey(revision: gallery.revision, selection: navigation.selection, backupActive: activity.isRunning || activity.isStarting)) {
             let entries = gallery.entries, rev = gallery.revision
             let busy = activity.isRunning || activity.isStarting
-            let refreshIndex = !busy || navigation.selection != .backup
-            let refreshMemories = gallery.loaded && !busy
-            if refreshMemories { search.update(entries: entries) }
+            let selection = navigation.selection
+            let refreshIndex = !busy || selection != .backup
+            let refreshSearch = gallery.loaded && (!busy || selection != .backup)
+            let refreshMemories = gallery.loaded && (!busy || selection == .library)
+            if refreshSearch { search.update(entries: entries) }
             async let idx: Void = refreshIndex ? index.refresh(entries: entries, revision: rev) : ()
             async let mem: Void = refreshMemories ? memories.refresh(entries: entries, revision: rev) : ()
             _ = await (idx, mem)
@@ -225,6 +237,7 @@ struct MainWindowView: View {
 
     private struct MacDerivedRefreshKey: Equatable {
         let revision: Int
+        let selection: SidebarItem?
         let backupActive: Bool
     }
 

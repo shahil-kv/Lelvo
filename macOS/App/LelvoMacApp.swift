@@ -47,7 +47,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        AppLog.shared.logSync("App: willTerminate (footprint \(AppMemory.footprintMB()) MB, thermal \(AppMemory.thermalStateName()))", level: .info)
+        appLog("App: willTerminate (footprint \(AppMemory.footprintMB()) MB, thermal \(AppMemory.thermalStateName()))")
         TrashSync.shared.stopForegroundPolling()
         let env = AppEnvironment.shared
         env.originalsCache.flush()

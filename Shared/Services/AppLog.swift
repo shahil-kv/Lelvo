@@ -197,9 +197,9 @@ enum AppDiagnostics {
         guard first else { return }
 
         NSSetUncaughtExceptionHandler { exception in
+            // Log only the bounded exception name (never free-form `reason`, which may contain paths or user strings).
             let name = exception.name.rawValue
-            let reason = exception.reason ?? "no reason"
-            AppLog.shared.logSync("Uncaught exception: \(name) — \(reason) (footprint \(AppMemory.footprintMB()) MB)", level: .error)
+            AppLog.shared.logSync("Uncaught exception: \(name) (footprint \(AppMemory.footprintMB()) MB, thermal \(AppMemory.thermalStateName()))", level: .error)
         }
 
         NotificationCenter.default.addObserver(
