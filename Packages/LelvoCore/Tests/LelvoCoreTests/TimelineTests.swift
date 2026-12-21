@@ -326,3 +326,67 @@ import LelvoCore
         #expect(step(2000) == 30 && step(-500) == -30)
     }
 }
+
+
+@Suite struct TimelineRefreshPolicyTests {
+    @Test func defersIncrementalRefreshWhileBackupActiveAndTimelineHidden() {
+        let delay = TimelineRefreshPolicy.delay(
+            elapsedSinceLastFinish: 10,
+            lastDuration: 0.2,
+            entryCount: 20_000,
+            backupActive: true,
+            timelineVisible: false,
+            fullReload: false
+        )
+        #expect(delay == nil)
+    }
+
+    @Test func fullReloadStillRunsWhenBackupActiveAndTimelineHidden() {
+        let delay = TimelineRefreshPolicy.delay(
+            elapsedSinceLastFinish: 10,
+            lastDuration: 0.2,
+            entryCount: 20_000,
+            backupActive: true,
+            timelineVisible: false,
+            fullReload: true
+        )
+        #expect(delay == 0.15)
+    }
+
+    @Test func spacesLargeLibraryRefreshesWhileBackupActiveAndVisible() {
+        // A 2-second merge should wait 8 seconds (4x) from finish, not loop after 0.15 s.
+        let delay = TimelineRefreshPolicy.delay(
+            elapsedSinceLastFinish: 0.5,
+            lastDuration: 2.0,
+            entryCount: 19_675,
+            backupActive: true,
+            timelineVisible: true,
+            fullReload: false
+        )
+        #expect(delay == 7.5)
+    }
+
+    @Test func capsAdaptiveBackoffAtFifteenSecondsDuringBackup() {
+        let delay = TimelineRefreshPolicy.delay(
+            elapsedSinceLastFinish: 0,
+            lastDuration: 6.0,
+            entryCount: 25_000,
+            backupActive: true,
+            timelineVisible: true,
+            fullReload: false
+        )
+        #expect(delay == 15.0)
+    }
+
+    @Test func idleRefreshRunsPromptlyAfterQuietPeriod() {
+        let delay = TimelineRefreshPolicy.delay(
+            elapsedSinceLastFinish: 5.0,
+            lastDuration: 0.2,
+            entryCount: 20_000,
+            backupActive: false,
+            timelineVisible: true,
+            fullReload: false
+        )
+        #expect(delay == 0.15)
+    }
+}

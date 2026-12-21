@@ -52,7 +52,7 @@ final class SearchModel: ObservableObject {
             h.combine(e.date)
             h.combine(e.isFavorite)
             h.combine(e.item?.filename)
-            h.combine(e.item?.albums)
+            if let albums = e.item?.albums, !albums.isEmpty { h.combine(albums) }
         }
         return h.finalize()
     }
@@ -63,7 +63,7 @@ final class SearchModel: ObservableObject {
         let previous = self.lastFingerprint
         let search = AppEnvironment.shared.search!
         corpusTask = Task {
-            let result = await Task.detached(priority: .userInitiated) { () -> (Int, SearchService.Indexes, SearchSuggestions, [String: GalleryEntry])? in
+            let result = await Task.detached(priority: .utility) { () -> (Int, SearchService.Indexes, SearchSuggestions, [String: GalleryEntry])? in
                 let fp = Self.fingerprint(entries)
                 if !force, fp == previous { return nil }
                 let suggested = search.suggestions(for: entries)
@@ -84,6 +84,17 @@ final class SearchModel: ObservableObject {
             }
             run()
         }
+    }
+
+    /// Drops the in-memory inverted indexes under memory pressure when the user isn't actively searching;
+    /// they rebuild automatically on the next Search tab visit or timeline update.
+    func trimMemory() {
+        guard !isSearching else { return }
+        corpusTask?.cancel()
+        corpusTask = nil
+        freeIndex = .empty
+        fullIndex = .empty
+        lastFingerprint = nil
     }
 
     private var warmTask: Task<Void, Never>?

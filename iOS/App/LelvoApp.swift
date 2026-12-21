@@ -17,14 +17,25 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         // Nothing talks to Telegram before a library is set up (D-008); sign-in starts TDLib itself.
         if Prefs.onboardingComplete, env.usesTelegram { env.td.start() }
         let tEnd = CFAbsoluteTimeGetCurrent()
+        AppDiagnostics.install()
+        appLog(AppMemory.deviceSummary())
         appLog(String(format: "Startup: didFinishLaunching %.0f ms (env=%.0f ms, sinceProcess=%.0f ms)",
                       (tEnd - t0) * 1000, (tEnv - t0) * 1000, (tEnd - Self.processStart) * 1000))
         return true
     }
 
+    func applicationWillTerminate(_ application: UIApplication) {
+        appLog("App: willTerminate (footprint \(AppMemory.footprintMB()) MB, thermal \(AppMemory.thermalStateName()))")
+    }
+
     func applicationDidReceiveMemoryWarning(_ application: UIApplication) {
+        let before = AppMemory.footprintMB()
         AppEnvironment.shared.media.trimMemory()
         ThumbnailPipeline.shared.clearMemory()
+        let after = AppMemory.footprintMB()
+        let activity = BackupActivity.shared
+        let state = activity.isRunning ? "running (lanes=\(activity.lanes.count), \(activity.done)/\(activity.total))" : "idle"
+        AppLog.shared.warn("Memory warning: footprint \(before) -> \(after) MB, thermal \(AppMemory.thermalStateName()), backup \(state)")
     }
 }
 
@@ -83,7 +94,11 @@ struct LelvoApp: App {
             case .active:
                 LockedFolderStore.shared.noteBecameActive()
                 // On-device search, places, documents, and memory scoring work offline even without backup connected.
-                if PhotoLibraryService.hasAccess { env.search.indexInForeground() }
+                // Skip starting it right away when auto-backup is about to run so we don't scan 20k+ PHAssets twice
+                // on launch; AutoStart starts search indexing if nothing needs backing up, and BackupEngine starts it
+                // once a backup run finishes.
+                let willAutoBackup = model.onboardingComplete && Prefs.autoBackup && !Prefs.backupPaused && !env.library.hasPendingRestore
+                if PhotoLibraryService.hasAccess, !willAutoBackup { env.search.indexInForeground() }
                 Task.detached(priority: .utility) { HandOffFiles.shared.clearLeftoversOnce() }
                 guard model.onboardingComplete else { return }
                 if env.usesTelegram { env.td.start() }
@@ -125,6 +140,7 @@ struct LelvoApp: App {
                 // force Face ID on every peek (Ente/Google wait for real background + grace).
                 TrashSync.shared.stopForegroundPolling()
             case .background:
+                appLog("App: entered background (footprint \(AppMemory.footprintMB()) MB, thermal \(AppMemory.thermalStateName()))")
                 TrashSync.shared.stopForegroundPolling()
                 LockedFolderStore.shared.noteEnteredBackground()
                 Task.detached(priority: .userInitiated) { await TrashSync.shared.send(); await MetaSync.shared.send() }

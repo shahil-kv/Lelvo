@@ -113,6 +113,9 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     @Published private(set) var revision = 0
     /// Bumped whenever `sections` changes (reload or regrouping), for views that mirror them.
     @Published private(set) var sectionsRevision = 0
+    /// Bumped whenever Locked Folder filtering changes `entries`, so derived views purge locked items immediately
+    /// even when ordinary backup refreshes are deferred.
+    @Published private(set) var lockedRevision = 0
     @Published var authorization = PhotoLibraryService.authorizationStatus
 
     private let env = AppEnvironment.shared
@@ -122,6 +125,12 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     private var pending = TimelineSource.Changes()
     /// One refresh at a time: each compares against what the one before it showed.
     private var refreshing = false, refreshAgain = false
+    /// Whether the user is viewing a timeline-backed tab (not the Backup tab or backgrounded).
+    private var timelineVisible = true
+    /// Whether a backup run is actively uploading or starting.
+    private var backupActive = false
+    /// Duration of the previous `refreshOnce` pass, used to space refreshes so slow merges never loop back-to-back.
+    private var lastRefreshDuration: TimeInterval = 0
     private var observer: NSObjectProtocol?
     private var lockedObserver: NSObjectProtocol?
     private var grouping: Grouping = .day
@@ -224,13 +233,39 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
     }
 
+    /// Updates whether the user is currently viewing a timeline-backed screen; flushes deferred changes when shown.
+    func setTimelineVisible(_ visible: Bool) {
+        guard visible != timelineVisible else { return }
+        timelineVisible = visible
+        if visible { flushDeferredIfNeeded() }
+    }
+
+    /// Updates whether a backup is active; flushes deferred changes once the backup stops.
+    func setBackupActive(_ active: Bool) {
+        guard active != backupActive else { return }
+        backupActive = active
+        if !active { flushDeferredIfNeeded() }
+    }
+
+    private func flushDeferredIfNeeded() {
+        guard !pending.isEmpty else { return }
+        scheduleReload()
+    }
+
     /// Throttled, not debounced: during a backup the store changes every second, and a debounce would keep
-    /// postponing the reload; this reloads at most every 1.5 s and never starves.
+    /// postponing the reload; when the Backup tab is open we defer refreshes until backup ends or the user
+    /// switches back, and when the grid is visible we space refreshes based on how long the last merge took.
     func scheduleReload() {
         guard reloadTask == nil else { return }
-        // First change after a quiet moment shows almost at once (e.g. green ticks after linking); during a busy
-        // backup, reloads are spaced 1.5 s apart.
-        let wait = max(0.15, 1.5 - Date().timeIntervalSince(lastReload))
+        let full = pending.everything || !loaded
+        guard let wait = TimelineRefreshPolicy.delay(
+            elapsedSinceLastFinish: Date().timeIntervalSince(lastReload),
+            lastDuration: lastRefreshDuration,
+            entryCount: entries.count,
+            backupActive: backupActive,
+            timelineVisible: timelineVisible,
+            fullReload: full
+        ) else { return }
         reloadTask = Task {
             try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
             reloadTask = nil
@@ -261,7 +296,6 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     private func refreshOnce() async {
-        lastReload = Date()
         authorization = PhotoLibraryService.authorizationStatus
         registerForChangesIfNeeded()
         var changes = pending
@@ -282,8 +316,13 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             let sections = old.flatMap { Self.sections($0.sections, refilledFrom: $0.entries, with: visible) }
             return (merged, visible, sections ?? Self.group(visible, grouping: grouping))
         }.value
+        // Measure completion time and duration *after* the work finishes so a slow merge doesn't immediately
+        // re-trigger after 0.15 s in a back-to-back CPU loop.
+        let finished = Date()
+        let took = finished.timeIntervalSince(started)
+        lastReload = finished
+        lastRefreshDuration = took
         // Slow refreshes are what made the timeline stutter during backups in large libraries (#25).
-        let took = Date().timeIntervalSince(started)
         if changes.everything || took > 0.1 {
             appLog(String(format: "Timeline refresh (%@) took %.0f ms for %d entries", changes.everything ? "full" : "changes",
                           took * 1000, result?.visible.count ?? self.entries.count))
@@ -332,6 +371,7 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             self.sections = sections
             sectionsRevision += 1
             revision += 1
+            lockedRevision += 1
             loaded = true
         }
     }
@@ -466,6 +506,7 @@ actor TimelineSource {
         var everything = false
         var itemIds = Set<String>()
         var photoChanges: [PHChange] = []
+        var isEmpty: Bool { !everything && itemIds.isEmpty && photoChanges.isEmpty }
     }
 
     private var fetch: PHFetchResult<PHAsset>?

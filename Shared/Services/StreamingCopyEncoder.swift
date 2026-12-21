@@ -6,11 +6,58 @@ import LelvoCore
 /// and 60 fps, SDR, `moov` first. Stereo AAC sound is copied untouched; anything else becomes 48 kHz stereo AAC. Apple's export presets can't set a bitrate (their 1080p HEVC is ~9 Mbit/s,
 /// more than Telegram delivers to free accounts), so this reads and writes the frames itself.
 enum StreamingCopyEncoder {
+    /// Only one HEVC video encode at a time across the parallel upload lanes so two AVAssetReader/AVAssetWriter
+    /// pipelines never stack memory and trigger an iOS Jetsam kill.
+    private static let gate = EncodeGate()
+
     static func encode(_ asset: AVAsset, to url: URL) async throws -> (url: URL, width: Int, height: Int) {
+        try await gate.acquire()
+        defer { Task { await gate.release() } }
+        try Task.checkCancellation()
         try? FileManager.default.removeItem(at: url)
+        let ramBefore = AppMemory.footprintMB()
         let job = try await Job(asset: asset, url: url)
         try await withTaskCancellationHandler { try await job.run() } onCancel: { job.cancel() }
+        let ramAfter = AppMemory.footprintMB()
+        if ramAfter >= 200 || ramAfter - ramBefore >= 40 {
+            appLog("Fast version encode memory: \(ramBefore) -> \(ramAfter) MB (thermal \(AppMemory.thermalStateName()))")
+        }
         return (url, job.width, job.height)
+    }
+
+    private actor EncodeGate {
+        private var busy = false
+        private var waiters: [(id: UUID, cont: CheckedContinuation<Void, Error>)] = []
+
+        func acquire() async throws {
+            if !busy {
+                busy = true
+                return
+            }
+            let id = UUID()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                    waiters.append((id, cont))
+                }
+            } onCancel: {
+                Task { await self.cancelWaiter(id) }
+            }
+        }
+
+        private func cancelWaiter(_ id: UUID) {
+            guard let idx = waiters.firstIndex(where: { $0.id == id }) else { return }
+            let waiter = waiters.remove(at: idx)
+            waiter.cont.resume(throwing: CancellationError())
+        }
+
+        func release() {
+            if !waiters.isEmpty {
+                let next = waiters.removeFirst()
+                next.cont.resume()
+            } else {
+                busy = false
+            }
+        }
     }
 
     /// Owns the reader and writer; AVFoundation drives them from its own queues.
@@ -205,17 +252,22 @@ enum StreamingCopyEncoder {
                     let input: AVAssetWriterInput = audio ? audioIn! : videoIn
                     let output: AVAssetReaderOutput = audio ? audioOut! : videoOut
                     while input.isReadyForMoreMediaData {
-                        guard reader.status == .reading, let sample = output.copyNextSampleBuffer() else {
-                            input.markAsFinished()
-                            finish(id)
-                            return
+                        // Drain per-frame Objective-C / CoreVideo autoreleased objects immediately on the pump queue.
+                        let shouldContinue: Bool = autoreleasepool {
+                            guard reader.status == .reading, let sample = output.copyNextSampleBuffer() else {
+                                input.markAsFinished()
+                                finish(id)
+                                return false
+                            }
+                            if !input.append(sample) {
+                                reader.cancelReading()
+                                input.markAsFinished()
+                                finish(id)
+                                return false
+                            }
+                            return true
                         }
-                        if !input.append(sample) {
-                            reader.cancelReading()
-                            input.markAsFinished()
-                            finish(id)
-                            return
-                        }
+                        if !shouldContinue { return }
                     }
                 }
             }
