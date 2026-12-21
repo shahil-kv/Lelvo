@@ -48,12 +48,30 @@ struct RootView: View {
                 .environmentObject(memories)
                 .environmentObject(collections)
                 .environmentObject(search)
-                .task(id: gallery.revision) {
+                .onChange(of: model.selectedTab, initial: true) { _, tab in
+                    gallery.setTimelineVisible(tab != .backup && scenePhase == .active)
+                }
+                .onChange(of: scenePhase, initial: true) { _, phase in
+                    gallery.setTimelineVisible(model.selectedTab != .backup && phase == .active)
+                }
+                .onChange(of: activity.isRunning || activity.isStarting, initial: true) { _, busy in
+                    gallery.setBackupActive(busy)
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                    if model.selectedTab != .search { search.trimMemory() }
+                }
+                .task(id: DerivedRefreshKey(revision: gallery.revision, tab: model.selectedTab, backupActive: activity.isRunning || activity.isStarting)) {
                     guard gallery.loaded else { return }
+                    let busy = activity.isRunning || activity.isStarting
+                    let tab = model.selectedTab
                     let entries = gallery.entries, rev = gallery.revision
-                    search.update(entries: entries)
-                    async let m: Void = memories.refresh(entries: entries, revision: rev)
-                    async let c: Void = collections.refresh(entries: entries, revision: rev)
+                    // Defer full-library Search/Memories/Collections rebuilds while backup is actively uploading
+                    // unless the user is viewing that tab; they catch up cleanly when backup ends or on tab switch.
+                    if !busy || tab == .search { search.update(entries: entries) }
+                    let refreshMemories = !busy || tab == .gallery
+                    let refreshCollections = !busy || tab == .collections
+                    async let m: Void = refreshMemories ? memories.refresh(entries: entries, revision: rev) : ()
+                    async let c: Void = refreshCollections ? collections.refresh(entries: entries, revision: rev) : ()
                     _ = await (m, c)
                 }
                 .modifier(DemoBannerAbove(active: model.onboardingComplete && DemoMode.isActive))
@@ -115,6 +133,12 @@ struct RootView: View {
             IdleTimerHold.reapply()
         }
     }
+}
+
+private struct DerivedRefreshKey: Equatable {
+    let revision: Int
+    let tab: AppModel.Tab
+    let backupActive: Bool
 }
 
 private extension View {

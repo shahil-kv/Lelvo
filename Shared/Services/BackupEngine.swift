@@ -933,11 +933,30 @@ final class BackupEngine: @unchecked Sendable {
         }
         gate.withLock { pauseRequested = false; switchStopRequested = false; frozenStopRequested = false; runStopCause = nil; heartbeat = RunHeartbeat(startedAt: Date()) }
         // Beats while the process is awake; a long gap between beats means iOS suspended it.
+        // Also tracks peak RAM footprint and logs a warning if memory climbs into the Jetsam danger zone.
+        let peakRAM = PeakMemoryTracker()
         let beating = Task.detached { [weak self] in
+            var lastMemWarn = Date.distantPast
+            var lastWarnedMB = 0
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 guard let self else { return }
                 self.gate.withLock { self.heartbeat.beat(at: Date()) }
+                let mb = AppMemory.footprintMB()
+                let peak = peakRAM.record(mb)
+                let now = Date()
+                if (mb >= 350 || (lastWarnedMB > 0 && mb >= lastWarnedMB + 100)),
+                   now.timeIntervalSince(lastMemWarn) >= 30 {
+                    lastMemWarn = now
+                    lastWarnedMB = mb
+                    let lanes = await MainActor.run {
+                        BackupActivity.shared.lanes.values
+                            .map { $0.sent > 0 ? "uploading" : "preparing" }
+                            .sorted()
+                            .joined(separator: "+")
+                    }
+                    AppLog.shared.warn("High memory during backup: footprint \(mb) MB (peak \(peak) MB), thermal \(AppMemory.thermalStateName()), lanes=\(lanes.isEmpty ? "none" : lanes)")
+                }
             }
         }
         defer { beating.cancel() }
@@ -1035,7 +1054,9 @@ final class BackupEngine: @unchecked Sendable {
             a.failed = 0
             a.beginEstimate(photos: photoCount, videos: videoItems.count, videoSeconds: videoSeconds)
         }
-        appLog("Backup run: \(total) items queued\(initialDeferredVideos > 0 ? " (\(initialDeferredVideos) videos waiting for Wi-Fi)" : "")")
+        let startMB = AppMemory.footprintMB()
+        _ = peakRAM.record(startMB)
+        appLog("Backup run: \(total) items queued\(initialDeferredVideos > 0 ? " (\(initialDeferredVideos) videos waiting for Wi-Fi)" : "") (footprint \(startMB) MB, thermal \(AppMemory.thermalStateName()))")
         debugLog({
             let net = NetworkStatus.shared
             let freeMB = (CloudUploader.freeSpace(at: FileManager.default.temporaryDirectory) ?? 0) >> 20
@@ -1162,7 +1183,9 @@ final class BackupEngine: @unchecked Sendable {
         }
         let final = summary
         await publish { a in a.isRunning = false; a.lastSummary = final; a.message = final.text; a.lanes = [:]; a.notice = nil; a.videosWaitingForWiFi = 0 }
-        appLog("Backup run finished: \(summary.text)")
+        let endMB = AppMemory.footprintMB()
+        let peakMB = peakRAM.record(endMB)
+        appLog("Backup run finished: \(summary.text) (footprint \(endMB) MB, peak \(peakMB) MB, thermal \(AppMemory.thermalStateName()))")
         if userStarted { await announce(final) }
         let shouldRerun = gate.withLock { () -> Bool in
             defer { rerunNeeded = false }

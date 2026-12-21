@@ -282,7 +282,7 @@ struct NativePhotoGrid: UIViewRepresentable {
         }
 
         private func apply(_ list: [GallerySection], in cv: UICollectionView, keepTopTile: Bool) {
-            GridSnapshot.build(list, task: &snapshotBuild) { [weak self] built in
+            GridSnapshot.build(list, existingSectionIds: keepTopTile ? [] : sectionIds, existingSections: keepTopTile ? [:] : sections, task: &snapshotBuild) { [weak self] built in
                 guard let self else { return }
                 // Taken here, not when the build started: a large library builds in the background, and the user may
                 // have scrolled since.
@@ -291,7 +291,9 @@ struct NativePhotoGrid: UIViewRepresentable {
                     self.entries = built.entries
                     self.sections = built.sections
                     self.sectionIds = built.sectionIds
-                    self.dataSource?.apply(built.snapshot, animatingDifferences: false)
+                    if let snapshot = built.snapshot {
+                        self.dataSource?.apply(snapshot, animatingDifferences: false)
+                    }
                     self.restore(keep, in: cv)
                     self.refreshMarks(cv, force: true)
                     // Same ids with new content (e.g. a backup finished): update visible tiles and headers in place.

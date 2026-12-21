@@ -316,7 +316,12 @@ enum AutoStart {
         guard env.isConfigured, !activity.isRunning, !activity.isStarting, !env.engine.isRunning,
               ContinuedBackup.foregroundTask == nil, !looking,
               Date().timeIntervalSince(lastStart) > 5 * 60,
-              env.engine.blocker() == nil else { return }
+              env.engine.blocker() == nil else {
+            if !activity.isRunning, !activity.isStarting, !env.engine.isRunning, PhotoLibraryService.hasAccess {
+                env.search.indexInForeground()
+            }
+            return
+        }
         looking = true
         Task.detached(priority: .utility) {
             // Photos' change history: cheap when nothing changed, unlike reading the whole library.
@@ -327,6 +332,7 @@ enum AutoStart {
             guard waiting > 0 else {
                 await MainActor.run { looking = false }
                 appLog("Auto-start on open: nothing new")
+                if PhotoLibraryService.hasAccess { env.search.indexInForeground() }
                 return
             }
             appLog("Auto-start on open: \(fresh) new photos, \(waiting) waiting")

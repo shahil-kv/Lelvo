@@ -1,5 +1,6 @@
 import Foundation
 import os
+import Darwin.Mach
 import LelvoCore
 
 /// Small on-device log (no analytics, never leaves the phone unless the user shares it).
@@ -48,24 +49,36 @@ final class AppLog: @unchecked Sendable {
     func log(_ message: String, level: Level = .info) {
         let now = Date()
         queue.async { [self] in
-            let clean = Redactor.redact(message, extraSecrets: currentSecrets())
-            osLog.log("\(level.rawValue, privacy: .public) \(clean, privacy: .private)")
-            let line = "\(formatter.string(from: now)) [\(level.rawValue)] \(clean)\n"
-            #if DEBUG
-            print(line, terminator: "") // visible in a live device console (devicectl --console)
-            #endif
-            let fm = FileManager.default
-            if let size = (try? fm.attributesOfItem(atPath: fileURL.path)[.size] as? NSNumber)?.intValue, size > maxBytes {
-                let old = fileURL.deletingPathExtension().appendingPathExtension("old.log")
-                try? fm.removeItem(at: old)
-                try? fm.moveItem(at: fileURL, to: old)
-            }
-            if !fm.fileExists(atPath: fileURL.path) { fm.createFile(atPath: fileURL.path, contents: nil) }
-            if let h = try? FileHandle(forWritingTo: fileURL) {
-                _ = try? h.seekToEnd()
-                try? h.write(contentsOf: Data(line.utf8))
-                try? h.close()
-            }
+            writeLine(message, level: level, at: now)
+        }
+    }
+
+    /// Writes synchronously to disk before the process terminates (uncaught exceptions, willTerminate).
+    func logSync(_ message: String, level: Level = .error) {
+        let now = Date()
+        queue.sync { [self] in
+            writeLine(message, level: level, at: now)
+        }
+    }
+
+    private func writeLine(_ message: String, level: Level, at now: Date) {
+        let clean = Redactor.redact(message, extraSecrets: currentSecrets())
+        osLog.log("\(level.rawValue, privacy: .public) \(clean, privacy: .private)")
+        let line = "\(formatter.string(from: now)) [\(level.rawValue)] \(clean)\n"
+        #if DEBUG
+        print(line, terminator: "") // visible in a live device console (devicectl --console)
+        #endif
+        let fm = FileManager.default
+        if let size = (try? fm.attributesOfItem(atPath: fileURL.path)[.size] as? NSNumber)?.intValue, size > maxBytes {
+            let old = fileURL.deletingPathExtension().appendingPathExtension("old.log")
+            try? fm.removeItem(at: old)
+            try? fm.moveItem(at: fileURL, to: old)
+        }
+        if !fm.fileExists(atPath: fileURL.path) { fm.createFile(atPath: fileURL.path, contents: nil) }
+        if let h = try? FileHandle(forWritingTo: fileURL) {
+            _ = try? h.seekToEnd()
+            try? h.write(contentsOf: Data(line.utf8))
+            try? h.close()
         }
     }
 
@@ -104,6 +117,110 @@ func debugLog(_ message: @autoclosure () -> String) {
     #if DEBUG
     AppLog.shared.log("[DBG] \(message())")
     #endif
+}
+
+/// Process memory & device diagnostics (no personal data) so support logs pinpoint OOM/Jetsam and thermal issues.
+enum AppMemory {
+    /// Current physical memory footprint in MB (`task_vm_info.phys_footprint`), the exact metric iOS Jetsam enforces.
+    static func footprintMB() -> Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let kr: kern_return_t = withUnsafeMutablePointer(to: &info) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return 0 }
+        return Int(info.phys_footprint / 1_048_576)
+    }
+
+    /// Total physical RAM of the device in GB.
+    static func totalRAMGB() -> Double {
+        Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0
+    }
+
+    static func thermalStateName() -> String {
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: return "nominal"
+        case .fair: return "fair"
+        case .serious: return "serious"
+        case .critical: return "critical"
+        @unknown default: return "unknown"
+        }
+    }
+
+    /// Compact, PII-free startup summary: app version/build, OS version, RAM tier, initial footprint, thermal state.
+    static func deviceSummary() -> String {
+        let info = Bundle.main.infoDictionary
+        let ver = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        #if os(iOS)
+        let osName = "iOS"
+        #else
+        let osName = "macOS"
+        #endif
+        let osVer = os.patchVersion > 0
+            ? "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
+            : "\(os.majorVersion).\(os.minorVersion)"
+        return String(format: "Device: Lelvo %@ (%@), %@ %@, RAM %.1f GB, footprint %d MB, thermal %@",
+                      ver, build, osName, osVer, totalRAMGB(), footprintMB(), thermalStateName())
+    }
+}
+
+/// Thread-safe peak memory tracker for a backup run.
+final class PeakMemoryTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var peak = 0
+
+    @discardableResult
+    func record(_ mb: Int) -> Int {
+        lock.withLock {
+            if mb > peak { peak = mb }
+            return peak
+        }
+    }
+}
+
+/// Installs PII-free crash/thermal diagnostics once per process so support logs capture unexpected exits and heat spikes.
+enum AppDiagnostics {
+    private static let lock = NSLock()
+    private static var installed = false
+    private static var lastThermal = ProcessInfo.processInfo.thermalState
+
+    static func install() {
+        let first = lock.withLock { () -> Bool in
+            guard !installed else { return false }
+            installed = true
+            return true
+        }
+        guard first else { return }
+
+        NSSetUncaughtExceptionHandler { exception in
+            let name = exception.name.rawValue
+            let reason = exception.reason ?? "no reason"
+            AppLog.shared.logSync("Uncaught exception: \(name) — \(reason) (footprint \(AppMemory.footprintMB()) MB)", level: .error)
+        }
+
+        NotificationCenter.default.addObserver(
+            forName: ProcessInfo.thermalStateDidChangeNotification,
+            object: nil,
+            queue: nil
+        ) { _ in
+            let next = ProcessInfo.processInfo.thermalState
+            let prev = lock.withLock { () -> ProcessInfo.ThermalState in
+                let old = lastThermal
+                lastThermal = next
+                return old
+            }
+            guard next != prev else { return }
+            if next == .serious || next == .critical {
+                AppLog.shared.warn("Thermal state rose to \(AppMemory.thermalStateName()) (footprint \(AppMemory.footprintMB()) MB)")
+            } else if prev == .serious || prev == .critical {
+                appLog("Thermal state cooled to \(AppMemory.thermalStateName()) (footprint \(AppMemory.footprintMB()) MB)")
+            }
+        }
+    }
 }
 
 extension URL {

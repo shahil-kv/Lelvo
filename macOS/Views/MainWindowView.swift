@@ -169,6 +169,7 @@ final class MacLibraryIndex: ObservableObject {
 struct MainWindowView: View {
     @EnvironmentObject private var navigation: MacNavigation
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var activity: BackupActivity
     /// Telegram was picked in the chooser; its sign-in opens once the chooser sheet has gone.
     @State private var signInAfterChooser = false
     @StateObject private var gallery = GalleryModel()
@@ -190,11 +191,20 @@ struct MainWindowView: View {
         .environmentObject(search)
         .frame(minWidth: 900, minHeight: 600)
         .task { if !gallery.loaded { await gallery.reload() } }
-        .task(id: gallery.revision) {
+        .onChange(of: navigation.selection, initial: true) { _, sel in
+            gallery.setTimelineVisible(sel != .backup)
+        }
+        .onChange(of: activity.isRunning || activity.isStarting, initial: true) { _, busy in
+            gallery.setBackupActive(busy)
+        }
+        .task(id: MacDerivedRefreshKey(revision: gallery.revision, backupActive: activity.isRunning || activity.isStarting)) {
             let entries = gallery.entries, rev = gallery.revision
-            if gallery.loaded { search.update(entries: entries) }
-            async let idx: Void = index.refresh(entries: entries, revision: rev)
-            async let mem: Void = gallery.loaded ? memories.refresh(entries: entries, revision: rev) : ()
+            let busy = activity.isRunning || activity.isStarting
+            let refreshIndex = !busy || navigation.selection != .backup
+            let refreshMemories = gallery.loaded && !busy
+            if refreshMemories { search.update(entries: entries) }
+            async let idx: Void = refreshIndex ? index.refresh(entries: entries, revision: rev) : ()
+            async let mem: Void = refreshMemories ? memories.refresh(entries: entries, revision: rev) : ()
             _ = await (idx, mem)
         }
         .sheet(isPresented: $model.showStorageChooser, onDismiss: {
@@ -211,6 +221,11 @@ struct MainWindowView: View {
                 .environmentObject(model)
                 .frame(minWidth: 820, minHeight: 640)
         }
+    }
+
+    private struct MacDerivedRefreshKey: Equatable {
+        let revision: Int
+        let backupActive: Bool
     }
 
     @ViewBuilder private var detail: some View {
