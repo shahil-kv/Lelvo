@@ -152,15 +152,21 @@ final class FolderImportSource: ImportSource, @unchecked Sendable {
             let output = try FileHandle(forWritingTo: dest)
             defer { try? output.close() }
             var hasher = SHA256()
-            var crc = CRC32()
+            var copied: Int64 = 0
             while true {
-                let chunk = try input.read(upToCount: 1 << 20) ?? Data()
-                if chunk.isEmpty { break }
-                try output.write(contentsOf: chunk)
-                hasher.update(data: chunk)
-                crc.update(chunk)
+                let done: Bool = try autoreleasepool {
+                    let chunk = try input.read(upToCount: 1 << 20) ?? Data()
+                    if chunk.isEmpty { return true }
+                    try output.write(contentsOf: chunk)
+                    hasher.update(data: chunk)
+                    copied += Int64(chunk.count)
+                    return false
+                }
+                if done { break }
             }
-            guard crc.value == entry.crc32 else { throw ZipError.crcMismatch(entry.path) }
+            guard copied == entry.size, try fingerprint(dest, size: copied) == entry.crc32 else {
+                throw ZipError.crcMismatch(entry.path)
+            }
             return hasher.finalize().map { String(format: "%02x", $0) }.joined()
         } catch {
             try? fm.removeItem(at: dest)
@@ -208,8 +214,8 @@ final class FolderImportSource: ImportSource, @unchecked Sendable {
             if values?.isDirectory == true { continue }
             guard let relative = relativePath(of: item, under: root), let child = file(relative) else { continue }
             let size = Int64(values?.fileSize ?? 0)
-            guard let crc = try? checksum(child) else { unreadable += 1; continue }
-            entries.append(ZipEntry(path: relative, compressedSize: size, size: size, crc32: crc, method: 0,
+            guard let fp = try? fingerprint(child, size: size) else { unreadable += 1; continue }
+            entries.append(ZipEntry(path: relative, compressedSize: size, size: size, crc32: fp, method: 0,
                                     localHeaderOffset: 0, modified: values?.contentModificationDate))
         }
         if unreadable > 0 { appLog("Import couldn't read \(unreadable) files in a folder") }
@@ -224,14 +230,35 @@ final class FolderImportSource: ImportSource, @unchecked Sendable {
         return String(path.dropFirst(prefix.count))
     }
 
-    private func checksum(_ file: URL) throws -> UInt32 {
-        let handle = try FileHandle(forReadingFrom: file)
-        defer { try? handle.close() }
+    /// Fast content fingerprint for folder scans: hashes file size + up to 64 KB from the start and 64 KB from the end
+    /// via POSIX `pread` (max 128 KB read per file, zero NSData allocations). Avoids reading gigabytes of video files
+    /// just to catalogue a folder; full SHA-256 is computed lazily when each file is extracted for upload.
+    private func fingerprint(_ file: URL, size: Int64) throws -> UInt32 {
+        let fd = open(file.path, O_RDONLY)
+        guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        defer { close(fd) }
         var crc = CRC32()
-        while true {
-            let chunk = try handle.read(upToCount: 1 << 20) ?? Data()
-            if chunk.isEmpty { break }
-            crc.update(chunk)
+        withUnsafeBytes(of: size.littleEndian) { crc.update(Data($0)) }
+        let sampleCap = 64 << 10
+        let headLen = Int(min(size, Int64(sampleCap)))
+        var buf = [UInt8](repeating: 0, count: sampleCap)
+        if headLen > 0 {
+            let n = buf.withUnsafeMutableBytes { ptr -> Int in
+                guard let base = ptr.baseAddress else { return 0 }
+                return pread(fd, base, headLen, 0)
+            }
+            if n < 0 { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+            if n > 0 { crc.update(Data(buf[0..<n])) }
+        }
+        if size > Int64(sampleCap) {
+            let tailOffset = max(Int64(sampleCap), size - Int64(sampleCap))
+            let tailLen = Int(size - tailOffset)
+            let n = buf.withUnsafeMutableBytes { ptr -> Int in
+                guard let base = ptr.baseAddress else { return 0 }
+                return pread(fd, base, tailLen, off_t(tailOffset))
+            }
+            if n < 0 { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+            if n > 0 { crc.update(Data(buf[0..<n])) }
         }
         return crc.value
     }

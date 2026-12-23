@@ -40,8 +40,13 @@ public struct MultipartBody {
 
         let input = try FileHandle(forReadingFrom: file.fileURL)
         defer { try? input.close() }
-        while let chunk = try input.read(upToCount: 1 << 20), !chunk.isEmpty {
-            try out.write(contentsOf: chunk)
+        while true {
+            let done: Bool = try autoreleasepool {
+                guard let chunk = try input.read(upToCount: 1 << 20), !chunk.isEmpty else { return true }
+                try out.write(contentsOf: chunk)
+                return false
+            }
+            if done { break }
         }
         try out.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
         return Int64(try out.offset())

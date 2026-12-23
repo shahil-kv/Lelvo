@@ -34,7 +34,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         ThumbnailPipeline.shared.clearMemory()
         let after = AppMemory.footprintMB()
         let activity = BackupActivity.shared
-        let state = activity.isRunning ? "running (lanes=\(activity.lanes.count), \(activity.done)/\(activity.total))" : "idle"
+        let state = activity.isRunning ? "running (lanes=\(activity.diagnosticLanes), \(activity.done)/\(activity.total))" : "idle"
         AppLog.shared.warn("Memory warning: footprint \(before) -> \(after) MB, thermal \(AppMemory.thermalStateName()), backup \(state)")
     }
 }

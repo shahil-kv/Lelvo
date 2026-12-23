@@ -481,9 +481,22 @@ final class TakeoutImporter: ObservableObject {
             let accessed = url.startAccessingSecurityScopedResource()
             defer { if accessed { url.stopAccessingSecurityScopedResource() } }
             let source = try OpenedImport.open(url: url, id: UUID().uuidString.lowercased())
-            // Two copies of the same zip (same name and size) are one source. Folders can share a name.
+            // Two copies of the same zip (same name and size) are one source.
             if source.kind == "zip", seen.contains(where: { $0.kind == "zip" && $0.name == source.name && $0.size == source.byteCount }) {
                 continue
+            }
+            // Two copies of the exact same folder path are one source (different folders with the same name still both stay).
+            if source.kind == "folder" {
+                let targetPath = url.resolvingSymlinksInPath().standardizedFileURL.path
+                let alreadyAdded = seen.contains { existing in
+                    guard existing.kind == "folder", existing.name == source.name else { return false }
+                    var stale = false
+                    guard let existingURL = try? URL(resolvingBookmarkData: existing.bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) else {
+                        return false
+                    }
+                    return existingURL.resolvingSymlinksInPath().standardizedFileURL.path == targetPath
+                }
+                if alreadyAdded { continue }
             }
             let bookmark = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
             let record = ImportSourceRecord(id: source.id, kind: source.kind, name: source.name, bookmark: bookmark,

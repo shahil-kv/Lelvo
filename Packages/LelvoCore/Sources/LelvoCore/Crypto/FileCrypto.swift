@@ -51,9 +51,13 @@ public enum FileCrypto {
         defer { try? writer.close() }
         let encryptor = try Encryptor(input: input, masterKey: masterKey, chunkSize: chunkSize, fileSalt: fileSalt, nonces: nonces)
         while true {
-            let bytes = try encryptor.read(upToCount: 8 << 20)
-            if bytes.isEmpty { break }
-            try writer.write(contentsOf: bytes)
+            let done: Bool = try autoreleasepool {
+                let bytes = try encryptor.read(upToCount: 8 << 20)
+                if bytes.isEmpty { return true }
+                try writer.write(contentsOf: bytes)
+                return false
+            }
+            if done { break }
         }
     }
 
@@ -213,20 +217,22 @@ public enum FileCrypto {
         /// known after reading ahead, as in `encrypt`.
         private func sealNext() throws -> Bool {
             guard !finished else { return false }
-            let chunk = try current ?? (reader.read(upToCount: chunkSize) ?? Data())
-            let next = chunk.count == chunkSize ? (try reader.read(upToCount: chunkSize) ?? Data()) : Data()
-            let isFinal = next.isEmpty
-            let nonce = try resumeNonce ?? nonces.map { try AES.GCM.Nonce(data: $0[Int(index)]) } ?? AES.GCM.Nonce()
-            let box = try AES.GCM.seal(chunk, using: key, nonce: nonce, authenticating: aad(header: header, index: index, final: isFinal))
-            guard let combined = box.combined else { throw CryptoError.badFormat }
-            pending = combined
-            pendingStart = resumeSkip
-            resumeNonce = nil
-            resumeSkip = 0
-            current = next
-            index += 1
-            finished = isFinal
-            return true
+            return try autoreleasepool {
+                let chunk = try current ?? (reader.read(upToCount: chunkSize) ?? Data())
+                let next = chunk.count == chunkSize ? (try reader.read(upToCount: chunkSize) ?? Data()) : Data()
+                let isFinal = next.isEmpty
+                let nonce = try resumeNonce ?? nonces.map { try AES.GCM.Nonce(data: $0[Int(index)]) } ?? AES.GCM.Nonce()
+                let box = try AES.GCM.seal(chunk, using: key, nonce: nonce, authenticating: aad(header: header, index: index, final: isFinal))
+                guard let combined = box.combined else { throw CryptoError.badFormat }
+                pending = combined
+                pendingStart = resumeSkip
+                resumeNonce = nil
+                resumeSkip = 0
+                current = next
+                index += 1
+                finished = isFinal
+                return true
+            }
         }
     }
 
@@ -251,18 +257,21 @@ public enum FileCrypto {
         var index: UInt64 = 0
         var current = try reader.read(upToCount: sealedChunk) ?? Data()
         while true {
-            guard current.count >= overheadPerChunk else { throw CryptoError.truncated }
-            let next = current.count == sealedChunk ? (try reader.read(upToCount: sealedChunk) ?? Data()) : Data()
-            let isFinal = next.isEmpty
-            do {
-                let box = try AES.GCM.SealedBox(combined: current)
-                let plain = try AES.GCM.open(box, using: key, authenticating: aad(header: Data(h), index: index, final: isFinal))
-                try writer.write(contentsOf: plain)
-            } catch {
-                throw CryptoError.wrongPassphraseOrCorrupt
+            let isFinal: Bool = try autoreleasepool {
+                guard current.count >= overheadPerChunk else { throw CryptoError.truncated }
+                let next = current.count == sealedChunk ? (try reader.read(upToCount: sealedChunk) ?? Data()) : Data()
+                let finalChunk = next.isEmpty
+                do {
+                    let box = try AES.GCM.SealedBox(combined: current)
+                    let plain = try AES.GCM.open(box, using: key, authenticating: aad(header: Data(h), index: index, final: finalChunk))
+                    try writer.write(contentsOf: plain)
+                } catch {
+                    throw CryptoError.wrongPassphraseOrCorrupt
+                }
+                current = next
+                return finalChunk
             }
             if isFinal { break }
-            current = next
             index += 1
         }
     }

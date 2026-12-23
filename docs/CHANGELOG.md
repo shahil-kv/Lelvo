@@ -4,10 +4,13 @@ What's new in Lelvo for iPhone, Mac and Android, newest first. Get Lelvo on the
 [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone, or download Mac and Android builds
 from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
-## 1.4.4, 2026-12-21
+## 1.4.4, 2026-12-23
 
-- **Smoother, cooler backups for large libraries (iPhone, iPad & Mac):** fixes UI lag, high CPU, phone heat, and out-of-memory crashes during active backups on libraries with 10,000+ photos and videos by skipping redundant grid snapshot rebuilds when item IDs haven't changed, deferring timeline/search/memories/collections refreshes while on the Backup tab, spacing visible timeline refreshes adaptively, and serializing fast-version video encodes with per-frame memory draining.
-- **Better on-device diagnostics (iPhone, iPad & Mac):** adds privacy-safe memory footprint, thermal state, and lifecycle diagnostics to the local support log so future stability issues can be diagnosed quickly.
+- **Fixed large-video out-of-memory crashes & smoother large-library backups (iPhone, iPad & Mac):** fixes Jetsam OOM crashes when preparing multi-GB videos by eliminating autoreleased `NSData` buildup across hashing, PhotoKit export, encryption, uploads, and imports; scales in-memory image caches to device RAM for 3–6 GB iPhones; skips redundant grid snapshot rebuilds during backup; defers timeline/search/memories/collections refreshes while on the Backup tab; and serializes fast-version video encodes.
+- **Instant folder import & duplicate prevention (iPhone, iPad & Mac):** replaces full-file folder scanning with a fast 128 KB head-and-tail fingerprint so selecting folders with large videos finishes immediately without hanging on `Reading…` or crashing, and prevents adding the same folder twice.
+- **Video & photo preview before deleting (iPhone, iPad, Mac & Android):** tap any thumbnail or row in **Collections → Largest files**, **Backup → Free up space**, or **Smart Cleanup → Large Videos** to play/preview it before removing, or long-press a thumbnail for a quick peek preview.
+- **Cleaner photo swipe-down & paused count fix (iPhone & iPad):** hides the top bar, filmstrip, video controls, and `LIVE` badge immediately when swiping down from a photo (and hides the destination grid tile cleanly), and fixes paused backups displaying `0 items left to back up` when items remain.
+- **WhatsApp & Telegram community prompt + better diagnostics (iPhone, iPad, Mac & Android):** adds both **WhatsApp** and **Telegram** to the one-time community sheet, and logs privacy-safe memory footprint, thermal state, and active backup stage/size diagnostics locally for faster troubleshooting.
 
 ## 1.4.3, 2026-12-17
 

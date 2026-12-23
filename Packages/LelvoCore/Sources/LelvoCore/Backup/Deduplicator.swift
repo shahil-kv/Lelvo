@@ -67,13 +67,29 @@ public struct Deduplicator {
     }
 
     /// Streaming SHA-256 of a file. Checks for cancellation every chunk: a stop request must not wait out a 3 GB video.
+    /// Uses a single POSIX buffer rather than `FileHandle.read(upToCount:)`, because `NSFileHandle` returns
+    /// autoreleased `NSData` that accumulates on Swift Concurrency threads (2.5+ GB on a large video → Jetsam OOM).
     public static func sha256(of url: URL) throws -> String {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
+        let fd = open(url.path, O_RDONLY)
+        guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        defer { close(fd) }
         var hasher = SHA256()
-        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+        var buffer = [UInt8](repeating: 0, count: 1 << 20)
+        while true {
             try Task.checkCancellation()
-            hasher.update(data: chunk)
+            let n = buffer.withUnsafeMutableBytes { ptr -> Int in
+                guard let base = ptr.baseAddress else { return 0 }
+                while true {
+                    let r = Darwin.read(fd, base, ptr.count)
+                    if r < 0 && errno == EINTR { continue }
+                    return r
+                }
+            }
+            if n < 0 { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+            if n == 0 { break }
+            buffer.withUnsafeBytes { ptr in
+                hasher.update(bufferPointer: UnsafeRawBufferPointer(start: ptr.baseAddress, count: n))
+            }
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }

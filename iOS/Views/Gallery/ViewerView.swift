@@ -16,8 +16,17 @@ private final class IOSViewerImageCache {
     private var loading = Set<String>()
 
     init() {
-        cache.countLimit = 8
-        cache.totalCostLimit = 64 * 1024 * 1024
+        let ramGB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0
+        if ramGB <= 4.5 {
+            cache.countLimit = 4
+            cache.totalCostLimit = 32 * 1024 * 1024
+        } else if ramGB <= 6.5 {
+            cache.countLimit = 6
+            cache.totalCostLimit = 48 * 1024 * 1024
+        } else {
+            cache.countLimit = 8
+            cache.totalCostLimit = 64 * 1024 * 1024
+        }
     }
 
     func image(for id: String) -> UIImage? { cache.object(forKey: id as NSString) }
@@ -58,6 +67,9 @@ struct ViewerView: View {
     var onPageChange: (String) -> Void = { _ in }
     @State private var currentId: String?
     @State private var chromeHidden = false
+    /// True while an interactive swipe-down dismiss is in flight: hides top bar, filmstrip and video controls immediately
+    /// (like Apple Photos / Google Photos) so only the photo itself floats back into the grid.
+    @State private var dismissing = false
     @State private var zoomed = false
     @State private var showInfo = false
     /// Favorites changed here, shown at once: Photos and the index report the change a moment later.
@@ -102,7 +114,7 @@ struct ViewerView: View {
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 0) {
                     ForEach(entries) { entry in
-                        ViewerPage(entry: entry, isCurrent: entry.id == currentId, chromeHidden: chromeHidden, zoomed: $zoomed,
+                        ViewerPage(entry: entry, isCurrent: entry.id == currentId, chromeHidden: chromeHidden || dismissing, zoomed: $zoomed,
                                    onToggleChrome: { withAnimation(Motion.tap) { chromeHidden.toggle() } })
                             .containerRelativeFrame([.horizontal, .vertical])
                             .id(entry.id)
@@ -129,17 +141,21 @@ struct ViewerView: View {
         }
         .environmentObject(videos)
         .onReceive(NotificationCenter.default.publisher(for: .viewerWillClose)) { note in
+            withAnimation(.easeOut(duration: 0.12)) { dismissing = true }
             videos.beginClose(note.object as? String ?? "close")
         }
-        .onReceive(NotificationCenter.default.publisher(for: .viewerCloseCancelled)) { _ in videos.cancelClose() }
+        .onReceive(NotificationCenter.default.publisher(for: .viewerCloseCancelled)) { _ in
+            withAnimation(.easeOut(duration: 0.18)) { dismissing = false }
+            videos.cancelClose()
+        }
         .onDisappear {
             prefetcher.cancel()
             transferTask?.cancel()
             transferTask = nil
             videos.closeAll()
         }
-        .overlay(alignment: .top) { if !chromeHidden { topBar.transition(.opacity) } }
-        .overlay(alignment: .bottom) { if !chromeHidden { bottomBar.transition(.opacity) } }
+        .overlay(alignment: .top) { if !chromeHidden && !dismissing { topBar.transition(.opacity) } }
+        .overlay(alignment: .bottom) { if !chromeHidden && !dismissing { bottomBar.transition(.opacity) } }
         .overlay { if busy { ProgressView().tint(.white).scaleEffect(1.4) } }
         // Under the top bar, where it covers neither the picture's centre nor the video controls.
         .overlay(alignment: .top) { if let transfer { transferBanner(transfer).padding(.top, 58).transition(.opacity) } }
@@ -752,7 +768,7 @@ struct ViewerPage: View {
             case .image(let image):
                 ZoomableImageView(image: image, entry: entry, zoomed: $zoomed, onSingleTap: onToggleChrome)
             case .live(let live):
-                LivePhotoView(livePhoto: live)
+                LivePhotoView(livePhoto: live, chromeHidden: chromeHidden)
                     .onTapGesture(perform: onToggleChrome)
             case .video(let player):
                 PlayerView(player: player, zoomed: $zoomed, onReadyForDisplay: { videoReady = true; trace?.firstFrame() },
@@ -1350,11 +1366,13 @@ struct ZoomableImageView: UIViewRepresentable {
 /// PHLivePhotoView: press and hold to play, plus an explicit play button.
 struct LivePhotoView: UIViewRepresentable {
     let livePhoto: PHLivePhoto
+    var chromeHidden: Bool = false
 
     /// PHLivePhotoView reports the live photo's pixel size as its intrinsic size, so SwiftUI laid it out
     /// several screens wide (photos opened zoomed in). A plain container has no intrinsic size and fills the page.
     final class Container: UIView {
         let live = PHLivePhotoView()
+        var badge: UIButton?
     }
 
     func makeUIView(context: Context) -> Container {
@@ -1378,8 +1396,10 @@ struct LivePhotoView: UIViewRepresentable {
         style.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8)
         let badge = UIButton(configuration: style)
         badge.translatesAutoresizingMaskIntoConstraints = false
+        badge.alpha = chromeHidden ? 0 : 1
         badge.addAction(UIAction { [weak view] _ in view?.startPlayback(with: .full) }, for: .touchUpInside)
         container.addSubview(badge)
+        container.badge = badge
         NSLayoutConstraint.activate([
             badge.leadingAnchor.constraint(equalTo: container.safeAreaLayoutGuide.leadingAnchor, constant: 16),
             badge.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 64)
@@ -1389,6 +1409,10 @@ struct LivePhotoView: UIViewRepresentable {
 
     func updateUIView(_ container: Container, context: Context) {
         if container.live.livePhoto !== livePhoto { container.live.livePhoto = livePhoto }
+        let targetAlpha: CGFloat = chromeHidden ? 0 : 1
+        if let badge = container.badge, badge.alpha != targetAlpha {
+            UIView.animate(withDuration: 0.12) { badge.alpha = targetAlpha }
+        }
     }
 
     /// Always exactly the space offered (the page), never the photo's own size.

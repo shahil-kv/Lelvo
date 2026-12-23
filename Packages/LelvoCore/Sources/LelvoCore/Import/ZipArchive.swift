@@ -216,10 +216,12 @@ public final class ZipArchive: @unchecked Sendable {
             var remaining = entry.compressedSize
             do {
                 while remaining > 0 {
-                    guard let chunk = try handle.read(upToCount: Int(min(remaining, Int64(Self.chunkSize)))),
-                          !chunk.isEmpty else { throw ZipError.truncated }
-                    remaining -= Int64(chunk.count)
-                    if let filter { try filter.write(chunk) } else { try emit(chunk) }
+                    try autoreleasepool {
+                        guard let chunk = try handle.read(upToCount: Int(min(remaining, Int64(Self.chunkSize)))),
+                              !chunk.isEmpty else { throw ZipError.truncated }
+                        remaining -= Int64(chunk.count)
+                        if let filter { try filter.write(chunk) } else { try emit(chunk) }
+                    }
                 }
                 try filter?.finalize()
             } catch is FilterError {
