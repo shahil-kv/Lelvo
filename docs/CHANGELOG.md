@@ -4,7 +4,7 @@ What's new in Lelvo for iPhone, Mac and Android, newest first. Get Lelvo on the
 [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone, or download Mac and Android builds
 from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
-## 1.4.5, 2026-12-23
+## 1.5.1, 2026-12-23
 
 - **Fixed large-video out-of-memory crashes & smoother large-library backups (iPhone, iPad & Mac):** fixes Jetsam OOM crashes when preparing multi-GB videos by eliminating autoreleased `NSData` buildup across hashing, PhotoKit export, encryption, uploads, and imports; scales in-memory image caches to device RAM for 3–6 GB iPhones; skips redundant grid snapshot rebuilds during backup; defers timeline/search/memories/collections refreshes while on the Backup tab; and serializes fast-version video encodes.
 - **Instant folder import & duplicate prevention (iPhone, iPad & Mac):** replaces full-file folder scanning with a fast 128 KB head-and-tail fingerprint so selecting folders with large videos finishes immediately without hanging on `Reading…` or crashing, and prevents adding the same folder twice.
