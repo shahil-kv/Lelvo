@@ -164,7 +164,7 @@ final class FolderImportSource: ImportSource, @unchecked Sendable {
                 }
                 if done { break }
             }
-            guard copied == entry.size, try fingerprint(dest, size: copied) == entry.crc32 else {
+            guard copied == entry.size, try fingerprint(dest, relativePath: entry.path, size: copied) == entry.crc32 else {
                 throw ZipError.crcMismatch(entry.path)
             }
             return hasher.finalize().map { String(format: "%02x", $0) }.joined()
@@ -214,7 +214,7 @@ final class FolderImportSource: ImportSource, @unchecked Sendable {
             if values?.isDirectory == true { continue }
             guard let relative = relativePath(of: item, under: root), let child = file(relative) else { continue }
             let size = Int64(values?.fileSize ?? 0)
-            guard let fp = try? fingerprint(child, size: size) else { unreadable += 1; continue }
+            guard let fp = try? fingerprint(child, relativePath: relative, size: size) else { unreadable += 1; continue }
             entries.append(ZipEntry(path: relative, compressedSize: size, size: size, crc32: fp, method: 0,
                                     localHeaderOffset: 0, modified: values?.contentModificationDate))
         }
@@ -230,14 +230,19 @@ final class FolderImportSource: ImportSource, @unchecked Sendable {
         return String(path.dropFirst(prefix.count))
     }
 
-    /// Fast content fingerprint for folder scans: hashes file size + up to 64 KB from the start and 64 KB from the end
-    /// via POSIX `pread` (max 128 KB read per file, zero NSData allocations). Avoids reading gigabytes of video files
-    /// just to catalogue a folder; full SHA-256 is computed lazily when each file is extracted for upload.
-    private func fingerprint(_ file: URL, size: Int64) throws -> UInt32 {
+    /// Fast content fingerprint for folder scans: hashes source id + relative path + file size + up to 64 KB from
+    /// the start and 64 KB from the end via POSIX `pread` (max 128 KB read per file, zero NSData allocations).
+    /// Including source id and relative path guarantees distinct files with matching size and head/tail bytes never
+    /// collide in `TakeoutPlanner`; true cross-file deduplication happens on the full SHA-256 at upload time.
+    private func fingerprint(_ file: URL, relativePath: String, size: Int64) throws -> UInt32 {
         let fd = open(file.path, O_RDONLY)
         guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
         defer { close(fd) }
         var crc = CRC32()
+        crc.update(Data(id.utf8))
+        crc.update(Data([0]))
+        crc.update(Data(relativePath.utf8))
+        crc.update(Data([0]))
         withUnsafeBytes(of: size.littleEndian) { crc.update(Data($0)) }
         let sampleCap = 64 << 10
         let headLen = Int(min(size, Int64(sampleCap)))
