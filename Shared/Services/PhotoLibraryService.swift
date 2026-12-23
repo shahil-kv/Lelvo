@@ -675,8 +675,8 @@ final class PhotoLibraryService: @unchecked Sendable {
     private func write(_ resource: PHAssetResource, to url: URL, allowNetwork: Bool = true) async throws {
         let fm = FileManager.default
         try? fm.removeItem(at: url)
-        guard fm.createFile(atPath: url.path, contents: nil) else { throw PhotoLibraryError.noOriginalResource }
-        let handle = try FileHandle(forWritingTo: url)
+        let fd = open(url.path, O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else { throw PhotoLibraryError.noOriginalResource }
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = allowNetwork
         #if DEBUG
@@ -694,20 +694,45 @@ final class PhotoLibraryService: @unchecked Sendable {
         let requestBox = PhotoRequestBox<PHAssetResourceDataRequestID> { PHAssetResourceManager.default().cancelDataRequest($0) }
         let writeLock = NSLock()
         var writeError: Error?
+        var closed = false
+        let closeOnce = {
+            let shouldClose = writeLock.withLock { () -> Bool in
+                guard !closed else { return false }
+                closed = true
+                return true
+            }
+            if shouldClose { Darwin.close(fd) }
+        }
         do {
             try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
                     let id = PHAssetResourceManager.default().requestData(for: resource, options: options, dataReceivedHandler: { data in
-                        let shouldWrite = writeLock.withLock { writeError == nil }
-                        guard shouldWrite else { return }
-                        do {
-                            try handle.write(contentsOf: data)
-                        } catch {
-                            writeLock.withLock { if writeError == nil { writeError = error } }
-                            requestBox.cancel()
+                        // Drain every PhotoKit chunk immediately and write via POSIX fd: without autoreleasepool,
+                        // multi-GB video exports accumulate bridged NSData slabs on PhotoKit's queue and hit Jetsam OOM.
+                        autoreleasepool {
+                            let shouldWrite = writeLock.withLock { writeError == nil && !closed }
+                            guard shouldWrite else { return }
+                            let err: Error? = data.withUnsafeBytes { raw in
+                                guard var base = raw.baseAddress else { return nil }
+                                var remaining = raw.count
+                                while remaining > 0 {
+                                    let written = Darwin.write(fd, base, remaining)
+                                    if written < 0 {
+                                        if errno == EINTR { continue }
+                                        return NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                                    }
+                                    base = base.advanced(by: written)
+                                    remaining -= written
+                                }
+                                return nil
+                            }
+                            if let err {
+                                writeLock.withLock { if writeError == nil { writeError = err } }
+                                requestBox.cancel()
+                            }
                         }
                     }, completionHandler: { error in
-                        try? handle.close()
+                        closeOnce()
                         let ioError = writeLock.withLock { writeError }
                         if let ioError {
                             cont.resume(throwing: ioError)
@@ -727,7 +752,7 @@ final class PhotoLibraryService: @unchecked Sendable {
                 requestBox.cancel()
             }
         } catch {
-            try? handle.close()
+            closeOnce()
             try? fm.removeItem(at: url)
             throw error
         }

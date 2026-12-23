@@ -120,8 +120,24 @@ final class BackupActivity: ObservableObject {
         var name: String
         var sent: Int64
         var total: Int64
+        /// Current step and file size for PII-free memory/crash diagnostics (`export`, `hash`, `upload`, `encode-sp`, `encode-d`).
+        /// Kept separate from `total` so the UI still shows "Preparing…" until upload bytes start flowing.
+        var stage: String = "preparing"
+        var itemBytes: Int64 = 0
         /// Last time this lane published progress, so the UI shows an actively moving upload instead of a stalled/encoding one.
         var updatedAt: Date = Date()
+    }
+
+    /// Compact PII-free summary of active lanes for memory/thermal diagnostics, e.g. `hash(2400MB)+upload(20MB)`.
+    var diagnosticLanes: String {
+        let parts = lanes.values.map { lane -> String in
+            let step = lane.sent > 0 && lane.stage == "preparing" ? "upload" : lane.stage
+            let bytes = max(lane.total, lane.itemBytes)
+            guard bytes > 0 else { return step }
+            let mb = max(1, Int((bytes + 524_288) / 1_048_576))
+            return "\(step)(\(mb)MB)"
+        }.sorted()
+        return parts.isEmpty ? "none" : parts.joined(separator: "+")
     }
 
     /// Items not yet handled in the current run.
@@ -713,19 +729,21 @@ final class BackupEngine: @unchecked Sendable {
         var namesLookedUp = 0
         let started = Date()
         env.photos.fetchAllAssets().enumerateObjects { asset, _, _ in
-            guard !linked.contains(asset.localIdentifier) else { return }
-            let name: String
-            if filter.linksById(asset.localIdentifier) {
-                name = ""
-            } else if filter.needsFilename(creationDate: asset.creationDate, pixelWidth: asset.pixelWidth, pixelHeight: asset.pixelHeight),
-                      let found = self.env.photos.originalResources(for: asset)?.primary.originalFilename {
-                name = found
-                namesLookedUp += 1
-            } else {
-                return
+            autoreleasepool {
+                guard !linked.contains(asset.localIdentifier) else { return }
+                let name: String
+                if filter.linksById(asset.localIdentifier) {
+                    name = ""
+                } else if filter.needsFilename(creationDate: asset.creationDate, pixelWidth: asset.pixelWidth, pixelHeight: asset.pixelHeight),
+                          let found = self.env.photos.originalResources(for: asset)?.primary.originalFilename {
+                    name = found
+                    namesLookedUp += 1
+                } else {
+                    return
+                }
+                assets.append(AssetKey(localIdentifier: asset.localIdentifier, filename: name, creationDate: asset.creationDate,
+                                       pixelWidth: asset.pixelWidth, pixelHeight: asset.pixelHeight))
             }
-            assets.append(AssetKey(localIdentifier: asset.localIdentifier, filename: name, creationDate: asset.creationDate,
-                                   pixelWidth: asset.pixelWidth, pixelHeight: asset.pixelHeight))
         }
         appLog(String(format: "Relink: %d candidate photos, %d file names looked up, in %.1f s", assets.count, namesLookedUp, Date().timeIntervalSince(started)))
         let links = RestoreLinker.match(unlinked: unlinked, assets: assets)
@@ -951,13 +969,8 @@ final class BackupEngine: @unchecked Sendable {
                    now.timeIntervalSince(lastMemWarn) >= 30 {
                     lastMemWarn = now
                     lastWarnedMB = mb
-                    let lanes = await MainActor.run {
-                        BackupActivity.shared.lanes.values
-                            .map { $0.sent > 0 ? "uploading" : "preparing" }
-                            .sorted()
-                            .joined(separator: "+")
-                    }
-                    AppLog.shared.warn("High memory during backup: footprint \(mb) MB (peak \(peak) MB), thermal \(AppMemory.thermalStateName()), lanes=\(lanes.isEmpty ? "none" : lanes)")
+                    let lanes = await MainActor.run { BackupActivity.shared.diagnosticLanes }
+                    AppLog.shared.warn("High memory during backup: footprint \(mb) MB (peak \(peak) MB), thermal \(AppMemory.thermalStateName()), lanes=\(lanes)")
                 }
             }
         }
@@ -1435,6 +1448,8 @@ final class BackupEngine: @unchecked Sendable {
                 return .duplicate
             }
             try await checkFreeSpace(for: asset, name: item.filename)
+            let estBytes = env.photos.exportSizes(of: asset)?.reduce(0, +) ?? item.fileSize
+            await publish { $0.lanes[laneKey] = BackupActivity.LaneProgress(name: displayName, sent: 0, total: 0, stage: "export", itemBytes: estBytes) }
             let exp = try await env.photos.exportOriginal(of: asset, into: rawDirectory, extras: true)
             exported = exp
 
@@ -1443,6 +1458,7 @@ final class BackupEngine: @unchecked Sendable {
             let sizes = (primary: try CloudUploader.size(of: exp.primaryURL),
                          paired: try exp.pairedVideoURL.map { try CloudUploader.size(of: $0) },
                          edited: try exp.editedURL.map { try CloudUploader.size(of: $0) })
+            await publish { $0.lanes[laneKey] = BackupActivity.LaneProgress(name: exp.primaryFilename, sent: 0, total: 0, stage: "hash", itemBytes: sizes.primary) }
             let reuse = Deduplicator.canReuseHashes(of: item, modified: asset.modificationDate, sizes: sizes)
             if reuse { appLog("Reusing the stored hash of \(exp.primaryFilename) (unchanged since the last try)") }
             let primaryHash = reuse ? item.sha256 : try Deduplicator.sha256(of: exp.primaryURL)
@@ -1551,6 +1567,7 @@ final class BackupEngine: @unchecked Sendable {
             defer { if let metadataFile { try? FileManager.default.removeItem(at: metadataFile.url) } }
 
             let streamTotal = resources.reduce(Int64(0)) { $0 + ((try? CloudUploader.size(of: $1.fileURL)) ?? 0) }
+            await publish { $0.lanes[laneKey] = BackupActivity.LaneProgress(name: item.filename, sent: 0, total: streamTotal, stage: "upload") }
             var sentBefore: Int64 = 0
             let store = env.store
             let itemId = item.id
@@ -1567,7 +1584,7 @@ final class BackupEngine: @unchecked Sendable {
                     },
                     progress: { [weak self] sent, _ in
                         let name = item.filename
-                        self?.noteMoved(); Task { await self?.publish { $0.lanes[laneKey] = BackupActivity.LaneProgress(name: name, sent: min(base + sent, streamTotal), total: streamTotal) } }
+                        self?.noteMoved(); Task { await self?.publish { $0.lanes[laneKey] = BackupActivity.LaneProgress(name: name, sent: min(base + sent, streamTotal), total: streamTotal, stage: "upload") } }
                     })
                 item = (try store.item(id: itemId)) ?? item
                 item.setParts(parts, role: resource.role, expected: parts.count)
@@ -1596,6 +1613,7 @@ final class BackupEngine: @unchecked Sendable {
                !isCancelled(), !Self.isDeviceHot, await hasUnmeteredNetwork(isCancelled: isCancelled) {
                 let source = exp.editedURL ?? exp.primaryURL
                 let backedUp = item
+                await publish { $0.lanes[laneKey] = BackupActivity.LaneProgress(name: backedUp.filename, sent: 0, total: 0, stage: "encode-sp", itemBytes: backedUp.fileSize) }
                 do {
                     // Same document thumbnail as the original, so it doesn't show as a blank file in Telegram.
                     uploadedSP = try await uploadStreamingCopy(backedUp, laneKey: laneKey,
@@ -1610,6 +1628,7 @@ final class BackupEngine: @unchecked Sendable {
             if item.kind != .video, ScreenCopyPolicy.shouldMake(item), !isCancelled(), !Self.isDeviceHot,
                await hasUnmeteredNetwork(isCancelled: isCancelled) {
                 let backedUp = item
+                await publish { $0.lanes[laneKey] = BackupActivity.LaneProgress(name: backedUp.filename, sent: 0, total: 0, stage: "encode-d", itemBytes: backedUp.fileSize) }
                 do {
                     uploadedD = try await uploadScreenCopy(backedUp, source: exp.editedURL ?? exp.primaryURL, laneKey: laneKey,
                                                            thumbnail: thumbData != nil ? (thumbURL, thumbSize.0, thumbSize.1) : nil)

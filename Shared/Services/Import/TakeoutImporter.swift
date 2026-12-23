@@ -481,9 +481,22 @@ final class TakeoutImporter: ObservableObject {
             let accessed = url.startAccessingSecurityScopedResource()
             defer { if accessed { url.stopAccessingSecurityScopedResource() } }
             let source = try OpenedImport.open(url: url, id: UUID().uuidString.lowercased())
-            // Two copies of the same zip (same name and size) are one source. Folders can share a name.
+            // Two copies of the same zip (same name and size) are one source.
             if source.kind == "zip", seen.contains(where: { $0.kind == "zip" && $0.name == source.name && $0.size == source.byteCount }) {
                 continue
+            }
+            // Two copies of the exact same folder path are one source (different folders with the same name still both stay).
+            if source.kind == "folder" {
+                let targetPath = url.resolvingSymlinksInPath().standardizedFileURL.path
+                let alreadyAdded = seen.contains { existing in
+                    guard existing.kind == "folder", existing.name == source.name else { return false }
+                    var stale = false
+                    guard let existingURL = try? URL(resolvingBookmarkData: existing.bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) else {
+                        return false
+                    }
+                    return existingURL.resolvingSymlinksInPath().standardizedFileURL.path == targetPath
+                }
+                if alreadyAdded { continue }
             }
             let bookmark = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
             let record = ImportSourceRecord(id: source.id, kind: source.kind, name: source.name, bookmark: bookmark,
@@ -709,6 +722,10 @@ final class TakeoutImporter: ObservableObject {
 
         let place = Self.place(sidecar: planned.sidecar, file: info)
         let id = existing?.id ?? storedId ?? UUID().uuidString.lowercased()
+        // Capture full hashes saved from any earlier partial attempt before overwriting them below, so we never
+        // reuse previously uploaded parts if a local folder file changed on disk between attempts.
+        var previousHashes = existing?.roleHashes ?? [:]
+        if let prev = existing?.sha256, !prev.isEmpty, previousHashes["o"] == nil { previousHashes["o"] = prev }
         var item = existing ?? MediaItem(id: id, localIdentifier: nil, sha256: primaryHash, filename: filename,
                                          kind: planned.kind, creationDate: date, latitude: place?.0, longitude: place?.1,
                                          pixelWidth: info.width, pixelHeight: info.height,
@@ -811,10 +828,21 @@ final class TakeoutImporter: ObservableObject {
             if !control.allows(epoch) { throw CancellationError() }
             let base = sentBefore
             let role = resource.role
+            var existingParts = item.parts(role)
+            var resumePoint = item.uploadResume?[role]
+            if !existingParts.isEmpty, let prevHash = previousHashes[role], prevHash != resource.meta.h {
+                if let location = env.library.location, let provider = env.uploader.storage?(location) {
+                    try? await provider.delete(existingParts.map(\.ref))
+                }
+                existingParts = []
+                resumePoint = nil
+                try store.update(id: itemId) { $0.setParts([], role: role, expected: 0, resume: nil) }
+                appLog("Restarting import upload of \(role) for \(filename): content changed since last attempt")
+            }
             let parts = try await env.uploader.upload(
                 itemId: itemId, resource: resource, encrypted: item.encrypted,
                 thumbnail: (thumbURL, thumbSize.0, thumbSize.1),
-                existing: item.parts(role), resume: item.uploadResume?[role],
+                existing: existingParts, resume: resumePoint,
                 checkpoint: { parts, expected, resume in
                     try store.update(id: itemId) { $0.setParts(parts, role: role, expected: expected, resume: resume) }
                 },
@@ -897,6 +925,8 @@ final class TakeoutImporter: ObservableObject {
         let place = Self.place(sidecar: sidecar, file: info)
         let size = try CloudUploader.size(of: url)
         let id = prior?.id ?? UUID().uuidString.lowercased()
+        var previousHashes = prior?.roleHashes ?? [:]
+        if let prev = prior?.sha256, !prev.isEmpty, previousHashes["o"] == nil { previousHashes["o"] = prev }
         var item = prior ?? MediaItem(id: id, localIdentifier: nil, sha256: hash, filename: name, kind: kind,
                                       creationDate: date, latitude: place?.0, longitude: place?.1,
                                       pixelWidth: info.width, pixelHeight: info.height,
@@ -956,10 +986,21 @@ final class TakeoutImporter: ObservableObject {
             if !control.allows(epoch) { throw CancellationError() }
             let base = sentBefore
             let role = resource.role
+            var existingParts = item.parts(role)
+            var resumePoint = item.uploadResume?[role]
+            if !existingParts.isEmpty, let prevHash = previousHashes[role], prevHash != resource.meta.h {
+                if let location = env.library.location, let provider = env.uploader.storage?(location) {
+                    try? await provider.delete(existingParts.map(\.ref))
+                }
+                existingParts = []
+                resumePoint = nil
+                try store.update(id: itemId) { $0.setParts([], role: role, expected: 0, resume: nil) }
+                appLog("Restarting import upload of \(role) for \(name): content changed since last attempt")
+            }
             let parts = try await env.uploader.upload(
                 itemId: itemId, resource: resource, encrypted: item.encrypted,
                 thumbnail: (thumbURL, thumbSize.0, thumbSize.1),
-                existing: item.parts(role), resume: item.uploadResume?[role],
+                existing: existingParts, resume: resumePoint,
                 checkpoint: { parts, expected, resume in
                     try store.update(id: itemId) { $0.setParts(parts, role: role, expected: expected, resume: resume) }
                 },

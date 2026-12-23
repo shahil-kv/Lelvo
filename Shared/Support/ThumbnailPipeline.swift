@@ -32,11 +32,22 @@ final class ThumbnailPipeline: @unchecked Sendable {
     private var watchdog: Task<Void, Never>?
 
     private init() {
-        memory.countLimit = 3000
         #if os(macOS)
+        memory.countLimit = 3000
         memory.totalCostLimit = 400 * 1024 * 1024
         #else
-        memory.totalCostLimit = 150 * 1024 * 1024
+        // Scale in-memory thumbnail cache to device RAM so 3–4 GB iPhones stay well clear of Jetsam limits.
+        let ramGB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0
+        if ramGB <= 4.5 {
+            memory.countLimit = 1200
+            memory.totalCostLimit = 60 * 1024 * 1024
+        } else if ramGB <= 6.5 {
+            memory.countLimit = 2000
+            memory.totalCostLimit = 100 * 1024 * 1024
+        } else {
+            memory.countLimit = 3000
+            memory.totalCostLimit = 150 * 1024 * 1024
+        }
         #endif
     }
 

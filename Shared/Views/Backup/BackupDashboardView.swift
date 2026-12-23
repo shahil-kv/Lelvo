@@ -1,5 +1,6 @@
 import SwiftUI
 import Photos
+import AVKit
 import LelvoCore
 
 @MainActor
@@ -521,7 +522,7 @@ struct BackupDashboardView: View {
         // A run that is still listing its photos has no total yet: show the waiting queue, or all unbacked-up items when starting from scratch.
         let left = activity.isRunning
             ? (activity.total > 0 ? activity.remaining : (stats.pending > 0 ? stats.pending : stats.notQueued))
-            : stats.pending
+            : (stats.pending > 0 ? stats.pending : stats.notQueued)
         let state = headerState
         let title: String
         switch state {
@@ -892,6 +893,7 @@ struct DuplicatesView: View {
     @State private var smart = SmartCleanupService.Report()
     @State private var selectedSmart = Set<String>()
     @State private var confirmSmart: SmartBucket?
+    @State private var previewVideo: SmartCleanupService.Item?
     private var env: AppEnvironment { AppEnvironment.shared }
 
     private enum SmartBucket: String, Identifiable {
@@ -1033,6 +1035,17 @@ struct DuplicatesView: View {
             if let busy { ProgressView(busy).padding(20).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)) }
         }
         .sheet(isPresented: $showProPaywall) { ProPaywallView() }
+        .sheet(item: $previewVideo) { item in
+            SmartVideoPreviewSheet(
+                item: item,
+                isSelected: Binding(
+                    get: { selectedSmart.contains(item.id) },
+                    set: { on in
+                        if on { selectedSmart.insert(item.id) } else { selectedSmart.remove(item.id) }
+                    }
+                )
+            )
+        }
         .task { await load() }
         .task(id: pro.isPro) { if pro.isPro { await findSimilar() } else { similar = []; similarProgress = nil } }
         .refreshable {
@@ -1160,19 +1173,46 @@ struct DuplicatesView: View {
             Section {
                 ForEach(items.prefix(40)) { item in
                     let selected = selectedSmart.contains(item.id)
-                    Button {
-                        if selected { selectedSmart.remove(item.id) } else { selectedSmart.insert(item.id) }
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(selected ? Color.accentColor : .secondary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.asset.creationDate.map { Format.date($0) } ?? "Photo")
-                                    .foregroundStyle(.primary)
-                                Text(item.subtitle).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
+                    HStack(spacing: 12) {
+                        if bucket == .largeVideos {
+                            SmartVideoThumb(asset: item.asset)
+                                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .onTapGesture { previewVideo = item }
+                                .contextMenu {
+                                    Button {
+                                        previewVideo = item
+                                    } label: {
+                                        Label("Play Video", systemImage: "play.fill")
+                                    }
+                                    Button(role: selected ? nil : .destructive) {
+                                        if selected { selectedSmart.remove(item.id) } else { selectedSmart.insert(item.id) }
+                                    } label: {
+                                        Label(selected ? "Deselect" : "Select to Delete",
+                                              systemImage: selected ? "checkmark.circle" : "trash")
+                                    }
+                                } preview: {
+                                    SmartVideoPeekView(item: item)
+                                }
+                                .accessibilityLabel("Preview video")
+                                .accessibilityHint("Tap to play or hold for a quick preview")
+                                .accessibilityAddTraits(.isButton)
                         }
+                        Button {
+                            if selected { selectedSmart.remove(item.id) } else { selectedSmart.insert(item.id) }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.asset.creationDate.map { Format.date($0) } ?? "Photo")
+                                        .foregroundStyle(.primary)
+                                    Text(item.subtitle).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
                 if items.count > 40 {
@@ -1380,6 +1420,175 @@ private struct DuplicateThumb: View {
                 }.value
                 if let local { image = local } else { image = try? await env.media.thumbnail(for: item) }
             }
+    }
+}
+
+private struct SmartVideoThumb: View {
+    let asset: PHAsset
+    @State private var image: PlatformImage?
+
+    var body: some View {
+        Color.tileBackground
+            .frame(width: 64, height: 46)
+            .overlay {
+                if let image {
+                    Image(platformImage: image).resizable().scaledToFill()
+                }
+            }
+            .overlay {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(6)
+                    .background(.black.opacity(0.55), in: Circle())
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .task(id: asset.localIdentifier) {
+                let env = AppEnvironment.shared
+                image = await Task.detached(priority: .userInitiated) {
+                    await env.photos.image(for: asset, targetSize: CGSize(width: 192, height: 138))
+                }.value
+            }
+    }
+}
+
+/// Quick live preview shown on iOS Haptic Touch long-press (and available to macOS context menus).
+private struct SmartVideoPeekView: View {
+    let item: SmartCleanupService.Item
+    @State private var player: AVPlayer?
+    @State private var poster: PlatformImage?
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let player {
+                VideoPlayer(player: player)
+                    .disabled(true)
+            } else if let poster {
+                Image(platformImage: poster)
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                ProgressView().tint(.white)
+            }
+        }
+        .frame(width: 320, height: 220)
+        .task(id: item.id) {
+            let env = AppEnvironment.shared
+            poster = await Task.detached(priority: .userInitiated) {
+                await env.photos.image(for: item.asset, targetSize: CGSize(width: 640, height: 440))
+            }.value
+            guard !Task.isCancelled, let avItem = await SmartVideoLoader.playerItem(for: item.asset), !Task.isCancelled else { return }
+            let p = AVPlayer(playerItem: avItem)
+            p.isMuted = true
+            player = p
+            p.play()
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
+        }
+    }
+}
+
+/// Full local video preview sheet for Large Videos cleanup so users can verify a clip before deleting it.
+private struct SmartVideoPreviewSheet: View {
+    let item: SmartCleanupService.Item
+    @Binding var isSelected: Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var player: AVPlayer?
+    @State private var failed = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                ZStack {
+                    Color.black
+                    if let player {
+                        VideoPlayer(player: player)
+                    } else if failed {
+                        ContentUnavailableView("Couldn't load video", systemImage: "video.slash",
+                                               description: Text("Try again when this video is available on this \(Device.name)."))
+                            .foregroundStyle(.white)
+                    } else {
+                        ProgressView().tint(.white)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.asset.creationDate.map { Format.date($0) } ?? "Video")
+                            .font(.subheadline.weight(.medium))
+                        Text(item.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(role: isSelected ? nil : .destructive) {
+                        isSelected.toggle()
+                    } label: {
+                        Label(isSelected ? "Selected" : "Select to Delete",
+                              systemImage: isSelected ? "checkmark.circle.fill" : "trash")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(isSelected ? Color.accentColor : DS.ColorToken.destructive)
+                }
+                .padding()
+                .background(.bar)
+            }
+            .navigationTitle("Video Preview")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 540, minHeight: 420)
+        #endif
+        .task(id: item.id) {
+            guard let avItem = await SmartVideoLoader.playerItem(for: item.asset), !Task.isCancelled else {
+                if !Task.isCancelled { failed = true }
+                return
+            }
+            let p = AVPlayer(playerItem: avItem)
+            player = p
+            p.play()
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
+        }
+    }
+}
+
+private enum SmartVideoLoader {
+    static func playerItem(for asset: PHAsset) async -> AVPlayerItem? {
+        let options = PHVideoRequestOptions()
+        options.isNetworkAccessAllowed = true
+        options.deliveryMode = .automatic
+        let requestBox = PhotoRequestBox<PHImageRequestID> { PHImageManager.default().cancelImageRequest($0) }
+        let resumeLock = NSLock()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                var resumed = false
+                let id = PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { item, _ in
+                    let shouldResume = resumeLock.withLock { () -> Bool in
+                        guard !resumed else { return false }
+                        resumed = true
+                        return true
+                    }
+                    if shouldResume { cont.resume(returning: item) }
+                }
+                requestBox.set(id)
+            }
+        } onCancel: {
+            requestBox.cancel()
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 import SwiftUI
 import Photos
+import AVKit
 import LelvoCore
 
 struct FreeUpSpaceView: View {
@@ -21,6 +22,7 @@ struct FreeUpSpaceView: View {
     @State private var verifyTask: Task<Void, Never>?
     @State private var isVisible = false
     @State private var sortOrder: SortOrder = .largest
+    @State private var previewItem: MediaItem?
 
     private enum SortOrder: String, CaseIterable, Identifiable {
         case largest = "Largest"
@@ -145,11 +147,23 @@ struct FreeUpSpaceView: View {
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(list.prefix(200)) { item in
-                            HStack(spacing: 10) {
-                                Image(systemName: (item.duration ?? 0) > 0 ? "video.fill" : "photo.fill")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 18)
+                            let isVideo = (item.duration ?? 0) > 0
+                            HStack(spacing: 12) {
+                                LargestFileThumb(item: item, durationLabel: isVideo ? Self.formatDuration(item.duration ?? 0) : nil)
+                                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .onTapGesture { previewItem = item }
+                                    .contextMenu {
+                                        Button {
+                                            previewItem = item
+                                        } label: {
+                                            Label(isVideo ? "Play Video" : "Preview Photo",
+                                                  systemImage: isVideo ? "play.fill" : "eye")
+                                        }
+                                    } preview: {
+                                        MediaItemPeekView(item: item)
+                                    }
+                                    .accessibilityLabel(isVideo ? "Preview video" : "Preview photo")
+                                    .accessibilityAddTraits(.isButton)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item.filename)
                                         .font(.subheadline)
@@ -160,6 +174,8 @@ struct FreeUpSpaceView: View {
                                             .foregroundStyle(.secondary)
                                     }
                                 }
+                                .contentShape(Rectangle())
+                                .onTapGesture { previewItem = item }
                                 Spacer(minLength: 8)
                                 Text(Format.bytes(item.fileSize + (item.pairedVideoSize ?? 0)))
                                     .font(.subheadline.monospacedDigit().weight(.medium))
@@ -182,6 +198,9 @@ struct FreeUpSpaceView: View {
             loadTask?.cancel()
         }
         .alert(item: $result) { a in Alert(title: Text(a.title), message: Text(a.message)) }
+        .sheet(item: $previewItem) { item in
+            MediaItemPreviewSheet(item: item, onRemove: nil)
+        }
     }
 
     @ViewBuilder private var actions: some View {
@@ -387,6 +406,7 @@ struct LargestFilesView: View {
     @State private var mode: Mode = .largest
     @State private var targetItem: MediaItem?
     @State private var targetHasLocal = false
+    @State private var previewItem: MediaItem?
     @State private var busy = false
     @State private var alert: GalleryAlert?
 
@@ -475,6 +495,12 @@ struct LargestFilesView: View {
             Text("Removing from this \(Device.name) keeps your encrypted cloud copy safe. Deleting from cloud moves it to Recently Deleted for 30 days.")
         }
         .alert(item: $alert) { a in Alert(title: Text(a.title), message: Text(a.message)) }
+        .sheet(item: $previewItem) { item in
+            MediaItemPreviewSheet(item: item) {
+                previewItem = nil
+                prepareDelete(item)
+            }
+        }
         .task { await reload() }
     }
 
@@ -571,6 +597,26 @@ struct LargestFilesView: View {
         let totalSize = item.fileSize + (item.pairedVideoSize ?? 0)
         return HStack(spacing: 12) {
             LargestFileThumb(item: item, durationLabel: isVideo ? formatDuration(item.duration ?? 0) : nil)
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .onTapGesture { previewItem = item }
+                .contextMenu {
+                    Button {
+                        previewItem = item
+                    } label: {
+                        Label(isVideo ? "Play Video" : "Preview Photo",
+                              systemImage: isVideo ? "play.fill" : "eye")
+                    }
+                    Button(role: .destructive) {
+                        prepareDelete(item)
+                    } label: {
+                        Label("Remove…", systemImage: "trash")
+                    }
+                } preview: {
+                    MediaItemPeekView(item: item)
+                }
+                .accessibilityLabel(isVideo ? "Preview video \(item.filename)" : "Preview photo \(item.filename)")
+                .accessibilityHint("Tap to preview or hold for a quick preview")
+                .accessibilityAddTraits(.isButton)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.filename)
                     .font(.subheadline.weight(.medium))
@@ -586,6 +632,8 @@ struct LargestFilesView: View {
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
             }
+            .contentShape(Rectangle())
+            .onTapGesture { previewItem = item }
             Spacer(minLength: 8)
             Text(Format.bytes(totalSize))
                 .font(.subheadline.monospacedDigit().weight(.semibold))
@@ -631,6 +679,15 @@ private struct LargestFileThumb: View {
             }
             .clipped()
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay {
+                if durationLabel != nil {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(5)
+                        .background(.black.opacity(0.55), in: Circle())
+                }
+            }
             .overlay(alignment: .bottomTrailing) {
                 if let durationLabel {
                     Text(durationLabel)
@@ -655,5 +712,222 @@ private struct LargestFileThumb: View {
                     image = try? await env.media.thumbnail(for: item)
                 }
             }
+    }
+}
+
+/// Quick peek preview for Largest Files and Free Up Space rows (plays local or cloud video muted, or shows photo).
+private struct MediaItemPeekView: View {
+    let item: MediaItem
+    @State private var player: AVPlayer?
+    @State private var streaming: StreamingAsset?
+    @State private var image: PlatformImage?
+
+    private var isVideo: Bool { (item.duration ?? 0) > 0 }
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let player {
+                VideoPlayer(player: player)
+                    .disabled(true)
+            } else if let image {
+                Image(platformImage: image)
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                ProgressView().tint(.white)
+            }
+        }
+        .frame(width: 320, height: 220)
+        .task(id: item.id) {
+            let env = AppEnvironment.shared
+            let localId = item.localIdentifier
+            let localAsset: PHAsset? = await Task.detached(priority: .userInitiated) {
+                guard let id = localId else { return nil }
+                return env.photos.asset(localIdentifier: id)
+            }.value
+
+            if let asset = localAsset {
+                image = await Task.detached(priority: .userInitiated) {
+                    await env.photos.image(for: asset, targetSize: CGSize(width: 640, height: 440))
+                }.value
+            } else {
+                image = try? await env.media.thumbnail(for: item)
+            }
+
+            guard isVideo, !Task.isCancelled else { return }
+            if let asset = localAsset, let avItem = await MediaItemVideoLoader.localPlayerItem(for: asset), !Task.isCancelled {
+                let p = AVPlayer(playerItem: avItem)
+                p.isMuted = true
+                player = p
+                p.play()
+            } else if !Task.isCancelled {
+                let role = item.hasStreamingCopy ? "sp" : "o"
+                let s = StreamingAsset(item: item, role: role, reader: env.reader)
+                streaming = s
+                let p = AVPlayer(playerItem: AVPlayerItem(asset: s.asset))
+                p.isMuted = true
+                player = p
+                p.play()
+            }
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
+            streaming?.cancel()
+            streaming = nil
+        }
+    }
+}
+
+/// Full preview sheet for Largest Files and Free Up Space items (supports local and cloud videos & photos).
+private struct MediaItemPreviewSheet: View {
+    let item: MediaItem
+    let onRemove: (() -> Void)?
+    @Environment(\.dismiss) private var dismiss
+    @State private var player: AVPlayer?
+    @State private var streaming: StreamingAsset?
+    @State private var image: PlatformImage?
+    @State private var failed = false
+
+    private var isVideo: Bool { (item.duration ?? 0) > 0 }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                ZStack {
+                    Color.black
+                    if let player {
+                        VideoPlayer(player: player)
+                    } else if let image {
+                        Image(platformImage: image)
+                            .resizable()
+                            .scaledToFit()
+                    } else if failed {
+                        ContentUnavailableView(
+                            isVideo ? "Couldn't load video" : "Couldn't load photo",
+                            systemImage: isVideo ? "video.slash" : "photo",
+                            description: Text("Check your connection and try again.")
+                        )
+                        .foregroundStyle(.white)
+                    } else {
+                        ProgressView().tint(.white)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.filename)
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                        Text(Format.bytes(item.fileSize + (item.pairedVideoSize ?? 0)))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if let onRemove {
+                        Button(role: .destructive) {
+                            onRemove()
+                        } label: {
+                            Label("Remove…", systemImage: "trash")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(DS.ColorToken.destructive)
+                    }
+                }
+                .padding()
+                .background(.bar)
+            }
+            .navigationTitle(isVideo ? "Video Preview" : "Photo Preview")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 540, minHeight: 420)
+        #endif
+        .task(id: item.id) {
+            let env = AppEnvironment.shared
+            let localId = item.localIdentifier
+            let localAsset: PHAsset? = await Task.detached(priority: .userInitiated) {
+                guard let id = localId else { return nil }
+                return env.photos.asset(localIdentifier: id)
+            }.value
+
+            if isVideo {
+                if let asset = localAsset, let avItem = await MediaItemVideoLoader.localPlayerItem(for: asset), !Task.isCancelled {
+                    let p = AVPlayer(playerItem: avItem)
+                    player = p
+                    p.play()
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                let role = item.hasStreamingCopy ? "sp" : "o"
+                let s = StreamingAsset(item: item, role: role, reader: env.reader)
+                streaming = s
+                let p = AVPlayer(playerItem: AVPlayerItem(asset: s.asset))
+                player = p
+                p.play()
+            } else {
+                if let asset = localAsset {
+                    let localImg = await Task.detached(priority: .userInitiated) {
+                        await env.photos.image(for: asset, targetSize: CGSize(width: 1400, height: 1400))
+                    }.value
+                    if let localImg {
+                        image = localImg
+                        return
+                    }
+                }
+                if let thumb = try? await env.media.thumbnail(for: item) {
+                    image = thumb
+                }
+                if let url = try? await env.media.original(for: item),
+                   let full = await Task.detached(priority: .userInitiated, operation: {
+                       CloudMediaService.downsampled(url, maxPixel: 1800)
+                   }).value {
+                    image = full
+                } else if image == nil && !Task.isCancelled {
+                    failed = true
+                }
+            }
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
+            streaming?.cancel()
+            streaming = nil
+        }
+    }
+}
+
+private enum MediaItemVideoLoader {
+    static func localPlayerItem(for asset: PHAsset) async -> AVPlayerItem? {
+        let options = PHVideoRequestOptions()
+        options.isNetworkAccessAllowed = true
+        options.deliveryMode = .automatic
+        let requestBox = PhotoRequestBox<PHImageRequestID> { PHImageManager.default().cancelImageRequest($0) }
+        let resumeLock = NSLock()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                var resumed = false
+                let id = PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { item, _ in
+                    let shouldResume = resumeLock.withLock { () -> Bool in
+                        guard !resumed else { return false }
+                        resumed = true
+                        return true
+                    }
+                    if shouldResume { cont.resume(returning: item) }
+                }
+                requestBox.set(id)
+            }
+        } onCancel: {
+            requestBox.cancel()
+        }
     }
 }

@@ -618,7 +618,12 @@ private struct MapPreview: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.displayScale) private var scale
     @State private var image: UIImage?
-    private static let cache = NSCache<NSString, UIImage>()
+    private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 8
+        c.totalCostLimit = 12 * 1024 * 1024
+        return c
+    }()
     private static let size = CGSize(width: 400, height: 150)
 
     private var key: String {

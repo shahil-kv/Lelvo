@@ -1116,6 +1116,12 @@ private final class ViewerOverlayController: UIViewController, UIGestureRecogniz
                 openAnimator?.stopAnimation(true)
                 finishOpenMorph()
             }
+            // Hide the destination tile while dragging (like Apple Photos) so the photo peels cleanly out of its slot.
+            if let cell = targetAnchor()?.cell {
+                hiddenCell?.alpha = 1
+                hiddenCell = cell
+                cell.alpha = 0
+            }
             NotificationCenter.default.post(name: .viewerWillClose, object: "swipe down")
         case .changed:
             let t = pan.translation(in: view)
@@ -1123,7 +1129,7 @@ private final class ViewerOverlayController: UIViewController, UIGestureRecogniz
             let tx = t.x * 0.65
             let scale = max(0.72, 1 - ty / 900)
             hosting.view.transform = CGAffineTransform(translationX: tx, y: ty).scaledBy(x: scale, y: scale)
-            backdrop.alpha = max(0.12, 1 - ty / 450)
+            backdrop.alpha = max(0, 1 - ty / 360)
         case .ended, .cancelled, .failed:
             let ty = max(0, pan.translation(in: view).y)
             let vy = pan.velocity(in: view).y
@@ -1134,6 +1140,10 @@ private final class ViewerOverlayController: UIViewController, UIGestureRecogniz
                 let snap = UIViewPropertyAnimator(duration: 0.24, dampingRatio: 0.88) { [weak self] in
                     self?.hosting.view.transform = .identity
                     self?.backdrop.alpha = 1
+                }
+                snap.addCompletion { [weak self] _ in
+                    self?.hiddenCell?.alpha = 1
+                    self?.hiddenCell = nil
                 }
                 snap.startAnimation()
             }

@@ -16,8 +16,22 @@ final class CloudMediaService: @unchecked Sendable {
 
     init(environment: AppEnvironment) {
         self.env = environment
+        #if os(macOS)
         memory.countLimit = 800
         memory.totalCostLimit = 120 * 1024 * 1024
+        #else
+        let ramGB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0
+        if ramGB <= 4.5 {
+            memory.countLimit = 300
+            memory.totalCostLimit = 40 * 1024 * 1024
+        } else if ramGB <= 6.5 {
+            memory.countLimit = 500
+            memory.totalCostLimit = 60 * 1024 * 1024
+        } else {
+            memory.countLimit = 800
+            memory.totalCostLimit = 120 * 1024 * 1024
+        }
+        #endif
     }
 
     static func thumbnailKey(_ item: MediaItem) -> String { "t_\(item.id)" }

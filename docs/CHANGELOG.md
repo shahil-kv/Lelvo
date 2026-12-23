@@ -4,6 +4,14 @@ What's new in Lelvo for iPhone, Mac and Android, newest first. Get Lelvo on the
 [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone, or download Mac and Android builds
 from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
+## 1.5.1, 2026-12-23
+
+- **Fixed large-video out-of-memory crashes & smoother large-library backups (iPhone, iPad & Mac):** fixes Jetsam OOM crashes when preparing multi-GB videos by eliminating autoreleased `NSData` buildup across hashing, PhotoKit export, encryption, uploads, and imports; scales in-memory image caches to device RAM for 3–6 GB iPhones; skips redundant grid snapshot rebuilds during backup; defers timeline/search/memories/collections refreshes while on the Backup tab; and serializes fast-version video encodes.
+- **Instant folder import & duplicate prevention (iPhone, iPad & Mac):** replaces full-file folder scanning with a fast 128 KB head-and-tail fingerprint so selecting folders with large videos finishes immediately without hanging on `Reading…` or crashing, and prevents adding the same folder twice.
+- **Video & photo preview before deleting (iPhone, iPad, Mac & Android):** tap any thumbnail or row in **Collections → Largest files**, **Backup → Free up space**, or **Smart Cleanup → Large Videos** to play/preview it before removing, or long-press a thumbnail for a quick peek preview.
+- **Cleaner photo swipe-down & paused count fix (iPhone & iPad):** hides the top bar, filmstrip, video controls, and `LIVE` badge immediately when swiping down from a photo (and hides the destination grid tile cleanly), and fixes paused backups displaying `0 items left to back up` when items remain.
+- **WhatsApp & Telegram community prompt + better diagnostics (iPhone, iPad, Mac & Android):** adds both **WhatsApp** and **Telegram** to the one-time community sheet, and logs privacy-safe memory footprint, thermal state, and active backup stage/size diagnostics locally for faster troubleshooting.
+
 ## 1.4.3, 2026-12-17
 
 - **Redesigned Backup, Settings & 3-page Onboarding (iPhone, iPad, Mac & Android):** cleaner Backup tab with an optically centered primary action button, compact single-row library summary strip, and progressive `Keep awake` disclosure; calm monochrome Settings with text-aligned dividers, consolidated **Help & support** + **About**, and a monochrome community/social footer (**Telegram**, **WhatsApp**, **Instagram**, **X**, **GitHub**); and a streamlined 3-page Welcome Intro (**PhotoWall** → **Encryption Seal** → **Your Memories**).
