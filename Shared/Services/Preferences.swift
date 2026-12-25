@@ -59,6 +59,10 @@ enum Prefs {
         static let proDebugUnlocked = "proDebugUnlocked"
         /// Locked folder auto-lock grace after backgrounding, in milliseconds (Ente-style). Default 5 seconds.
         static let lockedFolderAutoLockMs = "lockedFolderAutoLockMs"
+        /// Custom display order of album rows in Collections (local-only; row IDs).
+        static let albumOrder = "albumOrder"
+        /// Custom album cover photo per album title (local-only; normalized album title → item/entry id).
+        static let albumCovers = "albumCovers"
     }
 
     enum AlbumMode: String, CaseIterable, Identifiable {
@@ -217,5 +221,32 @@ enum Prefs {
     static var albumIds: Set<String> {
         get { Set(defaults.stringArray(forKey: Key.albumIds) ?? []) }
         set { defaults.set(Array(newValue), forKey: Key.albumIds) }
+    }
+
+    static var albumOrder: [String] {
+        get { defaults.stringArray(forKey: Key.albumOrder) ?? [] }
+        set {
+            if newValue.isEmpty { defaults.removeObject(forKey: Key.albumOrder) }
+            else { defaults.set(newValue, forKey: Key.albumOrder) }
+        }
+    }
+
+    static var albumCovers: [String: String] {
+        get { defaults.dictionary(forKey: Key.albumCovers) as? [String: String] ?? [:] }
+        set {
+            if newValue.isEmpty { defaults.removeObject(forKey: Key.albumCovers) }
+            else { defaults.set(newValue, forKey: Key.albumCovers) }
+        }
+    }
+
+    static func albumCover(for key: String) -> String? {
+        albumCovers[key]
+    }
+
+    static func setAlbumCover(_ entryKey: String?, for albumKey: String) {
+        var map = albumCovers
+        if let entryKey, !entryKey.isEmpty { map[albumKey] = entryKey }
+        else { map.removeValue(forKey: albumKey) }
+        albumCovers = map
     }
 }

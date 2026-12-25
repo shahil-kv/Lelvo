@@ -103,9 +103,12 @@ final class CollectionsModel: ObservableObject {
                 self.recentlySavedIds = recentIds
             }
             let albums = self.albums, smartTypes = self.smartTypes, recentIds = self.recentlySavedIds
+            let savedOrder = Prefs.albumOrder
+            let savedCovers = Prefs.albumCovers
             let store = AppEnvironment.shared.store
             let computed = await Task.detached(priority: .utility) {
-                Self.compute(entries: entries, albums: albums, smartTypes: smartTypes, recentlySavedIds: recentIds, store: store)
+                Self.compute(entries: entries, albums: albums, smartTypes: smartTypes, recentlySavedIds: recentIds,
+                             savedOrder: savedOrder, savedCovers: savedCovers, store: store)
             }.value
             self.revision = rev
             self.content = computed
@@ -118,6 +121,8 @@ final class CollectionsModel: ObservableObject {
         albums: [(title: String, ids: Set<String>)],
         smartTypes: [(title: String, symbol: String, ids: Set<String>)],
         recentlySavedIds: [String],
+        savedOrder: [String],
+        savedCovers: [String: String],
         store: LibraryStore
     ) -> AlbumsView.Content {
         var c = AlbumsView.Content()
@@ -146,12 +151,21 @@ final class CollectionsModel: ObservableObject {
 
         var albumCounts = Array(repeating: 0, count: all.count)
         var albumCovers = Array<GalleryEntry?>(repeating: nil, count: all.count)
+        var customAlbumCovers = Array<GalleryEntry?>(repeating: nil, count: all.count)
+        let wantedAlbumCovers: [String?] = all.map { savedCovers["\(AlbumsView.userAlbumSymbol)|\($0.title)"] }
         var smartCounts = Array(repeating: 0, count: smartTypes.count)
         var smartCovers = Array<GalleryEntry?>(repeating: nil, count: smartTypes.count)
+        var customSmartCovers = Array<GalleryEntry?>(repeating: nil, count: smartTypes.count)
+        let wantedSmartCovers: [String?] = smartTypes.map { savedCovers["\($0.symbol)|\($0.title)"] }
         var favCount = 0, videoCount = 0, liveCount = 0, inCloudCount = 0, cloudCount = 0, notBackedCount = 0, docCount = 0
-        var favCover: GalleryEntry?, videoCover: GalleryEntry?, liveCover: GalleryEntry?, inCloudCover: GalleryEntry?, cloudCover: GalleryEntry?, notBackedCover: GalleryEntry?, docCover: GalleryEntry?
+        var favCover: GalleryEntry?, customFavCover: GalleryEntry?, videoCover: GalleryEntry?, liveCover: GalleryEntry?, inCloudCover: GalleryEntry?, cloudCover: GalleryEntry?, notBackedCover: GalleryEntry?, docCover: GalleryEntry?
+        let wantedFavCover = savedCovers["heart|\(GalleryFilter.favorites.title)"]
         var notInAlbumIds = Set<String>()
         var notInAlbumCover: GalleryEntry?
+
+        func matchesCover(_ entry: GalleryEntry, _ wanted: String) -> Bool {
+            entry.id == wanted || entry.item?.id == wanted || entry.asset?.localIdentifier == wanted
+        }
 
         let calendar = Calendar.current
         var days: [(Date, [GalleryEntry])] = []
@@ -170,6 +184,7 @@ final class CollectionsModel: ObservableObject {
             }
             if e.asset?.isFavorite == true || e.item?.favorite == true {
                 favCount += 1; if favCover == nil { favCover = e }
+                if let wantedFavCover, customFavCover == nil, matchesCover(e, wantedFavCover) { customFavCover = e }
             }
             if e.isVideo {
                 videoCount += 1; if videoCover == nil { videoCover = e }
@@ -208,6 +223,9 @@ final class CollectionsModel: ObservableObject {
             }
             for idx in matchedAlbums {
                 albumCounts[idx] += 1; if albumCovers[idx] == nil { albumCovers[idx] = e }
+                if let wanted = wantedAlbumCovers[idx], customAlbumCovers[idx] == nil, matchesCover(e, wanted) {
+                    customAlbumCovers[idx] = e
+                }
             }
             if matchedAlbums.isEmpty {
                 notInAlbumIds.insert(e.id)
@@ -224,6 +242,9 @@ final class CollectionsModel: ObservableObject {
             }
             for idx in matchedSmart {
                 smartCounts[idx] += 1; if smartCovers[idx] == nil { smartCovers[idx] = e }
+                if let wanted = wantedSmartCovers[idx], customSmartCovers[idx] == nil, matchesCover(e, wanted) {
+                    customSmartCovers[idx] = e
+                }
             }
         }
 
@@ -237,17 +258,26 @@ final class CollectionsModel: ObservableObject {
             count == 0 ? nil : .init(filter: f, symbol: symbol, count: count, cover: cover)
         }
         // Like Photos: Favorites and Screenshots first, then every album, including the ones apps make (WhatsApp,
-        // Instagram, Snapchat…).
+        // Instagram, Snapchat…). Custom order (if set) overrides the default ordering.
         let pinned = ["Screenshots"]
-        var albumRows: [AlbumsView.Content.Row?] = [makeRow(.favorites, "heart", count: favCount, cover: favCover)]
+        var albumRows: [AlbumsView.Content.Row?] = [makeRow(.favorites, "heart", count: favCount, cover: customFavCover ?? favCover)]
         for (i, s) in smartTypes.enumerated() where pinned.contains(s.title) {
-            albumRows.append(makeRow(.album(title: s.title, localIds: s.ids), s.symbol, count: smartCounts[i], cover: smartCovers[i]))
+            albumRows.append(makeRow(.album(title: s.title, localIds: s.ids), s.symbol, count: smartCounts[i], cover: customSmartCovers[i] ?? smartCovers[i]))
         }
         for (i, album) in all.enumerated() {
             let filter = GalleryFilter.album(title: album.title, localIds: album.ids)
-            albumRows.append(.init(filter: filter, symbol: "photo.on.rectangle", count: albumCounts[i], cover: albumCovers[i]))
+            albumRows.append(.init(filter: filter, symbol: AlbumsView.userAlbumSymbol, count: albumCounts[i], cover: customAlbumCovers[i] ?? albumCovers[i]))
         }
-        c.albums = albumRows.compactMap { $0 }
+        let defaultAlbums = albumRows.compactMap { $0 }
+        if savedOrder.isEmpty {
+            c.albums = defaultAlbums
+        } else {
+            let byId = Dictionary(uniqueKeysWithValues: defaultAlbums.map { ($0.id, $0) })
+            var ordered = savedOrder.compactMap { byId[$0] }
+            let placed = Set(ordered.map(\.id))
+            ordered += defaultAlbums.filter { !placed.contains($0.id) }
+            c.albums = ordered
+        }
         var media: [AlbumsView.Content.Row?] = [
             makeRow(.videos, "video", count: videoCount, cover: videoCover),
             makeRow(.livePhotos, "livephoto", count: liveCount, cover: liveCover)
@@ -289,11 +319,13 @@ final class CollectionsModel: ObservableObject {
 /// their first few with See All. Everything shown is counted once per library change, off the main thread, never while
 /// drawing; albums are read from Photos once, then again only when its library changes.
 struct AlbumsView: View {
+    nonisolated static let userAlbumSymbol = "photo.on.rectangle"
     @EnvironmentObject private var app: AppModel
     @EnvironmentObject private var memories: MemoriesModel
     @EnvironmentObject private var collections: CollectionsModel
     @State private var playing: MemoriesModel.Card?
     @State private var showingAll: MemoriesModel.Card?
+    @State private var reorderingAlbums = false
     @Environment(\.dynamicTypeSize) private var typeSize
     /// Each section shows this many first; Show More or See All opens the rest.
     private static let shown = 4
@@ -384,6 +416,9 @@ struct AlbumsView: View {
             }
             .navigationDestination(item: $showingAll) { card in
                 GalleryView(filter: .matching(title: card.title, ids: Set(card.memory.allIds)), embedInNavigation: false, showsAlbumHeader: true)
+            }
+            .sheet(isPresented: $reorderingAlbums) {
+                ReorderAlbumsSheet(albums: content.albums)
             }
         }
     }
@@ -503,11 +538,22 @@ struct AlbumsView: View {
         }
     }
 
-    /// The first four albums (Favorites and Screenshots first); See All opens every one.
+    /// The first four albums (Favorites and Screenshots first, or custom order); See All opens every one.
     private var albumsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            sectionHeader("Albums", seeAll: content.albums.count > Self.shown ? { AllAlbumsView(albums: content.albums) } : nil)
-            AlbumGrid(albums: Array(content.albums.prefix(Self.shown)))
+            HStack(alignment: .firstTextBaseline) {
+                Text("Albums").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                Spacer()
+                if content.albums.count > 1 {
+                    Button("Reorder") { reorderingAlbums = true }
+                        .font(.subheadline)
+                }
+                if content.albums.count > Self.shown {
+                    NavigationLink("See All") { AllAlbumsView() }
+                        .padding(.leading, 8)
+                }
+            }
+            AlbumGrid(albums: Array(content.albums.prefix(Self.shown)), allAlbums: content.albums, onReorder: { reorderingAlbums = true })
         }
     }
 
@@ -682,11 +728,14 @@ private struct MapPreview: View {
 /// Album covers two across, like Photos.
 private struct AlbumGrid: View {
     let albums: [AlbumsView.Content.Row]
+    let allAlbums: [AlbumsView.Content.Row]
+    var onReorder: () -> Void
     private let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
     @State private var deleting: String?
     /// Hidden at once after a delete, before the album list is read again.
     @State private var deleted = Set<String>()
     @State private var failure: String?
+    @State private var pickingCoverFor: AlbumsView.Content.Row?
 
     var body: some View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
@@ -701,12 +750,34 @@ private struct AlbumGrid: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(row.filter.title), \(row.count) \(row.count == 1 ? "item" : "items")")
                 .contextMenu {
+                    if allAlbums.first?.id != row.id {
+                        Button { moveToTop(row) } label: { Label("Move to Top", systemImage: "arrow.up.to.line") }
+                    }
+                    if allAlbums.count > 1 {
+                        Button { onReorder() } label: { Label("Reorder Albums", systemImage: "arrow.up.arrow.down") }
+                    }
+                    if row.count > 0 {
+                        Button { pickingCoverFor = row } label: { Label("Change Cover", systemImage: "photo.artframe") }
+                    }
+                    if Prefs.albumCover(for: row.id) != nil {
+                        Button {
+                            Prefs.setAlbumCover(nil, for: row.id)
+                            NotificationCenter.default.post(name: .albumsChanged, object: nil)
+                            Haptics.selection()
+                        } label: {
+                            Label("Reset Cover", systemImage: "arrow.counterclockwise")
+                        }
+                    }
                     // Only albums people make: not Favorites or the ones Photos keeps (Screenshots).
-                    if row.symbol == Self.userAlbumSymbol {
+                    if row.symbol == AlbumsView.userAlbumSymbol {
+                        Divider()
                         Button(role: .destructive) { deleting = row.filter.title } label: { Label("Delete Album", systemImage: "trash") }
                     }
                 }
             }
+        }
+        .sheet(item: $pickingCoverFor) { row in
+            AlbumCoverPickerSheet(row: row)
         }
         .alert("Delete “\(deleting ?? "")”?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
             Button("Delete Album", role: .destructive) {
@@ -726,13 +797,25 @@ private struct AlbumGrid: View {
         }
     }
 
-    static let userAlbumSymbol = "photo.on.rectangle"
+    private func moveToTop(_ row: AlbumsView.Content.Row) {
+        var ids = allAlbums.map(\.id)
+        ids.removeAll { $0 == row.id }
+        ids.insert(row.id, at: 0)
+        Prefs.albumOrder = ids
+        NotificationCenter.default.post(name: .albumsChanged, object: nil)
+        Haptics.success()
+    }
 
     private func delete(_ title: String) async {
         do {
             try await Task.detached { try await GalleryActions.deleteAlbum(title) }.value
             Haptics.success()
-            deleted.insert("\(Self.userAlbumSymbol)|\(title)")
+            let rowId = "\(AlbumsView.userAlbumSymbol)|\(title)"
+            deleted.insert(rowId)
+            Prefs.setAlbumCover(nil, for: rowId)
+            if !Prefs.albumOrder.isEmpty {
+                Prefs.albumOrder = Prefs.albumOrder.filter { $0 != rowId }
+            }
         } catch let error as NSError where error.domain == PHPhotosErrorDomain && error.code == PHPhotosError.userCancelled.rawValue {
             // Cancelled in iOS's own confirmation: nothing changed.
         } catch PhotoLibraryError.albumNotDeletable {
@@ -745,15 +828,140 @@ private struct AlbumGrid: View {
     }
 }
 
-/// Every album (Collections → My Albums → See All).
+/// Every album (Collections → Albums → See All).
 private struct AllAlbumsView: View {
-    let albums: [AlbumsView.Content.Row]
+    @EnvironmentObject private var collections: CollectionsModel
+    @State private var reordering = false
 
     var body: some View {
         ScrollView {
-            AlbumGrid(albums: albums).padding(16)
+            AlbumGrid(albums: collections.content.albums, allAlbums: collections.content.albums, onReorder: { reordering = true })
+                .padding(16)
         }
         .navigationTitle("Albums")
+        .toolbar {
+            if collections.content.albums.count > 1 {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Reorder") { reordering = true }
+                }
+            }
+        }
+        .sheet(isPresented: $reordering) {
+            ReorderAlbumsSheet(albums: collections.content.albums)
+        }
+    }
+}
+
+/// Drag-to-reorder sheet for album positions in Collections. Uses native `List.onMove` for reliable touch and VoiceOver reordering.
+private struct ReorderAlbumsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var rows: [AlbumsView.Content.Row]
+
+    init(albums: [AlbumsView.Content.Row]) {
+        _rows = State(initialValue: albums)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(rows) { row in
+                    HStack(spacing: 12) {
+                        AlbumCover(entry: row.cover, symbol: row.symbol)
+                            .frame(width: 44, height: 44)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(row.filter.title).font(.body.weight(.medium)).lineLimit(1)
+                            Text(row.count.formatted()).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                    }
+                }
+                .onMove { from, to in
+                    rows.move(fromOffsets: from, toOffset: to)
+                    Prefs.albumOrder = rows.map(\.id)
+                    NotificationCenter.default.post(name: .albumsChanged, object: nil)
+                }
+            }
+            .environment(\.editMode, .constant(.active))
+            .navigationTitle("Reorder Albums")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if !Prefs.albumOrder.isEmpty {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Reset") {
+                            Prefs.albumOrder = []
+                            NotificationCenter.default.post(name: .albumsChanged, object: nil)
+                            Haptics.selection()
+                            dismiss()
+                        }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }.fontWeight(.semibold)
+                }
+            }
+        }
+    }
+}
+
+/// Picks any photo in an album as its custom cover.
+private struct AlbumCoverPickerSheet: View {
+    let row: AlbumsView.Content.Row
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var gallery: GalleryModel
+    @State private var entries: [GalleryEntry] = []
+    private let columns = [GridItem(.flexible(), spacing: 2), GridItem(.flexible(), spacing: 2), GridItem(.flexible(), spacing: 2)]
+
+    private var currentCoverKey: String? { Prefs.albumCover(for: row.id) }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 2) {
+                    ForEach(entries) { entry in
+                        let selected = currentCoverKey.map { entry.id == $0 || entry.item?.id == $0 || entry.asset?.localIdentifier == $0 } ?? false
+                        Button {
+                            Prefs.setAlbumCover(entry.item?.id ?? entry.id, for: row.id)
+                            NotificationCenter.default.post(name: .albumsChanged, object: nil)
+                            Haptics.success()
+                            dismiss()
+                        } label: {
+                            AlbumCover(entry: entry, symbol: row.symbol)
+                                .clipShape(Rectangle())
+                                .overlay(alignment: .bottomTrailing) {
+                                    if selected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.title3)
+                                            .foregroundStyle(.white, Color.brandAccent)
+                                            .padding(6)
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .navigationTitle("Choose Cover")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if currentCoverKey != nil {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Reset") {
+                            Prefs.setAlbumCover(nil, for: row.id)
+                            NotificationCenter.default.post(name: .albumsChanged, object: nil)
+                            Haptics.selection()
+                            dismiss()
+                        }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+            .task(id: gallery.revision) {
+                let source = gallery.entries
+                let filter = row.filter
+                entries = await Task.detached(priority: .userInitiated) { source.filter { filter.matches($0) } }.value
+            }
+        }
     }
 }
 

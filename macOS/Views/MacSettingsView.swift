@@ -162,6 +162,7 @@ private struct MacGeneralSettings: View {
     @State private var error: String?
     /// Off until the person turns it on: a login item needs their consent (App Store guideline 2.4.5).
     @State private var openAtLogin = SMAppService.mainApp.status == .enabled
+    @ObservedObject private var updater = MacUpdateChecker.shared
     private var env: AppEnvironment { AppEnvironment.shared }
 
     private func setOpenAtLogin(_ on: Bool) {
@@ -234,6 +235,28 @@ private struct MacGeneralSettings: View {
                 if app.onboardingComplete {
                     Text(autoBackup ? "While Lelvo is open (even with its window closed), new photos are backed up about a minute after they reach Photos. Turn on Open at login so this continues after a restart."
                                     : "Nothing uploads on its own: use Back Up Now, or Back Up on the photos you choose.")
+                }
+            }
+            Section("Updates") {
+                LabeledContent("Version", value: updater.currentVersion)
+                HStack {
+                    if updater.checking {
+                        ProgressView().controlSize(.small)
+                        Text("Checking for updates…").foregroundStyle(.secondary)
+                    } else if let available = updater.available {
+                        Label("Lelvo \(available.version) is available", systemImage: "arrow.down.circle.fill")
+                            .foregroundStyle(DS.ColorToken.brand)
+                        Spacer()
+                        Button("Download Update") { updater.openDownload() }
+                            .buttonStyle(.borderedProminent)
+                    } else {
+                        Text(updater.statusText ?? "You're up to date.")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Check for Updates") {
+                            Task { await updater.checkNow() }
+                        }
+                    }
                 }
             }
             if app.onboardingComplete {
@@ -409,5 +432,151 @@ struct MenuBarStatusView: View {
         if let summary = activity.lastSummary { return summary.text }
         if let last = UserDefaults.standard.object(forKey: Prefs.Key.lastBackupAt) as? Date { return "Last upload \(Format.relative(last))" }
         return "Your photos, in your own \(StorageWords.current.name)."
+    }
+}
+
+/// Checks GitHub Releases for a newer macOS build (zero extra dependencies). Quietly checks at most once every 12 h
+/// on launch; shows a one-time dismissible banner only when a newer version is available, and does nothing on latest.
+@MainActor
+final class MacUpdateChecker: ObservableObject {
+    static let shared = MacUpdateChecker()
+
+    struct AvailableUpdate: Equatable {
+        let version: String
+        let downloadURL: URL
+    }
+
+    @Published private(set) var available: AvailableUpdate?
+    @Published private(set) var checking = false
+    @Published private(set) var statusText: String?
+    @Published private var dismissedVersion: String?
+
+    private static let dismissedKey = "dismissedMacUpdateVersion"
+    private static let lastCheckKey = "lastMacUpdateCheck"
+    private static let releaseEndpoint = URL(string: "https://api.github.com/repos/shahil-kv/Lelvo/releases/latest")!
+    private static let fallbackReleaseURL = URL(string: "https://github.com/shahil-kv/Lelvo/releases/latest")!
+
+    var currentVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+    }
+
+    /// Non-nil only when a newer version exists and hasn't been dismissed with the × button.
+    var bannerUpdate: AvailableUpdate? {
+        guard let available, dismissedVersion != available.version else { return nil }
+        return available
+    }
+
+    private init() {
+        dismissedVersion = UserDefaults.standard.string(forKey: Self.dismissedKey)
+    }
+
+    func dismissBanner() {
+        guard let version = available?.version else { return }
+        dismissedVersion = version
+        UserDefaults.standard.set(version, forKey: Self.dismissedKey)
+    }
+
+    func openDownload() {
+        NSWorkspace.shared.open(available?.downloadURL ?? Self.fallbackReleaseURL)
+    }
+
+    /// Automatic quiet check on launch (at most once every 12 hours; skipped in demo/UI tests).
+    func checkIfDue() async {
+        guard !DemoMode.isActive, !UITestSupport.isRunning else { return }
+        let last = UserDefaults.standard.double(forKey: Self.lastCheckKey)
+        if last > 0, Date().timeIntervalSince1970 - last < 12 * 3600 { return }
+        await fetch(manual: false)
+    }
+
+    /// Explicit "Check for Updates" in Settings.
+    func checkNow() async {
+        await fetch(manual: true)
+    }
+
+    private func fetch(manual: Bool) async {
+        guard !checking else { return }
+        checking = true
+        if manual { statusText = nil }
+        defer { checking = false }
+        var req = URLRequest(url: Self.releaseEndpoint)
+        req.timeoutInterval = 10
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("Lelvo-macOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                if manual { statusText = "Couldn't check for updates right now." }
+                return
+            }
+            let release = try JSONDecoder().decode(GitHubRelease.self, from: data)
+            let latest = release.tag_name.trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastCheckKey)
+            if Self.isNewer(latest, than: currentVersion) {
+                let dmgURL = release.assets.first(where: { $0.name.lowercased().hasSuffix(".dmg") })
+                    .flatMap { URL(string: $0.browser_download_url) }
+                let pageURL = URL(string: release.html_url) ?? Self.fallbackReleaseURL
+                available = AvailableUpdate(version: latest, downloadURL: dmgURL ?? pageURL)
+                statusText = nil
+            } else {
+                available = nil
+                if manual { statusText = "You're on the latest version." }
+            }
+        } catch {
+            if manual { statusText = "Couldn't check for updates. Check your connection." }
+        }
+    }
+
+    private struct GitHubRelease: Decodable {
+        struct Asset: Decodable {
+            let name: String
+            let browser_download_url: String
+        }
+        let tag_name: String
+        let html_url: String
+        let assets: [Asset]
+    }
+
+    private static func isNewer(_ candidate: String, than current: String) -> Bool {
+        let a = candidate.split(separator: ".").map { Int($0.prefix(while: \.isNumber)) ?? 0 }
+        let b = current.split(separator: ".").map { Int($0.prefix(while: \.isNumber)) ?? 0 }
+        let count = max(a.count, b.count)
+        for i in 0..<count {
+            let va = i < a.count ? a[i] : 0
+            let vb = i < b.count ? b[i] : 0
+            if va != vb { return va > vb }
+        }
+        return false
+    }
+}
+
+/// Subtle, dismissible top bar shown once when a newer macOS release is available.
+struct MacUpdateBanner: View {
+    let update: MacUpdateChecker.AvailableUpdate
+    let onUpdate: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: DS.Spacing.sm) {
+            Image(systemName: "arrow.down.circle.fill")
+                .foregroundStyle(DS.ColorToken.brand)
+            Text("Lelvo \(update.version) is available.")
+                .font(.subheadline.weight(.medium))
+            Spacer()
+            Button("Download", action: onUpdate)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss update notice")
+        }
+        .padding(.horizontal, DS.Spacing.md)
+        .padding(.vertical, 8)
+        .background(DS.ColorToken.surfaceSubtle)
     }
 }

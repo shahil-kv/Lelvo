@@ -4,6 +4,14 @@ What's new in Lelvo for iPhone, Mac and Android, newest first. Get Lelvo on the
 [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone, or download Mac and Android builds
 from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
+## 1.5.2, 2026-12-25
+
+- **Instant backup start & lag-free Backup tab (iPhone, iPad & Mac):** removes upfront PhotoKit filename stalls, redundant full-database decodes, and repeated PhotoKit stat scans so tapping **Back up now** or **Resume backup** begins uploading almost immediately, and throttles live upload-progress UI redraws so scrolling the Backup tab stays smooth while uploading.
+- **Faster SQLite, Search, Collections & ThumbHash placeholders (iPhone, iPad & Mac):** parallelizes multi-core SQLite JSON decoding across `allItems()`, `items(status:)`, and `cloudOnlyBackedUpItems()`, adds indexed lookups and local 25-byte ThumbHash placeholders for instant cloud tiles, moves Search chip filtering and Oldest-first sorting off the main thread, skips duplicate Search index builds for Pro, and upgrades the macOS sidebar to a single-pass `O(N)` count.
+- **Free duplicate-upload cleanup & clearer Telegram pause status (iPhone, iPad & Mac):** adds one-tap duplicate upload cleanup right inside **Settings → Libraries** for all users, and clarifies that paused Telegram backups keep completed items and split parts.
+- **Better Diagnostics Logs & Mac auto-update check (iPhone, iPad & Mac):** fixes the Logs screen header spacing and single-line date selector, makes sharing export all retained logs (up to 10 days) in one tap, and adds in-app Mac update notifications.
+- **Video playback & Android scrubber polish (iPhone, iPad, Mac & Android):** improves cloud video streaming quality/buffering and smooths the Android timeline date scrubber.
+
 ## 1.5.1, 2026-12-23
 
 - **Fixed large-video out-of-memory crashes & smoother large-library backups (iPhone, iPad & Mac):** fixes Jetsam OOM crashes when preparing multi-GB videos by eliminating autoreleased `NSData` buildup across hashing, PhotoKit export, encryption, uploads, and imports; scales in-memory image caches to device RAM for 3–6 GB iPhones; skips redundant grid snapshot rebuilds during backup; defers timeline/search/memories/collections refreshes while on the Backup tab; and serializes fast-version video encodes.

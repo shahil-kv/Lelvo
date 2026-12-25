@@ -958,7 +958,7 @@ final class LibraryService: @unchecked Sendable {
         guard let provider = AppEnvironment.shared.storage(for: chatId) as? TelegramProvider else { throw LibraryError.noLibrary }
         let stopAt: Int64 = full ? 0 : Int64(UserDefaults.standard.integer(forKey: Self.lastScanKey))
         // A device with an empty index (new phone, reinstall) can take everything older than the newest snapshot from it.
-        let allowSnapshot = full && !((try? store.allItems()) ?? []).contains { $0.cloudParts != nil }
+        let allowSnapshot = full && !((try? store.hasAnyCloudParts()) ?? false)
         var fromSnapshot: IndexSnapshot.Body?
         var summary = ScanSummary()
         var cloud: [CloudMessage] = []
@@ -1104,7 +1104,7 @@ final class LibraryService: @unchecked Sendable {
 
         let resumeFrom = Int64(store.meta(Self.restoreCursorKey) ?? "") ?? 0
         let resumeCount = Int(store.meta(Self.restoreCountKey) ?? "") ?? 0
-        let allowSnapshot = resumeFrom == 0 && !((try? store.allItems()) ?? []).contains { $0.cloudParts != nil }
+        let allowSnapshot = resumeFrom == 0 && !((try? store.hasAnyCloudParts()) ?? false)
 
         var summary = ScanSummary()
         summary.messages = resumeCount

@@ -4,33 +4,53 @@ import Darwin.Mach
 import LelvoCore
 
 /// Small on-device log (no analytics, never leaves the phone unless the user shares it).
-/// Every line is redacted before it is written.
+/// Keeps one redacted file per day (`lelvo-YYYY-MM-DD.log`) for up to 10 days, size-capped per day.
 final class AppLog: @unchecked Sendable {
     static let shared = AppLog()
 
     enum Level: String { case info = "INFO", warn = "WARN", error = "ERROR" }
 
+    struct LogDay: Identifiable, Hashable, Sendable {
+        let dateString: String
+        let url: URL
+        let bytes: Int64
+        var id: String { dateString }
+    }
+
+    static let retentionDays = 10
+
     private let queue = DispatchQueue(label: "lelvo.log")
     private let osLog = Logger(subsystem: "app.lelvo", category: "app")
     #if DEBUG
-    private let maxBytes = 4_000_000
+    private let maxBytesPerDay = 4_000_000
     #else
-    private let maxBytes = 1_000_000
+    private let maxBytesPerDay = 2_000_000
     #endif
+    private let logsDir: URL
     let fileURL: URL
-    // Accessed only on `queue` (ISO8601DateFormatter is not thread-safe).
+    // Accessed only on `queue` (DateFormatters are not thread-safe).
     private let formatter: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f
     }()
+    private let dayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .current
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+    private var lastPrunedDay = ""
     private var cachedSecrets: [String] = []
     private var secretsFetchedAt: Date = .distantPast
 
     private init() {
         let dir = AppPaths.support.appendingPathComponent("Logs", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        fileURL = dir.appendingPathComponent("lelvo.log")
+        logsDir = dir
+        let today = dayFormatter.string(from: Date())
+        fileURL = dir.appendingPathComponent("lelvo-\(today).log")
         // Marks a relaunch, so Scripts/check-log.py drops sends the killed process never ended.
         log("Log opened for a new app process")
     }
@@ -61,6 +81,41 @@ final class AppLog: @unchecked Sendable {
         }
     }
 
+    private func dailyURL(for day: String) -> URL {
+        logsDir.appendingPathComponent("lelvo-\(day).log")
+    }
+
+    private func pruneOldLogsIfNeeded(today: String, now: Date) {
+        guard lastPrunedDay != today else { return }
+        lastPrunedDay = today
+        let fm = FileManager.default
+        let cutoff = Calendar.current.date(byAdding: .day, value: -(Self.retentionDays - 1), to: Calendar.current.startOfDay(for: now)) ?? now
+        let cutoffString = dayFormatter.string(from: cutoff)
+        guard let files = try? fm.contentsOfDirectory(at: logsDir, includingPropertiesForKeys: [.contentModificationDateKey], options: .skipsHiddenFiles) else { return }
+        for url in files {
+            let name = url.lastPathComponent
+            if name.hasPrefix("lelvo-"), name.hasSuffix(".log"), name.count == 20 {
+                let day = String(name.dropFirst(6).dropLast(4))
+                if day < cutoffString { try? fm.removeItem(at: url) }
+            } else if name == "lelvo.log" || name == "lelvo.old.log" {
+                let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                if modified < cutoff { try? fm.removeItem(at: url) }
+            }
+        }
+    }
+
+    private func trimIfOversized(_ url: URL) {
+        let fm = FileManager.default
+        guard let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue, size > maxBytesPerDay else { return }
+        guard let data = try? Data(contentsOf: url) else { return }
+        // Keep the newest ~75% of the day's log starting on a clean line boundary.
+        let keepTarget = (maxBytesPerDay * 3) / 4
+        let start = max(0, data.count - keepTarget)
+        let sliceStart = data[start...].firstIndex(of: 0x0A).map { $0 + 1 } ?? start
+        let trimmed = sliceStart < data.count ? data.subdata(in: sliceStart..<data.count) : Data()
+        try? trimmed.write(to: url, options: .atomic)
+    }
+
     private func writeLine(_ message: String, level: Level, at now: Date) {
         let clean = Redactor.redact(message, extraSecrets: currentSecrets())
         osLog.log("\(level.rawValue, privacy: .public) \(clean, privacy: .private)")
@@ -68,44 +123,84 @@ final class AppLog: @unchecked Sendable {
         #if DEBUG
         print(line, terminator: "") // visible in a live device console (devicectl --console)
         #endif
+        let day = dayFormatter.string(from: now)
+        pruneOldLogsIfNeeded(today: day, now: now)
+        let target = dailyURL(for: day)
         let fm = FileManager.default
-        if let size = (try? fm.attributesOfItem(atPath: fileURL.path)[.size] as? NSNumber)?.intValue, size > maxBytes {
-            let old = fileURL.deletingPathExtension().appendingPathExtension("old.log")
-            try? fm.removeItem(at: old)
-            try? fm.moveItem(at: fileURL, to: old)
-        }
-        if !fm.fileExists(atPath: fileURL.path) { fm.createFile(atPath: fileURL.path, contents: nil) }
-        if let h = try? FileHandle(forWritingTo: fileURL) {
+        if !fm.fileExists(atPath: target.path) { fm.createFile(atPath: target.path, contents: nil) }
+        if let h = try? FileHandle(forWritingTo: target) {
             _ = try? h.seekToEnd()
             try? h.write(contentsOf: Data(line.utf8))
             try? h.close()
         }
+        trimIfOversized(target)
     }
 
     func error(_ message: String) { log(message, level: .error) }
     func warn(_ message: String) { log(message, level: .warn) }
 
-    /// Full log text, redacted again in case secrets changed since lines were written.
-    func contents() -> String {
+    /// Retained daily log files, newest first (up to 10 days).
+    func availableDays() -> [LogDay] {
         queue.sync {
-            let old = fileURL.deletingPathExtension().appendingPathExtension("old.log")
-            let text = [old, fileURL].compactMap { try? String(contentsOf: $0, encoding: .utf8) }.joined()
+            listDailyFiles().reversed()
+        }
+    }
+
+    /// Chronological (oldest first) list of daily log files on disk.
+    private func listDailyFiles() -> [LogDay] {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(at: logsDir, includingPropertiesForKeys: [.fileSizeKey], options: .skipsHiddenFiles) else { return [] }
+        return urls.compactMap { url -> LogDay? in
+            let name = url.lastPathComponent
+            guard name.hasPrefix("lelvo-"), name.hasSuffix(".log"), name.count == 20 else { return nil }
+            let day = String(name.dropFirst(6).dropLast(4))
+            let size = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            return LogDay(dateString: day, url: url, bytes: size)
+        }.sorted { $0.dateString < $1.dateString }
+    }
+
+    /// Log text for one day (`"YYYY-MM-DD"`) or all retained days (`nil`), redacted again in case secrets changed.
+    func contents(day: String? = nil) -> String {
+        queue.sync {
+            let text: String
+            if let day {
+                text = (try? String(contentsOf: dailyURL(for: day), encoding: .utf8)) ?? ""
+            } else {
+                var sections: [String] = []
+                let legacyOld = logsDir.appendingPathComponent("lelvo.old.log")
+                let legacyCur = logsDir.appendingPathComponent("lelvo.log")
+                for url in [legacyOld, legacyCur] {
+                    if let t = try? String(contentsOf: url, encoding: .utf8), !t.isEmpty { sections.append(t) }
+                }
+                let days = listDailyFiles()
+                for d in days {
+                    if let t = try? String(contentsOf: d.url, encoding: .utf8), !t.isEmpty {
+                        sections.append(days.count > 1 ? "=== \(d.dateString) ===\n\(t)" : t)
+                    }
+                }
+                text = sections.joined(separator: "\n")
+            }
             return Redactor.redact(text, extraSecrets: currentSecrets(force: true))
         }
     }
 
-    func exportFile() -> URL? {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Lelvo-log.txt")
+    func exportFile(day: String? = nil) -> URL? {
+        let filename = day.map { "Lelvo-log-\($0).txt" } ?? "Lelvo-log.txt"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
         do {
-            try contents().write(to: url, atomically: true, encoding: .utf8)
+            try contents(day: day).write(to: url, atomically: true, encoding: .utf8)
             return url
         } catch { return nil }
     }
 
     func clear() {
         queue.sync {
-            try? FileManager.default.removeItem(at: fileURL)
-            try? FileManager.default.removeItem(at: fileURL.deletingPathExtension().appendingPathExtension("old.log"))
+            let fm = FileManager.default
+            if let urls = try? fm.contentsOfDirectory(at: logsDir, includingPropertiesForKeys: nil, options: .skipsHiddenFiles) {
+                for url in urls where url.pathExtension == "log" {
+                    try? fm.removeItem(at: url)
+                }
+            }
         }
     }
 }

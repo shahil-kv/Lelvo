@@ -52,16 +52,13 @@ struct GalleryView: View {
     private var activeFilter: GalleryFilter? { filter ?? menuFilter }
 
     private var grouping: GalleryModel.Grouping { GalleryModel.Grouping(columns: columns) }
-    /// The timeline is already grouped by the model; filtered views (albums, Videos…) are computed once per
-    /// library change off the main thread instead of on every render.
+    /// The timeline is already grouped by the model; filtered views (albums, Videos, search results…) are computed
+    /// once per library/order change off the main thread instead of on every render.
     private var entries: [GalleryEntry] {
-        let base = shown?.entries ?? (activeFilter == nil ? model.entries : filtered.entries)
-        return oldestFirst ? Array(base.reversed()) : base
+        shown?.entries ?? (activeFilter == nil ? model.entries : filtered.entries)
     }
     private var sections: [GallerySection] {
-        let base = shown?.sections ?? (activeFilter == nil ? model.sections : filtered.sections)
-        guard oldestFirst else { return base }
-        return base.reversed().map { GallerySection(id: $0.id, title: $0.title, entries: $0.entries.reversed()) }
+        shown?.sections ?? (activeFilter == nil ? model.sections : filtered.sections)
     }
     @State private var filtered: (entries: [GalleryEntry], sections: [GallerySection]) = ([], [])
     /// O(1) lookup by entry id so `selectedEntries` never scans a 50k-item library on every render.
@@ -73,7 +70,7 @@ struct GalleryView: View {
     @State private var playingAlbum: MemoriesModel.Card?
     @State private var showingAlbumMap = false
 
-    private struct FilterKey: Equatable { let revision: Int; let grouping: GalleryModel.Grouping; let size: Int; let takenOut: Int; let menu: GalleryFilter? }
+    private struct FilterKey: Equatable { let revision: Int; let grouping: GalleryModel.Grouping; let size: Int; let takenOut: Int; let menu: GalleryFilter?; let oldestFirst: Bool }
     /// Entries taken out of this album here. The album filter holds the Photos ids it opened with, so without this
     /// they would stay on screen until the album is opened again.
     @State private var takenOut: Set<String> = []
@@ -188,7 +185,7 @@ struct GalleryView: View {
             }
         }
         .task { if !model.loaded { await model.reload() } }
-        .task(id: FilterKey(revision: model.revision, grouping: grouping, size: filterSize, takenOut: takenOut.count, menu: menuFilter)) {
+        .task(id: FilterKey(revision: model.revision, grouping: grouping, size: filterSize, takenOut: takenOut.count, menu: menuFilter, oldestFirst: oldestFirst)) {
             let filter = self.activeFilter
             let folder = LockedFolderStore.shared
             let source: [GalleryEntry] = {
@@ -200,6 +197,7 @@ struct GalleryView: View {
             let grouping = self.grouping
             let takenOut = self.takenOut
             let wantsHeader = showsAlbumHeader
+            let reverseOrder = oldestFirst
 
             if case .locked = filter {
                 var index: [String: GalleryEntry] = [:]
@@ -213,8 +211,8 @@ struct GalleryView: View {
             }
 
             let result = await Task.detached(priority: .userInitiated) { () -> ([GalleryEntry], [GallerySection], [String: GalleryEntry], AlbumHeaderFacts?) in
-                let list: [GalleryEntry]
-                let sections: [GallerySection]
+                var list: [GalleryEntry]
+                var sections: [GallerySection]
                 if case .recentlySaved(let order)? = filter {
                     var byLocalId: [String: GalleryEntry] = [:]
                     byLocalId.reserveCapacity(source.count)
@@ -226,6 +224,10 @@ struct GalleryView: View {
                 } else {
                     list = filter.map { f in source.filter { f.matches($0) && !takenOut.contains($0.id) } } ?? source
                     sections = filter == nil ? [] : GalleryModel.group(list, grouping: grouping)
+                }
+                if reverseOrder {
+                    list.reverse()
+                    sections = sections.reversed().map { GallerySection(id: $0.id, title: $0.title, entries: $0.entries.reversed()) }
                 }
                 var index: [String: GalleryEntry] = [:]
                 index.reserveCapacity(list.count)
@@ -715,6 +717,18 @@ struct GalleryView: View {
                     }
                 }
                 if let album = removableAlbum, !chosen.isEmpty {
+                    if chosen.count == 1, let pick = chosen.first {
+                        Button {
+                            let coverKey = pick.item?.id ?? pick.id
+                            Prefs.setAlbumCover(coverKey, for: "\(AlbumsView.userAlbumSymbol)|\(album)")
+                            NotificationCenter.default.post(name: .albumsChanged, object: nil)
+                            Haptics.success()
+                            ToastCenter.shared.show(.success, "Album cover updated")
+                            endSelecting()
+                        } label: {
+                            Label("Set as Album Cover", systemImage: "photo.artframe")
+                        }
+                    }
                     Button { Task { await removeFromAlbum(chosen, album) } } label: {
                         Label("Remove from Album", systemImage: "rectangle.stack.badge.minus")
                     }
@@ -1086,8 +1100,8 @@ struct GalleryView: View {
     }
 }
 
-/// The only scroll bar: a slim handle on the trailing edge. It follows the scroll position, and dragging it moves
-/// through the timeline by the same amount, with the date tucked against the handle (like Photos).
+/// The only scroll bar: a slim pill tucked against the trailing edge while scrolling so stray right-edge touches
+/// never hijack the grid. Hold the handle briefly to expand it and scrub smoothly through the timeline.
 struct DateScrubber: View {
     let motion: GridMotion
     var onJumpToDate: (() -> Void)? = nil
@@ -1095,56 +1109,59 @@ struct DateScrubber: View {
     @State private var dragging = false
     @State private var dragFraction: CGFloat = 0
     @State private var dragStartFraction: CGFloat = 0
-    @State private var dragStartY: CGFloat = 0
+    @State private var dragStartY: CGFloat?
     @State private var lastTitle = ""
     @State private var visible = false
     @State private var hideTask: Task<Void, Never>?
 
-    private let thumbHeight: CGFloat = 44
+    private let idleHeight: CGFloat = 34
+    private let activeHeight: CGFloat = 48
+    private static let trackSpace = "dateScrubberTrack"
 
     var body: some View {
         GeometryReader { geo in
             // The grid draws under the tab bar. Keep the handle in the area above it.
             let bottom = max(geo.safeAreaInsets.bottom, 8)
-            let track = max(geo.size.height - thumbHeight - 8 - bottom, 1)
+            let thumbHeight = dragging ? activeHeight : idleHeight
+            let track = max(geo.size.height - activeHeight - 8 - bottom, 1)
             let f = dragging ? dragFraction : min(max(motion.fraction, 0), 1)
-            let thumbCenterY = 8 + f * track + thumbHeight / 2
-            Color.clear
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { v in
-                            guard visible || dragging else { return }
-                            hideTask?.cancel()
-                            if !dragging {
-                                dragging = true
-                                let nearHandle = abs(v.startLocation.y - thumbCenterY) <= thumbHeight * 1.25
-                                if nearHandle {
-                                    // Anchor to the handle's current position so grabbing it never jumps the grid.
-                                    dragStartFraction = min(max(motion.fraction, 0), 1)
-                                    dragStartY = v.startLocation.y
-                                } else {
-                                    let tapped = min(max((v.startLocation.y - 8 - thumbHeight / 2) / track, 0), 1)
-                                    dragStartFraction = tapped
-                                    dragStartY = v.startLocation.y
-                                }
-                            }
-                            let delta = (v.location.y - dragStartY) / track
+            let yOffset = 8 + f * track + (activeHeight - thumbHeight) / 2
+            let scrubGesture = LongPressGesture(minimumDuration: 0.14)
+                .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.trackSpace)))
+                .onChanged { value in
+                    guard visible || dragging else { return }
+                    switch value {
+                    case .first(true):
+                        hideTask?.cancel()
+                    case .second(true, let drag):
+                        hideTask?.cancel()
+                        if !dragging {
+                            withAnimation(.spring(response: 0.22, dampingFraction: 0.78)) { dragging = true }
+                            dragStartFraction = min(max(motion.fraction, 0), 1)
+                            dragStartY = drag?.startLocation.y
+                            Haptics.selection()
+                        }
+                        if let drag {
+                            let startY = dragStartY ?? drag.startLocation.y
+                            if dragStartY == nil { dragStartY = startY }
+                            let delta = (drag.location.y - startY) / track
                             dragFraction = min(max(dragStartFraction + delta, 0), 1)
                             jump(dragFraction)
                         }
-                        .onEnded { _ in
-                            dragging = false
-                            scheduleHide()
-                        }
-                )
-                .simultaneousGesture(
-                    LongPressGesture(minimumDuration: 0.5).onEnded { _ in
-                        guard let onJumpToDate else { return }
-                        Haptics.press()
-                        onJumpToDate()
+                    default:
+                        break
                     }
-                )
+                }
+                .onEnded { _ in
+                    if dragging {
+                        withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) { dragging = false }
+                    }
+                    dragStartY = nil
+                    scheduleHide()
+                }
+
+            Color.clear
+                .allowsHitTesting(false)
                 .overlay(alignment: .topTrailing) {
                     HStack(spacing: 8) {
                         if dragging, !motion.topTitle.isEmpty {
@@ -1153,22 +1170,37 @@ struct DateScrubber: View {
                                 .padding(.horizontal, 12).padding(.vertical, 7)
                                 .background(.regularMaterial, in: Capsule())
                                 .shadow(color: .black.opacity(0.25), radius: 4, y: 1)
-                                .transition(.opacity)
+                                .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
+                                .allowsHitTesting(false)
                         }
-                        Capsule()
-                            .fill(.regularMaterial)
-                            .overlay(Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary))
-                            .frame(width: 26, height: thumbHeight)
-                            .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+                        ZStack(alignment: .trailing) {
+                            Capsule()
+                                .fill(.regularMaterial)
+                                .overlay {
+                                    if dragging {
+                                        Image(systemName: "chevron.up.chevron.down")
+                                            .font(.caption2.weight(.bold))
+                                            .foregroundStyle(.secondary)
+                                            .transition(.opacity)
+                                    }
+                                }
+                                .frame(width: dragging ? 28 : 8, height: thumbHeight)
+                                .shadow(color: .black.opacity(dragging ? 0.28 : 0.16), radius: dragging ? 4 : 2, y: 1)
+                        }
+                        // Hit target lives only on the handle itself (never the full rail) so normal grid scrolling
+                        // along the right edge is never interrupted.
+                        .frame(width: dragging ? 36 : 26, height: max(thumbHeight, 44), alignment: .trailing)
+                        .contentShape(Rectangle())
+                        .gesture(scrubGesture)
                     }
-                    .padding(.trailing, 4)
+                    .padding(.trailing, dragging ? 6 : 3)
                     .fixedSize(horizontal: true, vertical: false)
-                    .offset(y: 8 + f * track)
+                    .offset(y: yOffset)
                     .opacity(visible || dragging ? 1 : 0)
-                    .allowsHitTesting(false)
+                    .allowsHitTesting(visible || dragging)
                 }
-                .allowsHitTesting(visible || dragging)
         }
+        .coordinateSpace(name: Self.trackSpace)
         .frame(width: 44)
         .onChange(of: motion.isScrolling) { _, now in
             if now { hideTask?.cancel(); withAnimation(.easeOut(duration: 0.15)) { visible = true } } else { scheduleHide() }
@@ -1179,7 +1211,7 @@ struct DateScrubber: View {
             Haptics.selection()
         }
         .accessibilityLabel("Date scrubber")
-        .accessibilityHint("Drag to jump to a date")
+        .accessibilityHint("Hold and drag to jump to a date")
     }
 
     private func scheduleHide() {

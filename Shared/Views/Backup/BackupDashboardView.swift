@@ -28,12 +28,25 @@ final class BackupStatsModel: ObservableObject {
     @Published var removedFromBackup = 0
     /// Photos set aside as unreadable (ignore list).
     @Published var skipped = 0
-    private var observer: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
     private var pendingRefresh: Task<Void, Never>?
+    /// Cached PhotoKit snapshot so 2–5 s backup stat refreshes don't re-scan the whole Photos library.
+    private var photoSnapshot: PhotoSnapshot?
+
+    private struct PhotoSnapshot: Sendable {
+        let onDevice: Int
+        let allIds: Set<String>
+        let candidates: [String]
+    }
 
     init() {
-        observer = NotificationCenter.default.addObserver(forName: LibraryStore.didChange, object: nil, queue: .main) { [weak self] _ in
+        observers.append(NotificationCenter.default.addObserver(forName: LibraryStore.didChange, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.scheduleRefresh() }
+        })
+        for name in [Notification.Name.photoLibraryChanged, PhotoAvailability.didChange, UserDefaults.didChangeNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.photoSnapshot = nil }
+            })
         }
     }
 
@@ -48,7 +61,7 @@ final class BackupStatsModel: ObservableObject {
         }
     }
 
-    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+    deinit { observers.forEach { NotificationCenter.default.removeObserver($0) } }
 
     /// Accurate counts: verified items only count as backed up (#17).
     /// One recount at a time: on a large library one can take longer than the gap between two.
@@ -60,6 +73,7 @@ final class BackupStatsModel: ObservableObject {
         guard !refreshing else { refreshAgain = true; return }
         refreshing = true
         let env = AppEnvironment.shared
+        let cachedSnapshot = self.photoSnapshot
         Task.detached {
             // Photos deleted in the Photos app while queued would otherwise count as left to back up.
             env.engine.dropDeletedQueuedItems()
@@ -73,6 +87,7 @@ final class BackupStatsModel: ObservableObject {
             let all = (try? env.store.localIdentifiers(status: .backedUp)) ?? []
             var onDevice = 0, cloudOnly = 0, removed = 0, backedUpCount = counts[.backedUp] ?? 0
             var work: BackupCounts
+            var nextSnapshot = cachedSnapshot
             if DemoMode.isActive {
                 // App Review demo: the sample items waiting for "Back up now" stand in for this iPhone's photos.
                 work = BackupCounts.compute(queued: queued, failed: failedItems, candidates: [], known: [], offBackup: [], autoBackup: autoBackup, ignored: ignored)
@@ -82,20 +97,32 @@ final class BackupStatsModel: ObservableObject {
                 backedUpCount = onDevice - work.notQueued
                 cloudOnly = max(all.count - backedUpCount, 0)
             } else if PhotoLibraryService.hasAccess {
-                let assets = env.photos.fetchAllAssets()
-                onDevice = assets.count
-                work = BackupCounts.compute(queued: queued, failed: failedItems, candidates: env.photos.backupCandidates().map(\.localIdentifier),
+                let snapshot: PhotoSnapshot
+                if let cachedSnapshot {
+                    snapshot = cachedSnapshot
+                } else {
+                    let assets = env.photos.fetchAllAssets()
+                    var allIds = Set<String>()
+                    allIds.reserveCapacity(assets.count)
+                    assets.enumerateObjects { a, _, _ in allIds.insert(a.localIdentifier) }
+                    let candidates = env.photos.backupCandidates().map(\.localIdentifier)
+                    snapshot = PhotoSnapshot(onDevice: assets.count, allIds: allIds, candidates: candidates)
+                    nextSnapshot = snapshot
+                }
+                onDevice = snapshot.onDevice
+                work = BackupCounts.compute(queued: queued, failed: failedItems, candidates: snapshot.candidates,
                                             known: (try? env.store.knownLocalIdentifiers()) ?? [],
                                             offBackup: (try? env.store.offBackupLocalIdentifiers()) ?? [], autoBackup: autoBackup, ignored: ignored)
-                let present = env.photos.existingIdentifiers(all.compactMap { $0 })
-                cloudOnly = all.filter { $0.map { !present.contains($0) } ?? true }.count
+                cloudOnly = all.filter { $0.map { !snapshot.allIds.contains($0) } ?? true }.count
                 removed = RemovedFromBackupModel.photos().count
             } else {
+                nextSnapshot = nil
                 work = BackupCounts.compute(queued: queued, failed: failedItems, candidates: [], known: [], offBackup: [], autoBackup: autoBackup, ignored: ignored)
                 cloudOnly = all.count
             }
-            let (onDeviceCount, cloudOnlyCount, removedCount, backedUpTotal, result) = (onDevice, cloudOnly, removed, backedUpCount, work)
+            let (onDeviceCount, cloudOnlyCount, removedCount, backedUpTotal, result, updatedSnapshot) = (onDevice, cloudOnly, removed, backedUpCount, work, nextSnapshot)
             await MainActor.run {
+                if self.photoSnapshot == nil { self.photoSnapshot = updatedSnapshot }
                 self.backedUp = backedUpTotal
                 self.pending = result.pending(autoBackup: autoBackup)
                 self.failed = result.failed

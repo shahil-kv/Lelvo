@@ -11,6 +11,8 @@ struct SearchView: View {
     @State private var seeAll: SearchSuggestions.Category?
     @State private var oldestFirst = false
     @State private var statusChip: StatusChip = .all
+    @State private var chipFilteredIds: Set<String> = []
+    @State private var chipFiltering = false
     /// Lowers the keyboard after a suggestion is chosen so its photos show, without clearing the field.
     @FocusState private var fieldFocused: Bool
 
@@ -22,18 +24,14 @@ struct SearchView: View {
         var id: String { rawValue }
     }
 
+    private struct ChipFilterKey: Equatable {
+        let chip: StatusChip
+        let results: Set<String>
+        let revision: Int
+    }
+
     private var filteredResultIds: Set<String> {
-        guard statusChip != .all else { return search.results }
-        let matched = gallery.entries.filter { e in
-            guard search.results.contains(e.id) else { return false }
-            switch statusChip {
-            case .all: return true
-            case .cloudOnly: return e.isCloudOnly
-            case .notBackedUp: return [.phoneOnly, .waiting, .failed].contains(e.badge)
-            case .favorites: return e.asset?.isFavorite == true || e.item?.favorite == true
-            }
-        }
-        return Set(matched.map(\.id))
+        statusChip == .all ? search.results : chipFilteredIds
     }
 
     var body: some View {
@@ -65,6 +63,32 @@ struct SearchView: View {
             .onChange(of: pro.isPro) { _, _ in search.run() }
             .onChange(of: search.choices) { _, _ in fieldFocused = false }
             .onAppear { search.load() }
+            .task(id: ChipFilterKey(chip: statusChip, results: search.results, revision: gallery.revision)) {
+                let chip = statusChip
+                let results = search.results
+                guard chip != .all, !results.isEmpty else {
+                    chipFilteredIds = results
+                    chipFiltering = false
+                    return
+                }
+                chipFiltering = true
+                let entries = gallery.entries
+                let matched = await Task.detached(priority: .userInitiated) { () -> Set<String> in
+                    var out = Set<String>()
+                    for e in entries where results.contains(e.id) {
+                        switch chip {
+                        case .all: out.insert(e.id)
+                        case .cloudOnly: if e.isCloudOnly { out.insert(e.id) }
+                        case .notBackedUp: if [.phoneOnly, .waiting, .failed].contains(e.badge) { out.insert(e.id) }
+                        case .favorites: if e.asset?.isFavorite == true || e.item?.favorite == true { out.insert(e.id) }
+                        }
+                    }
+                    return out
+                }.value
+                guard !Task.isCancelled else { return }
+                chipFilteredIds = matched
+                chipFiltering = false
+            }
             .sheet(isPresented: $showProPaywall) { ProPaywallView() }
         }
     }
@@ -134,7 +158,9 @@ struct SearchView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
                 }
-                if ids.isEmpty {
+                if ids.isEmpty && chipFiltering {
+                    Color.clear.frame(maxHeight: .infinity)
+                } else if ids.isEmpty {
                     EmptyStateView(systemImage: "line.3.horizontal.decrease.circle", title: "No Matching Photos",
                                    message: "No results match “\(statusChip.rawValue)”. Tap All to see every match.")
                         .frame(maxHeight: .infinity)

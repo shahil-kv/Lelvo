@@ -27,6 +27,7 @@ final class SearchModel: ObservableObject {
     private var fullIndex = SearchIndex.empty
     private var entries: [GalleryEntry] = []
     private var lastFingerprint: Int?
+    private var lastIncludeFree: Bool?
     private var corpusTask: Task<Void, Never>?
 
     init() {
@@ -61,20 +62,23 @@ final class SearchModel: ObservableObject {
         corpusTask?.cancel()
         let entries = self.entries
         let previous = self.lastFingerprint
+        let previousIncludeFree = self.lastIncludeFree
+        let includeFree = !ProStore.shared.isPro
         let search = AppEnvironment.shared.search!
         corpusTask = Task {
-            let result = await Task.detached(priority: .utility) { () -> (Int, SearchService.Indexes, SearchSuggestions, [String: GalleryEntry])? in
+            let result = await Task.detached(priority: .utility) { () -> (Int, Bool, SearchService.Indexes, SearchSuggestions, [String: GalleryEntry])? in
                 let fp = Self.fingerprint(entries)
-                if !force, fp == previous { return nil }
+                if !force, fp == previous, previousIncludeFree == includeFree { return nil }
                 let suggested = search.suggestions(for: entries)
                 let wanted = suggested.coverIds
                 var covers: [String: GalleryEntry] = [:]
                 covers.reserveCapacity(wanted.count)
                 for e in entries where wanted.contains(e.id) { covers[e.id] = e }
-                return (fp, search.index(for: entries), suggested, covers)
+                return (fp, includeFree, search.index(for: entries, includeFree: includeFree), suggested, covers)
             }.value
-            guard !Task.isCancelled, let (fp, built, suggested, covers) = result else { return }
+            guard !Task.isCancelled, let (fp, builtFree, built, suggested, covers) = result else { return }
             lastFingerprint = fp
+            lastIncludeFree = builtFree
             freeIndex = built.free
             fullIndex = built.full
             if suggested != suggestions { suggestions = suggested }
@@ -95,6 +99,7 @@ final class SearchModel: ObservableObject {
         freeIndex = .empty
         fullIndex = .empty
         lastFingerprint = nil
+        lastIncludeFree = nil
     }
 
     private var warmTask: Task<Void, Never>?
@@ -179,13 +184,17 @@ final class SearchModel: ObservableObject {
         let free = freeIndex
         let full = fullIndex
         let isPro = ProStore.shared.isPro
+        if !isPro, lastIncludeFree == false {
+            rebuild(force: true)
+            return
+        }
         task = Task {
             if !immediate {
                 try? await Task.sleep(nanoseconds: 120_000_000)
                 guard !Task.isCancelled else { return }
             }
             let (freeHits, fullHits) = await Task.detached(priority: .userInitiated) {
-                (free.search(text), full.search(text))
+                isPro ? ([], full.search(text)) : (free.search(text), full.search(text))
             }.value
             guard !Task.isCancelled, text == query else { return }
             if isPro {

@@ -37,7 +37,7 @@ private final class IOSViewerImageCache {
     }
 
     func preload(_ entry: GalleryEntry, target: CGSize, allowCellular: Bool = false) {
-        guard image(for: entry.id) == nil, !entry.isVideo, !entry.isLive, !loading.contains(entry.id) else { return }
+        guard image(for: entry.id) == nil, !entry.isVideo, !loading.contains(entry.id) else { return }
         loading.insert(entry.id)
         Task {
             defer { loading.remove(entry.id) }
@@ -47,7 +47,7 @@ private final class IOSViewerImageCache {
                 if let raw = await env.photos.image(for: asset, targetSize: target) {
                     img = await raw.byPreparingForDisplay() ?? raw
                 }
-            } else if let item = entry.item, item.kind == .photo, item.isViewableFromCloud {
+            } else if let item = entry.item, (item.kind == .photo || item.kind == .livePhoto), item.isViewableFromCloud {
                 await env.media.prefetchPhoto(item, allowCellular: allowCellular)
                 let role = item.hasEdit == true && !item.parts("e").isEmpty ? "e" : "o"
                 let url = env.originalsCache.url(for: CloudMediaService.originalKey(item, role: role))
@@ -389,11 +389,11 @@ struct ViewerView: View {
         let screen = UIScreen.main.bounds.size
         let scale = max(UIScreen.main.scale, 2)
         let target = CGSize(width: screen.width * scale, height: screen.height * scale)
-        // Pre-decode adjacent photos (local and cloud) into RAM for instant swipes.
+        // Pre-decode adjacent photos & Live Photos (local and cloud) into RAM for instant swipes.
         // On cellular (when Low Data Mode is off), only the single next photo (i + 1) is prefetched.
         for j in [i + 1, i - 1, i + 2] where entries.indices.contains(j) {
             let e = entries[j]
-            if !e.isVideo && !e.isLive {
+            if !e.isVideo {
                 IOSViewerImageCache.shared.preload(e, target: target, allowCellular: j == i + 1)
             }
         }

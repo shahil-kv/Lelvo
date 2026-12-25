@@ -53,6 +53,7 @@ struct RootView: View {
                 }
                 .onChange(of: scenePhase, initial: true) { _, phase in
                     gallery.setTimelineVisible(model.selectedTab != .backup && phase == .active)
+                    if phase == .background, model.selectedTab != .search { search.trimMemory() }
                 }
                 .onChange(of: activity.isRunning || activity.isStarting, initial: true) { _, busy in
                     gallery.setBackupActive(busy)
@@ -65,26 +66,27 @@ struct RootView: View {
                     // Locked Folder removals must reach Search, Memories, and Collections immediately even
                     // while ordinary backup refreshes are deferred.
                     let entries = gallery.entries, rev = gallery.revision
-                    search.update(entries: entries)
-                    Task {
-                        async let m: Void = memories.refresh(entries: entries, revision: rev)
-                        async let c: Void = collections.refresh(entries: entries, revision: rev)
-                        _ = await (m, c)
+                    if model.selectedTab == .search { search.update(entries: entries) }
+                    if model.selectedTab == .collections {
+                        Task {
+                            async let m: Void = memories.refresh(entries: entries, revision: rev)
+                            async let c: Void = collections.refresh(entries: entries, revision: rev)
+                            _ = await (m, c)
+                        }
                     }
                 }
                 .task(id: DerivedRefreshKey(revision: gallery.revision, tab: model.selectedTab, backupActive: activity.isRunning || activity.isStarting)) {
                     guard gallery.loaded else { return }
-                    let busy = activity.isRunning || activity.isStarting
                     let tab = model.selectedTab
                     let entries = gallery.entries, rev = gallery.revision
-                    // Defer full-library Search/Memories/Collections rebuilds while backup is actively uploading
-                    // unless the user is viewing that tab; they catch up cleanly when backup ends or on tab switch.
-                    if !busy || tab == .search { search.update(entries: entries) }
-                    let refreshMemories = !busy || tab == .gallery || tab == .collections
-                    let refreshCollections = !busy || tab == .collections
-                    async let m: Void = refreshMemories ? memories.refresh(entries: entries, revision: rev) : ()
-                    async let c: Void = refreshCollections ? collections.refresh(entries: entries, revision: rev) : ()
-                    _ = await (m, c)
+                    // Only build Search's inverted index on the Search tab, and Memories/Collections on the
+                    // Collections tab. Skipping them on cold launch in Photos cuts launch CPU and RAM spikes.
+                    if tab == .search { search.update(entries: entries) }
+                    if tab == .collections {
+                        async let m: Void = memories.refresh(entries: entries, revision: rev)
+                        async let c: Void = collections.refresh(entries: entries, revision: rev)
+                        _ = await (m, c)
+                    }
                 }
                 .modifier(DemoBannerAbove(active: model.onboardingComplete && DemoMode.isActive))
                 .toastHost(bottomPadding: 64)

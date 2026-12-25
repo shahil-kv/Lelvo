@@ -68,6 +68,9 @@ public final class LibraryStore: @unchecked Sendable {
         """)
         try migrate()
         try normalizeItemIds()
+        // Keep SQLite's query-planner statistics fresh for `idx_items_date` and lookup indexes; a fast no-op
+        // whenever statistics are already current.
+        try? exec("PRAGMA optimize;")
         if let url {
             // A second connection to ":memory:" would be a different, empty database: tests read through the writer.
             guard sqlite3_open_v2(url.path, &readDB, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
@@ -125,6 +128,12 @@ public final class LibraryStore: @unchecked Sendable {
         // 8 → 9: an index on the capture date, which the timeline sorts by and jump-to-date and the scrubber read. Android
         // has had one on `created_at` from the start. Only adds an index; the index rebuilds from the channel like all of it.
         "CREATE INDEX IF NOT EXISTS idx_items_date ON items(creation_date);",
+        // 9 → 10: local-only 25-byte ThumbHash placeholders (zero cloud format change) and a composite status+date index
+        // so status-filtered timeline reads avoid a temp sort at 50k–100k+ items.
+        """
+        CREATE TABLE IF NOT EXISTS thumbhashes (item_id TEXT PRIMARY KEY, hash BLOB NOT NULL);
+        CREATE INDEX IF NOT EXISTS idx_items_status_date ON items(status, creation_date DESC);
+        """,
     ]
 
     /// The database's schema version (`PRAGMA user_version`).
@@ -380,16 +389,153 @@ public final class LibraryStore: @unchecked Sendable {
         return result
     }
 
+    /// Items matching any of `localIdentifiers` with `status`, using the `local_id` index instead of scanning the table.
+    public func items(localIdentifiers: some Collection<String>, status: ItemStatus) throws -> [MediaItem] {
+        var result: [MediaItem] = []
+        let all = Array(localIdentifiers)
+        for start in stride(from: 0, to: all.count, by: 500) {
+            let batch = all[start..<min(start + 500, all.count)]
+            let marks = Array(repeating: "?", count: batch.count).joined(separator: ",")
+            result += try withReadStatement("SELECT json FROM items WHERE status = ? AND local_id IN (\(marks));", cache: false, bind: { s in
+                bindText(s, 1, status.rawValue)
+                for (i, id) in batch.enumerated() { bindText(s, Int32(i + 2), id) }
+            }, readItems)
+        }
+        return result
+    }
+
     public func items(sha256: String) throws -> [MediaItem] {
         try withReadStatement("SELECT json FROM items WHERE sha256 = ?;", bind: { bindText($0, 1, sha256) }, readItems)
     }
 
     public func items(status: ItemStatus) throws -> [MediaItem] {
-        try withReadStatement("SELECT json FROM items WHERE status = ? ORDER BY creation_date DESC;", bind: { bindText($0, 1, status.rawValue) }, readItems)
+        let blobs = try readBlobs("SELECT json FROM items WHERE status = ? ORDER BY creation_date DESC;", bind: { bindText($0, 1, status.rawValue) })
+        return Self.decodeItems(blobs)
+    }
+
+    /// True if at least one item has `status`, without decoding any JSON blobs.
+    public func hasItems(status: ItemStatus) throws -> Bool {
+        try withReadStatement("SELECT 1 FROM items WHERE status = ? LIMIT 1;", bind: { bindText($0, 1, status.rawValue) }) { stmt in
+            sqlite3_step(stmt) == SQLITE_ROW
+        }
     }
 
     public func allItems() throws -> [MediaItem] {
-        try withReadStatement("SELECT json FROM items ORDER BY creation_date DESC;", readItems)
+        let blobs = try readBlobs("SELECT json FROM items ORDER BY creation_date DESC;")
+        return Self.decodeItems(blobs)
+    }
+
+    private func readBlobs(_ sql: String, bind: (OpaquePointer?) -> Void = { _ in }) throws -> [Data] {
+        try withReadStatement(sql, bind: bind) { stmt in
+            var out: [Data] = []
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let blob = sqlite3_column_blob(stmt, 0) else { continue }
+                out.append(Data(bytes: blob, count: Int(sqlite3_column_bytes(stmt, 0))))
+            }
+            return out
+        }
+    }
+
+    private static func decodeItems(_ blobs: [Data]) -> [MediaItem] {
+        guard blobs.count >= 2_000 else {
+            let d = JSONDecoder(); d.dateDecodingStrategy = .secondsSince1970
+            return blobs.compactMap { try? d.decode(MediaItem.self, from: $0) }
+        }
+        // Decode large libraries (2k–100k+ items) across CPU cores outside `readLock`, preserving exact order.
+        let workers = max(2, min(ProcessInfo.processInfo.activeProcessorCount, 8))
+        let strideSize = (blobs.count + workers - 1) / workers
+        let buckets = UnsafeMutablePointer<[MediaItem]>.allocate(capacity: workers)
+        buckets.initialize(repeating: [], count: workers)
+        defer { buckets.deinitialize(count: workers); buckets.deallocate() }
+        DispatchQueue.concurrentPerform(iterations: workers) { w in
+            let start = w * strideSize
+            guard start < blobs.count else { return }
+            let end = min(start + strideSize, blobs.count)
+            let d = JSONDecoder(); d.dateDecodingStrategy = .secondsSince1970
+            var local: [MediaItem] = []
+            local.reserveCapacity(end - start)
+            for i in start..<end {
+                if let item = try? d.decode(MediaItem.self, from: blobs[i]) { local.append(item) }
+            }
+            buckets[w] = local
+        }
+        var result: [MediaItem] = []
+        result.reserveCapacity(blobs.count)
+        for w in 0..<workers { result.append(contentsOf: buckets[w]) }
+        return result
+    }
+
+    /// All item IDs without decoding any JSON blobs.
+    public func allItemIds() throws -> Set<String> {
+        try withReadStatement("SELECT id FROM items;") { stmt in
+            var out = Set<String>()
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let p = sqlite3_column_text(stmt, 0) { out.insert(String(cString: p)) }
+            }
+            return out
+        }
+    }
+
+    /// True if at least one item has `cloudParts` stored, without decoding the library.
+    public func hasAnyCloudParts() throws -> Bool {
+        try withReadStatement(#"SELECT 1 FROM items WHERE CAST(json AS TEXT) LIKE '%"cloudParts"%' LIMIT 1;"#) { stmt in
+            sqlite3_step(stmt) == SQLITE_ROW
+        }
+    }
+
+    /// True if at least one backed-up item has no local device photo id, without decoding any JSON blobs.
+    public func hasCloudOnlyBackedUpItems() throws -> Bool {
+        try withReadStatement("SELECT 1 FROM items WHERE local_id IS NULL AND status = ? LIMIT 1;",
+                              bind: { bindText($0, 1, ItemStatus.backedUp.rawValue) }) { stmt in
+            sqlite3_step(stmt) == SQLITE_ROW
+        }
+    }
+
+    /// Backed-up cloud-only items (`local_id IS NULL AND status = 'backedUp'`), avoiding a full-library decode.
+    public func cloudOnlyBackedUpItems() throws -> [MediaItem] {
+        let blobs = try readBlobs("SELECT json FROM items WHERE local_id IS NULL AND status = ? ORDER BY creation_date DESC;",
+                                  bind: { bindText($0, 1, ItemStatus.backedUp.rawValue) })
+        return Self.decodeItems(blobs)
+    }
+
+    // MARK: - Local ThumbHashes
+
+    public func thumbHash(itemId: String) -> Data? {
+        (try? withReadStatement("SELECT hash FROM thumbhashes WHERE item_id = ? LIMIT 1;", bind: { bindText($0, 1, itemId) }) { stmt -> Data? in
+            guard sqlite3_step(stmt) == SQLITE_ROW, let blob = sqlite3_column_blob(stmt, 0) else { return nil }
+            return Data(bytes: blob, count: Int(sqlite3_column_bytes(stmt, 0)))
+        }) ?? nil
+    }
+
+    public func thumbHashIds() -> Set<String> {
+        (try? withReadStatement("SELECT item_id FROM thumbhashes;") { stmt -> Set<String> in
+            var out = Set<String>()
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let p = sqlite3_column_text(stmt, 0) { out.insert(String(cString: p)) }
+            }
+            return out
+        }) ?? []
+    }
+
+    public func allThumbHashes() -> [String: Data] {
+        (try? withReadStatement("SELECT item_id, hash FROM thumbhashes;") { stmt -> [String: Data] in
+            var out: [String: Data] = [:]
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let idPtr = sqlite3_column_text(stmt, 0), let blob = sqlite3_column_blob(stmt, 1) else { continue }
+                out[String(cString: idPtr)] = Data(bytes: blob, count: Int(sqlite3_column_bytes(stmt, 1)))
+            }
+            return out
+        }) ?? [:]
+    }
+
+    public func setThumbHash(_ hash: Data, for itemId: String) {
+        guard !hash.isEmpty else { return }
+        try? withStatement("INSERT OR REPLACE INTO thumbhashes (item_id, hash) VALUES (?, ?);", bind: { s in
+            bindText(s, 1, itemId)
+            _ = hash.withUnsafeBytes { ptr in
+                sqlite3_bind_blob(s, 2, ptr.baseAddress, Int32(hash.count), SQLITE_TRANSIENT)
+            }
+        }) { _ = sqlite3_step($0) }
     }
 
     /// Items in the Locked Folder. SQLite skips every row whose JSON has no `"locked"` key, so a large library decodes
@@ -439,6 +585,7 @@ public final class LibraryStore: @unchecked Sendable {
     public func delete(id: String) throws {
         try withStatement("DELETE FROM items WHERE id = ?;", bind: { bindText($0, 1, id) }) { _ = sqlite3_step($0) }
         try withStatement("DELETE FROM aliases WHERE item_id = ?;", bind: { bindText($0, 1, id) }) { _ = sqlite3_step($0) }
+        try withStatement("DELETE FROM thumbhashes WHERE item_id = ?;", bind: { bindText($0, 1, id) }) { _ = sqlite3_step($0) }
         notifyChanged(ids: [id])
     }
 
@@ -459,7 +606,7 @@ public final class LibraryStore: @unchecked Sendable {
 
     public func deleteAll() throws {
         lock.lock(); defer { lock.unlock() }
-        try exec("DELETE FROM items; DELETE FROM meta; DELETE FROM aliases; DELETE FROM search; DELETE FROM trash_notes; DELETE FROM trash_outbox; DELETE FROM no_backup; DELETE FROM meta_notes; DELETE FROM meta_outbox; DELETE FROM photos_favorite; DELETE FROM import_sources; DELETE FROM import_items; DELETE FROM ignored_assets;")
+        try exec("DELETE FROM items; DELETE FROM meta; DELETE FROM aliases; DELETE FROM search; DELETE FROM trash_notes; DELETE FROM trash_outbox; DELETE FROM no_backup; DELETE FROM meta_notes; DELETE FROM meta_outbox; DELETE FROM photos_favorite; DELETE FROM import_sources; DELETE FROM import_items; DELETE FROM ignored_assets; DELETE FROM thumbhashes;")
         notifyChanged(ids: nil)
     }
 

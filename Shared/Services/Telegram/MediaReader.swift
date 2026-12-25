@@ -19,6 +19,9 @@ final class MediaReader: @unchecked Sendable {
     private var headerGen: [String: Int] = [:]
     /// item+role → open players (`StreamingAsset`s) reading it.
     private var openStreams: [String: Int] = [:]
+    /// In-flight 1-chunk read-ahead tasks for non-Telegram (Drive) encrypted streams, keyed by `"\(fileKey)#\(chunk)"`.
+    /// Coalesced so `read()` awaits an already-running prefetch instead of issuing a duplicate HTTPS Range request.
+    private var readAheadTasks: [String: Task<Void, Never>] = [:]
     /// Decrypted chunks of E2E resources, keyed by item+role. 16 MiB holds a screenful of preloaded Drive video starts
     /// plus the active playhead, so reopening or tapping a preloaded Drive video starts without re-downloading.
     private let chunks = DecryptedChunkCache(limit: 16 << 20)
@@ -167,9 +170,64 @@ final class MediaReader: @unchecked Sendable {
     func read(_ item: MediaItem, role: String, range: Range<Int64>, priority: Int = 32, streaming: Bool = false) async throws -> Data {
         guard isEncrypted(item) else { return try await readStream(item, role: role, range: range, priority: priority, streaming: streaming) }
         let r = try await reader(item, role: role, streaming: streaming)
-        return try await r.read(range, cache: chunks, file: "\(item.id)/\(role)") { cipherRange in
+        let fileKey = "\(item.id)/\(role)"
+        let isDriveStream = streaming && parts(item, role: role).first?.provider != .telegram
+        if isDriveStream {
+            // If read-ahead is already fetching any chunk in `range`, wait for it instead of issuing a duplicate HTTPS call.
+            for idx in r.layout.chunks(coveringPlaintext: range) {
+                if let pending = lock.withLock({ readAheadTasks["\(fileKey)#\(idx)"] }) {
+                    await pending.value
+                }
+            }
+        }
+        let data = try await r.read(range, cache: chunks, file: fileKey) { cipherRange in
             try await readStream(item, role: role, range: cipherRange, priority: priority, streaming: streaming)
         }
+        if isDriveStream {
+            let nextChunk = r.layout.chunks(coveringPlaintext: range).upperBound + 1
+            scheduleDriveReadAhead(item: item, role: role, fileKey: fileKey, reader: r, chunkIndex: nextChunk)
+        }
+        return data
+    }
+
+    /// Prefetches and decrypts the next 1 MiB CGFE chunk on Google Drive while AVPlayer plays the current chunk,
+    /// hiding per-request HTTPS Range latency so sequential playback hits RAM in 0 ms.
+    private func scheduleDriveReadAhead(item: MediaItem, role: String, fileKey: String, reader r: CGFERandomReader, chunkIndex: Int64) {
+        guard chunkIndex >= 0, chunkIndex < r.layout.chunkCount, chunks.chunk(fileKey, chunkIndex) == nil else { return }
+        let taskKey = "\(fileKey)#\(chunkIndex)"
+        let gen: Int? = lock.withLock {
+            guard openStreams[fileKey] != nil, readAheadTasks[taskKey] == nil else { return nil }
+            let g = headerGen[fileKey, default: 0]
+            readAheadTasks[taskKey] = Task.detached(priority: .utility) { [weak self] in
+                guard let self else { return }
+                defer { self.lock.withLock { _ = self.readAheadTasks.removeValue(forKey: taskKey) } }
+                let cipherRange = r.layout.cipherRange(ofChunk: chunkIndex)
+                guard let sealed = try? await self.readStream(item, role: role, range: cipherRange, priority: 16, streaming: true),
+                      !Task.isCancelled,
+                      let plain = try? r.decryptChunk(chunkIndex, sealed: sealed) else { return }
+                if self.lock.withLock({ self.headerGen[fileKey, default: 0] == g }) {
+                    self.chunks.store(fileKey, chunkIndex, plain)
+                }
+            }
+            return g
+        }
+        _ = gen
+    }
+
+    private func cancelReadAhead(for fileKey: String? = nil) {
+        let tasks: [Task<Void, Never>] = lock.withLock {
+            if let fileKey {
+                let prefix = "\(fileKey)#"
+                let matching = readAheadTasks.filter { $0.key.hasPrefix(prefix) }
+                for k in matching.keys { readAheadTasks.removeValue(forKey: k) }
+                return Array(matching.values)
+            } else {
+                let all = Array(readAheadTasks.values)
+                readAheadTasks.removeAll()
+                return all
+            }
+        }
+        tasks.forEach { $0.cancel() }
     }
 
     /// Writes the whole plaintext resource to `destination` in 8 MiB steps (photos, share, save to library).
@@ -315,8 +373,11 @@ final class MediaReader: @unchecked Sendable {
             openStreams[key, default: 1] -= 1
             if openStreams[key] ?? 0 <= 0 { openStreams[key] = nil }
         }
-        if lock.withLock({ openStreams[key] == nil }), parts(item, role: role).first?.provider == .telegram {
-            chunks.remove(file: key)
+        if lock.withLock({ openStreams[key] == nil }) {
+            cancelReadAhead(for: key)
+            if parts(item, role: role).first?.provider == .telegram {
+                chunks.remove(file: key)
+            }
         }
         stopDownloadsIfUnused(item, role: role)
     }
@@ -335,6 +396,7 @@ final class MediaReader: @unchecked Sendable {
     /// A resource was replaced (a remade fast version): its old header and decrypted chunks would be read against the new bytes.
     func forget(_ item: MediaItem, role: String) {
         let key = "\(item.id)/\(role)"
+        cancelReadAhead(for: key)
         lock.withLock {
             headerGen[key, default: 0] += 1
             _ = headers.removeValue(forKey: key)
@@ -344,6 +406,7 @@ final class MediaReader: @unchecked Sendable {
     }
 
     func forgetCaches() {
+        cancelReadAhead()
         lock.withLock {
             fileIds.removeAll()
             headers.removeAll()

@@ -67,7 +67,7 @@ struct AddToAlbumView: View {
     nonisolated private static func allAlbums() -> [(album: AlbumInfo, coverId: String?)] {
         var list = AppEnvironment.shared.photos.editableAlbums()
         var cloudOnly: [String: Int] = [:]
-        for item in (try? AppEnvironment.shared.store.allItems()) ?? [] where item.localIdentifier == nil && item.status == .backedUp {
+        for item in (try? AppEnvironment.shared.store.cloudOnlyBackedUpItems()) ?? [] {
             for name in item.albums ?? [] { cloudOnly[name, default: 0] += 1 }
         }
         list = list.map { (AlbumInfo(id: $0.album.id, title: $0.album.title, count: $0.album.count + (cloudOnly[$0.album.title] ?? 0)), $0.coverId) }

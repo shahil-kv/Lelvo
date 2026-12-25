@@ -88,7 +88,7 @@ final class MemoriesModel: ObservableObject {
         if !isPro { kinds.remove(.themes) }
         let started = Date()
         let (cards, byId) = await Task.detached(priority: .utility) {
-            (Self.cards(entries, facts: (try? store.photoFacts()) ?? [:], kinds: kinds, search: search),
+            (Self.cards(inputs: inputs, facts: (try? store.photoFacts()) ?? [:], kinds: kinds, search: search),
              Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }))
         }.value
         guard mine == generation else { return }
@@ -115,15 +115,12 @@ final class MemoriesModel: ObservableObject {
         }
     }
 
-    nonisolated private static func cards(_ entries: [GalleryEntry], facts: [String: LibraryStore.PhotoFacts],
+    nonisolated private static func cards(inputs: [Memories.Photo], facts: [String: LibraryStore.PhotoFacts],
                                           kinds: Set<Memories.KindFilter>, search: SearchService) -> [Card] {
-        let photos = entries.compactMap { e -> Memories.Photo? in
-            guard let date = e.date, !e.isVideo else { return nil }
-            let loc = e.asset?.location?.coordinate
-            let f = facts[e.id]
-            let screenshot = e.asset?.mediaSubtypes.contains(.photoScreenshot) == true
-            return Memories.Photo(id: e.id, date: date, latitude: loc?.latitude ?? e.item?.latitude, longitude: loc?.longitude ?? e.item?.longitude,
-                                  things: f?.things ?? [], score: f?.score, isUtility: (f?.utility ?? false) || screenshot)
+        let photos = inputs.map { p -> Memories.Photo in
+            guard let f = facts[p.id] else { return p }
+            return Memories.Photo(id: p.id, date: p.date, latitude: p.latitude, longitude: p.longitude,
+                                  things: f.things, score: f.score, isUtility: f.utility || p.isUtility)
         }
         let month = DateFormatter()
         month.setLocalizedDateFormatFromTemplate("MMMMyyyy")

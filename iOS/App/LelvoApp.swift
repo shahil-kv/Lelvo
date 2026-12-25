@@ -140,7 +140,13 @@ struct LelvoApp: App {
                 // force Face ID on every peek (Ente/Google wait for real background + grace).
                 TrashSync.shared.stopForegroundPolling()
             case .background:
-                appLog("App: entered background (footprint \(AppMemory.footprintMB()) MB, thermal \(AppMemory.thermalStateName()))")
+                let beforeTrim = AppMemory.footprintMB()
+                // Proactively drop decoded thumbnail caches on backgrounding so iOS keeps Lelvo alive instead of
+                // Jetsam-killing it; disk cache and PhotoKit refill visible tiles in milliseconds on return.
+                ThumbnailPipeline.shared.clearMemory()
+                env.media.trimMemory()
+                env.photos.gridImages.stopCachingImagesForAllAssets()
+                appLog("App: entered background (footprint \(beforeTrim) -> \(AppMemory.footprintMB()) MB, thermal \(AppMemory.thermalStateName()))")
                 TrashSync.shared.stopForegroundPolling()
                 LockedFolderStore.shared.noteEnteredBackground()
                 Task.detached(priority: .userInitiated) { await TrashSync.shared.send(); await MetaSync.shared.send() }
