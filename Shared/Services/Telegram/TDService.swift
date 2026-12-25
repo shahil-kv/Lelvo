@@ -1066,6 +1066,9 @@ final class TDService: @unchecked Sendable {
         var myWindow: Int64?
         var lastIssue: Foundation.Date?
         var lastReport = started
+        var lastProgress = started
+        var lastHave: Int64 = -1
+        var lastDownloaded: Int64 = -1
         var moves = 0
         var usedSmallRead = false
         while true {
@@ -1073,8 +1076,18 @@ final class TDService: @unchecked Sendable {
             let have = (try? await client.getFileDownloadedPrefixSize(fileId: fileId, offset: offset))?.size ?? 0
             if have >= count { break }
             let file = try await client.getFile(fileId: fileId)
-            if Foundation.Date().timeIntervalSince(lastReport) > 5 {
-                lastReport = Foundation.Date()
+            let now = Foundation.Date()
+            if have > lastHave || file.local.downloadedSize > lastDownloaded {
+                lastHave = have
+                lastDownloaded = file.local.downloadedSize
+                lastProgress = now
+            }
+            // TDLib can leave `isDownloadingActive = true` while delivering 0 bytes (e.g. a wedged connection
+            // right before the end of a 1 MiB CGFE chunk). Treat 5 s of zero progress as stalled so we cancel
+            // and restart the download at `offset` instead of timing out at 30 s.
+            let stalled = now.timeIntervalSince(lastProgress) >= 5
+            if now.timeIntervalSince(lastReport) > 5 {
+                lastReport = now
                 let waited = Int(lastReport.timeIntervalSince(started))
                 let window = lock.withLock { streamWindows[fileId] }
                 AppLog.shared.warn("Stream stuck \(waited) s: file \(fileId) want \(count) at \(offset), have \(have); window \(window.map(String.init) ?? "none"); "
@@ -1087,10 +1100,10 @@ final class TDService: @unchecked Sendable {
             // Where TDLib is really downloading (as Unigram's player checks it), not where we last asked: anything else
             // that calls downloadFile on this file moves it, and a stale note left reads waiting for data that never came.
             let begin = file.local.downloadOffset, end = begin + file.local.downloadedPrefixSize
-            let covered = file.local.isDownloadingActive && begin <= offset && offset <= end + ahead
+            let covered = file.local.isDownloadingActive && !stalled && begin <= offset && offset <= end + ahead
             // Allow up to one sealed 1 MiB CGFE chunk (1 MiB + 28 B) so trailing `moov` reads on E2E originals
             // don't cancel and reposition the continuous stream.
-            if !covered && smallReads && count <= (1 << 20) + 64 {
+            if !covered && !stalled && smallReads && count <= (1 << 20) + 64 {
                 // Small read outside the window: fetch just this range; the gate holds the window back meanwhile.
                 let gate = await acquireFileGate(fileId)
                 defer { Task { await releaseFileGate(fileId, gate) } }
@@ -1101,21 +1114,24 @@ final class TDService: @unchecked Sendable {
             }
             // Another request just moved the download (AVPlayer asks for several ranges at once): give that a moment
             // rather than moving it straight back, unless this one has already waited a while.
-            let movedRecently = lock.withLock { lastWindowMove[fileId].map { Foundation.Date().timeIntervalSince($0) < 1 } ?? false }
-            if !covered && !smallReads && movedRecently && myWindow == nil && Foundation.Date().timeIntervalSince(started) < 1.5 {
+            let movedRecently = lock.withLock { lastWindowMove[fileId].map { now.timeIntervalSince($0) < 1 } ?? false }
+            if !covered && !stalled && !smallReads && movedRecently && myWindow == nil && now.timeIntervalSince(started) < 1.5 {
                 await fileUpdate(fileId, offset: offset, count: count, timeout: 0.25)
                 continue
             }
-            // Move the window when it doesn't cover us: immediately if a small read stopped it,
-            // otherwise only after a fresh download has had a moment to report as active.
+            // Move the window when it doesn't cover us: immediately if a small read stopped it or the download
+            // stalled with zero progress, otherwise only after a fresh download has had a moment to report as active.
             let movedByOthers = myWindow != nil && window == nil
-            if !covered && (lastIssue == nil || movedByOthers || Foundation.Date().timeIntervalSince(lastIssue ?? .distantPast) > 2) {
+            if !covered && (lastIssue == nil || movedByOthers || stalled || now.timeIntervalSince(lastIssue ?? .distantPast) > 2) {
                 let gate = await acquireFileGate(fileId)
                 do {
+                    if stalled {
+                        _ = try? await client.cancelDownloadFile(fileId: fileId, onlyIfPending: false)
+                    }
                     _ = try await client.downloadFile(fileId: fileId, limit: 0, offset: offset, priority: 32, synchronous: false)
                     lock.withLock {
                         streamWindows[fileId] = offset
-                        lastWindowMove[fileId] = Foundation.Date()
+                        lastWindowMove[fileId] = now
                     }
                 } catch {
                     await releaseFileGate(fileId, gate)
@@ -1123,7 +1139,8 @@ final class TDService: @unchecked Sendable {
                 }
                 await releaseFileGate(fileId, gate)
                 myWindow = offset
-                lastIssue = Foundation.Date()
+                lastIssue = now
+                lastProgress = now
                 moves += 1
             }
             // TDLib reports every piece it downloads with `updateFile`, as Telegram's own players wait for it; polling every

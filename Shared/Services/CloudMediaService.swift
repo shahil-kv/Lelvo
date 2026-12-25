@@ -20,16 +20,18 @@ final class CloudMediaService: @unchecked Sendable {
         memory.countLimit = 800
         memory.totalCostLimit = 120 * 1024 * 1024
         #else
+        // `ThumbnailPipeline.memory` already caches decoded grid tiles; keep this secondary cache compact on iOS
+        // so cloud thumbnails are never double-buffered across two large NSCaches.
         let ramGB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0
         if ramGB <= 4.5 {
-            memory.countLimit = 300
-            memory.totalCostLimit = 40 * 1024 * 1024
+            memory.countLimit = 120
+            memory.totalCostLimit = 12 * 1024 * 1024
         } else if ramGB <= 6.5 {
-            memory.countLimit = 500
-            memory.totalCostLimit = 60 * 1024 * 1024
+            memory.countLimit = 200
+            memory.totalCostLimit = 20 * 1024 * 1024
         } else {
-            memory.countLimit = 800
-            memory.totalCostLimit = 120 * 1024 * 1024
+            memory.countLimit = 320
+            memory.totalCostLimit = 32 * 1024 * 1024
         }
         #endif
     }

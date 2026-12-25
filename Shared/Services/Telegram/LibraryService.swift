@@ -958,7 +958,7 @@ final class LibraryService: @unchecked Sendable {
         guard let provider = AppEnvironment.shared.storage(for: chatId) as? TelegramProvider else { throw LibraryError.noLibrary }
         let stopAt: Int64 = full ? 0 : Int64(UserDefaults.standard.integer(forKey: Self.lastScanKey))
         // A device with an empty index (new phone, reinstall) can take everything older than the newest snapshot from it.
-        let allowSnapshot = full && !((try? store.allItems()) ?? []).contains { $0.cloudParts != nil }
+        let allowSnapshot = full && !((try? store.hasAnyCloudParts()) ?? false)
         var fromSnapshot: IndexSnapshot.Body?
         var summary = ScanSummary()
         var cloud: [CloudMessage] = []
@@ -1104,7 +1104,7 @@ final class LibraryService: @unchecked Sendable {
 
         let resumeFrom = Int64(store.meta(Self.restoreCursorKey) ?? "") ?? 0
         let resumeCount = Int(store.meta(Self.restoreCountKey) ?? "") ?? 0
-        let allowSnapshot = resumeFrom == 0 && !((try? store.allItems()) ?? []).contains { $0.cloudParts != nil }
+        let allowSnapshot = resumeFrom == 0 && !((try? store.hasAnyCloudParts()) ?? false)
 
         var summary = ScanSummary()
         summary.messages = resumeCount
@@ -2092,18 +2092,53 @@ final class LibraryService: @unchecked Sendable {
         if !merged.isEmpty { try store.upsert(merged) }
     }
 
-    /// Deletes the extra copies found by the last full scan.
+    /// Deletes the extra copies found by the last full scan, updating the stored list after each batch.
     func removeDuplicateMessages() async throws {
-        try await deleteOrphans(duplicateMessageIds)
-        UserDefaults.standard.removeObject(forKey: Self.duplicatesKey)
+        var remaining = duplicateMessageIds
+        guard let chatId, !remaining.isEmpty else {
+            UserDefaults.standard.removeObject(forKey: Self.duplicatesKey)
+            return
+        }
+        while !remaining.isEmpty {
+            let batch = Array(remaining.prefix(100))
+            try await deleteBatchHonouringFloodWait(chatId: chatId, ids: batch)
+            remaining.removeFirst(batch.count)
+            if remaining.isEmpty {
+                UserDefaults.standard.removeObject(forKey: Self.duplicatesKey)
+            } else {
+                UserDefaults.standard.set(remaining.map { NSNumber(value: $0) }, forKey: Self.duplicatesKey)
+            }
+        }
         appLog("Removed duplicate messages from the library channel")
     }
 
-    /// Deletes duplicate messages reported by a scan.
+    /// Deletes duplicate messages reported by a scan, honouring Telegram `FLOOD_WAIT` on each batch.
     func deleteOrphans(_ ids: [Int64]) async throws {
         guard let chatId else { return }
         for batch in stride(from: 0, to: ids.count, by: 100).map({ Array(ids[$0..<min($0 + 100, ids.count)]) }) {
-            try await td.deleteMessages(chatId: chatId, ids: batch)
+            try await deleteBatchHonouringFloodWait(chatId: chatId, ids: batch)
+        }
+    }
+
+    private func deleteBatchHonouringFloodWait(chatId: Int64, ids: [Int64]) async throws {
+        while true {
+            try Task.checkCancellation()
+            do {
+                try await td.deleteMessages(chatId: chatId, ids: ids)
+                return
+            } catch {
+                let waitSeconds: Int?
+                if case .floodWait(let s)? = (error as? TDServiceError)?.kind {
+                    waitSeconds = s
+                } else if case StorageError.rateLimited(let s) = error {
+                    waitSeconds = s
+                } else {
+                    waitSeconds = nil
+                }
+                guard let waitSeconds else { throw error }
+                appLog("FLOOD_WAIT \(waitSeconds) s while removing duplicate messages; waiting before retrying batch")
+                try await Task.sleep(nanoseconds: UInt64(max(waitSeconds, 1)) * 1_000_000_000)
+            }
         }
     }
 }

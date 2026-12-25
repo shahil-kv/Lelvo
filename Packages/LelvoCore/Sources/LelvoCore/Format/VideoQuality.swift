@@ -32,14 +32,18 @@ public enum StreamingCopyPolicy {
     public static let minimumBitsPerSecond: Double = 2_500_000
     /// Smaller videos load in a moment anyway.
     public static let minimumBytes: Int64 = 4 << 20
+    /// Videos at or above this size always qualify for a fast version, even at 1080p or when duration is missing
+    /// (e.g. multi-GB NLE exports or multi-part cloud files that are slow to seek/stream raw).
+    public static let largeVideoBytes: Int64 = 200 << 20
     /// A copy at least this much smaller than the original is worth storing.
     public static let maximumSizeRatio = 0.7
 
     public static func shouldMake(_ item: MediaItem) -> Bool {
-        guard item.kind == .video, item.fileSize >= minimumBytes, let bits = item.originalBitsPerSecond else { return false }
+        guard item.kind == .video, item.fileSize >= minimumBytes else { return false }
         let longSide = max(item.pixelWidth, item.pixelHeight), shortSide = min(item.pixelWidth, item.pixelHeight)
-        // Only force by resolution above 1080p (4K/1440p for low-end decoders); already-small 1080p (<= 2.5 Mbit/s) streams fine as-is.
-        return bits > minimumBitsPerSecond || longSide > 1920 || shortSide > 1080
+        if item.fileSize >= largeVideoBytes || longSide > 1920 || shortSide > 1080 { return true }
+        guard let bits = item.originalBitsPerSecond else { return false }
+        return bits > minimumBitsPerSecond
     }
 
     public static func isWorthKeeping(copyBytes: Int64, originalBytes: Int64) -> Bool {

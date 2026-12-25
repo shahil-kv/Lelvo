@@ -316,47 +316,182 @@ struct AlbumPickerView: View {
 }
 
 struct LogsView: View {
-    @State private var text = ""
+    @State private var days: [AppLog.LogDay] = []
+    /// `nil` means all retained days combined; otherwise a specific `"YYYY-MM-DD"` day.
+    @State private var selectedDay: String? = nil
+    @State private var initialized = false
+    /// Split into small line blocks so a 3,000-line log never exceeds iOS Metal's 16,384 px texture height
+    /// (a single `Text` with thousands of lines renders completely blank on iOS).
+    @State private var chunks: [String] = []
     @State private var share: ShareItems?
+    @State private var exporting = false
+
+    private var selectedLabel: String {
+        if let selectedDay, let day = days.first(where: { $0.dateString == selectedDay }) {
+            return "\(day.dateString) · \(Format.bytes(day.bytes))"
+        }
+        let totalBytes = days.reduce(Int64(0)) { $0 + $1.bytes }
+        return "All (\(days.count) \(days.count == 1 ? "day" : "days")) · \(Format.bytes(totalBytes))"
+    }
 
     var body: some View {
         ScrollView {
-            Text(text.isEmpty ? "No log entries yet." : text)
-                .font(.caption.monospaced())
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            if chunks.isEmpty {
+                Text("No log entries yet.")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+            } else {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(chunks.enumerated()), id: \.offset) { _, block in
+                        Text(block)
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
                 .padding()
+            }
         }
         .navigationTitle("Logs")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                // Always share all retained days (up to 10 days) in one tap so bug reports have full context
+                // without asking the user to pick dates.
                 Button {
-                    guard let url = AppLog.shared.exportFile() else { return }
-                    #if os(macOS)
-                    NSWorkspace.shared.activateFileViewerSelecting([url])
-                    #else
-                    share = ShareItems(urls: [url])
-                    #endif
+                    exportAll()
                 } label: {
                     Image(systemName: Device.name == "Mac" ? "folder" : "square.and.arrow.up")
                 }
-                .accessibilityLabel(Device.name == "Mac" ? "Show log file in Finder" : "Share logs")
-                Button(role: .destructive) { AppLog.shared.clear(); text = "" } label: { Image(systemName: "trash") }
+                .disabled(exporting || (days.isEmpty && chunks.isEmpty))
+                .accessibilityLabel(Device.name == "Mac" ? "Show all logs in Finder" : "Share all logs")
+                Button(role: .destructive) {
+                    AppLog.shared.clear()
+                    days = []
+                    selectedDay = nil
+                    chunks = []
+                } label: { Image(systemName: "trash") }
+                    .disabled(days.isEmpty && chunks.isEmpty)
                     .accessibilityLabel("Clear logs")
             }
         }
-        .safeAreaInset(edge: .top) {
-            Text(Feedback.logPrivacyNote)
-                .font(.caption2).foregroundStyle(.secondary).padding(.horizontal).padding(.top, 4)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                if !days.isEmpty {
+                    HStack(spacing: 12) {
+                        Menu {
+                            ForEach(days) { day in
+                                Button {
+                                    selectedDay = day.dateString
+                                } label: {
+                                    if selectedDay == day.dateString {
+                                        Label("\(day.dateString) (\(Format.bytes(day.bytes)))", systemImage: "checkmark")
+                                    } else {
+                                        Text("\(day.dateString) (\(Format.bytes(day.bytes)))")
+                                    }
+                                }
+                            }
+                            if days.count > 1 {
+                                Divider()
+                                Button {
+                                    selectedDay = nil
+                                } label: {
+                                    if selectedDay == nil {
+                                        Label("All (\(days.count) days)", systemImage: "checkmark")
+                                    } else {
+                                        Text("All (\(days.count) days)")
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text(selectedLabel)
+                                    .font(.subheadline.weight(.medium))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .foregroundStyle(DS.ColorToken.brand)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(DS.ColorToken.brandSoft, in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .accessibilityLabel("Select log day")
+                        Spacer(minLength: 8)
+                        Text("Kept for \(AppLog.retentionDays) days")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Text(Feedback.logPrivacyNote)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.bar)
+            .overlay(alignment: .bottom) { Divider() }
         }
         .task {
-            text = await Task.detached(priority: .userInitiated) {
-                AppLog.shared.contents()
-            }.value
+            let found = await Task.detached(priority: .userInitiated) { AppLog.shared.availableDays() }.value
+            days = found
+            if !initialized {
+                initialized = true
+                selectedDay = found.first?.dateString
+            }
+            await loadSelected()
+        }
+        .onChange(of: selectedDay) { _, _ in
+            guard initialized else { return }
+            Task { await loadSelected() }
         }
         #if os(iOS)
         .sheet(item: $share) { ActivityView(items: $0.urls) }
         #endif
+    }
+
+    private func loadSelected() async {
+        let day = selectedDay
+        chunks = await Task.detached(priority: .userInitiated) {
+            let raw = AppLog.shared.contents(day: day)
+            guard !raw.isEmpty else { return [] }
+            let lines = raw.split(separator: "\n", omittingEmptySubsequences: false)
+            let blockSize = 40
+            var out: [String] = []
+            out.reserveCapacity((lines.count + blockSize - 1) / blockSize)
+            var i = 0
+            while i < lines.count {
+                let end = min(i + blockSize, lines.count)
+                out.append(lines[i..<end].joined(separator: "\n"))
+                i = end
+            }
+            return out
+        }.value
+    }
+
+    private func exportAll() {
+        guard !exporting else { return }
+        exporting = true
+        Task {
+            let url = await Task.detached(priority: .userInitiated) {
+                AppLog.shared.exportFile(day: nil)
+            }.value
+            exporting = false
+            guard let url else { return }
+            #if os(macOS)
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+            #else
+            share = ShareItems(urls: [url])
+            #endif
+        }
     }
 }
 
@@ -524,6 +659,8 @@ struct LibrarySettingsView: View {
     @State private var newConfirm = ""
     @State private var newAcknowledged = false
     @State private var newRecoveryKey: RecoveryKey?
+    @State private var duplicateCount = 0
+    @State private var confirmCleanDuplicates = false
     private var env: AppEnvironment { AppEnvironment.shared }
 
     private var libraries: [LibraryService.ChannelChoice] {
@@ -570,6 +707,13 @@ struct LibrarySettingsView: View {
                         .font(.subheadline)
                 }
                 .padding(.top, 4)
+                if env.usesTelegram && duplicateCount > 0 {
+                    Button { confirmCleanDuplicates = true } label: {
+                        Label("Remove \(duplicateCount) duplicate \(duplicateCount == 1 ? "upload" : "uploads") from \(StorageWords.current.name)",
+                              systemImage: "sparkles")
+                            .font(.subheadline)
+                    }
+                }
                 if env.library.isEncrypted {
                     NavigationLink { EncryptionSettingsView() } label: {
                         Label(env.library.needsHeaderUpgrade ? "Add a recovery key" : "Passphrase and recovery key", systemImage: "key.horizontal")
@@ -607,6 +751,14 @@ struct LibrarySettingsView: View {
             Button("Cancel", role: .cancel) { renaming = nil }
             Button("Save") { if let c = renaming { rename(c, to: renameText) }; renaming = nil }
         } message: { Text("Only the name changes. Your photos stay where they are.") }
+        .confirmationDialog("Remove duplicate uploads?", isPresented: $confirmCleanDuplicates, titleVisibility: .visible) {
+            Button("Remove \(duplicateCount) \(duplicateCount == 1 ? "duplicate" : "duplicates")", role: .destructive) {
+                cleanDuplicates()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Removes extra copies of files that are already backed up in your Telegram library. Your photos and videos stay safe.")
+        }
         .sheet(item: $switching) { c in switchSheet(c) }
         .sheet(isPresented: $creating, onDismiss: {
             newPassphrase = ""
@@ -663,9 +815,28 @@ struct LibrarySettingsView: View {
 
     private func load() async {
         loading = true
+        duplicateCount = env.usesTelegram ? env.library.duplicateMessageIds.count : 0
         // The libraries where this one lives: channels in Telegram, or Lelvo's libraries in Google Drive.
         channels = (try? await (env.usesTelegram ? env.library.candidateChannels() : env.library.driveChoices())) ?? channels
         loading = false
+    }
+
+    private func cleanDuplicates() {
+        Task {
+            busy = "Removing duplicate uploads…"
+            defer { busy = nil }
+            do {
+                try await env.waitForStorage(timeout: 20)
+                let count = env.library.duplicateMessageIds.count
+                try await env.library.removeDuplicateMessages()
+                duplicateCount = env.library.duplicateMessageIds.count
+                Haptics.success()
+                ToastCenter.shared.show(.success, "Removed \(count) duplicate \(count == 1 ? "upload" : "uploads")")
+            } catch {
+                Haptics.error()
+                alert = GalleryAlert(title: "Couldn't remove duplicates", message: error.localizedDescription)
+            }
+        }
     }
 
     private func rescan() {
@@ -685,9 +856,9 @@ struct LibrarySettingsView: View {
                     AppEnvironment.shared.engine.relinkRestoredItems()
                     return await TrashSync.shared.afterCatchUp()
                 }.value
-                let dupSuffix = ProStore.offered ? " (see Smart Cleanup)" : ""
+                duplicateCount = env.usesTelegram ? env.library.duplicateMessageIds.count : 0
                 let foundText = "\(s.items) \(s.items == 1 ? "item" : "items") found"
-                let dupText = s.orphans.isEmpty ? "" : ", \(s.orphans.count) duplicate \(s.orphans.count == 1 ? "upload" : "uploads")\(dupSuffix)"
+                let dupText = s.orphans.isEmpty ? "" : ", \(s.orphans.count) duplicate \(s.orphans.count == 1 ? "upload" : "uploads")"
                 alert = GalleryAlert(title: "Library re-scanned",
                                      message: "\(foundText)\(s.incomplete > 0 ? ", \(s.incomplete) incomplete (tap Retry on the Backup tab)" : "")\(dupText).")
             } catch { alert = GalleryAlert(title: "Couldn't re-scan", message: error.localizedDescription) }

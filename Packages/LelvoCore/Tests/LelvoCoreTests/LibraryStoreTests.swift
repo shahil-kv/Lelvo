@@ -120,7 +120,7 @@ import LelvoCore
         sqlite3_close(db)
 
         let upgraded = try LibraryStore(url: url)
-        #expect(upgraded.schemaVersion == 9)
+        #expect(upgraded.schemaVersion == 10)
         #expect(try upgraded.allItems().map(\.filename).sorted() == ["IMG_1.HEIC", "IMG_2.HEIC", "IMG_3.HEIC"])
         #expect(upgraded.meta("k") == "v")
         #expect(try upgraded.photosFavorites() == ["x": true])
@@ -128,7 +128,7 @@ import LelvoCore
         try upgraded.ignoreAsset(localIdentifier: "L3", reason: "Can't be read", modifiedAt: Date(timeIntervalSince1970: 1_700_000_000))
         // And it keeps working after another open.
         let reopened = try LibraryStore(url: url)
-        #expect(reopened.schemaVersion == 9)
+        #expect(reopened.schemaVersion == 10)
         #expect(try reopened.ignoredAssets().map(\.localIdentifier) == ["L3"])
     }
 
@@ -145,7 +145,7 @@ import LelvoCore
         sqlite3_close(db)
 
         let upgraded = try LibraryStore(url: url)
-        #expect(upgraded.schemaVersion == 9)
+        #expect(upgraded.schemaVersion == 10)
         #expect(try upgraded.allItems().count == 2)
         var check: OpaquePointer?
         #expect(sqlite3_open(url.path, &check) == SQLITE_OK)
@@ -205,7 +205,7 @@ import LelvoCore
         let url = tempURL()
         defer { remove(url) }
         let store = try LibraryStore(url: url)
-        #expect(store.schemaVersion == 9)
+        #expect(store.schemaVersion == 10)
         try store.setSearch(key: "A", stamp: "1", words: "beach sunset", things: ["beach", "sunset_sunrise"], score: 0.4)
         try store.setSearch(key: "C", stamp: "1", words: "receipt", utility: true)
         #expect(try store.photoFacts()["A"] == .init(things: ["beach", "sunset_sunrise"], score: 0.4, utility: false))
@@ -291,6 +291,26 @@ import LelvoCore
         #expect(try store.photosFavorites() == ["a": false])
         try store.deleteAll()
         #expect(try store.photosFavorites().isEmpty, "A library switch starts over")
+    }
+
+    @Test func hasItemsAndThumbHashIds() throws {
+        let url = tempURL()
+        defer { remove(url) }
+        let store = try LibraryStore(url: url)
+        #expect(try !store.hasItems(status: .backedUp))
+        let item = MediaItem(id: "i1", localIdentifier: "l1", sha256: "h1", filename: "a.jpg", kind: .photo, creationDate: nil, fileSize: 100, status: .backedUp)
+        try store.upsert(item)
+        #expect(try store.hasItems(status: .backedUp))
+        #expect(try !store.hasItems(status: .queued))
+        #expect(store.thumbHashIds().isEmpty)
+        store.setThumbHash(Data([1, 2, 3]), for: "i1")
+        #expect(store.thumbHashIds() == ["i1"])
+        #expect(try !store.hasCloudOnlyBackedUpItems())
+        let cloudOnly = MediaItem(id: "i2", localIdentifier: nil, sha256: "h2", filename: "b.jpg", kind: .photo, creationDate: nil, fileSize: 200, status: .backedUp)
+        try store.upsert(cloudOnly)
+        #expect(try store.hasCloudOnlyBackedUpItems())
+        let matched = try store.items(localIdentifiers: ["l1", "missing"], status: .backedUp)
+        #expect(matched.map(\.id) == ["i1"])
     }
 }
 
@@ -416,5 +436,30 @@ import LelvoCore
         #expect(all.allSatisfy { $0.original?.ref.provider == .telegram && $0.original?.objectId == String($0.original!.messageId) })
         #expect(all.allSatisfy { $0.cloudParts?["o"]?.first?.ref.id == String($0.original!.messageId) })
         #expect(try store.counts()[.backedUp] == count)
+        // Verify parallel decoding preserved exact descending creationDate order.
+        #expect(all.first?.localIdentifier == "L\(count - 1)")
+        #expect(all.last?.localIdentifier == "L0")
+    }
+
+    @Test func thumbHashAndSlimQueriesWork() throws {
+        let store = try LibraryStore(url: nil)
+        let local = MediaItem(localIdentifier: "L1", sha256: "h1", filename: "a.heic", kind: .photo, creationDate: Date(timeIntervalSince1970: 100), fileSize: 10, status: .backedUp)
+        var cloud = MediaItem(localIdentifier: nil, sha256: "h2", filename: "b.heic", kind: .photo, creationDate: Date(timeIntervalSince1970: 200), fileSize: 20, status: .backedUp)
+        cloud.cloudParts = ["o": [RemoteFile(messageId: 1, fileId: "f", fileUniqueId: "u", size: 20)]]
+        try store.upsert([local, cloud])
+
+        #expect(try store.allItemIds() == Set([local.id, cloud.id]))
+        #expect(try store.hasAnyCloudParts() == true)
+        #expect(try store.cloudOnlyBackedUpItems().map(\.id) == [cloud.id])
+
+        let sampleHash = Data([1, 2, 3, 4, 5, 6])
+        #expect(store.thumbHash(itemId: cloud.id) == nil)
+        store.setThumbHash(sampleHash, for: cloud.id)
+        #expect(store.thumbHash(itemId: cloud.id) == sampleHash)
+        #expect(store.allThumbHashes() == [cloud.id: sampleHash])
+
+        try store.delete(id: cloud.id)
+        #expect(store.thumbHash(itemId: cloud.id) == nil)
+        #expect(try store.hasAnyCloudParts() == false)
     }
 }

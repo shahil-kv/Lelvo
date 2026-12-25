@@ -584,16 +584,17 @@ final class VisibleVideoPreloader {
         lastIds = ids
         lastAt = Date()
         task?.cancel()
-        let items = entries.compactMap { e -> MediaItem? in
-            // No memory of what was preloaded: the cache can be cleared or trimmed at any time, and fetching a start
-            // that's already downloaded returns at once.
-            guard e.isCloudOnly, let item = e.item, item.kind == .video, item.hasStreamingCopy, item.isViewableFromCloud else { return nil }
-            return item
+        let items = entries.compactMap { e -> (item: MediaItem, role: String)? in
+            // Only cloud-only videos need warming (local videos open straight from PhotoKit). Warm the fast version
+            // when available, otherwise the playable original (also warms Telegram fileId + trailing `moov` index).
+            guard e.isCloudOnly, let item = e.item, item.kind == .video, item.isViewableFromCloud else { return nil }
+            let role = item.hasStreamingCopy ? "sp" : VideoPlayback.role(.original, for: item)
+            return (item, role)
         }.prefix(6)
         guard !items.isEmpty, !NetworkStatus.shared.isExpensive, !DemoMode.isActive else { return }
         task = Task {
-            // Let a fling settle completely before using the network.
-            try? await Task.sleep(nanoseconds: 400_000_000)
+            // Brief settle pause so a fast fling never wastes bandwidth, while a real stop warms up right away.
+            try? await Task.sleep(nanoseconds: 250_000_000)
             // Right after launch the grid settles a second or two before Telegram is ready, and every read failed.
             // Wait for it here; the grid and thumbnails never wait for this.
             guard (try? await AppEnvironment.shared.waitForStorage(timeout: 15)) != nil, !Task.isCancelled else {
@@ -602,9 +603,9 @@ final class VisibleVideoPreloader {
             }
             let started = Date()
             var done = 0
-            for item in items {
+            for (item, role) in items {
                 if Task.isCancelled { break }
-                if await AppEnvironment.shared.reader.prefetch(item, role: "sp", bytes: Self.bytes) { done += 1 }
+                if await AppEnvironment.shared.reader.prefetch(item, role: role, bytes: Self.bytes) { done += 1 }
             }
             // Nothing fetched (offline, a read failed): let the next time the grid settles try again instead of
             // treating this screenful as done for a minute.

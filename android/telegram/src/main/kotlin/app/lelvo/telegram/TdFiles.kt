@@ -130,6 +130,9 @@ class TdFiles(private val td: TdClient) {
         val done = withTimeoutOrNull(30_000) {
             var mine = false
             var lastIssue = 0L
+            var lastProgress = started
+            var lastHave = -1L
+            var lastDownloaded = -1L
             var moves = 0
             var small = false
             while (true) {
@@ -137,12 +140,21 @@ class TdFiles(private val td: TdClient) {
                 if (have >= wanted) break
                 val now = td.send(TdApi.GetFile(id))
                 if (now.local.isDownloadingCompleted) break
+                val t = System.currentTimeMillis()
+                if (have > lastHave || now.local.downloadedSize > lastDownloaded) {
+                    lastHave = have
+                    lastDownloaded = now.local.downloadedSize
+                    lastProgress = t
+                }
+                // TDLib can leave isDownloadingActive = true while delivering 0 bytes; treat 5 s of zero
+                // progress as stalled and cancel+restart at `offset` instead of timing out at 30 s.
+                val stalled = t - lastProgress >= 5_000L
                 // Where TDLib is really downloading, not where we last asked: anything else that downloads this file
                 // moves it, and a stale note left reads waiting for data that never came.
                 val begin = now.local.downloadOffset
                 val end = begin + now.local.downloadedPrefixSize
-                val covered = now.local.isDownloadingActive && begin <= offset && offset <= end + ahead
-                if (!covered && smallReads && wanted <= SMALL_READ) {
+                val covered = now.local.isDownloadingActive && !stalled && begin <= offset && offset <= end + ahead
+                if (!covered && !stalled && smallReads && wanted <= SMALL_READ) {
                     gate(id).withLock {
                         windows.remove(id)
                         retryingFloodWait { td.send(TdApi.DownloadFile(id, 32, offset, wanted, true)) }
@@ -150,20 +162,25 @@ class TdFiles(private val td: TdClient) {
                     small = true
                     break
                 }
-                val t = System.currentTimeMillis()
                 // Another read just moved the download: give it a moment rather than moving it straight back.
                 val movedRecently = windowMoved[id]?.let { t - it < 1_000 } == true
-                if (!covered && !smallReads && movedRecently && !mine && t - started < 1_500) {
+                if (!covered && !stalled && !smallReads && movedRecently && !mine && t - started < 1_500) {
                     awaitFileUpdate(id)
                     continue
                 }
                 val movedByOthers = mine && windows[id] == null
-                if (!covered && (lastIssue == 0L || movedByOthers || t - lastIssue > 2_000)) {
-                    gate(id).withLock { retryingFloodWait { td.send(TdApi.DownloadFile(id, 32, offset, 0, false)) } }
+                if (!covered && (lastIssue == 0L || movedByOthers || stalled || t - lastIssue > 2_000)) {
+                    gate(id).withLock {
+                        if (stalled) {
+                            runCatching { td.send(TdApi.CancelDownloadFile(id, false)) }
+                        }
+                        retryingFloodWait { td.send(TdApi.DownloadFile(id, 32, offset, 0, false)) }
+                    }
                     windows[id] = offset
                     windowMoved[id] = t
                     mine = true
                     lastIssue = t
+                    lastProgress = t
                     moves++
                 }
                 // TDLib reports each downloaded piece with updateFile; the timeout keeps the steps above running.

@@ -11,16 +11,20 @@ import LelvoCore
     @Test func copiesVideosTelegramCantStream() {
         #expect(StreamingCopyPolicy.shouldMake(video(mb: 400, seconds: 60)))                     // 4K, ~56 Mbit/s
         #expect(StreamingCopyPolicy.shouldMake(video(mb: 28, seconds: 8)))                       // short 4K clip, ~29 Mbit/s
-        #expect(StreamingCopyPolicy.shouldMake(video(mb: 60, seconds: 60, w: 1920, h: 1080)))   // 1080p, ~8 Mbit/s
+        #expect(StreamingCopyPolicy.shouldMake(video(mb: 60, seconds: 60, w: 1920, h: 1080)))    // 1080p, ~8 Mbit/s
+        #expect(StreamingCopyPolicy.shouldMake(video(mb: 10_240, seconds: 40_000, w: 1920, h: 1080))) // large 10 GB 1080p, ~2.1 Mbit/s
+        var largeNoDuration = video(mb: 10_240, seconds: 60, w: 1920, h: 1080)
+        largeNoDuration.duration = nil
+        #expect(StreamingCopyPolicy.shouldMake(largeNoDuration))                                 // large 10 GB 1080p with missing duration
     }
 
     @Test func skipsSmallLowBitrateAndNonVideos() {
         #expect(!StreamingCopyPolicy.shouldMake(video(mb: 3, seconds: 2)))                       // under 4 MB
-        #expect(!StreamingCopyPolicy.shouldMake(video(mb: 12, seconds: 60, w: 1280, h: 720)))   // ~1.7 Mbit/s 720p already
+        #expect(!StreamingCopyPolicy.shouldMake(video(mb: 12, seconds: 60, w: 1280, h: 720)))    // ~1.7 Mbit/s 720p already
         var live = video(mb: 400, seconds: 60)
         live.kind = .livePhoto
         #expect(!StreamingCopyPolicy.shouldMake(live))
-        var noDuration = video(mb: 400, seconds: 60)
+        var noDuration = video(mb: 12, seconds: 60, w: 1280, h: 720)
         noDuration.duration = nil
         #expect(!StreamingCopyPolicy.shouldMake(noDuration))
     }
