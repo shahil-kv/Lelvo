@@ -32,6 +32,8 @@ final class ThumbnailPipeline: @unchecked Sendable {
     private var watchdog: Task<Void, Never>?
     /// Item IDs that already have a persisted ThumbHash, avoiding a per-tile SQLite read while scrolling.
     private var knownThumbHashIds: Set<String>?
+    /// Bumped on `clearMemory()` so an in-flight SQLite load can't repopulate stale IDs after a library switch.
+    private var thumbHashGen: UInt64 = 0
 
     private init() {
         #if os(macOS)
@@ -225,25 +227,36 @@ final class ThumbnailPipeline: @unchecked Sendable {
     /// Computes and persists a ~25-byte local ThumbHash once per cloud item (off-main-thread, zero format change).
     private static func recordThumbHashIfNeeded(_ image: PlatformImage, for itemId: String) {
         let pipeline = ThumbnailPipeline.shared
-        let alreadyKnown: Bool = pipeline.lock.withLock {
+        let (alreadyKnown, needsSeed, gen): (Bool, Bool, UInt64) = pipeline.lock.withLock {
             if let known = pipeline.knownThumbHashIds {
-                return known.contains(itemId)
+                return (known.contains(itemId), false, pipeline.thumbHashGen)
             }
-            return false
+            return (false, true, pipeline.thumbHashGen)
         }
         if alreadyKnown { return }
         let store = AppEnvironment.shared.store
         Task.detached(priority: .background) {
-            let known: Bool = pipeline.lock.withLock {
-                if pipeline.knownThumbHashIds == nil {
-                    pipeline.knownThumbHashIds = store.thumbHashIds()
+            if needsSeed {
+                // Load IDs outside `pipeline.lock` so main-thread scrolling never waits on SQLite.
+                let loaded = store.thumbHashIds()
+                let known: Bool = pipeline.lock.withLock {
+                    guard pipeline.thumbHashGen == gen else { return loaded.contains(itemId) }
+                    if pipeline.knownThumbHashIds == nil {
+                        pipeline.knownThumbHashIds = loaded
+                    } else {
+                        pipeline.knownThumbHashIds?.formUnion(loaded)
+                    }
+                    return pipeline.knownThumbHashIds?.contains(itemId) == true
                 }
-                return pipeline.knownThumbHashIds!.contains(itemId)
+                if known { return }
             }
-            guard !known else { return }
             guard let hash = Self.encodeThumbHash(image) else { return }
             store.setThumbHash(hash, for: itemId)
-            pipeline.lock.withLock { _ = pipeline.knownThumbHashIds?.insert(itemId) }
+            pipeline.lock.withLock {
+                if pipeline.thumbHashGen == gen {
+                    _ = pipeline.knownThumbHashIds?.insert(itemId)
+                }
+            }
         }
     }
 
@@ -385,7 +398,10 @@ final class ThumbnailPipeline: @unchecked Sendable {
     func clearMemory() {
         memory.removeAllObjects()
         ThumbHashImages.shared.clearMemory()
-        lock.withLock { knownThumbHashIds = nil }
+        lock.withLock {
+            knownThumbHashIds = nil
+            thumbHashGen &+= 1
+        }
         caching.stopCachingImagesForAllAssets()
     }
 

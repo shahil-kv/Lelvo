@@ -21,7 +21,8 @@ final class MediaReader: @unchecked Sendable {
     private var openStreams: [String: Int] = [:]
     /// In-flight 1-chunk read-ahead tasks for non-Telegram (Drive) encrypted streams, keyed by `"\(fileKey)#\(chunk)"`.
     /// Coalesced so `read()` awaits an already-running prefetch instead of issuing a duplicate HTTPS Range request.
-    private var readAheadTasks: [String: Task<Void, Never>] = [:]
+    /// Each entry carries an ownership token so a cancelled task's cleanup never removes a newer reopened task.
+    private var readAheadTasks: [String: (token: UUID, task: Task<Void, Never>)] = [:]
     /// Decrypted chunks of E2E resources, keyed by item+role. 16 MiB holds a screenful of preloaded Drive video starts
     /// plus the active playhead, so reopening or tapping a preloaded Drive video starts without re-downloading.
     private let chunks = DecryptedChunkCache(limit: 16 << 20)
@@ -175,8 +176,8 @@ final class MediaReader: @unchecked Sendable {
         if isDriveStream {
             // If read-ahead is already fetching any chunk in `range`, wait for it instead of issuing a duplicate HTTPS call.
             for idx in r.layout.chunks(coveringPlaintext: range) {
-                if let pending = lock.withLock({ readAheadTasks["\(fileKey)#\(idx)"] }) {
-                    await pending.value
+                if let pending = lock.withLock({ readAheadTasks["\(fileKey)#\(idx)"]?.task }) {
+                    try await awaitReadAhead(pending)
                 }
             }
         }
@@ -190,17 +191,83 @@ final class MediaReader: @unchecked Sendable {
         return data
     }
 
+    /// Awaits a shared read-ahead task while honouring cancellation of the caller without cancelling the shared task.
+    private func awaitReadAhead(_ pending: Task<Void, Never>) async throws {
+        try Task.checkCancellation()
+        final class State: @unchecked Sendable {
+            let lock = NSLock()
+            var continuation: CheckedContinuation<Void, Swift.Error>?
+            var finished = false
+            var cancelled = false
+            func resume(_ result: Result<Void, Swift.Error>) {
+                let c: CheckedContinuation<Void, Swift.Error>? = lock.withLock {
+                    guard !finished else { return nil }
+                    finished = true
+                    let out = continuation
+                    continuation = nil
+                    return out
+                }
+                c?.resume(with: result)
+            }
+            func setContinuation(_ c: CheckedContinuation<Void, Swift.Error>) {
+                let immediate: Result<Void, Swift.Error>? = lock.withLock {
+                    if finished {
+                        return cancelled ? .failure(CancellationError()) : .success(())
+                    }
+                    if cancelled {
+                        finished = true
+                        return .failure(CancellationError())
+                    }
+                    continuation = c
+                    return nil
+                }
+                if let immediate { c.resume(with: immediate) }
+            }
+            func cancel() {
+                let c: CheckedContinuation<Void, Swift.Error>? = lock.withLock {
+                    cancelled = true
+                    guard !finished else { return nil }
+                    finished = true
+                    let out = continuation
+                    continuation = nil
+                    return out
+                }
+                c?.resume(throwing: CancellationError())
+            }
+        }
+        let state = State()
+        let waiter = Task {
+            await pending.value
+            state.resume(.success(()))
+        }
+        defer { waiter.cancel() }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Swift.Error>) in
+                state.setContinuation(c)
+            }
+        } onCancel: {
+            state.cancel()
+        }
+    }
+
     /// Prefetches and decrypts the next 1 MiB CGFE chunk on Google Drive while AVPlayer plays the current chunk,
     /// hiding per-request HTTPS Range latency so sequential playback hits RAM in 0 ms.
     private func scheduleDriveReadAhead(item: MediaItem, role: String, fileKey: String, reader r: CGFERandomReader, chunkIndex: Int64) {
         guard chunkIndex >= 0, chunkIndex < r.layout.chunkCount, chunks.chunk(fileKey, chunkIndex) == nil else { return }
         let taskKey = "\(fileKey)#\(chunkIndex)"
+        let token = UUID()
         let gen: Int? = lock.withLock {
             guard openStreams[fileKey] != nil, readAheadTasks[taskKey] == nil else { return nil }
             let g = headerGen[fileKey, default: 0]
-            readAheadTasks[taskKey] = Task.detached(priority: .utility) { [weak self] in
+            let task = Task.detached(priority: .utility) { [weak self] in
                 guard let self else { return }
-                defer { self.lock.withLock { _ = self.readAheadTasks.removeValue(forKey: taskKey) } }
+                defer {
+                    self.lock.withLock {
+                        if self.readAheadTasks[taskKey]?.token == token {
+                            self.readAheadTasks.removeValue(forKey: taskKey)
+                        }
+                    }
+                }
                 let cipherRange = r.layout.cipherRange(ofChunk: chunkIndex)
                 guard let sealed = try? await self.readStream(item, role: role, range: cipherRange, priority: 16, streaming: true),
                       !Task.isCancelled,
@@ -209,6 +276,7 @@ final class MediaReader: @unchecked Sendable {
                     self.chunks.store(fileKey, chunkIndex, plain)
                 }
             }
+            readAheadTasks[taskKey] = (token: token, task: task)
             return g
         }
         _ = gen
@@ -220,9 +288,9 @@ final class MediaReader: @unchecked Sendable {
                 let prefix = "\(fileKey)#"
                 let matching = readAheadTasks.filter { $0.key.hasPrefix(prefix) }
                 for k in matching.keys { readAheadTasks.removeValue(forKey: k) }
-                return Array(matching.values)
+                return matching.values.map(\.task)
             } else {
-                let all = Array(readAheadTasks.values)
+                let all = readAheadTasks.values.map(\.task)
                 readAheadTasks.removeAll()
                 return all
             }

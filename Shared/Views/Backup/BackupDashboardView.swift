@@ -32,6 +32,8 @@ final class BackupStatsModel: ObservableObject {
     private var pendingRefresh: Task<Void, Never>?
     /// Cached PhotoKit snapshot so 2–5 s backup stat refreshes don't re-scan the whole Photos library.
     private var photoSnapshot: PhotoSnapshot?
+    /// Bumped whenever `photoSnapshot` is invalidated so an in-flight refresh can't overwrite with stale data.
+    private var photoSnapshotGeneration = 0
 
     private struct PhotoSnapshot: Sendable {
         let onDevice: Int
@@ -45,7 +47,11 @@ final class BackupStatsModel: ObservableObject {
         })
         for name in [Notification.Name.photoLibraryChanged, PhotoAvailability.didChange, UserDefaults.didChangeNotification] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.photoSnapshot = nil }
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.photoSnapshot = nil
+                    self.photoSnapshotGeneration &+= 1
+                }
             })
         }
     }
@@ -74,6 +80,7 @@ final class BackupStatsModel: ObservableObject {
         refreshing = true
         let env = AppEnvironment.shared
         let cachedSnapshot = self.photoSnapshot
+        let snapshotGen = self.photoSnapshotGeneration
         Task.detached {
             // Photos deleted in the Photos app while queued would otherwise count as left to back up.
             env.engine.dropDeletedQueuedItems()
@@ -122,7 +129,13 @@ final class BackupStatsModel: ObservableObject {
             }
             let (onDeviceCount, cloudOnlyCount, removedCount, backedUpTotal, result, updatedSnapshot) = (onDevice, cloudOnly, removed, backedUpCount, work, nextSnapshot)
             await MainActor.run {
-                if self.photoSnapshot == nil { self.photoSnapshot = updatedSnapshot }
+                guard self.photoSnapshotGeneration == snapshotGen else {
+                    self.refreshing = false
+                    self.refreshAgain = false
+                    self.refresh()
+                    return
+                }
+                self.photoSnapshot = updatedSnapshot
                 self.backedUp = backedUpTotal
                 self.pending = result.pending(autoBackup: autoBackup)
                 self.failed = result.failed

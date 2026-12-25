@@ -66,13 +66,11 @@ struct RootView: View {
                     // Locked Folder removals must reach Search, Memories, and Collections immediately even
                     // while ordinary backup refreshes are deferred.
                     let entries = gallery.entries, rev = gallery.revision
-                    if model.selectedTab == .search { search.update(entries: entries) }
-                    if model.selectedTab == .collections {
-                        Task {
-                            async let m: Void = memories.refresh(entries: entries, revision: rev)
-                            async let c: Void = collections.refresh(entries: entries, revision: rev)
-                            _ = await (m, c)
-                        }
+                    search.update(entries: entries)
+                    Task {
+                        async let m: Void = memories.refresh(entries: entries, revision: rev)
+                        async let c: Void = collections.refresh(entries: entries, revision: rev)
+                        _ = await (m, c)
                     }
                 }
                 .task(id: DerivedRefreshKey(revision: gallery.revision, tab: model.selectedTab, backupActive: activity.isRunning || activity.isStarting)) {

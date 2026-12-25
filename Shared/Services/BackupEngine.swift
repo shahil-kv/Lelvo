@@ -2396,7 +2396,9 @@ final class BackupEngine: @unchecked Sendable {
     /// already on this device.
     private func makeEarlierStreamingCopies(deadline: Date?, isCancelled: @escaping @Sendable () -> Bool, limit: Int = 5) async {
         guard !DemoMode.isActive, env.library.location != nil, Prefs.streamingCopies else { return }
-        let candidates = ((try? env.store.items(status: .backedUp)) ?? []).filter { $0.cloudParts != nil && StreamingCopyPolicy.shouldMake($0) }
+        let candidates = ((try? env.store.items(status: .backedUp)) ?? []).filter {
+            $0.cloudParts != nil && !$0.hasStreamingCopy && StreamingCopyPolicy.shouldMake($0)
+        }
         guard !candidates.isEmpty else { return }
         let assets = env.photos.assets(localIdentifiers: candidates.compactMap(\.localIdentifier))
         var made = 0
