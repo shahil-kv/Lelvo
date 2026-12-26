@@ -184,8 +184,8 @@ final class ThumbnailPipeline: @unchecked Sendable {
                         cont.yield(img)
                     }
                 } else if let item = entry.item {
-                    // Already cached on local disk: decode and show right away even during fast scroll.
-                    if let cached = env.media.cachedThumbnail(for: item), !Task.isCancelled {
+                    // Already cached in memory or on local disk: decode and show right away even during fast scroll.
+                    if let cached = env.media.diskCachedThumbnail(for: item), !Task.isCancelled {
                         let img = await Self.decoded(cached)
                         store(img, pixels: Int.max, for: entry.id)
                         cont.yield(img)

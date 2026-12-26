@@ -148,11 +148,15 @@ struct ViewerView: View {
             withAnimation(.easeOut(duration: 0.18)) { dismissing = false }
             videos.cancelClose()
         }
+        .onAppear {
+            VisibleVideoPreloader.shared.setViewerOpen(true)
+        }
         .onDisappear {
             prefetcher.cancel()
             transferTask?.cancel()
             transferTask = nil
             videos.closeAll()
+            VisibleVideoPreloader.shared.setViewerOpen(false)
         }
         .overlay(alignment: .top) { if !chromeHidden && !dismissing { topBar.transition(.opacity) } }
         .overlay(alignment: .bottom) { if !chromeHidden && !dismissing { bottomBar.transition(.opacity) } }

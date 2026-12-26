@@ -9,8 +9,8 @@ final class CloudMediaService: @unchecked Sendable {
     private unowned let env: AppEnvironment
     private let memory = NSCache<NSString, PlatformImage>()
     /// Thumbnails are small; more in parallel fills the grid faster without starving full-size downloads.
-    /// Thumbnails being downloaded: 8 at a time, tiles on screen first (`PriorityGate`).
-    private let gate = PriorityGate(limit: 8)
+    /// Thumbnails being downloaded: 12 at a time, tiles on screen first (`PriorityGate`).
+    private let gate = PriorityGate(limit: 12)
     private let inflight = InflightRegistry()
     private let originals = SharedWork<URL>()
 

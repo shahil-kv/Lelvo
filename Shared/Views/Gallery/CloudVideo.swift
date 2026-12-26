@@ -16,6 +16,8 @@ final class CloudVideoSession: ObservableObject {
     @Published private(set) var makeFailed = false
     /// The fast version shows the wrong picture (turned, stretched): the original plays and the menu offers a remake.
     @Published private(set) var fastBroken = false
+    /// The fast version failed to load/play in this session: stay on the original instead of bouncing back after a stall.
+    private var fastFailed = false
     private var shapeTask: Task<Void, Never>?
     /// Keeps the resource loader alive while its item plays.
     private var stream: StreamingAsset?
@@ -111,13 +113,15 @@ final class CloudVideoSession: ObservableObject {
     /// From the viewer's quality menu.
     func choose(_ q: VideoQuality) {
         userChose = true
+        if q == .streamingCopy { fastFailed = false }
         Task { await switchTo(q) }
     }
 
     /// Tries the other stored version when the current one fails to play (e.g. unsupported codec or damaged stream).
     func fallbackAfterFailure() -> Bool {
         let alt: VideoQuality = quality == .original ? .streamingCopy : .original
-        guard alt == .original || (hasCopy && !fastBroken && !making) else { return false }
+        guard alt == .original || (hasCopy && !fastBroken && !fastFailed && !making) else { return false }
+        if quality == .streamingCopy { fastFailed = true }
         appLog("Video quality: \(item.filename) failed on \(Self.name(quality)), falling back to \(Self.name(alt))")
         Task { await switchTo(alt) }
         return true
@@ -183,8 +187,8 @@ final class CloudVideoSession: ObservableObject {
     func release() { held = false }
 
     private func switchTo(_ q: VideoQuality, whileMaking: Bool = false) async {
-        // While a fast version is being remade (or flagged broken) the old one can't be used.
-        guard q != quality, !switching, q == .original || (hasCopy && !fastBroken && (!making || whileMaking)) else {
+        // While a fast version is being remade (or flagged broken/failed) the old one can't be used.
+        guard q != quality, !switching, q == .original || (hasCopy && !fastBroken && !fastFailed && (!making || whileMaking)) else {
             appLog("Video quality: \(item.filename) switch to \(Self.name(q)) ignored (now \(Self.name(quality)), switching \(switching), remaking \(making), fast version \(hasCopy ? "yes" : "no"))")
             return
         }
@@ -245,7 +249,7 @@ final class CloudVideoSession: ObservableObject {
         // and resets the 3 s original-to-fast fallback timer.
         if player.timeControlStatus == .waitingToPlayAtSpecifiedRate, !playingLogged { startSoon() }
         stallTask?.cancel()
-        guard player.timeControlStatus == .waitingToPlayAtSpecifiedRate, !switching, !fastBroken,
+        guard player.timeControlStatus == .waitingToPlayAtSpecifiedRate, !switching, !fastBroken, !fastFailed,
               VideoQualityPolicy.fallsBackOnStall(playing: quality, preference: Prefs.videoQuality, hasCopy: hasCopy, userChose: userChose)
         else { return }
         stallTask = Task { [weak self] in
@@ -577,8 +581,16 @@ final class VisibleVideoPreloader {
     /// The last screenful handled: the grid refreshes every second or two during a backup, which re-triggers this.
     private var lastIds: [String] = []
     private var lastAt = Date.distantPast
+    /// While a viewer is open, never start grid preloads that would compete with the video being watched.
+    private var viewerOpen = false
+
+    func setViewerOpen(_ open: Bool) {
+        viewerOpen = open
+        if open { cancel() }
+    }
 
     func gridSettled(on entries: [GalleryEntry]) {
+        guard !viewerOpen else { return }
         let ids = entries.map(\.id)
         if ids == lastIds, Date().timeIntervalSince(lastAt) < 60, task != nil { return }
         lastIds = ids
