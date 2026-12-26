@@ -42,6 +42,18 @@
     if (header?.classList.contains("is-open") && !header.contains(e.target)) setMenu(false);
   });
 
+  // Keep the release badge synced with the latest GitHub Release via our edge-cached worker endpoint.
+  const versionEls = document.querySelectorAll("[data-latest-version]");
+  if (versionEls.length) {
+    fetch("/api/latest")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!data?.version) return;
+        versionEls.forEach((el) => { el.textContent = data.version; });
+      })
+      .catch(() => {});
+  }
+
   // The download section puts the visitor's own device first and outlines it. iPadOS reports itself as a Mac.
   const ua = navigator.userAgent;
   const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
