@@ -300,7 +300,6 @@ private fun PlusPaywallBody(
         if (!isPlus) {
             val yearly = offers.firstOrNull { it.productId == PlusStore.YEARLY_ID }
             val monthly = offers.firstOrNull { it.productId == PlusStore.MONTHLY_ID }
-            val lifetime = offers.firstOrNull { it.productId == PlusStore.LIFETIME_ID }
 
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -323,15 +322,6 @@ private fun PlusPaywallBody(
                     unit = "/mo",
                     selected = selectedPlanId == PlusStore.MONTHLY_ID,
                     onClick = { onSelectPlan(PlusStore.MONTHLY_ID) },
-                )
-                PlanRow(
-                    title = "Founding Lifetime",
-                    badge = null,
-                    subtitle = "Pay once, yours forever",
-                    price = lifetime?.formattedPrice ?: if (BuildConfig.DEBUG) "$49" else "…",
-                    unit = "once",
-                    selected = selectedPlanId == PlusStore.LIFETIME_ID,
-                    onClick = { onSelectPlan(PlusStore.LIFETIME_ID) },
                 )
             }
         }
@@ -518,23 +508,19 @@ private fun StickyPlusCtaBar(
     val activity = context.findActivity()
     val yearly = offers.firstOrNull { it.productId == PlusStore.YEARLY_ID }
     val monthly = offers.firstOrNull { it.productId == PlusStore.MONTHLY_ID }
-    val lifetime = offers.firstOrNull { it.productId == PlusStore.LIFETIME_ID }
     val selectedOffer: PlusOffer? = when (selectedPlanId) {
         PlusStore.YEARLY_ID -> yearly ?: offers.firstOrNull()
         PlusStore.MONTHLY_ID -> monthly ?: offers.firstOrNull()
-        PlusStore.LIFETIME_ID -> lifetime ?: offers.firstOrNull()
         else -> yearly ?: offers.firstOrNull()
     }
 
     val ctaMain = when (selectedPlanId) {
         PlusStore.YEARLY_ID -> if (yearly?.hasFreeTrial != false) "Start 7-Day Free Trial" else "Continue with Yearly"
-        PlusStore.MONTHLY_ID -> "Continue with Monthly"
-        else -> "Unlock Founding Lifetime"
+        else -> "Continue with Monthly"
     }
     val ctaNote = when (selectedPlanId) {
         PlusStore.YEARLY_ID -> "No payment today · Then ${yearly?.formattedPrice ?: "$19.99"}/year · Cancel anytime"
-        PlusStore.MONTHLY_ID -> "${monthly?.formattedPrice ?: "$2.99"}/month · Cancel anytime in Google Play"
-        else -> "One-time ${lifetime?.formattedPrice ?: "$49"} · No subscription · Keep forever"
+        else -> "${monthly?.formattedPrice ?: "$2.99"}/month · Cancel anytime in Google Play"
     }
 
     Surface(color = MaterialTheme.colorScheme.surface) {

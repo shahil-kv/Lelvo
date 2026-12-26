@@ -55,7 +55,8 @@ final class PlusStore: ObservableObject {
     static let yearlyId = "lelvo_plus_yearly"
     static let monthlyId = "lelvo_plus_monthly"
     static let lifetimeId = "lelvo_plus_lifetime"
-    static let productIds: Set<String> = [yearlyId, monthlyId, lifetimeId]
+    /// Active store SKUs queried from App Store Connect (Yearly + Monthly only).
+    static let productIds: Set<String> = [yearlyId, monthlyId]
 
     /// Plus is enabled on `phase2_plus` (Wave 1). Free backup, restore, encryption and Free Up Space never depend on it.
     static let offered = true

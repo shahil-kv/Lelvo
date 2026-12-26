@@ -227,13 +227,12 @@ struct PlusPaywallView: View {
         .padding(.horizontal, 4)
     }
 
-    // MARK: - Clean 3-Row Plan Selector (Everyday Psychology Anchors)
+    // MARK: - Clean 2-Row Plan Selector (Yearly + Monthly)
 
     private var selectedProduct: Product? {
         switch selectedPlanId {
         case PlusStore.yearlyId: return plus.yearly ?? plus.products.first
         case PlusStore.monthlyId: return plus.monthly ?? plus.products.first
-        case PlusStore.lifetimeId: return plus.lifetime ?? plus.products.first
         default: return plus.yearly ?? plus.products.first
         }
     }
@@ -267,14 +266,6 @@ struct PlusPaywallView: View {
                 subtitle: "Less than a coffee a month",
                 price: priceText(for: plus.monthly, debugFallback: "$2.99"),
                 unit: "/mo"
-            )
-            planRow(
-                id: PlusStore.lifetimeId,
-                title: "Founding Lifetime",
-                badge: nil,
-                subtitle: "Pay once, yours forever",
-                price: priceText(for: plus.lifetime, debugFallback: "$49"),
-                unit: "once"
             )
         }
     }
@@ -459,7 +450,6 @@ struct PlusPaywallView: View {
         switch selectedPlanId {
         case PlusStore.yearlyId: return "Start 7-Day Free Trial"
         case PlusStore.monthlyId: return "Continue with Monthly"
-        case PlusStore.lifetimeId: return "Unlock Founding Lifetime"
         default: return "Continue"
         }
     }
@@ -472,9 +462,6 @@ struct PlusPaywallView: View {
         case PlusStore.monthlyId:
             let p = priceText(for: plus.monthly, debugFallback: "$2.99")
             return "\(p)/month · Cancel anytime in Settings"
-        case PlusStore.lifetimeId:
-            let p = priceText(for: plus.lifetime, debugFallback: "$49")
-            return "One-time \(p) · No subscription · Keep forever"
         default:
             return "Cancel anytime · Photos stay yours"
         }
