@@ -132,6 +132,11 @@ struct SettingsView: View {
                         }
                     }
                     if app.onboardingComplete {
+                        if PlusStore.offered {
+                            NavigationLink { ShareLinksView() } label: {
+                                ToolLabel("Share links", symbol: "link", tint: DS.ColorToken.brand)
+                            }
+                        }
                         NavigationLink { ExportLibraryView() } label: {
                             ToolLabel("Download a copy", symbol: "square.and.arrow.down", tint: .teal)
                         }

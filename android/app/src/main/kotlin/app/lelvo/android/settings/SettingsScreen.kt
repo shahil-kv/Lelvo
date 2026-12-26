@@ -53,6 +53,7 @@ private sealed interface Page {
     data object Memories : Page
     data object Plus : Page
     data object Storage : Page
+    data object ShareLinks : Page
     data object DownloadCopy : Page
     data object SaveAll : Page
     data object Encryption : Page
@@ -97,6 +98,7 @@ fun SettingsScreen(
                     Page.Memories -> MemoriesSettingsScreen(app, onBack = back)
                     Page.Plus -> PlusSettingsScreen(app, onBack = back)
                     Page.Storage -> StorageScreen(app, onBack = back)
+                    Page.ShareLinks -> ShareLinksScreen(app, onBack = back)
                     Page.DownloadCopy -> SecondCopyScreen(app, back)
                     Page.SaveAll -> SaveAllScreen(app, back)
                     Page.Encryption -> EncryptionScreen(app, onBack = back)
@@ -207,6 +209,10 @@ private fun Main(
             SettingsGroup(title = "Your data", footer = "Your library is never locked in.") {
                 // Also under Backup → Tools; here so it's easy to find (owner, 2026-12-01).
                 SettingRow("Save all to this phone", icon = R.drawable.ic_photo_library, showChevron = true) { open(Page.SaveAll) }
+                if (PlusStore.OFFERED) {
+                    RowDivider()
+                    SettingRow("Share links", icon = R.drawable.ic_cloud, plus = true, showChevron = true) { open(Page.ShareLinks) }
+                }
                 RowDivider()
                 SettingRow("Download a copy", icon = R.drawable.ic_download, showChevron = true) { open(Page.DownloadCopy) }
             }
