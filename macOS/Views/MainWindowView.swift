@@ -264,7 +264,14 @@ struct MainWindowView: View {
         } detail: {
             VStack(spacing: 0) {
                 if let available = updater.bannerUpdate {
-                    MacUpdateBanner(update: available, onUpdate: { updater.openDownload() }, onDismiss: { updater.dismissBanner() })
+                    MacUpdateBanner(
+                        update: available,
+                        phase: updater.installPhase,
+                        onUpdate: { updater.installUpdate() },
+                        onCancel: { updater.cancelInstall() },
+                        onManualDownload: { updater.openDownload() },
+                        onDismiss: { updater.dismissBanner() }
+                    )
                     Divider()
                 }
                 detail

@@ -4,6 +4,10 @@ What's new in Lelvo for iPhone, Mac and Android, newest first. Get Lelvo on the
 [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone, or download Mac and Android builds
 from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
+## 1.5.6, 2026-12-26
+
+- **One-click in-app updates on Mac:** clicking **Update & Relaunch** in the update banner or Settings downloads the signed update inside Lelvo with live progress, verifies its Apple code signature and developer team ID, installs it automatically, and relaunches without opening a browser or dragging a DMG.
+
 ## 1.5.5, 2026-12-26
 
 - **Instant Library launch on Mac & iPhone:** renders your backed-up cloud library directly from local SQLite on startup instead of waiting for Apple PhotoKit's cold `photolibraryd` fetch (which could stall Mac launches for 20+ seconds), then merges local Photos in the background once PhotoKit responds.
