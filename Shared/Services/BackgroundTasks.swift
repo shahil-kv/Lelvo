@@ -201,7 +201,11 @@ private final class NewPhotosWatcher: NSObject, PHPhotoLibraryChangeObserver, @u
             defer { registered = true }
             return !registered
         }
-        if first { PHPhotoLibrary.shared().register(self) }
+        // Off the main thread: registering opens the photo library via photolibraryd, which can stall
+        // applicationDidFinishLaunching for 15+ s on a cold daemon.
+        if first {
+            Task.detached(priority: .utility) { PHPhotoLibrary.shared().register(self) }
+        }
     }
 
     func photoLibraryDidChange(_ changeInstance: PHChange) {
