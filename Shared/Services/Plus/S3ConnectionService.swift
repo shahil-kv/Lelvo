@@ -31,6 +31,30 @@ final class S3ConnectionService: ObservableObject {
         savedConfig != nil && loadCredentials()?.isValid == true
     }
 
+    nonisolated static func loadSavedConfigAndCredentials() -> (S3Config, S3Credentials)? {
+        guard let data = Prefs.defaults.data(forKey: configKey),
+              let cfg = try? JSONDecoder().decode(S3Config.self, from: data),
+              cfg.isValid,
+              let ak = readKeychainStatic(account: accessKeyAccount),
+              let sk = readKeychainStatic(account: secretKeyAccount),
+              !ak.isEmpty, !sk.isEmpty else { return nil }
+        return (cfg, S3Credentials(accessKeyId: ak, secretAccessKey: sk))
+    }
+
+    private nonisolated static func readKeychainStatic(account: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
     func loadCredentials() -> S3Credentials? {
         guard let ak = readKeychain(account: Self.accessKeyAccount),
               let sk = readKeychain(account: Self.secretKeyAccount),

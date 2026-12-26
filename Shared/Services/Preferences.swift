@@ -13,6 +13,11 @@ enum Prefs {
         static let photosOnMobile = "photosOnMobile"
         static let backupVideos = "backupVideos"
         static let includeScreenshots = "includeScreenshots"
+        static let skipScreenRecordings = "skipScreenRecordings"
+        static let skipMessagingFolders = "skipMessagingFolders"
+        static let quietHoursEnabled = "quietHoursEnabled"
+        static let quietHoursStartHour = "quietHoursStartHour"
+        static let quietHoursEndHour = "quietHoursEndHour"
         static let includeHidden = "includeHidden"
         static let albumMode = "albumMode"
         static let albumIds = "albumIds"
@@ -101,6 +106,11 @@ enum Prefs {
             Key.photosOnMobile: true,
             Key.backupVideos: true,
             Key.includeScreenshots: true,
+            Key.skipScreenRecordings: false,
+            Key.skipMessagingFolders: false,
+            Key.quietHoursEnabled: false,
+            Key.quietHoursStartHour: 23,
+            Key.quietHoursEndHour: 7,
             Key.includeHidden: false,
             Key.albumMode: AlbumMode.all.rawValue,
             Key.encryptionEnabled: false,
@@ -128,6 +138,21 @@ enum Prefs {
     static var photosOnMobile: Bool { defaults.bool(forKey: Key.photosOnMobile) }
     static var backupVideos: Bool { defaults.bool(forKey: Key.backupVideos) }
     static var includeScreenshots: Bool { defaults.bool(forKey: Key.includeScreenshots) }
+    static var skipScreenRecordings: Bool { defaults.bool(forKey: Key.skipScreenRecordings) }
+    static var skipMessagingFolders: Bool { defaults.bool(forKey: Key.skipMessagingFolders) }
+    static var quietHoursEnabled: Bool { defaults.bool(forKey: Key.quietHoursEnabled) }
+    static var quietHoursStartHour: Int { defaults.integer(forKey: Key.quietHoursStartHour) }
+    static var quietHoursEndHour: Int { defaults.integer(forKey: Key.quietHoursEndHour) }
+    static var selectiveBackupRules: SelectiveBackupRules {
+        SelectiveBackupRules(
+            skipScreenshots: !includeScreenshots,
+            skipScreenRecordings: skipScreenRecordings,
+            skipMessagingFolders: skipMessagingFolders,
+            quietHoursEnabled: quietHoursEnabled,
+            quietStartHour: quietHoursStartHour,
+            quietEndHour: quietHoursEndHour
+        )
+    }
     /// Back up photos hidden in Photos too. They're never shown in Lelvo and come back hidden.
     static var includeHidden: Bool { defaults.bool(forKey: Key.includeHidden) }
     static var encryptionEnabled: Bool { defaults.bool(forKey: Key.encryptionEnabled) }

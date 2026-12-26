@@ -56,6 +56,13 @@ final class AppEnvironment: @unchecked Sendable {
     /// library, use `storage`.
     func driveProvider(folderId: String) -> DriveProvider? { makeDriveProvider(folderId: folderId) }
 
+    /// A ready-to-use S3-compatible `StorageProvider` (Cloudflare R2, Backblaze B2, AWS S3, Wasabi, MinIO)
+    /// using `BackgroundS3Transport` so iOS uploads hand off to `nsurlsessiond`.
+    func s3Provider() -> S3Provider? {
+        guard let (config, credentials) = S3ConnectionService.loadSavedConfigAndCredentials() else { return nil }
+        return S3Provider(config: config, credentials: credentials, transport: BackgroundS3Transport())
+    }
+
     private func makeDriveProvider(folderId: String) -> DriveProvider? {
         guard let client = driveClient() else { return nil }
         let store = self.store

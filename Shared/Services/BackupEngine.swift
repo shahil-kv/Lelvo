@@ -650,7 +650,8 @@ final class BackupEngine: @unchecked Sendable {
     /// Everything that decides which photos are backed up; a change means photos that didn't change may now belong in.
     private var selectionFingerprint: String {
         [Prefs.mediaFilter.rawValue, Prefs.dateFrom.map { String(Int64($0.timeIntervalSince1970)) } ?? "-",
-         String(Prefs.includeScreenshots), String(Prefs.includeHidden), Prefs.albumMode.rawValue,
+         String(Prefs.includeScreenshots), String(Prefs.skipScreenRecordings), String(Prefs.skipMessagingFolders),
+         String(Prefs.includeHidden), Prefs.albumMode.rawValue,
          Prefs.albumIds.sorted().joined(separator: ",")].joined(separator: "|")
     }
 

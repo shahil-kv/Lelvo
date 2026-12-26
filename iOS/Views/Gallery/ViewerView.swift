@@ -79,6 +79,7 @@ struct ViewerView: View {
     @State private var deletedDeviceIds: Set<String> = []
     @State private var deletedCloudIds: Set<String> = []
     @State private var share: ShareItems?
+    @State private var showCreateShareLink = false
     @State private var message: GalleryAlert?
     @State private var busy = false
     @State private var confirmDelete = false
@@ -170,6 +171,14 @@ struct ViewerView: View {
         .sheet(isPresented: $showInfo) {
             if let current { InfoSheet(entry: current).presentationDetents([.medium, .large]) }
         }
+        .sheet(isPresented: $showCreateShareLink) {
+            if let current {
+                CreateShareLinkSheet(
+                    entries: [current],
+                    defaultTitle: current.item?.filename ?? "Shared photo"
+                )
+            }
+        }
         .sheet(item: $share) { ActivityView(items: $0.urls).presentationDetents([.medium, .large]) }
         .alert(item: $message) { a in Alert(title: Text(a.title), message: Text(a.message)) }
     }
@@ -217,9 +226,12 @@ struct ViewerView: View {
                     Menu {
                         Button("Info", systemImage: "info.circle") { showInfo = true }
                         if !current.isVideo {
-                            Button("Share Without Location", systemImage: "location.slash") {
+                            Button("Safe Share (No Metadata)", systemImage: "location.slash") {
                                 transferTask = Task { await shareCurrent(stripLocation: true) }
                             }
+                        }
+                        Button("Create Encrypted Link", systemImage: "link.badge.plus") {
+                            showCreateShareLink = true
                         }
                         Button("Copy", systemImage: "doc.on.clipboard") {
                             transferTask = Task { await copyCurrent() }
@@ -457,7 +469,12 @@ struct ViewerView: View {
             try Task.checkCancellation()
             if stripLocation {
                 url = try await Task.detached(priority: .userInitiated) {
-                    try Self.stripGPSMetadata(from: url)
+                    let ext = url.pathExtension.isEmpty ? "jpg" : url.pathExtension
+                    let base = url.deletingPathExtension().lastPathComponent
+                    let dest = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("\(base)-safe-\(UUID().uuidString.prefix(6)).\(ext)")
+                    try SafeShareService.stripMetadata(from: url, to: dest)
+                    return dest
                 }.value
             }
             try Task.checkCancellation()
@@ -1427,6 +1444,7 @@ struct LivePhotoView: UIViewRepresentable {
 
 struct InfoSheet: View {
     let entry: GalleryEntry
+    @State private var showEditMetadata = false
 
     private var coordinate: CLLocationCoordinate2D? {
         if let loc = entry.asset?.location { return loc.coordinate }
@@ -1494,6 +1512,14 @@ struct InfoSheet: View {
             }
             .navigationTitle("Info")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Edit") { showEditMetadata = true }
+                }
+            }
+            .sheet(isPresented: $showEditMetadata) {
+                EditMetadataSheet(entry: entry)
+            }
         }
     }
 

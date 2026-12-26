@@ -37,6 +37,25 @@ class Prefs(context: Context) {
     var wifiOnly by flag("wifiOnly", true)
     var backupVideos by flag("backupVideos", true)
     var includeScreenshots by flag("includeScreenshots", true)
+    var skipScreenRecordings by flag("skipScreenRecordings", false)
+    var skipMessagingFolders by flag("skipMessagingFolders", false)
+    var quietHoursEnabled by flag("quietHoursEnabled", false)
+    var quietHoursStartHour: Int
+        get() = p.getInt("quietHoursStartHour", 23)
+        set(v) = p.edit().putInt("quietHoursStartHour", v.coerceIn(0, 23)).apply()
+    var quietHoursEndHour: Int
+        get() = p.getInt("quietHoursEndHour", 7)
+        set(v) = p.edit().putInt("quietHoursEndHour", v.coerceIn(0, 23)).apply()
+
+    fun selectiveBackupRules(): app.lelvo.core.backup.SelectiveBackupRules =
+        app.lelvo.core.backup.SelectiveBackupRules(
+            skipScreenshots = !includeScreenshots,
+            skipScreenRecordings = skipScreenRecordings,
+            skipMessagingFolders = skipMessagingFolders,
+            quietHoursEnabled = quietHoursEnabled,
+            quietStartHour = quietHoursStartHour,
+            quietEndHour = quietHoursEndHour,
+        )
     var chargingOnly by flag("chargingOnly", false)
     var allowFreeUpSpace by flag("allowFreeUpSpace", false)
     var autoBackup by flag("autoBackup", false)

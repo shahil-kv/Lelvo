@@ -321,6 +321,39 @@ suspend fun shareEntries(context: Context, chosen: List<GalleryEntry>, original:
 }
 
 /**
+ * Step 12 (Plus): Safe Share — strips GPS coordinates, camera EXIF, and timestamps before sharing.
+ */
+suspend fun safeShareEntry(context: Context, entry: GalleryEntry) {
+    if (entry.isVideo) {
+        Messages.show(Messages.Style.Info, "Photos only", "Safe Share removes GPS and EXIF metadata from photos.")
+        return
+    }
+    val uris = shareableUris(context, listOf(entry), original = false, folder = "SafeShareSrc")
+    val srcUri = uris.firstOrNull() ?: return
+    val cleanUri = withContext(Dispatchers.IO) {
+        val dir = File(context.cacheDir, "SafeShare").apply { deleteRecursively(); mkdirs() }
+        val name = (entry.item?.filename ?: entry.asset?.filename ?: "photo.jpg")
+        val raw = File(dir, "raw-$name")
+        val clean = File(dir, name)
+        context.contentResolver.openInputStream(srcUri)?.use { input ->
+            raw.outputStream().use { input.copyTo(it) }
+        } ?: error("Couldn't read photo")
+        app.lelvo.data.SafeShareService.stripMetadata(raw, clean)
+        raw.delete()
+        androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.share", clean)
+    }
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "image/*"
+        putExtra(Intent.EXTRA_STREAM, cleanUri)
+        clipData = ClipData.newRawUri(null, cleanUri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(intent, null).apply {
+        putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(android.content.ComponentName(context, app.lelvo.android.ShareActivity::class.java)))
+    })
+}
+
+/**
  * Copy (like Ctrl+C): puts the photos on the clipboard, so they paste into a chat, an email or an AI app. A cloud
  * photo is downloaded first, like Share. Android 13 and later confirm the copy themselves.
  */

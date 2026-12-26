@@ -62,6 +62,9 @@ internal fun backupSummary(prefs: Prefs): String = buildList {
 internal fun BackupOptionsScreen(prefs: Prefs, onAlbums: () -> Unit, onRulesChanged: (rules: Boolean) -> Unit, onBack: () -> Unit) {
     var media by remember { mutableStateOf(prefs.mediaFilter) }
     var screenshots by remember { mutableStateOf(prefs.includeScreenshots) }
+    var skipScreenRec by remember { mutableStateOf(prefs.skipScreenRecordings) }
+    var skipMessaging by remember { mutableStateOf(prefs.skipMessagingFolders) }
+    var quietHours by remember { mutableStateOf(prefs.quietHoursEnabled) }
     var dateFrom by remember { mutableStateOf(prefs.dateFrom) }
     var wifi by remember { mutableStateOf(prefs.wifiOnly) }
     var charging by remember { mutableStateOf(prefs.chargingOnly) }
@@ -98,6 +101,18 @@ internal fun BackupOptionsScreen(prefs: Prefs, onAlbums: () -> Unit, onRulesChan
         }
         ToggleRow("Only while charging", null, charging) { charging = it; prefs.chargingOnly = it; onRulesChanged(true) }
         BackupNotificationsSwitch(prefs)
+
+        SectionDivider()
+        SectionHeader("Selective rules & quiet hours")
+        ToggleRow("Skip screen recordings", "Skip screen recording videos automatically.", skipScreenRec) {
+            skipScreenRec = it; prefs.skipScreenRecordings = it; onRulesChanged(false)
+        }
+        ToggleRow("Skip messaging folders", "Skip WhatsApp, Telegram, Instagram, Messenger, and Snapchat folders.", skipMessaging) {
+            skipMessaging = it; prefs.skipMessagingFolders = it; onRulesChanged(false)
+        }
+        ToggleRow("Quiet hours (23:00–07:00)", "Pause background uploads during quiet hours.", quietHours) {
+            quietHours = it; prefs.quietHoursEnabled = it; onRulesChanged(true)
+        }
 
         SectionDivider()
         SectionHeader("Videos")

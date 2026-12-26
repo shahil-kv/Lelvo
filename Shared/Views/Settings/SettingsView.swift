@@ -1216,8 +1216,15 @@ struct BackupOptionsView: View {
     @AppStorage(Prefs.Key.chargingOnly) private var chargingOnly = false
     @AppStorage(Prefs.Key.mediaFilter) private var mediaFilter = Prefs.MediaFilter.all.rawValue
     @AppStorage(Prefs.Key.includeScreenshots) private var includeScreenshots = true
+    @AppStorage(Prefs.Key.skipScreenRecordings) private var skipScreenRecordings = false
+    @AppStorage(Prefs.Key.skipMessagingFolders) private var skipMessagingFolders = false
+    @AppStorage(Prefs.Key.quietHoursEnabled) private var quietHoursEnabled = false
+    @AppStorage(Prefs.Key.quietHoursStartHour) private var quietHoursStartHour = 23
+    @AppStorage(Prefs.Key.quietHoursEndHour) private var quietHoursEndHour = 7
     @AppStorage(Prefs.Key.notifyBackups) private var notifyBackups = false
     @AppStorage(Prefs.Key.autoBackup) private var autoBackup = false
+    @ObservedObject private var plus = PlusStore.shared
+    @State private var showPlusPaywall = false
     @State private var notificationsDenied = false
 
     // The few choices most people make sit on top; the rest is one tap away under More options, like Photos settings.
@@ -1255,6 +1262,42 @@ struct BackupOptionsView: View {
                 Text("Applies to both automatic backup and Back up now. Choose Photos only to skip videos.")
             }
 
+            Section {
+                Toggle("Skip screen recordings", isOn: Binding(
+                    get: { skipScreenRecordings },
+                    set: { on in
+                        if on && !plus.isPlus { showPlusPaywall = true } else { skipScreenRecordings = on }
+                    }
+                ))
+                Toggle("Skip messaging folders", isOn: Binding(
+                    get: { skipMessagingFolders },
+                    set: { on in
+                        if on && !plus.isPlus { showPlusPaywall = true } else { skipMessagingFolders = on }
+                    }
+                ))
+                Toggle("Quiet hours", isOn: Binding(
+                    get: { quietHoursEnabled },
+                    set: { on in
+                        if on && !plus.isPlus { showPlusPaywall = true } else { quietHoursEnabled = on }
+                    }
+                ))
+                if quietHoursEnabled {
+                    Picker("Pause from", selection: $quietHoursStartHour) {
+                        ForEach(0..<24, id: \.self) { h in Text(String(format: "%02d:00", h)).tag(h) }
+                    }
+                    Picker("Resume at", selection: $quietHoursEndHour) {
+                        ForEach(0..<24, id: \.self) { h in Text(String(format: "%02d:00", h)).tag(h) }
+                    }
+                }
+            } header: {
+                HStack(spacing: 6) {
+                    Text("Selective rules & quiet hours")
+                    if !plus.isPlus { PlusBadge() }
+                }
+            } footer: {
+                Text("Skip WhatsApp, Telegram, or screen recordings automatically, or pause background uploads during quiet hours.")
+            }
+
             #if os(iOS)
             Section {
                 Toggle("Notifications", isOn: Binding(get: { notifyBackups }, set: { on in
@@ -1285,6 +1328,9 @@ struct BackupOptionsView: View {
             } footer: {
                 Text("Hidden photos, a start date and video playback.")
             }
+        }
+        .sheet(isPresented: $showPlusPaywall) {
+            PlusPaywallView()
         }
         .navigationTitle("Backup options")
     }

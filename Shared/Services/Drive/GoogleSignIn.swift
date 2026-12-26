@@ -15,8 +15,8 @@ final class GoogleSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
     static let shared = GoogleSignIn()
 
     private var session: ASWebAuthenticationSession?
-    /// One transport for every Drive and token call of the app.
-    nonisolated static let transport = URLSessionDriveTransport()
+    /// One transport for every Drive and token call of the app (uses `nsurlsessiond` for uploads on iOS).
+    nonisolated static let transport: DriveTransport = BackgroundDriveTransport()
 
     /// This platform's OAuth client from Info.plist (`GOOGLE_IOS_CLIENT_ID` / `GOOGLE_MAC_CLIENT_ID`); nil when this
     /// build has none, and then Drive isn't offered.

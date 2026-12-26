@@ -66,6 +66,7 @@ import app.lelvo.android.LelvoApp
 import app.lelvo.android.R
 import app.lelvo.android.actions.DeleteDialog
 import app.lelvo.android.actions.rememberPhoneActions
+import app.lelvo.android.actions.safeShareEntry
 import app.lelvo.android.actions.shareEntries
 import app.lelvo.android.actions.copyEntries
 import app.lelvo.android.shell.Messages
@@ -103,6 +104,7 @@ fun ViewerScreen(items: List<GalleryEntry>, start: Int, onClose: () -> Unit) {
     var zoomed by remember { mutableStateOf(false) }
     var info by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var showCreateLink by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     // Favorites changed here show at once: the phone reports the change a moment later (iOS `favoriteOverrides`).
     val favorites = remember { mutableStateMapOf<String, Boolean>() }
@@ -176,6 +178,8 @@ fun ViewerScreen(items: List<GalleryEntry>, start: Int, onClose: () -> Unit) {
 
     fun share(entry: GalleryEntry, original: Boolean = false) = runTransfer("share") { shareEntries(context, listOf(entry), original) }
 
+    fun safeShare(entry: GalleryEntry) = runTransfer("share") { safeShareEntry(context, entry) }
+
     fun copy(entry: GalleryEntry) = runTransfer("copy") { copyEntries(context, listOf(entry)) }
 
     fun save(entry: GalleryEntry) {
@@ -247,6 +251,8 @@ fun ViewerScreen(items: List<GalleryEntry>, start: Int, onClose: () -> Unit) {
                 onInfo = { info = true },
                 onCopy = { copy(entry) },
                 onShareOriginal = if (!locked && canShareOriginal(entry)) ({ share(entry, original = true) }) else null,
+                onSafeShare = if (!locked && !entry.isVideo) ({ safeShare(entry) }) else null,
+                onCreateLink = if (!locked) ({ showCreateLink = true }) else null,
                 quality = video?.takeIf { it.first == entry.id && (it.second.hasFast || it.second.canMakeFast) }?.second,
             )
         }
@@ -264,6 +270,9 @@ fun ViewerScreen(items: List<GalleryEntry>, start: Int, onClose: () -> Unit) {
     if (info) current?.let { InfoSheet(it) { info = false } }
     if (confirmDelete) current?.let { entry ->
         DeleteDialog(listOf(entry), actions, onDismiss = { confirmDelete = false })
+    }
+    if (showCreateLink) current?.let { entry ->
+        CreateEncryptedLinkDialog(entry = entry, onDismiss = { showCreateLink = false })
     }
 }
 
@@ -324,7 +333,7 @@ private fun Modifier.verticalSwipes(
 @Composable
 private fun TopBar(
     entry: GalleryEntry, favorite: Boolean, locked: Boolean, onClose: () -> Unit, onFavorite: () -> Unit, onInfo: () -> Unit, onCopy: () -> Unit,
-    onShareOriginal: (() -> Unit)?, quality: VideoSession?,
+    onShareOriginal: (() -> Unit)?, onSafeShare: (() -> Unit)?, onCreateLink: (() -> Unit)?, quality: VideoSession?,
 ) {
     val locale = LocalContext.current.resources.configuration.locales[0]
     val day = remember(locale) { DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, "dMMMyyyy"), locale) }
@@ -364,6 +373,8 @@ private fun TopBar(
             IconButton(onClick = { menu = true }) { Icon(painterResource(R.drawable.ic_more_vert), "More options", tint = Color.White) }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 if (!locked) DropdownMenuItem(text = { Text("Copy") }, onClick = { menu = false; onCopy() })
+                onSafeShare?.let { DropdownMenuItem(text = { Text("Safe share (no metadata)") }, onClick = { menu = false; it() }) }
+                onCreateLink?.let { DropdownMenuItem(text = { Text("Create encrypted link") }, onClick = { menu = false; it() }) }
                 DropdownMenuItem(text = { Text("Details") }, onClick = { menu = false; onInfo() })
                 onShareOriginal?.let { DropdownMenuItem(text = { Text("Share original") }, onClick = { menu = false; it() }) }
             }

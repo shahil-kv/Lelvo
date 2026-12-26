@@ -1,4 +1,5 @@
 import Foundation
+import LelvoCore
 import os
 
 /// System background HTTP upload manager (`URLSessionConfiguration.background` / `nsurlsessiond`).
@@ -13,6 +14,7 @@ final class BackgroundUploadSession: NSObject, URLSessionDataDelegate, URLSessio
     private var completionHandlers: [String: @Sendable () -> Void] = [:]
     private var taskContinuations: [Int: CheckedContinuation<(Data, HTTPURLResponse), Error>] = [:]
     private var taskBuffers: [Int: Data] = [:]
+    private var taskProgress: [Int: @Sendable (Int64) -> Void] = [:]
     private var session: URLSession!
 
     private override init() {
@@ -27,12 +29,19 @@ final class BackgroundUploadSession: NSObject, URLSessionDataDelegate, URLSessio
     }
 
     /// Hands an encrypted file on disk to iOS's `nsurlsessiond` daemon so the upload continues even if the app suspends.
-    func upload(fileURL: URL, request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    func upload(
+        fileURL: URL,
+        request: URLRequest,
+        onSendProgress: (@Sendable (Int64) -> Void)? = nil
+    ) async throws -> (Data, HTTPURLResponse) {
         try await withCheckedThrowingContinuation { cont in
             let task = session.uploadTask(with: request, fromFile: fileURL)
             lock.withLock {
                 taskContinuations[task.taskIdentifier] = cont
                 taskBuffers[task.taskIdentifier] = Data()
+                if let onSendProgress {
+                    taskProgress[task.taskIdentifier] = onSendProgress
+                }
             }
             task.resume()
         }
@@ -45,6 +54,17 @@ final class BackgroundUploadSession: NSObject, URLSessionDataDelegate, URLSessio
 
     // MARK: - URLSessionDataDelegate & URLSessionTaskDelegate
 
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didSendBodyData bytesSent: Int64,
+        totalBytesSent: Int64,
+        totalBytesExpectedToSend: Int64
+    ) {
+        let cb = lock.withLock { taskProgress[task.taskIdentifier] }
+        cb?(totalBytesSent)
+    }
+
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         lock.withLock {
             taskBuffers[dataTask.taskIdentifier, default: Data()].append(data)
@@ -53,8 +73,11 @@ final class BackgroundUploadSession: NSObject, URLSessionDataDelegate, URLSessio
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         let (cont, body) = lock.withLock {
-            (taskContinuations.removeValue(forKey: task.taskIdentifier),
-             taskBuffers.removeValue(forKey: task.taskIdentifier) ?? Data())
+            taskProgress.removeValue(forKey: task.taskIdentifier)
+            return (
+                taskContinuations.removeValue(forKey: task.taskIdentifier),
+                taskBuffers.removeValue(forKey: task.taskIdentifier) ?? Data()
+            )
         }
         guard let cont else { return }
         if let error {
@@ -72,5 +95,80 @@ final class BackgroundUploadSession: NSObject, URLSessionDataDelegate, URLSessio
         if let handler {
             DispatchQueue.main.async { handler() }
         }
+    }
+}
+
+/// `DriveTransport` that routes encrypted upload payloads through `BackgroundUploadSession` on iOS
+/// so Google Drive chunks finish even if the user backgrounds the app mid-upload.
+final class BackgroundDriveTransport: DriveTransport, @unchecked Sendable {
+    private let foreground = URLSessionDriveTransport()
+    /// Payloads >= 64 KiB are file-backed uploads handed to `nsurlsessiond` on iOS.
+    private static let backgroundThreshold = 64 * 1024
+
+    func send(_ request: URLRequest, body: Data?) async throws -> DriveHTTPResponse {
+        try await send(request, body: body, onSendProgress: nil)
+    }
+
+    func send(_ request: URLRequest, body: Data?, onSendProgress: (@Sendable (Int64) -> Void)?) async throws -> DriveHTTPResponse {
+        #if os(iOS)
+        if let body, body.count >= Self.backgroundThreshold {
+            let tempURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("lelvo-bg-drive-\(UUID().uuidString).part")
+            try body.write(to: tempURL, options: .atomic)
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            let (data, http) = try await BackgroundUploadSession.shared.upload(
+                fileURL: tempURL,
+                request: request,
+                onSendProgress: onSendProgress
+            )
+            var headers: [String: String] = [:]
+            for (k, v) in http.allHeaderFields {
+                if let ks = k as? String, let vs = v as? String {
+                    headers[ks.lowercased()] = vs
+                }
+            }
+            return DriveHTTPResponse(status: http.statusCode, headers: headers, body: data)
+        }
+        #endif
+        return try await foreground.send(request, body: body, onSendProgress: onSendProgress)
+    }
+
+    func receive(_ request: URLRequest, keeping range: Range<Int64>) async throws -> DriveHTTPResponse {
+        try await foreground.receive(request, keeping: range)
+    }
+}
+
+/// `S3Provider.Transport` that hands encrypted `.cgfe` object files directly to `nsurlsessiond` on iOS.
+struct BackgroundS3Transport: S3Provider.Transport {
+    private let foreground = S3Provider.URLSessionTransport()
+
+    func send(_ request: URLRequest, body: Data?) async throws -> (statusCode: Int, headers: [String: String], body: Data) {
+        try await foreground.send(request, body: body)
+    }
+
+    func sendFile(
+        _ request: URLRequest,
+        fileURL: URL,
+        onSendProgress: (@Sendable (Int64) -> Void)?
+    ) async throws -> (statusCode: Int, headers: [String: String], body: Data) {
+        #if os(iOS)
+        let (data, http) = try await BackgroundUploadSession.shared.upload(
+            fileURL: fileURL,
+            request: request,
+            onSendProgress: onSendProgress
+        )
+        var headers: [String: String] = [:]
+        for (k, v) in http.allHeaderFields {
+            if let ks = k as? String, let vs = v as? String {
+                headers[ks.lowercased()] = vs
+            }
+        }
+        return (http.statusCode, headers, data)
+        #else
+        let body = try Data(contentsOf: fileURL)
+        let res = try await foreground.send(request, body: body)
+        onSendProgress?(Int64(body.count))
+        return res
+        #endif
     }
 }

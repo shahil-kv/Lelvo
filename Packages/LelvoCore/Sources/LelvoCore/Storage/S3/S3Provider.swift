@@ -15,6 +15,11 @@ public actor S3Provider: StorageProvider {
 
     public protocol Transport: Sendable {
         func send(_ request: URLRequest, body: Data?) async throws -> (statusCode: Int, headers: [String: String], body: Data)
+        func sendFile(
+            _ request: URLRequest,
+            fileURL: URL,
+            onSendProgress: (@Sendable (Int64) -> Void)?
+        ) async throws -> (statusCode: Int, headers: [String: String], body: Data)
     }
 
     public struct URLSessionTransport: Transport {
@@ -86,20 +91,26 @@ public actor S3Provider: StorageProvider {
     public func put(_ object: OutgoingObject, progress: @escaping @Sendable (Int64) -> Void) async throws -> StoredObject {
         let key = fullKey(for: object.name)
         guard let url = config.objectURL(key: key) else { throw StorageError.noLibrary }
-        let body = try Data(contentsOf: object.file)
-        guard Int64(body.count) == object.size else { throw StorageError.integrityMismatch }
-        let sha = object.sha256 ?? S3Signer.sha256Hex(body)
+        let fileSize = (try? FileManager.default.attributesOfItem(atPath: object.file.path)[.size] as? Int64) ?? -1
+        guard fileSize == object.size else { throw StorageError.integrityMismatch }
+        let sha: String
+        if let provided = object.sha256 {
+            sha = provided
+        } else {
+            let body = try Data(contentsOf: object.file)
+            sha = S3Signer.sha256Hex(body)
+        }
         let captionB64 = Data(object.meta.caption.utf8).base64EncodedString()
-        let res = try await signedSend(
+        let req = makeSignedRequest(
             method: "PUT",
             url: url,
             payloadSHA256: sha,
             extraHeaders: [
                 Self.captionMetaHeader: captionB64,
                 "content-type": "application/octet-stream",
-            ],
-            body: body
+            ]
         )
+        let res = try await transport.sendFile(req, fileURL: object.file, onSendProgress: progress)
         try checkStatus(res.statusCode)
         progress(object.size)
         return StoredObject(
@@ -221,13 +232,12 @@ public actor S3Provider: StorageProvider {
         return (size, sha, caption)
     }
 
-    private func signedSend(
+    private func makeSignedRequest(
         method: String,
         url: URL,
         payloadSHA256: String = S3Signer.emptyPayloadSHA256,
-        extraHeaders: [String: String] = [:],
-        body: Data? = nil
-    ) async throws -> (statusCode: Int, headers: [String: String], body: Data) {
+        extraHeaders: [String: String] = [:]
+    ) -> URLRequest {
         var req = URLRequest(url: url)
         req.httpMethod = method
         let signed = S3Signer.sign(
@@ -241,6 +251,17 @@ public actor S3Provider: StorageProvider {
         for (k, v) in signed where k.lowercased() != "host" {
             req.setValue(v, forHTTPHeaderField: k)
         }
+        return req
+    }
+
+    private func signedSend(
+        method: String,
+        url: URL,
+        payloadSHA256: String = S3Signer.emptyPayloadSHA256,
+        extraHeaders: [String: String] = [:],
+        body: Data? = nil
+    ) async throws -> (statusCode: Int, headers: [String: String], body: Data) {
+        let req = makeSignedRequest(method: method, url: url, payloadSHA256: payloadSHA256, extraHeaders: extraHeaders)
         return try await transport.send(req, body: body)
     }
 
@@ -253,5 +274,18 @@ public actor S3Provider: StorageProvider {
         case 500..<600: throw StorageError.transientServerError
         default: throw StorageError.refused
         }
+    }
+}
+
+public extension S3Provider.Transport {
+    func sendFile(
+        _ request: URLRequest,
+        fileURL: URL,
+        onSendProgress: (@Sendable (Int64) -> Void)?
+    ) async throws -> (statusCode: Int, headers: [String: String], body: Data) {
+        let body = try Data(contentsOf: fileURL)
+        let res = try await send(request, body: body)
+        onSendProgress?(Int64(body.count))
+        return res
     }
 }

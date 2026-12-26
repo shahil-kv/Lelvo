@@ -317,12 +317,25 @@ class BackupEngine(
     private fun selected(isVideo: Boolean, createdAt: Long?, bucketId: String?, bucketName: String?, relativePath: String?): Boolean {
         val from = prefs.dateFrom
         val albums = prefs.albumIds
+        val rules = prefs.selectiveBackupRules()
+        val isScreenRec = isVideo && (
+            bucketName?.contains("Screen", ignoreCase = true) == true ||
+                relativePath?.contains("Screen", ignoreCase = true) == true
+            )
+        val folders = listOfNotNull(bucketName, relativePath)
+        val skippedByPlusRules = rules.shouldSkip(
+            isPlus = true,
+            isScreenshot = false, // Screenshots are already controlled by the Free includeScreenshots toggle below.
+            isScreenRecording = isScreenRec,
+            albumOrFolderNames = folders,
+        )
         return when (prefs.mediaFilter) {
             Prefs.MediaFilter.Photos -> !isVideo
             Prefs.MediaFilter.Videos -> isVideo
             Prefs.MediaFilter.All -> true
         } && (prefs.backupVideos || !isVideo) &&
             (prefs.includeScreenshots || !isScreenshot(bucketName, relativePath)) &&
+            !skippedByPlusRules &&
             (from == null || (createdAt ?: Long.MAX_VALUE) >= from) &&
             when (prefs.albumMode) {
                 Prefs.AlbumMode.All -> true

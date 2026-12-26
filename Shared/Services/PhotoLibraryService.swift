@@ -461,6 +461,7 @@ final class PhotoLibraryService: @unchecked Sendable {
         let filter = Prefs.mediaFilter
         let since = Prefs.dateFrom
         let includeScreenshots = Prefs.includeScreenshots
+        let skipScreenRecordings = Prefs.skipScreenRecordings
         let mode = Prefs.albumMode
         let albumIds = Prefs.albumIds
 
@@ -481,7 +482,25 @@ final class PhotoLibraryService: @unchecked Sendable {
         }
 
         let included: Set<String>? = (mode == .include) ? albumMembers(albumIds) : nil
-        let excluded: Set<String> = (mode == .exclude) ? albumMembers(albumIds) : []
+        var excluded: Set<String> = (mode == .exclude) ? albumMembers(albumIds) : []
+        if skipScreenRecordings {
+            let srCollections = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .smartAlbumVideos, options: nil)
+            srCollections.enumerateObjects { c, _, _ in
+                if c.localizedTitle?.localizedCaseInsensitiveContains("screen") == true {
+                    PHAsset.fetchAssets(in: c, options: memberOptions).enumerateObjects { a, _, _ in excluded.insert(a.localIdentifier) }
+                }
+            }
+        }
+        if Prefs.skipMessagingFolders {
+            let userAlbums = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil)
+            let rules = Prefs.selectiveBackupRules
+            userAlbums.enumerateObjects { c, _, _ in
+                if let title = c.localizedTitle,
+                   rules.shouldSkip(isPlus: true, isScreenshot: false, isScreenRecording: false, albumOrFolderNames: [title]) {
+                    PHAsset.fetchAssets(in: c, options: memberOptions).enumerateObjects { a, _, _ in excluded.insert(a.localIdentifier) }
+                }
+            }
+        }
 
         var out: [PHAsset] = []
         let source: PHFetchResult<PHAsset>
