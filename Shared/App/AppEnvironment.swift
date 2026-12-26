@@ -28,6 +28,9 @@ final class AppEnvironment: @unchecked Sendable {
             case .drive(let folderId, _):
                 guard let drive = makeDriveProvider(folderId: folderId) else { return nil }
                 made = drive
+            case .s3:
+                guard let s3 = s3Provider() else { return nil }
+                made = s3
             }
             currentStorage = (location, made)
             return made

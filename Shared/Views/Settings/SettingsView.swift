@@ -139,6 +139,11 @@ struct SettingsView: View {
                                     ToolLabel("Share links", symbol: "link", tint: DS.ColorToken.brand)
                                 }
                             }
+                            if caps.supportsCollaborativeAlbums || GoogleSignIn.isSignedIn {
+                                NavigationLink { SharedAlbumsView() } label: {
+                                    ToolLabel("Shared albums", symbol: "person.2.wave.2", tint: .blue)
+                                }
+                            }
                             NavigationLink { PeopleView() } label: {
                                 ToolLabel("People & Pets", symbol: "person.2", tint: .indigo)
                             }

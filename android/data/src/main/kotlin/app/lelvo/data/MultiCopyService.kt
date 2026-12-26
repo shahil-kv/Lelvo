@@ -516,6 +516,7 @@ class MultiCopyService(
         is LibraryLocation.Drive -> if (drive.isAvailable) {
             drive.provider(location.folderId) { _state.value.confirmedPartsByItem.isNotEmpty() }
         } else null
+        is LibraryLocation.S3 -> null
         is LibraryLocation.Telegram -> null
     }
 
@@ -531,6 +532,7 @@ class MultiCopyService(
         val rawId = when (val loc = dest.location) {
             is LibraryLocation.Telegram -> loc.chatId.toString()
             is LibraryLocation.Drive -> "${loc.folderId}|${loc.libraryId}"
+            is LibraryLocation.S3 -> "${loc.bucket}|${loc.prefix}"
         }
         prefs.edit()
             .putString(KEY_DEST_KIND_PREFIX + primaryKey, dest.location.kind.name)

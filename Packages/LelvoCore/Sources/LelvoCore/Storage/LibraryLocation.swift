@@ -7,11 +7,13 @@ public enum LibraryLocation: Hashable, Sendable {
     case telegram(chatId: Int64)
     /// `folderId` is where it is now; `libraryId` is its hidden tag, which never changes (§10.1).
     case drive(folderId: String, libraryId: String)
+    /// S3-compatible BYO cloud bucket + optional prefix (Cloudflare R2, Backblaze B2, AWS S3, Wasabi, MinIO).
+    case s3(bucket: String, prefix: String)
 
     public var kind: StorageKind {
         switch self {
         case .telegram: .telegram
-        case .drive: .drive
+        case .drive, .s3: .drive
         }
     }
 
@@ -31,6 +33,7 @@ public enum LibraryLocation: Hashable, Sendable {
         switch self {
         case .telegram(let id): String(id)
         case .drive(_, let libraryId): "drive:" + libraryId
+        case .s3(let bucket, let prefix): "s3:\(bucket):\(prefix)"
         }
     }
 
@@ -39,7 +42,7 @@ public enum LibraryLocation: Hashable, Sendable {
 }
 
 extension LibraryLocation: Codable {
-    private enum CodingKeys: String, CodingKey { case kind, chatId, folderId, libraryId }
+    private enum CodingKeys: String, CodingKey { case kind, chatId, folderId, libraryId, bucket, prefix }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -52,6 +55,10 @@ extension LibraryLocation: Codable {
                 throw DecodingError.dataCorruptedError(forKey: .libraryId, in: c, debugDescription: "Not a library id")
             }
             self = .drive(folderId: try c.decode(String.self, forKey: .folderId), libraryId: libraryId)
+        case "s3":
+            let bucket = try c.decode(String.self, forKey: .bucket)
+            let prefix = try c.decodeIfPresent(String.self, forKey: .prefix) ?? ""
+            self = .s3(bucket: bucket, prefix: prefix)
         default:
             // A location from a newer version: never guess, never read it as Telegram.
             throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Unknown library kind")
@@ -68,6 +75,10 @@ extension LibraryLocation: Codable {
             try c.encode("drive", forKey: .kind)
             try c.encode(folder, forKey: .folderId)
             try c.encode(libraryId, forKey: .libraryId)
+        case .s3(let bucket, let prefix):
+            try c.encode("s3", forKey: .kind)
+            try c.encode(bucket, forKey: .bucket)
+            try c.encode(prefix, forKey: .prefix)
         }
     }
 }

@@ -40,6 +40,16 @@ sealed class LibraryLocation {
         override val key: String = "drive:$libraryId"
     }
 
+    /** S3-compatible BYO cloud bucket + optional prefix (Cloudflare R2, Backblaze B2, AWS S3, Wasabi, MinIO). */
+    data class S3(val bucket: String, val prefix: String = "") : LibraryLocation() {
+        init {
+            require(bucket.isNotBlank()) { "bucket must not be blank" }
+        }
+
+        override val kind: StorageKind = StorageKind.OwnCloud
+        override val key: String = "s3:$bucket:$prefix"
+    }
+
     fun toJson(): String = when (this) {
         is Telegram -> JsonIO.obj(
             "kind" to JsonIO.str("telegram"),
@@ -50,6 +60,12 @@ sealed class LibraryLocation {
             "kind" to JsonIO.str("drive"),
             "folderId" to JsonIO.str(folderId),
             "libraryId" to JsonIO.str(libraryId),
+        ).toString()
+
+        is S3 -> JsonIO.obj(
+            "kind" to JsonIO.str("s3"),
+            "bucket" to JsonIO.str(bucket),
+            "prefix" to JsonIO.str(prefix),
         ).toString()
     }
 
@@ -74,6 +90,12 @@ sealed class LibraryLocation {
                         throw IllegalArgumentException("Blank Drive folderId")
                     }
                     Drive(folderId = folderId, libraryId = libraryId)
+                }
+                "s3" -> {
+                    val bucket = f.string("bucket")
+                    if (bucket.isBlank()) throw IllegalArgumentException("Blank S3 bucket")
+                    val prefix = runCatching { f.string("prefix") }.getOrDefault("")
+                    S3(bucket = bucket, prefix = prefix)
                 }
                 else -> throw IllegalArgumentException("Unknown library kind: $kind")
             }

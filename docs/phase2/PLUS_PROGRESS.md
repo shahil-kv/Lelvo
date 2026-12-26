@@ -216,6 +216,11 @@ Status: `[x]` shipped & verified · `[~]` partial code exists · `[ ]` not start
 
 ## 7. Session Log
 
+- **2026-12-26 (S3 LibraryLocation, Collaborative Partner Albums UI & Live Vision Face Clustering):**
+  - Added `.s3(bucket:prefix:)` / `LibraryLocation.S3` across Swift (`Packages/LelvoCore`) & Kotlin (`android/core`) and wired it through `AppEnvironment.storage`, `LibraryService` (header read/write + TrashLog/MetaLog notes), `MultiCopyService`, `TelegramProvider`, and `LibrariesScreen`.
+  - Built 3-tier Collaborative / Partner Albums end-to-end on Apple: `SharedAlbumService` (Keychain X25519 identity, owner-wrapped `albumKey`, partner X25519 ECDH invites, 1-tap revoke/delete) + `SharedAlbumsView`, wired provider-aware into `SettingsView.swift` (Drive/S3 only, never Telegram).
+  - Upgraded `PeopleStore` + `PeopleView` with live 0-MB on-device Vision face detection & feature-print clustering (`VNDetectFaceRectanglesRequest` + `VNGenerateImageFeaturePrintRequest` strictly on local `PHAsset` thumbnails, zero network IO, Telegram API 1.5 compliant).
+  - Verified: Swift Core (755/755), iOS & macOS **BUILD SUCCEEDED**, Android `:core:test` (430/430) + `:data:testDebugUnitTest` + `:app:assembleDebug` **BUILD SUCCESSFUL**.
 - **2026-12-26 (3-Tier Collaborative Album Crypto + Provider-Aware Capabilities):**
   - Added cross-platform `StorageCapabilities` (Telegram vs Drive/S3 feature matrix: `supportsPublicShareLinks`, `supportsCollaborativeAlbums`, `supportsSystemBackgroundUploads`, `supportsMultiCopy`) and Ente-style 3-tier `SharedAlbumCrypto` (`masterKey` → `albumKey` wrapped for owner + **X25519 ECDH + HKDF-SHA256 + AES-256-GCM** partner key exchange → per-item HKDF keys; strictly rejects Telegram) in Swift (`Packages/LelvoCore`) & Kotlin (`android/core`) with unit tests.
   - Made `Create Encrypted Link` & `Share links` provider-aware in iOS `ViewerView.swift`, `SettingsView.swift`, and Android `ViewerScreen.kt`, and added `People & Pets` navigation link in `SettingsView.swift`.

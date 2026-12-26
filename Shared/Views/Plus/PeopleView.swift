@@ -59,8 +59,18 @@ struct PeopleView: View {
         .navigationTitle("People & Pets")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button(showHidden ? "Hide Ignored" : "Show Hidden") {
-                    showHidden.toggle()
+                HStack(spacing: 12) {
+                    if store.isScanning {
+                        ProgressView()
+                    } else {
+                        Button("Scan") {
+                            if !plus.isPlus { showPaywall = true }
+                            else { Task { await store.scanLocalFaces() } }
+                        }
+                    }
+                    Button(showHidden ? "Hide Ignored" : "Show Hidden") {
+                        showHidden.toggle()
+                    }
                 }
             }
         }
@@ -145,10 +155,19 @@ struct PeopleView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 24)
-            if !plus.isPlus {
+            if store.isScanning, let p = store.scanProgress {
+                ProgressView("Scanning local photos (\(p.done) of \(p.total))…")
+                    .padding(.top, 8)
+            } else if !plus.isPlus {
                 Button("Unlock with Lelvo Plus") { showPaywall = true }
                     .buttonStyle(.borderedProminent)
                     .padding(.top, 4)
+            } else {
+                Button("Scan local photos") {
+                    Task { await store.scanLocalFaces() }
+                }
+                .buttonStyle(.borderedProminent)
+                .padding(.top, 4)
             }
         }
         .frame(maxWidth: .infinity)

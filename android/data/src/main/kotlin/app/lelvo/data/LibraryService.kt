@@ -214,6 +214,7 @@ class LibraryService(
         when (val loc = location) {
             is LibraryLocation.Telegram -> rename(loc.chatId, title)
             is LibraryLocation.Drive -> renameDrive(loc.folderId, title)
+            is LibraryLocation.S3 -> Unit
             null -> throw LibraryException.noLibrary
         }
     }
@@ -528,6 +529,7 @@ class LibraryService(
                     HeaderResult.Missing -> throw LibraryException.notALibrary
                 }
             }
+            is LibraryLocation.S3 -> throw LibraryException.notALibrary
         }
         if (!current.encrypted) throw LibraryException.notEncrypted
         if (current != header) prefs.edit().putString(HEADER, current.line).apply()
@@ -655,6 +657,7 @@ class LibraryService(
                 }
                 prefs.edit().putString(HEADER, new.line).apply()
             }
+            is LibraryLocation.S3 -> throw LibraryException.headerNotSaved
             is LibraryLocation.Telegram -> {
                 val chat = loc.chatId
                 try {
@@ -685,7 +688,7 @@ class LibraryService(
             putString(LOCATION, loc.toJson())
             when (loc) {
                 is LibraryLocation.Telegram -> putLong(CHAT_ID, loc.chatId)
-                is LibraryLocation.Drive -> remove(CHAT_ID)
+                is LibraryLocation.Drive, is LibraryLocation.S3 -> remove(CHAT_ID)
             }
             putString(HEADER, header.line)
             putBoolean(SETUP_FINISHED, setupFinished)

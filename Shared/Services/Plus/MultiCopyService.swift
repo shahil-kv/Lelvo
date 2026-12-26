@@ -416,6 +416,8 @@ final class MultiCopyService: ObservableObject {
         switch location {
         case .drive(let folderId, _):
             return AppEnvironment.shared.driveProvider(folderId: folderId)
+        case .s3:
+            return AppEnvironment.shared.s3Provider()
         case .telegram:
             return nil
         }

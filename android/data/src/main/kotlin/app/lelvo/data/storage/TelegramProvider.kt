@@ -498,6 +498,7 @@ class ActiveStorage(
             pacer = pacer,
         )
         is LibraryLocation.Drive -> drive?.takeIf { it.isAvailable }?.provider(loc.folderId, hadItems)
+        is LibraryLocation.S3 -> null
     }
 
     fun requireCurrent(): StorageProvider = current() ?: throw StorageError.NoLibrary

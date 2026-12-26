@@ -133,6 +133,7 @@ fun LibrariesScreen(app: LelvoApp, onClose: () -> Unit) {
             fun isCurrentChoice(c: ChannelChoice): Boolean = when (currentLocation) {
                 is app.lelvo.core.storage.LibraryLocation.Telegram -> c.drive == null && c.id == currentLocation.chatId
                 is app.lelvo.core.storage.LibraryLocation.Drive -> c.drive?.libraryId == currentLocation.libraryId
+                is app.lelvo.core.storage.LibraryLocation.S3 -> false
                 null -> false
             }
             val libraries = channels?.filter { it.isLibrary }?.sortedWith(compareBy({ !isCurrentChoice(it) }, { it.title.lowercase() }))

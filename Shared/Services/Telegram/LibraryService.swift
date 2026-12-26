@@ -237,6 +237,9 @@ final class LibraryService: @unchecked Sendable {
             try await rename(chatId: chatId, to: title)
         case .drive(let folderId, let libraryId)?:
             try await rename(drive: DriveProvider.Library(folderId: folderId, libraryId: libraryId, title: ""), to: title)
+        case .s3?:
+            // S3 bucket names are fixed at creation; title is local display metadata only.
+            break
         case nil:
             throw LibraryError.noLibrary
         }
@@ -640,6 +643,15 @@ final class LibraryService: @unchecked Sendable {
             case .damaged: throw LibraryError.damagedHeader
             case .missing: throw LibraryError.notALibrary
             }
+        case .s3:
+            guard let provider = AppEnvironment.shared.s3Provider(),
+                  let record = try await provider.readHeader() else { throw LibraryError.notALibrary }
+            switch LibraryHeader.parseResult(record.lines.joined(separator: "\n")) {
+            case .found(let found): current = found
+            case .newer: throw LibraryError.newerVersion
+            case .damaged: throw LibraryError.damagedHeader
+            case .missing: throw LibraryError.notALibrary
+            }
         }
         if current.isNewerVersion { throw LibraryError.newerVersion }
         // Never allow an encrypted library to silently downgrade to unencrypted if the channel header was replaced.
@@ -758,6 +770,16 @@ final class LibraryService: @unchecked Sendable {
                 try await provider.replaceHeader(lines, staging: AppEnvironment.shared.stagingDirectory)
             } catch {
                 AppLog.shared.error("Writing the Drive library header failed: \(error.localizedDescription)")
+                throw LibraryError.headerNotSaved
+            }
+            save(location: location, header: new)
+        case .s3:
+            guard let provider = AppEnvironment.shared.s3Provider() else { throw StorageError.authExpired }
+            let lines = new.messageText.split(whereSeparator: \.isNewline).map(String.init)
+            do {
+                try await provider.writeHeader(lines)
+            } catch {
+                AppLog.shared.error("Writing the S3 library header failed: \(error.localizedDescription)")
                 throw LibraryError.headerNotSaved
             }
             save(location: location, header: new)
@@ -1721,7 +1743,7 @@ final class LibraryService: @unchecked Sendable {
             try store.addTrashNote(TrashLog.Note(messageId: message.id, date: Foundation.Date(timeIntervalSince1970: TimeInterval(message.date)),
                                                  op: op, ids: itemIds))
             await td.deleteLocalCopy(fileId: doc.document.document.id)
-        case .drive:
+        case .drive, .s3:
             guard let provider = AppEnvironment.shared.storage(for: location) else { throw LibraryError.noLibrary }
             let outgoing = OutgoingObject(name: fileName, file: url, size: size, meta: .caption(caption),
                                           sha256: IndexCodec.sha256Hex(bytes))
@@ -1856,7 +1878,7 @@ final class LibraryService: @unchecked Sendable {
             try store.addMetaNote(MetaLog.Note(messageId: message.id, date: Foundation.Date(timeIntervalSince1970: TimeInterval(message.date)),
                                                op: body.op, ids: body.ids, album: body.album))
             await td.deleteLocalCopy(fileId: doc.document.document.id)
-        case .drive:
+        case .drive, .s3:
             guard let provider = AppEnvironment.shared.storage(for: location) else { throw LibraryError.noLibrary }
             let outgoing = OutgoingObject(name: fileName, file: url, size: size, meta: .caption(caption),
                                           sha256: IndexCodec.sha256Hex(bytes))
