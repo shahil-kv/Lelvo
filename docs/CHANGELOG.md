@@ -6,6 +6,7 @@ from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
 ## 1.5.7, 2026-12-26
 
+- **Faster macOS app launch:** moves the background Photos change observer registration off the main thread during startup so the app window opens immediately instead of stalling in the Dock for 15+ seconds while `photolibraryd` wakes up.
 - **Native macOS Settings redesign:** replaces the broken Settings sidebar with a standard macOS top-tabbed Settings window (**General**, **Backup**, **Libraries**, **Storage**, **Logs**) and a clean, non-overlapping native Mac Logs console with date filtering, Copy, Show in Finder, and Clear controls.
 
 ## 1.5.6, 2026-12-26
