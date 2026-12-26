@@ -203,8 +203,9 @@
     const cipher = newest?.querySelector(".file-cipher");
     const b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     const noise = () => {
-      const bytes = crypto.getRandomValues(new Uint8Array(46));
-      return "CG1E:" + Array.from(bytes, (b) => b64[b & 63]).join("") + "…";
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      const str = Array.from(bytes, (b) => b64[b & 63]).join("");
+      return `Scrambled · ${str.slice(0, 8)}…${str.slice(8)} (unreadable)`;
     };
     const hit = (el) => { el.classList.add("is-hit"); setTimeout(() => el.classList.remove("is-hit"), 320); };
     let loop = 0;
