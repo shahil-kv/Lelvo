@@ -129,6 +129,19 @@ stands on each. Status marks match [EDGE_CASES.md](EDGE_CASES.md): âœ… proven, ð
 - **Better than Ente on thermals & accuracy:** Always pauses during active uploads, warm thermal states, and Battery Saver; stores float16 vectors (1 KB/photo) in local SQLite/Room; combines Layer 1 (exact OCR/tags/places/dates) + Layer 2 (semantic cosine score) in `HybridSearchRanker` so exact receipts/dates stay pinned above fuzzy semantic hits.
 - **Policy guardrail (Telegram API 1.5 & Google Limited Use):** Strictly local device photos only (`PHAsset` / `MediaStore`). Never downloads cloud-only media from Telegram or Google Drive for ML. Locked Folder items are never indexed.
 
+### Encrypted share links (Step 7, read 2026-12-26)
+
+| Project | What they do | What still hurts them |
+|---|---|---|
+| [Ente Photos Public Links](https://ente.com) | Per-link 256-bit key placed in URL `#fragment` (never sent to server); optional password, expiry, download toggle, and one-tap revoke. | Web viewer memory spikes when opening large albums at once; requires Ente's own servers to host public blobs. |
+| [Mozilla Send / Tresorit Send](https://github.com/timvisee/send) | Ephemeral AES-GCM key in `#fragment`; chunked WebCrypto decryption in browser so large files never OOM. | Server-hosted blobs expire quickly and cost server egress. |
+
+**Lelvo (Step 7):**
+- **Zero-server, zero-knowledge:** Encrypted share bundles live on the user's own **Google Drive / S3 / R2** (strictly **never Telegram**, per Telegram API terms).
+- **Isolated per-link key:** Every share link generates a fresh 256-bit `shareKey` placed strictly in the URL `#fragment` (`https://lelvo.app/s/<provider>/<id>#<key>`). The user's library master key is never touched or shared.
+- **Instant revoke:** Revoking deletes the encrypted share manifest and shared objects on the user's provider.
+- **WebCrypto-native:** AES-256-GCM manifest + chunked decryption so the static zero-knowledge web viewer (`lelvo.app/s/`) works in any modern browser with zero backend servers.
+
 ### Deleting, restoring, signing back in
 
 | Lesson | Lelvo |

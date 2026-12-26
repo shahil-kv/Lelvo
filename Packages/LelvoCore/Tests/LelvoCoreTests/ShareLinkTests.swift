@@ -1,0 +1,62 @@
+import Foundation
+import Testing
+@testable import LelvoCore
+
+@Suite("ShareLink")
+struct ShareLinkTests {
+    @Test func rejectsTelegramAsShareHost() {
+        #expect(ShareHostKind.from(storageKind: .telegram) == nil)
+        #expect(ShareHostKind.from(storageKind: .drive) == .drive)
+    }
+
+    @Test func urlRoundTripsWithKeyStrictlyInFragment() throws {
+        let key = ShareLink.generateKey()
+        #expect(key.count == 32)
+        let url = try ShareLink.buildURL(host: .drive, manifestObjectId: "1aBcDeFgHiJk", key: key)
+        #expect(url.absoluteString.contains("#"))
+        #expect(url.query == nil)
+
+        let parsed = try ShareLink.parseURL(url)
+        #expect(parsed.host == .drive)
+        #expect(parsed.manifestObjectId == "1aBcDeFgHiJk")
+        #expect(parsed.key == key)
+    }
+
+    @Test func parseRejectsMissingFragmentOrWrongKeyLength() {
+        let noFragment = URL(string: "https://lelvo.app/s/d/abc123")!
+        #expect(throws: ShareLinkError.invalidURL) {
+            _ = try ShareLink.parseURL(noFragment)
+        }
+        let shortKey = URL(string: "https://lelvo.app/s/d/abc123#AAAA")!
+        #expect(throws: ShareLinkError.invalidURL) {
+            _ = try ShareLink.parseURL(shortKey)
+        }
+    }
+
+    @Test func manifestEncryptsDecryptsAndEnforcesExpiryAndWrongKey() throws {
+        let key = ShareLink.generateKey()
+        let wrongKey = ShareLink.generateKey()
+        let now = Date(timeIntervalSince1970: 1_766_700_000)
+        let manifest = ShareManifest(
+            id: "share-1",
+            title: "Goa Trip",
+            createdAt: now,
+            expiresAt: ShareExpiry.hours24.expirationDate(from: now),
+            allowDownload: true,
+            items: [
+                SharedMediaEntry(id: "i1", name: "sunset.heic", mime: "image/heic", size: 2_400_000, width: 4032, height: 3024, objectId: "obj1", thumbId: "t1")
+            ]
+        )
+
+        let sealed = try ShareLink.encryptManifest(manifest, key: key)
+        let opened = try ShareLink.decryptManifest(sealed, key: key, now: now.addingTimeInterval(3600))
+        #expect(opened == manifest)
+
+        #expect(throws: ShareLinkError.decryptionFailed) {
+            _ = try ShareLink.decryptManifest(sealed, key: wrongKey, now: now)
+        }
+        #expect(throws: ShareLinkError.expired) {
+            _ = try ShareLink.decryptManifest(sealed, key: key, now: now.addingTimeInterval(25 * 3600))
+        }
+    }
+}
