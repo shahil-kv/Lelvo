@@ -218,12 +218,12 @@ struct MacGalleryView: View {
 
     /// The user album this view shows, if any. Smart albums (Videos, Live Photos) have no Remove from Album.
     private var userAlbum: String? {
-        if case .album(let t) = item { return t }
+        if case .album(_, let t) = item { return t }
         return nil
     }
 
     private var filterSize: Int {
-        if case .album(_, let ids)? = filter { return ids.count }
+        if case .album(_, let ids, _)? = filter { return ids.count }
         if case .matching(_, let ids)? = filter { return ids.hashValue }
         return -1
     }

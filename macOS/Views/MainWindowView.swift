@@ -7,7 +7,7 @@ enum SidebarItem: Hashable {
     case library, favorites, videos, livePhotos
     case notBackedUp, cloudOnly
     case smart(String)
-    case album(String)
+    case album(id: String, title: String)
     case backup, recentlyDeleted, locked
     case search, map, memories
 
@@ -19,7 +19,7 @@ enum SidebarItem: Hashable {
         case .livePhotos: return "Live Photos"
         case .notBackedUp: return "Not Backed Up"
         case .cloudOnly: return "Only in Cloud"
-        case .smart(let t), .album(let t): return t
+        case .smart(let t), .album(_, let t): return t
         case .backup: return "Backup"
         case .recentlyDeleted: return "Recently Deleted"
         case .locked: return "Locked"
@@ -99,12 +99,14 @@ final class MacLibraryIndex: ObservableObject {
         (.smartAlbumRAW, "RAW", "r.square")
     ]
 
-    @Published private(set) var albums: [Album] = []
+    @Published private(set) var albumTree: [AlbumTreeNode] = []
     @Published private(set) var smartTypes: [Album] = []
     @Published private(set) var counts: [SidebarItem: Int] = [:]
+    private var albumIdsByNodeId: [String: Set<String>] = [:]
+    private var albumPathByNodeId: [String: String] = [:]
     private var loadedRevision = -1
     private var lastEntries: [GalleryEntry] = []
-    private var rawAlbums: [Album] = []
+    private var rawAlbumTree: [AlbumTreeNode] = []
     private var rawSmartTypes: [Album] = []
     private var albumsStale = true
     private var observers: [NSObjectProtocol] = []
@@ -134,7 +136,7 @@ final class MacLibraryIndex: ObservableObject {
         case .notBackedUp: return .notBackedUp
         case .cloudOnly: return .cloudOnly
         case .smart(let t): return .album(title: t, localIds: smartTypes.first { $0.title == t }?.ids ?? [])
-        case .album(let t): return .album(title: t, localIds: albums.first { $0.title == t }?.ids ?? [])
+        case .album(let id, let t): return .album(title: t, localIds: albumIdsByNodeId[id] ?? [], cloudKey: albumPathByNodeId[id])
         }
     }
 
@@ -146,15 +148,10 @@ final class MacLibraryIndex: ObservableObject {
         albumsStale = false
         if reloadAlbums {
             let smart = Self.smartAlbums
-            let (loadedAlbums, loadedSmart) = await Task.detached(priority: .utility) { () -> ([Album], [Album]) in
-                var byTitle: [String: Set<String>] = [:]
+            let (loadedTree, loadedSmart) = await Task.detached(priority: .utility) { () -> ([AlbumTreeNode], [Album]) in
+                let tree = PhotoLibraryService.fetchAlbumTree()
                 var types: [Album] = []
                 if PhotoLibraryService.hasAccess {
-                    PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil).enumerateObjects { c, _, _ in
-                        var ids = Set<String>()
-                        PHAsset.fetchAssets(in: c, options: nil).enumerateObjects { a, _, _ in ids.insert(a.localIdentifier) }
-                        byTitle[c.localizedTitle ?? "Album", default: []].formUnion(ids)
-                    }
                     for (subtype, title, _) in smart {
                         var ids = Set<String>()
                         PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: subtype, options: nil).enumerateObjects { c, _, _ in
@@ -163,30 +160,32 @@ final class MacLibraryIndex: ObservableObject {
                         if !ids.isEmpty { types.append(Album(title: title, ids: ids)) }
                     }
                 }
-                let albums = byTitle.map { Album(title: $0.key, ids: $0.value) }
-                    .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-                return (albums, types)
+                return (tree, types)
             }.value
-            self.rawAlbums = loadedAlbums
+            self.rawAlbumTree = loadedTree
             self.rawSmartTypes = loadedSmart
         }
 
-        let baseAlbums = self.rawAlbums
+        let baseTree = self.rawAlbumTree
         let smartTypes = self.rawSmartTypes
-        // Single O(N) pass over `entries` for every sidebar count (instead of scanning all entries per album).
-        let (allAlbums, counts) = await Task.detached(priority: .utility) { () -> ([Album], [SidebarItem: Int]) in
-            var all = baseAlbums
-            let known = Set(all.map(\.title))
-            let cloudNames = Set(entries.compactMap(\.item).flatMap { $0.albums ?? [] }).subtracting(known)
-            if !cloudNames.isEmpty {
-                all += cloudNames.map { Album(title: $0, ids: []) }
-                all.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-            }
+        // Single O(N) pass over `entries` for every sidebar count (including nested folder albums).
+        let (prunedTree, idsByNode, pathsByNode, counts) = await Task.detached(priority: .utility) { () -> ([AlbumTreeNode], [String: Set<String>], [String: String], [SidebarItem: Int]) in
+            let cloudNames = Set(entries.compactMap(\.item).flatMap { $0.albums ?? [] })
+            let mergedTree = AlbumFolderTree.mergingCloudAlbums(cloudNames, into: baseTree)
+            let leaves = AlbumFolderTree.allAlbums(in: mergedTree)
+
             var assetToAlbums: [String: [Int]] = [:]
-            var titleToAlbum: [String: Int] = [:]
-            for (i, a) in all.enumerated() {
-                titleToAlbum[a.title] = i
-                for id in a.ids { assetToAlbums[id, default: []].append(i) }
+            var pathToAlbums: [String: [Int]] = [:]
+            var idsByNode: [String: Set<String>] = [:]
+            var pathsByNode: [String: String] = [:]
+            idsByNode.reserveCapacity(leaves.count)
+            pathsByNode.reserveCapacity(leaves.count)
+            for (i, a) in leaves.enumerated() {
+                idsByNode[a.id] = a.localIds
+                pathsByNode[a.id] = a.path
+                let normPath = MetaLog.albumName(a.path) ?? a.path
+                pathToAlbums[normPath, default: []].append(i)
+                for id in a.localIds { assetToAlbums[id, default: []].append(i) }
             }
             var assetToSmart: [String: [Int]] = [:]
             var titleToSmart: [String: Int] = [:]
@@ -194,7 +193,7 @@ final class MacLibraryIndex: ObservableObject {
                 titleToSmart[s.title] = i
                 for id in s.ids { assetToSmart[id, default: []].append(i) }
             }
-            var albumCounts = Array(repeating: 0, count: all.count)
+            var albumCounts = Array(repeating: 0, count: leaves.count)
             var smartCounts = Array(repeating: 0, count: smartTypes.count)
             var fav = 0, videos = 0, live = 0, notBacked = 0, cloudOnly = 0
             for e in entries {
@@ -206,7 +205,9 @@ final class MacLibraryIndex: ObservableObject {
                 var matchedAlbums = Set<Int>()
                 if let localId = e.asset?.localIdentifier, let idxs = assetToAlbums[localId] { matchedAlbums.formUnion(idxs) }
                 if let itemAlbums = e.item?.albums {
-                    for name in itemAlbums { if let idx = titleToAlbum[name] { matchedAlbums.insert(idx) } }
+                    for name in itemAlbums {
+                        if let idxs = pathToAlbums[MetaLog.albumName(name) ?? name] { matchedAlbums.formUnion(idxs) }
+                    }
                 }
                 for idx in matchedAlbums { albumCounts[idx] += 1 }
                 var matchedSmart = Set<Int>()
@@ -224,11 +225,19 @@ final class MacLibraryIndex: ObservableObject {
                 .notBackedUp: notBacked,
                 .cloudOnly: cloudOnly
             ]
+            var countsByAlbumId: [String: Int] = [:]
+            countsByAlbumId.reserveCapacity(leaves.count)
             for (i, s) in smartTypes.enumerated() { out[.smart(s.title)] = smartCounts[i] }
-            for (i, a) in all.enumerated() { out[.album(a.title)] = albumCounts[i] }
-            return (all, out)
+            for (i, a) in leaves.enumerated() {
+                countsByAlbumId[a.id] = albumCounts[i]
+                out[.album(id: a.id, title: a.title)] = albumCounts[i]
+            }
+            let pruned = AlbumFolderTree.pruning(mergedTree, albumCounts: countsByAlbumId, keepEmptyAlbums: false)
+            return (pruned, idsByNode, pathsByNode, out)
         }.value
-        self.albums = allAlbums.filter { (counts[.album($0.title)] ?? 0) > 0 }
+        self.albumTree = prunedTree
+        self.albumIdsByNodeId = idsByNode
+        self.albumPathByNodeId = pathsByNode
         self.smartTypes = smartTypes
         self.counts = counts
     }
@@ -390,9 +399,9 @@ struct MacSidebar: View {
                     ForEach(index.smartTypes) { row(.smart($0.title)) }
                 }
             }
-            if !index.albums.isEmpty {
+            if !index.albumTree.isEmpty {
                 Section(isExpanded: $albumsExpanded) {
-                    ForEach(index.albums) { row(.album($0.title)) }
+                    MacAlbumTreeRows(nodes: index.albumTree, row: row)
                 } header: {
                     Text("Albums")
                 }
@@ -425,6 +434,31 @@ struct MacSidebar: View {
         case .notBackedUp, .cloudOnly, .favorites: return index.counts[item] ?? 0
         case .locked: return 0
         default: return 0
+        }
+    }
+}
+
+/// Renders Apple Photos' nested folder and album hierarchy inside the macOS sidebar using native disclosure rows.
+private struct MacAlbumTreeRows<RowContent: View>: View {
+    let nodes: [AlbumTreeNode]
+    let row: (SidebarItem) -> RowContent
+
+    var body: some View {
+        ForEach(nodes) { node in
+            switch node {
+            case .folder(_, let title, let children):
+                DisclosureGroup {
+                    MacAlbumTreeRows(nodes: children, row: row)
+                } label: {
+                    Label {
+                        Text(title).lineLimit(1)
+                    } icon: {
+                        Image(systemName: "folder").foregroundStyle(.secondary)
+                    }
+                }
+            case .album(let id, let title, _):
+                row(.album(id: id, title: title))
+            }
         }
     }
 }

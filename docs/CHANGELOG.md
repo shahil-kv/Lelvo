@@ -4,6 +4,10 @@ What's new in Lelvo for iPhone, Mac and Android, newest first. Get Lelvo on the
 [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone, or download Mac and Android builds
 from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
+## 1.5.3, 2026-12-26
+
+- **Nested Apple Photos folders & cross-device folder sync (iPhone, iPad & Mac):** preserves your Apple Photos folder hierarchy (`2017 → chicago`, `2017 → Europe → Italy`) as expandable folders in the macOS sidebar and nested folder cards in iPhone Collections, and syncs folder paths in Format 1 cloud metadata so your folder structure survives Free Up Space and restores cleanly on your other devices without album name collisions.
+
 ## 1.5.2, 2026-12-25
 
 - **Instant backup start & lag-free Backup tab (iPhone, iPad & Mac):** removes upfront PhotoKit filename stalls, redundant full-database decodes, and repeated PhotoKit stat scans so tapping **Back up now** or **Resume backup** begins uploading almost immediately, and throttles live upload-progress UI redraws so scrolling the Backup tab stays smooth while uploading.

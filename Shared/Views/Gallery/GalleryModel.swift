@@ -49,7 +49,7 @@ struct GalleryEntry: Identifiable, Equatable, Hashable {
 /// What a grid shows: the whole timeline, or a smart/device album.
 enum GalleryFilter: Hashable {
     case videos, livePhotos, favorites, inCloud, cloudOnly, notBackedUp
-    case album(title: String, localIds: Set<String>)
+    case album(title: String, localIds: Set<String>, cloudKey: String? = nil)
     /// Photos in the order they were added/saved to this device (AirDrop, downloads, saves), newest saved first.
     case recentlySaved(localIds: [String])
     /// Search results and other fixed sets of timeline entries, by entry id.
@@ -65,7 +65,7 @@ enum GalleryFilter: Hashable {
         case .inCloud: return "In the cloud"
         case .cloudOnly: return "Only in the cloud"
         case .notBackedUp: return "Not backed up"
-        case .album(let t, _): return t
+        case .album(let t, _, _): return t
         case .recentlySaved: return "Recently Saved"
         case .matching(let t, _): return t
         case .locked: return "Locked"
@@ -88,8 +88,15 @@ enum GalleryFilter: Hashable {
         case .notBackedUp: return [.phoneOnly, .waiting, .failed].contains(e.badge)
         case .matching(_, let ids): return ids.contains(e.id)
         case .locked: return true // caller already restricted the source to locked ids
-        case .album(let title, let ids):
-            return e.asset.map { ids.contains($0.localIdentifier) } == true || e.item?.albums?.contains(title) == true
+        case .album(let title, let ids, let cloudKey):
+            if let local = e.asset?.localIdentifier, ids.contains(local) { return true }
+            guard let itemAlbums = e.item?.albums else { return false }
+            if let cloudKey {
+                if itemAlbums.contains(cloudKey) { return true }
+                // For nested albums (cloudKey contains "/"), only match exact path so `2016/Trip` never pulls in `2017/Trip`.
+                if cloudKey.contains("/") { return false }
+            }
+            return itemAlbums.contains(title)
         case .recentlySaved(let order):
             return e.asset.map { order.contains($0.localIdentifier) } == true
         }

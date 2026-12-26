@@ -256,7 +256,7 @@ struct GalleryView: View {
         .sheet(item: $share) { ActivityView(items: $0.urls).presentationDetents([.medium, .large]) }
         .alert(item: $alert) { a in Alert(title: Text(a.title), message: Text(a.message)) }
         .task(id: filter?.title) {
-            guard case .album(let title, _)? = filter else { removableAlbum = nil; return }
+            guard case .album(let title, _, _)? = filter else { removableAlbum = nil; return }
             let entries = model.entries
             let ok = await Task.detached(priority: .utility) { GalleryActions.canRemove(fromAlbum: title, entries: entries) }.value
             removableAlbum = ok ? title : nil
@@ -327,7 +327,7 @@ struct GalleryView: View {
 
     private var filterSize: Int {
         switch filter {
-        case .album(_, let ids)?: return ids.count
+        case .album(_, let ids, _)?: return ids.count
         // A new search with as many results must still refresh the grid.
         case .matching(_, let ids)?: return ids.hashValue
         case nil: return -1
