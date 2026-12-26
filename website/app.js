@@ -52,17 +52,45 @@
     if (platform !== "mac") card.parentElement.prepend(card);
   }
 
-  // Sections rise in once as they arrive.
+  // Sections rise in once as they arrive, with automatic stagger for sibling cards in a grid.
+  document.querySelectorAll(".bento-duo, .steps, .platform-grid").forEach((group) => {
+    [...group.children].forEach((el, i) => el.style.setProperty("--stagger", String(i)));
+  });
   const revealed = [...document.querySelectorAll("[data-reveal], .band")];
   if ("IntersectionObserver" in window && !calm) {
     const reveal = new IntersectionObserver((entries) => entries.forEach((e) => {
       if (!e.isIntersecting) return;
       e.target.classList.add("is-in");
       reveal.unobserve(e.target);
-    }), { rootMargin: "0px 0px -8% 0px" });
+    }), { rootMargin: "0px 0px -6% 0px" });
     revealed.forEach((el) => reveal.observe(el));
   } else {
     revealed.forEach((el) => el.classList.add("is-in"));
+  }
+
+  // Subtle GPU scroll parallax on the hero showcase phone and floating library card (desktop, no reduced motion).
+  const showcaseHero = document.querySelector(".showcase-hero");
+  if (showcaseHero && !calm) {
+    let raf = 0;
+    const updateParallax = () => {
+      raf = 0;
+      if (window.innerWidth <= 820) {
+        showcaseHero.style.setProperty("--py", "0px");
+        showcaseHero.style.setProperty("--cy", "0px");
+        return;
+      }
+      const rect = showcaseHero.getBoundingClientRect();
+      const vh = window.innerHeight || 900;
+      if (rect.bottom < 0 || rect.top > vh) return;
+      const progress = (vh * 0.5 - (rect.top + rect.height * 0.5)) / vh;
+      const clamped = Math.max(-1, Math.min(1, progress));
+      showcaseHero.style.setProperty("--py", `${(clamped * -18).toFixed(1)}px`);
+      showcaseHero.style.setProperty("--cy", `${(clamped * 14).toFixed(1)}px`);
+    };
+    const onParallaxScroll = () => { if (!raf) raf = requestAnimationFrame(updateParallax); };
+    window.addEventListener("scroll", onParallaxScroll, { passive: true });
+    window.addEventListener("resize", onParallaxScroll, { passive: true });
+    updateParallax();
   }
 
   // Feature tour. Wide screens: a list beside one phone; picking a feature shows its screen, and while nobody has
@@ -175,8 +203,9 @@
     const cipher = newest?.querySelector(".file-cipher");
     const b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     const noise = () => {
-      const bytes = crypto.getRandomValues(new Uint8Array(46));
-      return "CG1E:" + Array.from(bytes, (b) => b64[b & 63]).join("") + "…";
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      const str = Array.from(bytes, (b) => b64[b & 63]).join("");
+      return `Scrambled · ${str.slice(0, 8)}…${str.slice(8)} (unreadable)`;
     };
     const hit = (el) => { el.classList.add("is-hit"); setTimeout(() => el.classList.remove("is-hit"), 320); };
     let loop = 0;
