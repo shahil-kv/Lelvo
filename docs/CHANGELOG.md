@@ -4,6 +4,10 @@ What's new in Lelvo for iPhone, Mac and Android, newest first. Get Lelvo on the
 [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone, or download Mac and Android builds
 from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
+## 1.5.5, 2026-12-26
+
+- **Instant Library launch on Mac & iPhone:** renders your backed-up cloud library directly from local SQLite on startup instead of waiting for Apple PhotoKit's cold `photolibraryd` fetch (which could stall Mac launches for 20+ seconds), then merges local Photos in the background once PhotoKit responds.
+
 ## 1.5.4, 2026-12-26
 
 - **Faster cloud video playback & no more quality fallback loops (iPhone, iPad, Mac & Android):** stops grid video preloading from restarting while a viewer is open so tapped videos don't wait behind off-screen preloads, prevents a failed fast version from bouncing back and stalling playback on iOS, macOS, and Android, and raises Google Drive HTTP connection concurrency from 6 to 16.

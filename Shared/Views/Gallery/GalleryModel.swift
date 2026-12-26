@@ -307,13 +307,34 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         registerForChangesIfNeeded()
         var changes = pending
         pending = TimelineSource.Changes()
-        if !loaded { changes.everything = true }
         let grouping = self.grouping
-        let old = loaded ? (entries: self.entries, allEntries: self.allEntries, sections: self.sections) : nil
         let folder = LockedFolderStore.shared
         let syncedLocked = folder.syncedLockedIds
         let pendingLocked = folder.pendingLocalIds
         let source = self.source
+        if !loaded {
+            changes.everything = true
+            // Show cloud items from local SQLite right away (~50 ms) instead of blocking the first frame on
+            // PhotoKit's cold `fetchAllAssets()` IPC (which can stall for 20+ s on macOS).
+            let fastStarted = Date()
+            let fast = await Task.detached(priority: .userInitiated) { () -> (all: [GalleryEntry], visible: [GalleryEntry], sections: [GallerySection])? in
+                let merged = await source.cloudEntriesOnly()
+                guard !merged.isEmpty else { return nil }
+                let visible = Self.filterVisible(merged, syncedLocked: syncedLocked, pendingLocked: pendingLocked)
+                return (merged, visible, Self.group(visible, grouping: grouping))
+            }.value
+            if let fast {
+                appLog(String(format: "Timeline refresh (instant cloud) took %.0f ms for %d entries",
+                              Date().timeIntervalSince(fastStarted) * 1000, fast.visible.count))
+                self.allEntries = fast.all
+                self.entries = fast.visible
+                self.sections = fast.sections
+                sectionsRevision += 1
+                revision += 1
+                loaded = true
+            }
+        }
+        let old = loaded ? (entries: self.entries, allEntries: self.allEntries, sections: self.sections) : nil
         let started = Date()
         let result = await Task.detached(priority: .userInitiated) { () -> (all: [GalleryEntry], visible: [GalleryEntry], sections: [GallerySection])? in
             let merged = await source.entries(applying: changes)
@@ -522,6 +543,16 @@ actor TimelineSource {
     /// Photos linked to a backed-up item as copies of it (`LibraryStore.aliases`), by local identifier.
     private var aliases: [String: String] = [:]
     private var loaded = false
+
+    /// Fast launch pass: reads the local SQLite library without waiting for PhotoKit's first IPC (which can take
+    /// 20+ s on macOS when `photolibraryd` warms up). Returns empty when there are no backed-up cloud items yet.
+    func cloudEntriesOnly() -> [GalleryEntry] {
+        let env = AppEnvironment.shared
+        guard let all = try? env.store.allItems(), !all.isEmpty else { return [] }
+        let ordered = OrderedItems(all)
+        let localAliases = Dictionary(((try? env.store.aliases()) ?? []).map { ($0.localIdentifier, $0.itemId) }, uniquingKeysWith: { a, _ in a })
+        return GalleryModel.merge(assets: [], items: ordered, aliases: localAliases)
+    }
 
     func entries(applying changes: Changes) -> [GalleryEntry] {
         let env = AppEnvironment.shared
