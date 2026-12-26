@@ -1,9 +1,42 @@
 package app.lelvo.android.backup
 
 import android.app.Activity
+import android.content.ContentUris
+import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.text.format.DateUtils
 import android.text.format.Formatter
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import app.lelvo.android.media.VideoDecoders
+import coil3.compose.AsyncImage
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -74,7 +107,7 @@ import kotlinx.coroutines.withContext
  * in Telegram first; the removal is Android's own trash prompt, so nothing goes without the user's yes, and Android
  * keeps them in its trash for 30 days. They stay in Lelvo as cloud items.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun FreeUpSpaceScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Modifier) {
     BackHandler(onBack = onBack)
@@ -94,6 +127,8 @@ fun FreeUpSpaceScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mo
     var previews by remember { mutableStateOf<Map<String, Any>>(emptyMap()) }
     val reduceMotion = rememberReduceMotion()
     var reload by remember { mutableIntStateOf(0) }
+    var sortMode by remember { mutableStateOf("largest") }
+    var previewItem by remember { mutableStateOf<Pair<LibraryItem, Boolean>?>(null) } // item to isPeek
 
     LaunchedEffect(reload) {
         val found = service.candidates()
@@ -193,7 +228,7 @@ fun FreeUpSpaceScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mo
                 ValueRow("Backed up and on this phone", list?.size?.let { "%,d".format(it) } ?: "…")
                 ValueRow("Checked, safe to remove", "%,d".format(verified.size))
                 ValueRow("Space you can free", Formatter.formatShortFileSize(context, FreeUpSpace.bytes(verified)))
-                Note("Before anything is offered, Lelvo checks in ${app.library.words.name} that every part of it is really there. Items not fully backed up, or changed after their backup, are never offered.")
+                Note("Before anything is offered, Lelvo checks in ${app.library.words.name} that every part of it is really there. Items not fully backed up, or changed after their backup, are never offered. Keep a second copy of anything you can't afford to lose: ${app.library.words.name} can suspend or close accounts under its own terms.")
             }
             item("actions") {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -240,12 +275,241 @@ fun FreeUpSpaceScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mo
                 Note("Android asks you to confirm. Removed items go to the trash on this phone for 30 days; empty it to get the space back right away. They stay in Lelvo as cloud items.")
             }
             if (verified.isNotEmpty()) {
-                item("safeHeader") { Header("Safe to remove") }
-                items(verified.take(200), key = { it.id }) { item ->
-                    ListItem(headlineContent = { Text(item.filename, maxLines = 1) },
-                        trailingContent = { Text(Formatter.formatShortFileSize(context, item.fileSize + (item.pairedVideoSize ?: 0))) })
+                item("safeHeader") {
+                    Header("Safe to remove")
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(selected = sortMode == "largest", onClick = { sortMode = "largest" }, label = { Text("Largest") })
+                        FilterChip(selected = sortMode == "longest", onClick = { sortMode = "longest" }, label = { Text("Longest videos") })
+                        FilterChip(selected = sortMode == "newest", onClick = { sortMode = "newest" }, label = { Text("Newest") })
+                    }
                 }
-                if (verified.size > 200) item("more") { Note("…and ${verified.size - 200} more") }
+                val displayed = when (sortMode) {
+                    "longest" -> verified.filter { (it.duration ?: 0.0) > 0.0 }.sortedByDescending { it.duration ?: 0.0 }
+                    "newest" -> verified.sortedByDescending { it.createdAt ?: 0L }
+                    else -> verified.sortedByDescending { it.fileSize + (it.pairedVideoSize ?: 0L) }
+                }
+                items(displayed.take(200), key = { it.id }) { item ->
+                    val isVideo = (item.duration ?: 0.0) > 0.0
+                    val dur = item.duration?.takeIf { it > 0.0 }?.let { DateUtils.formatElapsedTime(Math.round(it)) }
+                    val localUri = remember(item.localId, isVideo) { localContentUri(item.localId, isVideo) }
+                    ListItem(
+                        leadingContent = localUri?.let { uri ->
+                            {
+                                Box(
+                                    Modifier
+                                        .size(width = 56.dp, height = 44.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .combinedClickable(
+                                            onClick = { previewItem = item to false },
+                                            onLongClick = { previewItem = item to true },
+                                        )
+                                        .semantics { contentDescription = if (isVideo) "Preview video" else "Preview photo" },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AsyncImage(
+                                        PhoneThumbnail(uri),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                    if (isVideo) {
+                                        Box(
+                                            Modifier
+                                                .size(22.dp)
+                                                .background(Color.Black.copy(alpha = 0.55f), CircleShape),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                painterResource(R.drawable.ic_play),
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(12.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        headlineContent = { Text(item.filename, maxLines = 1) },
+                        supportingContent = dur?.let { { Text(it) } },
+                        trailingContent = { Text(Formatter.formatShortFileSize(context, item.fileSize + (item.pairedVideoSize ?: 0))) },
+                        modifier = if (localUri != null) {
+                            Modifier.combinedClickable(
+                                onClick = { previewItem = item to false },
+                                onLongClick = { previewItem = item to true },
+                            )
+                        } else Modifier,
+                    )
+                }
+                if (displayed.size > 200) item("more") { Note("…and ${displayed.size - 200} more") }
+            }
+        }
+    }
+    previewItem?.let { (item, isPeek) ->
+        val isVideo = (item.duration ?: 0.0) > 0.0
+        val uri = localContentUri(item.localId, isVideo)
+        if (uri != null) {
+            FreeUpItemPreviewDialog(
+                item = item,
+                uri = uri,
+                isVideo = isVideo,
+                isPeek = isPeek,
+                onOpenFull = { previewItem = item to false },
+                onDismiss = { previewItem = null },
+            )
+        } else {
+            previewItem = null
+        }
+    }
+}
+
+private fun localContentUri(localId: String?, isVideo: Boolean): Uri? {
+    val id = localId?.toLongOrNull() ?: return null
+    val base = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+    return ContentUris.withAppendedId(base, id)
+}
+
+@Composable
+private fun FreeUpItemPreviewDialog(
+    item: LibraryItem,
+    uri: Uri,
+    isVideo: Boolean,
+    isPeek: Boolean,
+    onOpenFull: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val player = if (isVideo) {
+        remember(item.id, isPeek) {
+            ExoPlayer.Builder(context, VideoDecoders.renderers(context))
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(C.USAGE_MEDIA)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                        .build(),
+                    !isPeek,
+                )
+                .setHandleAudioBecomingNoisy(true)
+                .build()
+                .apply {
+                    setMediaItem(MediaItem.fromUri(uri))
+                    repeatMode = if (isPeek) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                    volume = if (isPeek) 0f else 1f
+                    playWhenReady = true
+                    prepare()
+                }
+        }
+    } else null
+
+    if (player != null) {
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        DisposableEffect(player, lifecycle) {
+            val observer = LifecycleEventObserver { _, e ->
+                if (e == Lifecycle.Event.ON_STOP) player.pause()
+            }
+            lifecycle.addObserver(observer)
+            onDispose {
+                lifecycle.removeObserver(observer)
+                player.release()
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = isPeek),
+    ) {
+        if (isPeek) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 6.dp,
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 10f)
+                            .background(Color.Black),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (player != null) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    PlayerView(ctx).apply {
+                                        useController = false
+                                        this.player = player
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            AsyncImage(
+                                uri,
+                                contentDescription = item.filename,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                    Text(
+                        "${item.filename} · ${Formatter.formatShortFileSize(context, item.fileSize + (item.pairedVideoSize ?: 0))}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = onOpenFull) { Text(if (isVideo) "Play" else "Open") }
+                        TextButton(onClick = onDismiss) { Text("Close") }
+                    }
+                }
+            }
+        } else {
+            Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
+                Column(Modifier.fillMaxSize()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        IconButton(onClick = onDismiss) {
+                            Icon(painterResource(R.drawable.ic_close), "Close", tint = Color.White)
+                        }
+                        Text(item.filename, style = MaterialTheme.typography.titleSmall, color = Color.White, maxLines = 1)
+                        Text(
+                            Formatter.formatShortFileSize(context, item.fileSize + (item.pairedVideoSize ?: 0)),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.LightGray,
+                        )
+                    }
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        if (player != null) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    PlayerView(ctx).apply {
+                                        useController = true
+                                        this.player = player
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            AsyncImage(
+                                uri,
+                                contentDescription = item.filename,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
             }
         }
     }

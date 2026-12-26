@@ -20,6 +20,7 @@ import com.lambdapioneer.argon2kt.Argon2Kt
 import com.lambdapioneer.argon2kt.Argon2Mode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.drinkless.tdlib.TdApi
 import java.io.File
@@ -232,22 +233,63 @@ class LibraryService(
 
     /** Channels this account owns or administers, libraries first (iOS `candidateChannels`). */
     suspend fun candidateChannels(): List<ChannelChoice> = withContext(Dispatchers.IO) {
-        runCatching { td.send(TdApi.LoadChats(TdApi.ChatListMain(), 500)) }
-        val chats = td.send(TdApi.GetChats(TdApi.ChatListMain(), 500))
-        val out = ArrayList<ChannelChoice>()
-        for (id in chats.chatIds) {
-            val chat = runCatching { td.send(TdApi.GetChat(id)) }.getOrNull() ?: continue
-            val sg = chat.type as? TdApi.ChatTypeSupergroup ?: continue
-            if (!sg.isChannel) continue
-            val group = runCatching { td.send(TdApi.GetSupergroup(sg.supergroupId)) }.getOrNull() ?: continue
-            if (group.status !is TdApi.ChatMemberStatusCreator && group.status !is TdApi.ChatMemberStatusAdministrator) continue
-            // One unreadable channel shouldn't hide the rest; it's listed, and opening it reads the header again.
-            // No waiting here: one slowed-down channel would hold the whole list for minutes. Opening it waits.
-            val found = try { readHeader(id, waitOutFlood = false) } catch (e: TelegramException) { HeaderResult.Damaged }
-            val h = (found as? HeaderResult.Found)?.header
-            val isLibrary = found !is HeaderResult.Missing
-            out += ChannelChoice(id, LibraryNames.plain(chat.title), isLibrary, h?.encrypted == true)
+        val seen = HashSet<Long>()
+        suspend fun inspect(chatIds: Iterable<Long>): List<ChannelChoice> {
+            val found = ArrayList<ChannelChoice>()
+            for (id in chatIds) {
+                ensureActive()
+                if (!seen.add(id)) continue
+                val chat = runCatching { td.send(TdApi.GetChat(id)) }.getOrNull() ?: continue
+                val sg = chat.type as? TdApi.ChatTypeSupergroup ?: continue
+                if (!sg.isChannel) continue
+                val group = runCatching { td.send(TdApi.GetSupergroup(sg.supergroupId)) }.getOrNull() ?: continue
+                if (group.status !is TdApi.ChatMemberStatusCreator && group.status !is TdApi.ChatMemberStatusAdministrator) continue
+                // One unreadable channel shouldn't hide the rest; it's listed, and opening it reads the header again.
+                // No waiting here: one slowed-down channel would hold the whole list for minutes. Opening it waits.
+                val header = try { readHeader(id, waitOutFlood = false) } catch (_: TelegramException) { HeaderResult.Damaged }
+                val h = (header as? HeaderResult.Found)?.header
+                val isLibrary = header !is HeaderResult.Missing
+                found += ChannelChoice(id, LibraryNames.plain(chat.title), isLibrary, h?.encrypted == true)
+            }
+            return found
         }
+
+        // Fast path: server-side hashtag search finds real Lelvo libraries (including empty, archived, or deep channels)
+        // in under a second without paging through hundreds of unrelated chats.
+        val startedMs = android.os.SystemClock.elapsedRealtime()
+        val out = ArrayList<ChannelChoice>()
+        val hashtagIds = runCatching {
+            td.send(TdApi.SearchMessages(null, "#cloudgallery-library", "", 50, null, null, 0, 0))
+        }.getOrNull()?.messages?.map { it.chatId }.orEmpty()
+        if (hashtagIds.isNotEmpty()) {
+            out += inspect(hashtagIds)
+            if (out.any { it.isLibrary }) {
+                AppLog.info("Library discovery: hashtag fast path found ${out.count { it.isLibrary }} library(s) in ${android.os.SystemClock.elapsedRealtime() - startedMs} ms")
+                return@withContext out.sortedWith(compareBy({ if (it.isLibrary) 0 else 1 }, { it.title.lowercase() }))
+            }
+        }
+
+        // Fallback when hashtag search returned no libraries: load a bounded slice of Main and Archive.
+        for ((list, pages) in listOf(TdApi.ChatListMain() to 2, TdApi.ChatListArchive() to 1)) {
+            for (page in 0 until pages) {
+                ensureActive()
+                val ok = try {
+                    td.send(TdApi.LoadChats(list, 100))
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
+                if (!ok) break
+            }
+        }
+        // Main chat list must succeed so a failed lookup is never mistaken for "no existing library".
+        val fallbackIds = ArrayList<Long>()
+        td.send(TdApi.GetChats(TdApi.ChatListMain(), 200)).chatIds.forEach { fallbackIds += it }
+        runCatching { td.send(TdApi.GetChats(TdApi.ChatListArchive(), 100)) }.getOrNull()?.chatIds?.forEach { fallbackIds += it }
+        out += inspect(fallbackIds)
+        AppLog.info("Library discovery: fallback inspected ${fallbackIds.size} chat(s), found ${out.count { it.isLibrary }} library(s) in ${android.os.SystemClock.elapsedRealtime() - startedMs} ms")
         out.sortedWith(compareBy({ if (it.isLibrary) 0 else 1 }, { it.title.lowercase() }))
     }
 
@@ -283,6 +325,20 @@ class LibraryService(
             context.resources.openRawResource(R.raw.library_photo).use { input -> file.outputStream().use { input.copyTo(it) } }
             td.send(TdApi.SetChatPhoto(chatId, TdApi.InputChatPhotoStatic(TdApi.InputFileLocal(file.absolutePath))))
         }.onFailure { if (it is CancellationException) throw it; AppLog.warn("Setting the library photo failed") }
+        // Mute notifications so backup uploads don't buzz the user's other Telegram devices.
+        runCatching {
+            val muted = TdApi.ChatNotificationSettings(
+                false, Int.MAX_VALUE,
+                true, 0L,
+                true, false,
+                true, true,
+                true, 0L,
+                true, false,
+                false, true,
+                false, true,
+            )
+            td.send(TdApi.SetChatNotificationSettings(chatId, muted))
+        }.onFailure { if (it is CancellationException) throw it; AppLog.info("Library not muted in Telegram") }
         // Telegram refuses when the user's pinned chats are full; it never unpins another chat, so a refusal just
         // leaves the library unpinned.
         runCatching { td.send(TdApi.ToggleChatIsPinned(TdApi.ChatListMain(), chatId, true)) }

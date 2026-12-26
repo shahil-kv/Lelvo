@@ -4,10 +4,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -15,6 +17,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -86,17 +89,29 @@ internal fun CommunityNote(app: LelvoApp) {
                 style = body, color = muted,
             )
             Text(
-                "So tell us. Join the Lelvo group on Telegram to report a bug or ask for a feature. I read every message myself, reply, and fix what you find fast.",
+                "So tell us. Join the Lelvo community on WhatsApp or Telegram to report a bug or ask for a feature. I read every message myself, reply, and fix what you find fast.",
                 style = body, color = muted,
             )
             Text("No ads or promotions there. Only updates and your questions.", style = body, color = muted)
             Text("${AppLinks.DEVELOPER_NAME}, founder", style = MaterialTheme.typography.bodyMedium, color = muted)
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
-                    onClick = { done(); openLink(context, AppLinks.COMMUNITY) },
+                    onClick = { done(); openLink(context, AppLinks.WHATSAPP_COMMUNITY) },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Lelvo.colors.accent),
-                ) { Text("Join the Lelvo group") }
+                ) {
+                    Icon(painterResource(R.drawable.ic_social_whatsapp), contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Join on WhatsApp")
+                }
+                OutlinedButton(
+                    onClick = { done(); openLink(context, AppLinks.COMMUNITY) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) {
+                    Icon(painterResource(R.drawable.ic_social_telegram), contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Join on Telegram")
+                }
                 TextButton(onClick = { close() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Not now") }
             }
         }

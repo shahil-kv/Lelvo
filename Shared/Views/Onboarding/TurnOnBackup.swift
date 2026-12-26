@@ -99,11 +99,7 @@ struct TurnOnBackupCard: View {
             .accessibilityIdentifier("turnOnBackup")
         }
         .padding(DS.Spacing.md)
-        .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
-                .strokeBorder(DS.ColorToken.hairline, lineWidth: 0.5)
-        )
+        .background(DS.ColorToken.surface, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
         .accessibilityElement(children: .contain)
         #endif
     }
@@ -132,6 +128,23 @@ struct StorageChooserSheet: View {
         GoogleSignIn.oauth != nil ? [.telegram, .drive] : [.telegram]
     }
 
+    private var legalNotice: AttributedString {
+        var text = AttributedString("By continuing, you agree to the ")
+        var terms = AttributedString("Terms\u{00A0}of\u{00A0}use")
+        terms.link = AppLinks.termsOfUse
+        terms.foregroundColor = Color.brandAccent
+        terms.font = .caption.weight(.semibold)
+        var privacy = AttributedString("Privacy\u{00A0}policy")
+        privacy.link = AppLinks.privacyPolicy
+        privacy.foregroundColor = Color.brandAccent
+        privacy.font = .caption.weight(.semibold)
+        text.append(terms)
+        text.append(AttributedString(" and "))
+        text.append(privacy)
+        text.append(AttributedString("."))
+        return text
+    }
+
     var body: some View {
         let rows = copy.storageRows.filter { Self.signInReady.contains($0.kind) }
         let hasDrive = rows.contains { $0.kind == .drive }
@@ -142,15 +155,14 @@ struct StorageChooserSheet: View {
                 VStack(spacing: DS.Spacing.lg) {
                     VStack(spacing: DS.Spacing.xs) {
                         Image(systemName: "lock.icloud.fill")
-                            .font(.system(size: 26, weight: .semibold))
+                            .font(.system(size: 38, weight: .medium))
                             .foregroundStyle(DS.ColorToken.brand)
-                            .frame(width: 56, height: 56)
-                            .background(DS.ColorToken.brandSoft, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
+                            .symbolRenderingMode(.hierarchical)
                             .accessibilityHidden(true)
                         Text(copy.chooserTitle)
                             .font(.title2.bold())
                             .multilineTextAlignment(.center)
-                            .padding(.top, 6)
+                            .padding(.top, 4)
                         Text(copy.chooserSubtitle)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
@@ -229,14 +241,6 @@ struct StorageChooserSheet: View {
                             .platformHover()
                         }
                     }
-
-                    if hasDrive {
-                        Text(copy.driveSetup.footnote)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: .infinity)
-                    }
                 }
                 .padding(.horizontal, DS.Spacing.lg)
                 .padding(.bottom, DS.Spacing.md)
@@ -244,19 +248,28 @@ struct StorageChooserSheet: View {
             }
             .safeAreaInset(edge: .bottom) {
                 if let activeRow {
-                    VStack(spacing: 0) {
-                        Button {
+                    VStack(spacing: DS.Spacing.sm) {
+                        PrimaryActionButton(title: "Continue with \(activeRow.chooserTitle)") {
                             Haptics.start()
                             choose(activeRow.kind)
-                        } label: {
-                            Text("Continue with \(activeRow.chooserTitle)")
-                                .font(.body.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 4)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
                         .accessibilityIdentifier("storage-continue")
+
+                        VStack(spacing: 4) {
+                            Text(legalNotice)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            Text(hasDrive
+                                 ? "Not affiliated with or endorsed by Telegram or Google."
+                                 : "Not affiliated with or endorsed by Telegram.")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     .padding(.horizontal, DS.Spacing.lg)
                     .padding(.top, DS.Spacing.sm)

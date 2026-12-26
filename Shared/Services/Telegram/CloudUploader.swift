@@ -18,7 +18,7 @@ struct NotEnoughSpaceError: LocalizedError {
     let needed: Int64
 
     var errorDescription: String? {
-        "Not enough free space to back up this item. Free up \(ByteCountFormatter.string(fromByteCount: needed, countStyle: .file)) and tap Retry."
+        "Not enough free space on this \(Device.name). Free up \(ByteCountFormatter.string(fromByteCount: needed, countStyle: .file)) on your \(Device.name) and tap Retry."
     }
 }
 
@@ -251,11 +251,13 @@ final class CloudUploader: @unchecked Sendable {
         defer { try? output.close() }
         var remaining = length
         while remaining > 0 {
-            let bytes = try encryptor.read(upToCount: Int(min(remaining, 4 << 20)))
-            guard !bytes.isEmpty else { throw CryptoError.truncated }
-            try output.write(contentsOf: bytes)
-            hasher?.update(data: bytes)
-            remaining -= Int64(bytes.count)
+            try autoreleasepool {
+                let bytes = try encryptor.read(upToCount: Int(min(remaining, 4 << 20)))
+                guard !bytes.isEmpty else { throw CryptoError.truncated }
+                try output.write(contentsOf: bytes)
+                hasher?.update(data: bytes)
+                remaining -= Int64(bytes.count)
+            }
         }
     }
 
@@ -284,11 +286,15 @@ final class CloudUploader: @unchecked Sendable {
         try input.seek(toOffset: UInt64(offset))
         var remaining = length
         while remaining > 0 {
-            let n = Int(min(remaining, 4 << 20))
-            guard let chunk = try input.read(upToCount: n), !chunk.isEmpty else { break }
-            try output.write(contentsOf: chunk)
-            hasher?.update(data: chunk)
-            remaining -= Int64(chunk.count)
+            let done: Bool = try autoreleasepool {
+                let n = Int(min(remaining, 4 << 20))
+                guard let chunk = try input.read(upToCount: n), !chunk.isEmpty else { return true }
+                try output.write(contentsOf: chunk)
+                hasher?.update(data: chunk)
+                remaining -= Int64(chunk.count)
+                return false
+            }
+            if done { break }
         }
     }
 }

@@ -98,6 +98,9 @@ class StreamingCopyPolicyTest {
         kotlin.test.assertFalse(StreamingCopyPolicy.shouldMake(video(20_000_000, 100.0, 1280, 720)))
         // Same bitrate but 4K: a copy.
         kotlin.test.assertTrue(StreamingCopyPolicy.shouldMake(video(20_000_000, 100.0, 3840, 2160)))
+        // Large 10 GB 1080p video (low bitrate or missing duration): always gets a fast version.
+        kotlin.test.assertTrue(StreamingCopyPolicy.shouldMake(video(10L shl 30, 40_000.0, 1920, 1080)))
+        kotlin.test.assertTrue(StreamingCopyPolicy.shouldMake(video(10L shl 30, null, 1920, 1080)))
         // Small, no duration, already skipped or already there: no.
         kotlin.test.assertFalse(StreamingCopyPolicy.shouldMake(video(3_000_000, 1.0)))
         kotlin.test.assertFalse(StreamingCopyPolicy.shouldMake(video(10_000_000, null)))

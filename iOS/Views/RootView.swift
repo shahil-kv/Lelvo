@@ -50,13 +50,43 @@ struct RootView: View {
                 .environmentObject(memories)
                 .environmentObject(collections)
                 .environmentObject(search)
-                .task(id: gallery.revision) {
+                .onChange(of: model.selectedTab, initial: true) { _, tab in
+                    gallery.setTimelineVisible(tab != .backup && scenePhase == .active)
+                }
+                .onChange(of: scenePhase, initial: true) { _, phase in
+                    gallery.setTimelineVisible(model.selectedTab != .backup && phase == .active)
+                    if phase == .background, model.selectedTab != .search { search.trimMemory() }
+                }
+                .onChange(of: activity.isRunning || activity.isStarting, initial: true) { _, busy in
+                    gallery.setBackupActive(busy)
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                    if model.selectedTab != .search { search.trimMemory() }
+                }
+                .onChange(of: gallery.lockedRevision) { _, _ in
                     guard gallery.loaded else { return }
+                    // Locked Folder removals must reach Search, Memories, and Collections immediately even
+                    // while ordinary backup refreshes are deferred.
                     let entries = gallery.entries, rev = gallery.revision
                     search.update(entries: entries)
-                    async let m: Void = memories.refresh(entries: entries, revision: rev)
-                    async let c: Void = collections.refresh(entries: entries, revision: rev)
-                    _ = await (m, c)
+                    Task {
+                        async let m: Void = memories.refresh(entries: entries, revision: rev)
+                        async let c: Void = collections.refresh(entries: entries, revision: rev)
+                        _ = await (m, c)
+                    }
+                }
+                .task(id: DerivedRefreshKey(revision: gallery.revision, tab: model.selectedTab, backupActive: activity.isRunning || activity.isStarting)) {
+                    guard gallery.loaded else { return }
+                    let tab = model.selectedTab
+                    let entries = gallery.entries, rev = gallery.revision
+                    // Only build Search's inverted index on the Search tab, and Memories/Collections on the
+                    // Collections tab. Skipping them on cold launch in Photos cuts launch CPU and RAM spikes.
+                    if tab == .search { search.update(entries: entries) }
+                    if tab == .collections {
+                        async let m: Void = memories.refresh(entries: entries, revision: rev)
+                        async let c: Void = collections.refresh(entries: entries, revision: rev)
+                        _ = await (m, c)
+                    }
                 }
                 .modifier(DemoBannerAbove(active: model.onboardingComplete && DemoMode.isActive))
                 .toastHost(bottomPadding: 64)
@@ -113,8 +143,8 @@ struct RootView: View {
         .motion(Motion.standard, value: model.onboardingComplete)
         .motion(Motion.standard, value: model.introDone)
 
-        // While a backup runs with Lelvo open, the iPhone doesn't auto-lock: on iOS 26, a locked phone that goes to
-        // sleep stops background tasks (an iOS bug Apple has acknowledged), which paused long backups.
+        // Keep the screen awake anywhere in the app while a backup is actively running; when paused or finished,
+        // the iPhone returns to its normal auto-lock setting.
         .onChange(of: activity.isRunning, initial: true) { _, running in IdleTimerHold.set("backup", running && keepAwake) }
         .onChange(of: keepAwake) { _, on in IdleTimerHold.set("backup", on && activity.isRunning) }
         .onChange(of: scenePhase) { _, phase in
@@ -126,6 +156,12 @@ struct RootView: View {
             IdleTimerHold.reapply()
         }
     }
+}
+
+private struct DerivedRefreshKey: Equatable {
+    let revision: Int
+    let tab: AppModel.Tab
+    let backupActive: Bool
 }
 
 private extension View {

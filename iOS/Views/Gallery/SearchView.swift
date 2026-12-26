@@ -5,11 +5,34 @@ import LelvoCore
 /// above the matching photos.
 struct SearchView: View {
     @EnvironmentObject private var search: SearchModel
+    @EnvironmentObject private var gallery: GalleryModel
     @ObservedObject private var plus = PlusStore.shared
     @State private var showPlusPaywall = false
     @State private var seeAll: SearchSuggestions.Category?
+    @State private var oldestFirst = false
+    @State private var statusChip: StatusChip = .all
+    @State private var chipFilteredIds: Set<String> = []
+    @State private var chipFiltering = false
     /// Lowers the keyboard after a suggestion is chosen so its photos show, without clearing the field.
     @FocusState private var fieldFocused: Bool
+
+    private enum StatusChip: String, CaseIterable, Identifiable {
+        case all = "All"
+        case cloudOnly = "Cloud only"
+        case notBackedUp = "Not backed up"
+        case favorites = "Favorites"
+        var id: String { rawValue }
+    }
+
+    private struct ChipFilterKey: Equatable {
+        let chip: StatusChip
+        let results: Set<String>
+        let revision: Int
+    }
+
+    private var filteredResultIds: Set<String> {
+        statusChip == .all ? search.results : chipFilteredIds
+    }
 
     var body: some View {
         NavigationStack {
@@ -40,6 +63,32 @@ struct SearchView: View {
             .onChange(of: plus.isPlus) { _, _ in search.run() }
             .onChange(of: search.choices) { _, _ in fieldFocused = false }
             .onAppear { search.load() }
+            .task(id: ChipFilterKey(chip: statusChip, results: search.results, revision: gallery.revision)) {
+                let chip = statusChip
+                let results = search.results
+                guard chip != .all, !results.isEmpty else {
+                    chipFilteredIds = results
+                    chipFiltering = false
+                    return
+                }
+                chipFiltering = true
+                let entries = gallery.entries
+                let matched = await Task.detached(priority: .userInitiated) { () -> Set<String> in
+                    var out = Set<String>()
+                    for e in entries where results.contains(e.id) {
+                        switch chip {
+                        case .all: out.insert(e.id)
+                        case .cloudOnly: if e.isCloudOnly { out.insert(e.id) }
+                        case .notBackedUp: if [.phoneOnly, .waiting, .failed].contains(e.badge) { out.insert(e.id) }
+                        case .favorites: if e.asset?.isFavorite == true || e.item?.favorite == true { out.insert(e.id) }
+                        }
+                    }
+                    return out
+                }.value
+                guard !Task.isCancelled else { return }
+                chipFilteredIds = matched
+                chipFiltering = false
+            }
             .sheet(isPresented: $showPlusPaywall) { PlusPaywallView(context: .smartSearch) }
         }
     }
@@ -95,7 +144,50 @@ struct SearchView: View {
                                ? "Try a place, a month or year, or something in the photo."
                                : "Try a place, a month or year, or a kind of photo.")
         } else {
-            GalleryView(filter: .matching(title: search.query, ids: search.results), embedInNavigation: false)
+            let ids = filteredResultIds
+            VStack(spacing: 0) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.15)) { oldestFirst.toggle() }
+                        } label: {
+                            Label(oldestFirst ? "Oldest" : "Newest", systemImage: oldestFirst ? "arrow.up" : "arrow.down")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(DS.ColorToken.brandSoft, in: Capsule())
+                                .foregroundStyle(DS.ColorToken.brand)
+                        }
+                        .buttonStyle(.plain)
+
+                        ForEach(StatusChip.allCases) { chip in
+                            let on = statusChip == chip
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.15)) { statusChip = chip }
+                            } label: {
+                                Text(chip.rawValue)
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
+                                    .background(on ? DS.ColorToken.brand : Color.secondary.opacity(0.12), in: Capsule())
+                                    .foregroundStyle(on ? .white : .primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                }
+                if ids.isEmpty && chipFiltering {
+                    Color.clear.frame(maxHeight: .infinity)
+                } else if ids.isEmpty {
+                    EmptyStateView(systemImage: "line.3.horizontal.decrease.circle", title: "No Matching Photos",
+                                   message: "No results match “\(statusChip.rawValue)”. Tap All to see every match.")
+                        .frame(maxHeight: .infinity)
+                } else {
+                    GalleryView(filter: .matching(title: search.query, ids: ids), embedInNavigation: false, oldestFirst: oldestFirst)
+                }
+            }
         }
     }
 }

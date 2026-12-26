@@ -130,11 +130,12 @@ class TdClient(private val config: TelegramConfig?, private val keys: DatabaseKe
         while (System.currentTimeMillis() < deadline) {
             val step = _auth.value
             val current = synchronized(lock) { client }
-            val needsRetry = current != null && synchronized(lock) { current in failedParamsClients }
             when (step) {
                 AuthStep.Starting, AuthStep.LoggingOut, AuthStep.Closed -> {
                     if (step == AuthStep.Closed && current == null) start()
-                    if (step == AuthStep.Starting && needsRetry && current != null) setParameters(current)
+                    if (step == AuthStep.Starting && current != null && synchronized(lock) { current in failedParamsClients }) {
+                        setParameters(current)
+                    }
                     delay(100)
                 }
                 else -> return

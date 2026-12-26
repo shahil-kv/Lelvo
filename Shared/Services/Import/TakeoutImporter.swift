@@ -197,6 +197,7 @@ final class TakeoutImporter: ObservableObject {
     nonisolated let env: AppEnvironment
     nonisolated private let control = ImportRunControl()
     private var runTask: Task<Void, Never>?
+    private var isClearing = false
 
     /// Nonisolated so `AppEnvironment` can create it during launch. The type stays on the main actor after this returns.
     nonisolated init(environment: AppEnvironment) {
@@ -206,7 +207,7 @@ final class TakeoutImporter: ObservableObject {
     }
 
     func add(urls: [URL]) async throws {
-        guard state != .importing else { throw ImportFailure("Pause the import before adding files.") }
+        guard !isClearing, state != .importing else { throw ImportFailure("Pause the import before adding files.") }
         state = .cataloguing
         message = nil
         do {
@@ -220,7 +221,7 @@ final class TakeoutImporter: ObservableObject {
     }
 
     func start() {
-        guard state != .importing, state != .cataloguing else { return }
+        guard !isClearing, state != .importing, state != .cataloguing else { return }
         runTask?.cancel()
         let epoch = control.beginRun()
         state = .importing
@@ -271,16 +272,23 @@ final class TakeoutImporter: ObservableObject {
         try await rebuild(updateState: true)
     }
 
-    func clear() async {
-        runTask?.cancel()
+    func clear() async throws {
+        guard !isClearing else { return }
+        isClearing = true
+        defer { isClearing = false }
+        control.pause()
+        let active = runTask
+        runTask = nil
+        active?.cancel()
+        await active?.value
         _ = control.beginRun()
         setAwake(false)
         clearLanes()
+        let store = env.store
+        try await Task.detached { try store.clearImport() }.value
         TakeoutImportMemory.allFilesAdded = false
         TakeoutImportMemory.notMedia = 0
         TakeoutImportMemory.notes = []
-        let store = env.store
-        await Task.detached { try? store.clearImport() }.value
         counts = [:]
         notMedia = 0
         allFilesAdded = false
@@ -376,8 +384,11 @@ final class TakeoutImporter: ObservableObject {
         let previous = try env.store.importItems(status: nil)
         let previousByKey = Dictionary(previous.map { ($0.0.key, $0.0) }, uniquingKeysWith: { a, _ in a })
         let imported = TakeoutPlanner.importedKeys(previous)
+        // Folder/drive imports have no Takeout JSON sidecars waiting in another zip, so only folder-only queues
+        // resolve missing EXIF dates immediately without finalizing an incomplete multi-zip Takeout export.
+        let folderOnly = !records.isEmpty && records.allSatisfy { $0.kind != "zip" }
         let plan = TakeoutPlanner.plan(entries: entries, sidecars: sidecars, albumTitles: albums,
-                                       allFilesAdded: TakeoutImportMemory.allFilesAdded, alreadyImportedKeys: imported)
+                                       allFilesAdded: TakeoutImportMemory.allFilesAdded || folderOnly, alreadyImportedKeys: imported)
         let saving = plan.items.compactMap { item -> TakeoutPlannedItem? in
             if let old = previousByKey[item.key], Self.touches(old, missing: missing) { return nil }
             guard !Self.touches(item, missing: missing) else { return nil }
@@ -470,9 +481,22 @@ final class TakeoutImporter: ObservableObject {
             let accessed = url.startAccessingSecurityScopedResource()
             defer { if accessed { url.stopAccessingSecurityScopedResource() } }
             let source = try OpenedImport.open(url: url, id: UUID().uuidString.lowercased())
-            // Two copies of the same zip (same name and size) are one source. Folders can share a name.
+            // Two copies of the same zip (same name and size) are one source.
             if source.kind == "zip", seen.contains(where: { $0.kind == "zip" && $0.name == source.name && $0.size == source.byteCount }) {
                 continue
+            }
+            // Two copies of the exact same folder path are one source (different folders with the same name still both stay).
+            if source.kind == "folder" {
+                let targetPath = url.resolvingSymlinksInPath().standardizedFileURL.path
+                let alreadyAdded = seen.contains { existing in
+                    guard existing.kind == "folder", existing.name == source.name else { return false }
+                    var stale = false
+                    guard let existingURL = try? URL(resolvingBookmarkData: existing.bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) else {
+                        return false
+                    }
+                    return existingURL.resolvingSymlinksInPath().standardizedFileURL.path == targetPath
+                }
+                if alreadyAdded { continue }
             }
             let bookmark = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
             let record = ImportSourceRecord(id: source.id, kind: source.kind, name: source.name, bookmark: bookmark,
@@ -684,10 +708,11 @@ final class TakeoutImporter: ObservableObject {
         }
         let fileDate = info.takenAt ?? videoInfo?.takenAt
         let fileZone = info.takenAt != nil ? info.tzMinutes : videoInfo?.tzMinutes
-        // The zip's own stamp, and only once the user has said every file is here (or this upload already started).
+        // Folder/drive items have no Takeout JSON sidecar waiting in another zip; zip items wait until confirmed.
+        let isFolderItem = sources.byID[planned.primary.sourceId]?.kind != "zip"
         guard let choice = TakeoutDateChoice.choose(
             google: planned.sidecar?.takenAt, file: fileDate, zipModified: planned.primary.entry.modified,
-            allFilesAdded: TakeoutImportMemory.allFilesAdded, alreadyUploading: status == .uploading) else {
+            allFilesAdded: TakeoutImportMemory.allFilesAdded || isFolderItem, alreadyUploading: status == .uploading) else {
             try env.store.setImportStatus(key: key, status: .waitingForDetails, itemId: storedId, error: nil)
             return
         }
@@ -697,6 +722,10 @@ final class TakeoutImporter: ObservableObject {
 
         let place = Self.place(sidecar: planned.sidecar, file: info)
         let id = existing?.id ?? storedId ?? UUID().uuidString.lowercased()
+        // Capture full hashes saved from any earlier partial attempt before overwriting them below, so we never
+        // reuse previously uploaded parts if a local folder file changed on disk between attempts.
+        var previousHashes = existing?.roleHashes ?? [:]
+        if let prev = existing?.sha256, !prev.isEmpty, previousHashes["o"] == nil { previousHashes["o"] = prev }
         var item = existing ?? MediaItem(id: id, localIdentifier: nil, sha256: primaryHash, filename: filename,
                                          kind: planned.kind, creationDate: date, latitude: place?.0, longitude: place?.1,
                                          pixelWidth: info.width, pixelHeight: info.height,
@@ -799,10 +828,21 @@ final class TakeoutImporter: ObservableObject {
             if !control.allows(epoch) { throw CancellationError() }
             let base = sentBefore
             let role = resource.role
+            var existingParts = item.parts(role)
+            var resumePoint = item.uploadResume?[role]
+            if !existingParts.isEmpty, let prevHash = previousHashes[role], prevHash != resource.meta.h {
+                if let location = env.library.location, let provider = env.uploader.storage?(location) {
+                    try? await provider.delete(existingParts.map(\.ref))
+                }
+                existingParts = []
+                resumePoint = nil
+                try store.update(id: itemId) { $0.setParts([], role: role, expected: 0, resume: nil) }
+                appLog("Restarting import upload of \(role) for \(filename): content changed since last attempt")
+            }
             let parts = try await env.uploader.upload(
                 itemId: itemId, resource: resource, encrypted: item.encrypted,
                 thumbnail: (thumbURL, thumbSize.0, thumbSize.1),
-                existing: item.parts(role), resume: item.uploadResume?[role],
+                existing: existingParts, resume: resumePoint,
                 checkpoint: { parts, expected, resume in
                     try store.update(id: itemId) { $0.setParts(parts, role: role, expected: expected, resume: resume) }
                 },
@@ -885,6 +925,8 @@ final class TakeoutImporter: ObservableObject {
         let place = Self.place(sidecar: sidecar, file: info)
         let size = try CloudUploader.size(of: url)
         let id = prior?.id ?? UUID().uuidString.lowercased()
+        var previousHashes = prior?.roleHashes ?? [:]
+        if let prev = prior?.sha256, !prev.isEmpty, previousHashes["o"] == nil { previousHashes["o"] = prev }
         var item = prior ?? MediaItem(id: id, localIdentifier: nil, sha256: hash, filename: name, kind: kind,
                                       creationDate: date, latitude: place?.0, longitude: place?.1,
                                       pixelWidth: info.width, pixelHeight: info.height,
@@ -944,10 +986,21 @@ final class TakeoutImporter: ObservableObject {
             if !control.allows(epoch) { throw CancellationError() }
             let base = sentBefore
             let role = resource.role
+            var existingParts = item.parts(role)
+            var resumePoint = item.uploadResume?[role]
+            if !existingParts.isEmpty, let prevHash = previousHashes[role], prevHash != resource.meta.h {
+                if let location = env.library.location, let provider = env.uploader.storage?(location) {
+                    try? await provider.delete(existingParts.map(\.ref))
+                }
+                existingParts = []
+                resumePoint = nil
+                try store.update(id: itemId) { $0.setParts([], role: role, expected: 0, resume: nil) }
+                appLog("Restarting import upload of \(role) for \(name): content changed since last attempt")
+            }
             let parts = try await env.uploader.upload(
                 itemId: itemId, resource: resource, encrypted: item.encrypted,
                 thumbnail: (thumbURL, thumbSize.0, thumbSize.1),
-                existing: item.parts(role), resume: item.uploadResume?[role],
+                existing: existingParts, resume: resumePoint,
                 checkpoint: { parts, expected, resume in
                     try store.update(id: itemId) { $0.setParts(parts, role: role, expected: expected, resume: resume) }
                 },

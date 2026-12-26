@@ -168,6 +168,7 @@ struct MacViewer: View {
         .onDisappear {
             removeSwipeMonitor()
             videos.closeAll()
+            VisibleVideoPreloader.shared.setViewerOpen(false)
         }
     }
 
@@ -175,7 +176,7 @@ struct MacViewer: View {
 
     /// Hero zoom from the tile (like Photos), then the real page fades in underneath.
     private func open(in container: CGRect) {
-        VisibleVideoPreloader.shared.cancel()
+        VisibleVideoPreloader.shared.setViewerOpen(true)
         // Start fetching a cloud video during the zoom animation instead of after it.
         if let entry = current, entry.isCloudOnly, let item = entry.item, item.kind == .video, item.isViewableFromCloud {
             let role = VideoPlayback.role(VideoPlayback.initialQuality(for: item), for: item)

@@ -227,7 +227,7 @@ struct NativePhotoGrid: UIViewRepresentable {
             }
             let header = UICollectionView.SupplementaryRegistration<PhotoSectionHeader>(elementKind: UICollectionView.elementKindSectionHeader) { [weak self] view, _, ip in
                 guard let self, let id = self.sectionIds[safe: ip.section], let s = self.sections[id] else { return }
-                view.configure(title: s.title, count: s.entries.count, large: self.parent.grouping != .day)
+                self.configureHeader(view, section: s)
             }
             let ds = UICollectionViewDiffableDataSource<String, String>(collectionView: cv) { cv, ip, id in
                 cv.dequeueConfiguredReusableCell(using: cell, for: ip, item: id)
@@ -282,20 +282,30 @@ struct NativePhotoGrid: UIViewRepresentable {
         }
 
         private func apply(_ list: [GallerySection], in cv: UICollectionView, keepTopTile: Bool) {
-            GridSnapshot.build(list, task: &snapshotBuild) { [weak self] built in
+            GridSnapshot.build(list, existingSectionIds: keepTopTile ? [] : sectionIds, existingSections: keepTopTile ? [:] : sections, task: &snapshotBuild) { [weak self] built in
                 guard let self else { return }
                 // Taken here, not when the build started: a large library builds in the background, and the user may
                 // have scrolled since.
                 let keep = keepTopTile ? self.screenPosition(of: self.topVisibleItem(cv), in: cv) : nil
-                self.entries = built.entries
-                self.sections = built.sections
-                self.sectionIds = built.sectionIds
-                self.dataSource?.apply(built.snapshot, animatingDifferences: false)
-                self.restore(keep, in: cv)
-                self.refreshMarks(cv, force: true)
-                // Same ids with new content (e.g. a backup finished): update visible tiles and headers in place.
-                self.refreshVisible()
-                self.preloadVisibleVideos()
+                let applyChanges = {
+                    self.entries = built.entries
+                    self.sections = built.sections
+                    self.sectionIds = built.sectionIds
+                    if let snapshot = built.snapshot {
+                        self.dataSource?.apply(snapshot, animatingDifferences: false)
+                    }
+                    self.restore(keep, in: cv)
+                    self.refreshMarks(cv, force: true)
+                    // Same ids with new content (e.g. a backup finished): update visible tiles and headers in place.
+                    self.refreshVisible()
+                    self.preloadVisibleVideos()
+                }
+                if keepTopTile {
+                    // Smooth cross-dissolve when Day ↔ Month headers regroup after a pinch, instead of a jarring snap.
+                    UIView.transition(with: cv, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction], animations: applyChanges)
+                } else {
+                    applyChanges()
+                }
             }
         }
 
@@ -309,8 +319,34 @@ struct NativePhotoGrid: UIViewRepresentable {
             for ip in cv.indexPathsForVisibleSupplementaryElements(ofKind: UICollectionView.elementKindSectionHeader) {
                 guard let header = cv.supplementaryView(forElementKind: UICollectionView.elementKindSectionHeader, at: ip) as? PhotoSectionHeader,
                       let id = ids[safe: ip.section], let s = sections[id] else { continue }
-                header.configure(title: s.title, count: s.entries.count, large: parent.grouping != .day)
+                configureHeader(header, section: s)
             }
+        }
+
+        private func configureHeader(_ header: PhotoSectionHeader, section s: GallerySection) {
+            let activeSelection = swipe?.selection ?? parent.selection
+            let allSelected = !s.entries.isEmpty && s.entries.allSatisfy { activeSelection.contains($0.id) }
+            header.configure(
+                title: s.title,
+                count: s.entries.count,
+                large: parent.grouping != .day,
+                selecting: parent.selecting,
+                allSelected: allSelected,
+                onToggleSelect: { [weak self] in
+                    guard let self else { return }
+                    let sectionIds = s.entries.map(\.id)
+                    var next = self.parent.selection
+                    if sectionIds.allSatisfy({ next.contains($0) }) {
+                        next.subtract(sectionIds)
+                    } else {
+                        next.formUnion(sectionIds)
+                    }
+                    Haptics.selection()
+                    self.parent.selection = next
+                    if let cv = self.collectionView { self.syncSelection(cv) }
+                    self.refreshVisible()
+                }
+            )
         }
 
         /// SwiftUI owns the selection; mirror it into the collection view (selectItem doesn't call the delegate).
@@ -667,10 +703,19 @@ struct NativePhotoGrid: UIViewRepresentable {
             }
         }
 
-        /// The date at the top of the screen, from the layout rather than whichever cells happen to be visible.
+        private static let scrubberMonthFormat: DateFormatter = {
+            let f = DateFormatter()
+            f.setLocalizedDateFormatFromTemplate("MMM yyyy")
+            return f
+        }()
+
+        /// The month and year at the scrubber handle's vertical position (top of screen at the start, bottom at the end),
+        /// from the layout rather than whichever cells happen to be visible.
         private func topSectionTitle(_ scrollView: UIScrollView) -> String {
             guard !sectionIds.isEmpty, let cv = scrollView as? UICollectionView else { return "" }
-            let y = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+            let visibleHeight = max(0, scrollView.bounds.height - scrollView.adjustedContentInset.top - scrollView.adjustedContentInset.bottom)
+            let fraction = min(max(parent.motion.fraction, 0), 1)
+            let y = scrollView.contentOffset.y + scrollView.adjustedContentInset.top + fraction * visibleHeight
             // Only sections the collection view already has: a scroll can arrive (a safe area change, an album's cover
             // going under the bars) while a new snapshot is still being applied, and asking UIKit for a header past its
             // last section aborts the app.
@@ -684,8 +729,11 @@ struct NativePhotoGrid: UIViewRepresentable {
                 )?.frame else { break }
                 if frame.minY <= y { found = mid; lo = mid + 1 } else { hi = mid - 1 }
             }
-            guard let id = sectionIds[safe: found] else { return "" }
-            return sections[id]?.title ?? ""
+            guard let id = sectionIds[safe: found], let section = sections[id] else { return "" }
+            if let date = section.entries.first?.date {
+                return Self.scrubberMonthFormat.string(from: date)
+            }
+            return section.title
         }
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -1068,6 +1116,12 @@ private final class ViewerOverlayController: UIViewController, UIGestureRecogniz
                 openAnimator?.stopAnimation(true)
                 finishOpenMorph()
             }
+            // Hide the destination tile while dragging (like Apple Photos) so the photo peels cleanly out of its slot.
+            if let cell = targetAnchor()?.cell {
+                hiddenCell?.alpha = 1
+                hiddenCell = cell
+                cell.alpha = 0
+            }
             NotificationCenter.default.post(name: .viewerWillClose, object: "swipe down")
         case .changed:
             let t = pan.translation(in: view)
@@ -1075,7 +1129,7 @@ private final class ViewerOverlayController: UIViewController, UIGestureRecogniz
             let tx = t.x * 0.65
             let scale = max(0.72, 1 - ty / 900)
             hosting.view.transform = CGAffineTransform(translationX: tx, y: ty).scaledBy(x: scale, y: scale)
-            backdrop.alpha = max(0.12, 1 - ty / 450)
+            backdrop.alpha = max(0, 1 - ty / 360)
         case .ended, .cancelled, .failed:
             let ty = max(0, pan.translation(in: view).y)
             let vy = pan.velocity(in: view).y
@@ -1086,6 +1140,10 @@ private final class ViewerOverlayController: UIViewController, UIGestureRecogniz
                 let snap = UIViewPropertyAnimator(duration: 0.24, dampingRatio: 0.88) { [weak self] in
                     self?.hosting.view.transform = .identity
                     self?.backdrop.alpha = 1
+                }
+                snap.addCompletion { [weak self] _ in
+                    self?.hiddenCell?.alpha = 1
+                    self?.hiddenCell = nil
                 }
                 snap.startAnimation()
             }
@@ -1318,24 +1376,40 @@ extension EnvironmentValues {
 final class PhotoSectionHeader: UICollectionReusableView {
     private let title = UILabel()
     private let count = UILabel()
+    private let selectButton = UIButton(type: .system)
+    private var onToggleSelect: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         count.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
         count.textColor = .secondaryLabel
+        selectButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        selectButton.addTarget(self, action: #selector(handleSelectTap), for: .touchUpInside)
+        selectButton.isHidden = true
         addSubview(title)
         addSubview(count)
-        isAccessibilityElement = true
-        accessibilityTraits = .header
+        addSubview(selectButton)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func configure(title text: String, count n: Int, large: Bool) {
+    @objc private func handleSelectTap() {
+        onToggleSelect?()
+    }
+
+    func configure(title text: String, count n: Int, large: Bool, selecting: Bool = false, allSelected: Bool = false, onToggleSelect: (() -> Void)? = nil) {
         title.text = text
         title.font = large ? UIFont.systemFont(ofSize: 20, weight: .bold) : .preferredFont(forTextStyle: .headline)
         count.text = n.formatted()
-        accessibilityLabel = "\(text), \(n) \(n == 1 ? "item" : "items")"
+        count.isHidden = selecting
+        selectButton.isHidden = !selecting
+        self.onToggleSelect = onToggleSelect
+        if selecting {
+            selectButton.setTitle(allSelected ? "Deselect" : "Select All", for: .normal)
+            selectButton.accessibilityLabel = "\(allSelected ? "Deselect" : "Select all") in \(text)"
+        }
+        title.accessibilityTraits = .header
+        title.accessibilityLabel = "\(text), \(n) \(n == 1 ? "item" : "items")"
         setNeedsLayout()
     }
 
@@ -1343,8 +1417,12 @@ final class PhotoSectionHeader: UICollectionReusableView {
         super.layoutSubviews()
         title.sizeToFit()
         count.sizeToFit()
+        selectButton.sizeToFit()
         title.frame.origin = CGPoint(x: 14, y: bounds.height - title.frame.height - 8)
         count.frame.origin = CGPoint(x: bounds.width - count.frame.width - 14, y: title.frame.maxY - count.frame.height - 1)
+        let btnW = max(selectButton.bounds.width + 8, 44)
+        let btnH = max(selectButton.bounds.height, 34)
+        selectButton.frame = CGRect(x: bounds.width - btnW - 10, y: title.frame.midY - btnH / 2, width: btnW, height: btnH)
     }
 }
 

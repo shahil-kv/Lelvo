@@ -1,4 +1,5 @@
 import SwiftUI
+import ImageIO
 import Photos
 import PhotosUI
 import LelvoCore
@@ -9,10 +10,13 @@ struct GalleryView: View {
     /// Opened from Collections as an album: its cover, dates and counts above the photos, with Play and Map, like
     /// Ente's album page. Not for search results or the timeline.
     var showsAlbumHeader = false
+    /// Reverses chronological order for search results when the user chooses Oldest first.
+    var oldestFirst = false
 
     @EnvironmentObject private var model: GalleryModel
     @EnvironmentObject private var app: AppModel
     @ObservedObject private var restore = RestoreActivity.shared
+    @ObservedObject private var backup = BackupActivity.shared
     @AppStorage(Prefs.Key.gridColumns) private var columns = 4
     @State private var selecting = false
     @State private var selection = Set<String>()
@@ -23,7 +27,7 @@ struct GalleryView: View {
     @State private var confirmDelete = false
     @State private var addingToAlbum = false
     /// The album this screen shows, when it's one photos can be taken out of (not a smart album such as Videos).
-    @State private var removableAlbum: String?
+    @State private var removableAlbum: (title: String, localId: String?, cloudKey: String?)?
     @State private var showLegend = false
     @AppStorage("backupCardDismissed") private var backupCardDismissed = false
     @State private var showSaveAll = false
@@ -48,10 +52,14 @@ struct GalleryView: View {
     private var activeFilter: GalleryFilter? { filter ?? menuFilter }
 
     private var grouping: GalleryModel.Grouping { GalleryModel.Grouping(columns: columns) }
-    /// The timeline is already grouped by the model; filtered views (albums, Videos…) are computed once per
-    /// library change off the main thread instead of on every render.
-    private var entries: [GalleryEntry] { shown?.entries ?? (activeFilter == nil ? model.entries : filtered.entries) }
-    private var sections: [GallerySection] { shown?.sections ?? (activeFilter == nil ? model.sections : filtered.sections) }
+    /// The timeline is already grouped by the model; filtered views (albums, Videos, search results…) are computed
+    /// once per library/order change off the main thread instead of on every render.
+    private var entries: [GalleryEntry] {
+        shown?.entries ?? (activeFilter == nil ? model.entries : filtered.entries)
+    }
+    private var sections: [GallerySection] {
+        shown?.sections ?? (activeFilter == nil ? model.sections : filtered.sections)
+    }
     @State private var filtered: (entries: [GalleryEntry], sections: [GallerySection]) = ([], [])
     /// O(1) lookup by entry id so `selectedEntries` never scans a 50k-item library on every render.
     @State private var entryById: [String: GalleryEntry] = [:]
@@ -62,7 +70,7 @@ struct GalleryView: View {
     @State private var playingAlbum: MemoriesModel.Card?
     @State private var showingAlbumMap = false
 
-    private struct FilterKey: Equatable { let revision: Int; let grouping: GalleryModel.Grouping; let size: Int; let takenOut: Int; let menu: GalleryFilter? }
+    private struct FilterKey: Equatable { let revision: Int; let grouping: GalleryModel.Grouping; let size: Int; let takenOut: Int; let menu: GalleryFilter?; let oldestFirst: Bool }
     /// Entries taken out of this album here. The album filter holds the Photos ids it opened with, so without this
     /// they would stay on screen until the album is opened again.
     @State private var takenOut: Set<String> = []
@@ -177,7 +185,7 @@ struct GalleryView: View {
             }
         }
         .task { if !model.loaded { await model.reload() } }
-        .task(id: FilterKey(revision: model.revision, grouping: grouping, size: filterSize, takenOut: takenOut.count, menu: menuFilter)) {
+        .task(id: FilterKey(revision: model.revision, grouping: grouping, size: filterSize, takenOut: takenOut.count, menu: menuFilter, oldestFirst: oldestFirst)) {
             let filter = self.activeFilter
             let folder = LockedFolderStore.shared
             let source: [GalleryEntry] = {
@@ -189,6 +197,7 @@ struct GalleryView: View {
             let grouping = self.grouping
             let takenOut = self.takenOut
             let wantsHeader = showsAlbumHeader
+            let reverseOrder = oldestFirst
 
             // Locked Folder is small and runs right after Face ID — build synchronously so the grid appears
             // on the very first frame with zero lag or "Nothing here yet" flash (matching Apple Photos Hidden).
@@ -204,12 +213,29 @@ struct GalleryView: View {
             }
 
             let result = await Task.detached(priority: .userInitiated) { () -> ([GalleryEntry], [GallerySection], [String: GalleryEntry], AlbumHeaderFacts?) in
-                let list = filter.map { f in source.filter { f.matches($0) && !takenOut.contains($0.id) } } ?? source
+                var list: [GalleryEntry]
+                var sections: [GallerySection]
+                if case .recentlySaved(let order)? = filter {
+                    var byLocalId: [String: GalleryEntry] = [:]
+                    byLocalId.reserveCapacity(source.count)
+                    for e in source where !takenOut.contains(e.id) {
+                        if let localId = e.asset?.localIdentifier { byLocalId[localId] = e }
+                    }
+                    list = order.compactMap { byLocalId[$0] }
+                    sections = list.isEmpty ? [] : [GallerySection(id: "recentlySaved", title: "", entries: list)]
+                } else {
+                    list = filter.map { f in source.filter { f.matches($0) && !takenOut.contains($0.id) } } ?? source
+                    sections = filter == nil ? [] : GalleryModel.group(list, grouping: grouping)
+                }
+                if reverseOrder {
+                    list.reverse()
+                    sections = sections.reversed().map { GallerySection(id: $0.id, title: $0.title, entries: $0.entries.reversed()) }
+                }
                 var index: [String: GalleryEntry] = [:]
                 index.reserveCapacity(list.count)
                 for e in list { index[e.id] = e }
                 let facts = wantsHeader && !list.isEmpty ? AlbumHeaderFacts.make(list) : nil
-                return (list, filter == nil ? [] : GalleryModel.group(list, grouping: grouping), index, facts)
+                return (list, sections, index, facts)
             }.value
             entryById = result.2
             if selecting, !selection.isEmpty {
@@ -232,10 +258,12 @@ struct GalleryView: View {
         .sheet(item: $share) { ActivityView(items: $0.urls).presentationDetents([.medium, .large]) }
         .alert(item: $alert) { a in Alert(title: Text(a.title), message: Text(a.message)) }
         .task(id: filter?.title) {
-            guard case .album(let title, _)? = filter else { removableAlbum = nil; return }
+            guard case .album(let title, _, let cloudKey, let albumId)? = filter else { removableAlbum = nil; return }
             let entries = model.entries
-            let ok = await Task.detached(priority: .utility) { GalleryActions.canRemove(fromAlbum: title, entries: entries) }.value
-            removableAlbum = ok ? title : nil
+            let ok = await Task.detached(priority: .utility) {
+                GalleryActions.canRemove(fromAlbum: title, localAlbumId: albumId, cloudKey: cloudKey, entries: entries)
+            }.value
+            removableAlbum = ok ? (title: title, localId: albumId, cloudKey: cloudKey) : nil
         }
         .sheet(isPresented: $addingToAlbum) {
             AddToAlbumView(count: selection.count) { id, title in Task { await addToAlbum(id, title) } }
@@ -303,7 +331,7 @@ struct GalleryView: View {
 
     private var filterSize: Int {
         switch filter {
-        case .album(_, let ids)?: return ids.count
+        case .album(_, let ids, _, _)?: return ids.count
         // A new search with as many results must still refresh the grid.
         case .matching(_, let ids)?: return ids.hashValue
         case nil: return -1
@@ -316,8 +344,13 @@ struct GalleryView: View {
     /// Changes whenever the sections the grid shows change (library reload, regrouping on pinch, filter results).
     private var gridVersion: Int {
         // Negative so it never matches a library or filter version; even/odd separates unfiltered from filtered.
-        if shown != nil { return -1 - shownVersion }
-        return activeFilter == nil ? model.sectionsRevision * 2 : filteredVersion * 2 + 1
+        let base: Int
+        if shown != nil {
+            base = -1 - shownVersion
+        } else {
+            base = activeFilter == nil ? model.sectionsRevision * 2 : filteredVersion * 2 + 1
+        }
+        return oldestFirst ? (base &* 2) &+ 1_000_003 : base
     }
 
     private var grid: some View {
@@ -367,8 +400,34 @@ struct GalleryView: View {
                 .padding(.vertical, 6)
                 .background(.bar)
                 .animation(Motion.standard, value: restore.showsBanner)
+            } else if filter == nil && backup.isRunning {
+                Button {
+                    app.selectedTab = .backup
+                } label: {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text(backupPillText)
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.regularMaterial, in: Capsule())
+                    .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+                .padding(.bottom, 6)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .animation(Motion.standard, value: backup.isRunning)
+                .accessibilityLabel(backupPillText)
+                .accessibilityHint("Opens the Backup tab")
             }
         }
+    }
+
+    private var backupPillText: String {
+        guard backup.total > 0 else { return "Backing up…" }
+        return "Backing up · \(backup.done.formatted()) of \(backup.total.formatted())"
     }
 
     private var albumHeader: AnyView? {
@@ -597,15 +656,17 @@ struct GalleryView: View {
                     let onDevice = chosen.filter { $0.asset != nil }
                     let backedUp = chosen.compactMap(\.item).filter { $0.status == .backedUp }
                     if !onDevice.isEmpty {
-                        Button("Remove \(onDevice.count.formatted()) from This iPhone", role: .destructive) { Task { await deleteFromDevice(onDevice) } }
+                        Button(backedUp.isEmpty ? "Remove \(onDevice.count.formatted()) from This iPhone" : "Remove \(onDevice.count.formatted()) from iPhone Only (Keep in Cloud)", role: .destructive) {
+                            Task { await deleteFromDevice(onDevice) }
+                        }
                     }
                     if !backedUp.isEmpty {
-                        Button(onDevice.isEmpty ? "Delete \(backedUp.count.formatted()) from Backup" : "Delete \(backedUp.count.formatted()) from Backup Only", role: .destructive) {
+                        Button(onDevice.isEmpty ? "Delete \(backedUp.count.formatted()) from Cloud (30-Day Trash)" : "Delete \(backedUp.count.formatted()) from Cloud Only (Keep on iPhone)", role: .destructive) {
                             Task { await deleteFromBackup(backedUp) }
                         }
                     }
                     if !onDevice.isEmpty && !backedUp.isEmpty {
-                        Button("Delete Everywhere", role: .destructive) { Task { await deleteEverywhere() } }
+                        Button("Delete from iPhone & Cloud", role: .destructive) { Task { await deleteEverywhere() } }
                     }
                     Button("Cancel", role: .cancel) {}
                 } message: {
@@ -651,7 +712,28 @@ struct GalleryView: View {
                     Label("Add to Album", systemImage: "rectangle.stack.badge.plus")
                 }
                 .disabled(chosen.isEmpty)
+                if chosen.contains(where: { !$0.isVideo }) {
+                    Button {
+                        busyTask?.cancel()
+                        busyTask = Task { await shareSelection(chosen, stripLocation: true) }
+                    } label: {
+                        Label("Share Without Location", systemImage: "location.slash")
+                    }
+                }
                 if let album = removableAlbum, !chosen.isEmpty {
+                    if chosen.count == 1, let pick = chosen.first {
+                        Button {
+                            let coverKey = pick.item?.id ?? pick.id
+                            let rowId = "\(AlbumsView.userAlbumSymbol)|\(album.title)\(album.localId.map { "|\($0)" } ?? "")"
+                            Prefs.setAlbumCover(coverKey, for: rowId)
+                            NotificationCenter.default.post(name: .albumsChanged, object: nil)
+                            Haptics.success()
+                            ToastCenter.shared.show(.success, "Album cover updated")
+                            endSelecting()
+                        } label: {
+                            Label("Set as Album Cover", systemImage: "photo.artframe")
+                        }
+                    }
                     Button { Task { await removeFromAlbum(chosen, album) } } label: {
                         Label("Remove from Album", systemImage: "rectangle.stack.badge.minus")
                     }
@@ -781,24 +863,78 @@ struct GalleryView: View {
         PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: top)
     }
 
-    private func shareSelection(_ entries: [GalleryEntry]) async {
-        busyMessage = "Preparing 1 of \(entries.count)…"
+    private enum LocationStripError: LocalizedError {
+        case unsupportedVideo
+        case failed
+
+        var errorDescription: String? {
+            switch self {
+            case .unsupportedVideo:
+                return "Location can't be removed from videos yet."
+            case .failed:
+                return "Couldn't remove location metadata from this photo. Free up a little space and try again."
+            }
+        }
+    }
+
+    private func shareSelection(_ entries: [GalleryEntry], stripLocation: Bool = false) async {
+        busyMessage = stripLocation ? "Removing location (1 of \(entries.count))…" : "Preparing 1 of \(entries.count)…"
         defer { busyMessage = nil; busyTask = nil }
         var urls: [URL] = []
         var skipped = 0
+        var skippedVideos = 0
         for (i, entry) in entries.enumerated() {
             if Task.isCancelled { return }
-            busyMessage = "Preparing \(i + 1) of \(entries.count)…"
-            do { urls.append(try await GalleryActions.shareableFile(for: entry)) }
+            if stripLocation && entry.isVideo {
+                skippedVideos += 1
+                continue
+            }
+            busyMessage = stripLocation ? "Removing location (\(i + 1) of \(entries.count))…" : "Preparing \(i + 1) of \(entries.count)…"
+            do {
+                var url = try await GalleryActions.shareableFile(for: entry)
+                if stripLocation {
+                    url = try await Task.detached(priority: .userInitiated) {
+                        try Self.stripGPS(from: url)
+                    }.value
+                }
+                urls.append(url)
+            }
             catch is CancellationError { return }
             catch { skipped += 1 }
         }
         if Task.isCancelled { return }
         if !urls.isEmpty { share = ShareItems(urls: urls) }
-        if skipped > 0 {
-            alert = GalleryAlert(title: "Some items weren't shared",
-                                 message: "\(skipped) item(s) couldn't be downloaded. Check your connection and try again.")
+        if skippedVideos > 0 || skipped > 0 {
+            var parts: [String] = []
+            if skippedVideos > 0 {
+                parts.append("\(skippedVideos) video(s) were left out because location can't be removed from videos yet.")
+            }
+            if skipped > 0 {
+                parts.append(stripLocation
+                             ? "\(skipped) photo(s) couldn't have location removed."
+                             : "\(skipped) item(s) couldn't be downloaded. Check your connection and try again.")
+            }
+            alert = GalleryAlert(title: urls.isEmpty ? "Nothing was shared" : "Some items weren't shared",
+                                 message: parts.joined(separator: " "))
         }
+    }
+
+    private nonisolated static func stripGPS(from sourceURL: URL) throws -> URL {
+        guard let src = CGImageSourceCreateWithURL(sourceURL as CFURL, nil),
+              let uti = CGImageSourceGetType(src) else { throw LocationStripError.failed }
+        let ext = sourceURL.pathExtension.isEmpty ? "jpg" : sourceURL.pathExtension
+        let base = sourceURL.deletingPathExtension().lastPathComponent
+        let destURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(base)-noloc-\(UUID().uuidString.prefix(6)).\(ext)")
+        guard let dst = CGImageDestinationCreateWithURL(destURL as CFURL, uti, 1, nil) else {
+            throw LocationStripError.failed
+        }
+        CGImageDestinationAddImageFromSource(dst, src, 0, [kCGImagePropertyGPSDictionary: kCFNull as Any] as CFDictionary)
+        guard CGImageDestinationFinalize(dst) else {
+            try? FileManager.default.removeItem(at: destURL)
+            throw LocationStripError.failed
+        }
+        return destURL
     }
 
     private func download(_ entries: [GalleryEntry]) async {
@@ -930,16 +1066,17 @@ struct GalleryView: View {
         }
     }
 
-    private func removeFromAlbum(_ chosen: [GalleryEntry], _ title: String) async {
+    private func removeFromAlbum(_ chosen: [GalleryEntry], _ album: (title: String, localId: String?, cloudKey: String?)) async {
+        let title = album.title
         busyMessage = "Removing from \(title)…"
         defer { busyMessage = nil }
         do {
-            let removed = try await GalleryActions.removeFromAlbum(chosen, title: title)
+            let removed = try await GalleryActions.removeFromAlbum(chosen, title: title, localAlbumId: album.localId, cloudKey: album.cloudKey)
             Haptics.success()
             endSelecting()
             // Same rule as GalleryActions: on this device, or a library member of the album.
-            let name = MetaLog.albumName(title)
-            takenOut.formUnion(chosen.filter { e in e.asset != nil || name.map { e.item?.albums?.contains($0) == true } == true }.map(\.id))
+            let targetKey = MetaLog.albumName(album.cloudKey ?? title)
+            takenOut.formUnion(chosen.filter { e in e.asset != nil || targetKey.map { e.item?.albums?.contains($0) == true } == true }.map(\.id))
             if removed < chosen.count {
                 alert = GalleryAlert(title: "Removed \(removed.formatted()) from “\(title)”",
                                      message: "The others are still backing up. Remove them once they're in \(StorageWords.current.yourLibrary).")
@@ -969,98 +1106,107 @@ struct GalleryView: View {
     }
 }
 
-/// The only scroll bar: a slim handle on the trailing edge. It follows the scroll position, and dragging it moves
-/// through the timeline by the same amount, with the date tucked against the handle (like Photos).
+/// The only scroll bar: a slim pill tucked against the trailing edge while scrolling so stray right-edge touches
+/// never hijack the grid. Hold the handle briefly to expand it and scrub smoothly through the timeline.
 struct DateScrubber: View {
     let motion: GridMotion
     var onJumpToDate: (() -> Void)? = nil
     let jump: (CGFloat) -> Void
     @State private var dragging = false
     @State private var dragFraction: CGFloat = 0
+    @State private var dragStartFraction: CGFloat = 0
+    @State private var dragStartY: CGFloat?
     @State private var lastTitle = ""
     @State private var visible = false
     @State private var hideTask: Task<Void, Never>?
-    /// Year labels for the current marks and track height, made once per change rather than per frame.
-    @State private var ticks: [ScrubberMark] = []
 
-    private let thumbHeight: CGFloat = 44
+    private let idleHeight: CGFloat = 34
+    private let activeHeight: CGFloat = 48
+    private static let trackSpace = "dateScrubberTrack"
 
     var body: some View {
         GeometryReader { geo in
             // The grid draws under the tab bar. Keep the handle in the area above it.
             let bottom = max(geo.safeAreaInsets.bottom, 8)
-            let track = max(geo.size.height - thumbHeight - 8 - bottom, 1)
+            let thumbHeight = dragging ? activeHeight : idleHeight
+            let track = max(geo.size.height - activeHeight - 8 - bottom, 1)
             let f = dragging ? dragFraction : min(max(motion.fraction, 0), 1)
-            Color.clear
-                .contentShape(Rectangle())
-                .overlay(alignment: .topTrailing) {
-                    // Only the trailing edge: ticks and years sit left of the handle, never over the photos' centre.
-                    ZStack(alignment: .topTrailing) {
-                        ForEach(ticks, id: \.year) { mark in
-                            HStack(spacing: 3) {
-                                Text(String(mark.year))
-                                    .font(.caption2)
-                                    .foregroundStyle(Color(uiColor: .secondaryLabel))
-                                    .lineLimit(1)
-                                    .fixedSize()
-                                Capsule().fill(Color(uiColor: .tertiaryLabel)).frame(width: 6, height: 1.5)
-                            }
-                            .offset(y: 8 + thumbHeight / 2 + CGFloat(mark.fraction) * track - 8)
+            let yOffset = 8 + f * track + (activeHeight - thumbHeight) / 2
+            let scrubGesture = LongPressGesture(minimumDuration: 0.14)
+                .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.trackSpace)))
+                .onChanged { value in
+                    guard visible || dragging else { return }
+                    switch value {
+                    case .first(true):
+                        hideTask?.cancel()
+                    case .second(true, let drag):
+                        hideTask?.cancel()
+                        if !dragging {
+                            withAnimation(.spring(response: 0.22, dampingFraction: 0.78)) { dragging = true }
+                            dragStartFraction = min(max(motion.fraction, 0), 1)
+                            dragStartY = drag?.startLocation.y
+                            Haptics.selection()
                         }
-                    }
-                    .padding(.trailing, 34)
-                    .opacity(visible || dragging ? 1 : 0)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                }
-                .onAppear { ticks = makeTicks(track) }
-                .onChange(of: track) { _, t in ticks = makeTicks(t) }
-                .onChange(of: motion.yearMarks) { _, _ in ticks = makeTicks(track) }
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { v in
-                            guard visible || dragging else { return }
-                            if !dragging { dragging = true }
-                            // Finger position on the edge. The handle used to grow sideways to fit the date, which
-                            // moved this coordinate and jumped the grid.
-                            dragFraction = min(max((v.location.y - 8 - thumbHeight / 2) / track, 0), 1)
+                        if let drag {
+                            let startY = dragStartY ?? drag.startLocation.y
+                            if dragStartY == nil { dragStartY = startY }
+                            let delta = (drag.location.y - startY) / track
+                            dragFraction = min(max(dragStartFraction + delta, 0), 1)
                             jump(dragFraction)
                         }
-                        .onEnded { _ in
-                            dragging = false
-                            scheduleHide()
-                        }
-                )
-                .simultaneousGesture(
-                    LongPressGesture(minimumDuration: 0.5).onEnded { _ in
-                        guard let onJumpToDate else { return }
-                        Haptics.press()
-                        onJumpToDate()
+                    default:
+                        break
                     }
-                )
+                }
+                .onEnded { _ in
+                    if dragging {
+                        withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) { dragging = false }
+                    }
+                    dragStartY = nil
+                    scheduleHide()
+                }
+
+            Color.clear
+                .allowsHitTesting(false)
                 .overlay(alignment: .topTrailing) {
                     HStack(spacing: 8) {
                         if dragging, !motion.topTitle.isEmpty {
                             Text(motion.topTitle)
-                                .font(.subheadline.weight(.semibold))
+                                .font(.subheadline.weight(.semibold).monospacedDigit())
                                 .padding(.horizontal, 12).padding(.vertical, 7)
                                 .background(.regularMaterial, in: Capsule())
-                                .transition(.opacity)
+                                .shadow(color: .black.opacity(0.25), radius: 4, y: 1)
+                                .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
+                                .allowsHitTesting(false)
                         }
-                        Capsule()
-                            .fill(.regularMaterial)
-                            .overlay(Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary))
-                            .frame(width: 26, height: thumbHeight)
-                            .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+                        ZStack(alignment: .trailing) {
+                            Capsule()
+                                .fill(.regularMaterial)
+                                .overlay {
+                                    if dragging {
+                                        Image(systemName: "chevron.up.chevron.down")
+                                            .font(.caption2.weight(.bold))
+                                            .foregroundStyle(.secondary)
+                                            .transition(.opacity)
+                                    }
+                                }
+                                .frame(width: dragging ? 28 : 8, height: thumbHeight)
+                                .shadow(color: .black.opacity(dragging ? 0.28 : 0.16), radius: dragging ? 4 : 2, y: 1)
+                        }
+                        // Hit target lives only on the handle itself (never the full rail) so normal grid scrolling
+                        // along the right edge is never interrupted.
+                        .frame(width: dragging ? 36 : 26, height: max(thumbHeight, 44), alignment: .trailing)
+                        .contentShape(Rectangle())
+                        .gesture(scrubGesture)
                     }
-                    .padding(.trailing, 4)
+                    .padding(.trailing, dragging ? 6 : 3)
                     .fixedSize(horizontal: true, vertical: false)
-                    .offset(y: 8 + f * track)
+                    .offset(y: yOffset)
                     .opacity(visible || dragging ? 1 : 0)
-                    .allowsHitTesting(false)
+                    .allowsHitTesting(visible || dragging)
                 }
-                .allowsHitTesting(visible || dragging)
         }
+        .coordinateSpace(name: Self.trackSpace)
         .frame(width: 44)
         .onChange(of: motion.isScrolling) { _, now in
             if now { hideTask?.cancel(); withAnimation(.easeOut(duration: 0.15)) { visible = true } } else { scheduleHide() }
@@ -1071,11 +1217,7 @@ struct DateScrubber: View {
             Haptics.selection()
         }
         .accessibilityLabel("Date scrubber")
-        .accessibilityHint("Drag to jump to a date")
-    }
-
-    private func makeTicks(_ track: CGFloat) -> [ScrubberMark] {
-        ScrubberTicks.make(marks: motion.yearMarks, maxLabels: Int(track / 28))
+        .accessibilityHint("Hold and drag to jump to a date")
     }
 
     private func scheduleHide() {

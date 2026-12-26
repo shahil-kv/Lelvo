@@ -49,11 +49,18 @@ internal object AppLinks {
     const val REPOSITORY = "https://github.com/shahil-kv/Lelvo"
     const val FAQ = "https://github.com/shahil-kv/Lelvo/blob/main/docs/FAQ.md"
     const val PRIVACY = "https://lelvo.app/privacy"
+    const val TERMS = "https://lelvo.app/terms"
     const val LICENSE = "https://www.gnu.org/licenses/gpl-3.0.html"
     const val DEVELOPER_NAME = "Shahil"
     const val DEVELOPER_EMAIL = "support@lelvo.app"
     /** The Lelvo group on Telegram: bugs, ideas and help, read by the founder. */
     const val COMMUNITY = "https://t.me/lelvo_chat"
+    /** The Lelvo community on WhatsApp. */
+    const val WHATSAPP_COMMUNITY = "https://chat.whatsapp.com/D9CeS2TPXwQ5HZU4QgffXi"
+    /** Official Instagram page (tracking params stripped). */
+    const val INSTAGRAM = "https://www.instagram.com/lelvo.app"
+    /** Founder's X profile (tracking params stripped). */
+    const val X_PROFILE = "https://x.com/shahileee"
     /**
      * The template pinned at the top of each topic. A message link opens its topic in Telegram, scrolled to the
      * template, just above where the user pastes. If those pinned messages are ever deleted, these need new numbers.
@@ -266,6 +273,7 @@ internal fun AboutScreen(onFeedback: (Feedback.Kind) -> Unit, onAcknowledgements
         SectionDivider()
         SectionHeader("Legal")
         SettingRow("Privacy policy", icon = R.drawable.ic_lock) { openLink(context, AppLinks.PRIVACY) }
+        SettingRow("Terms of use", icon = R.drawable.ic_description) { openLink(context, AppLinks.TERMS) }
         SectionDivider()
         SectionHeader("Free and open source")
         Text(

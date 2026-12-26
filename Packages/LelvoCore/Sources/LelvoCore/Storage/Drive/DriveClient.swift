@@ -497,9 +497,11 @@ public struct DriveClient: Sendable {
         }
         while true {
             try Task.checkCancellation()
-            try handle.seek(toOffset: UInt64(offset))
             let length = Int(min(Int64(chunkSize), size - offset))
-            let chunk = try handle.read(upToCount: length) ?? Data()
+            let chunk: Data = try autoreleasepool {
+                try handle.seek(toOffset: UInt64(offset))
+                return try handle.read(upToCount: length) ?? Data()
+            }
             guard chunk.count == length else { throw StorageError.integrityMismatch }
             let end = offset + Int64(length) - 1
             let chunkOffset = offset
@@ -734,6 +736,8 @@ public final class URLSessionDriveTransport: DriveTransport, @unchecked Sendable
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.waitsForConnectivity = false
+        // Default 6 connections per host bottlenecks Drive grids when thumbnails, library reads, and video streaming overlap.
+        configuration.httpMaximumConnectionsPerHost = 16
         session = URLSession(configuration: configuration)
     }
 

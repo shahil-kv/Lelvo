@@ -104,7 +104,8 @@ enum GalleryActions {
         let env = AppEnvironment.shared
         let onDevice = entries.compactMap { $0.asset?.localIdentifier }
         try await env.photos.add(onDevice, toAlbum: albumId)
-        if let name = MetaLog.albumName(title) {
+        let cloudKey = env.photos.albumPath(forAlbumId: albumId, fallbackTitle: title) ?? title
+        if let name = MetaLog.albumName(cloudKey) {
             try MetaSync.shared.change(entries.compactMap(\.item), key: .album(name), value: true)
         }
         await MainActor.run { NotificationCenter.default.post(name: .albumsChanged, object: nil) }
@@ -113,41 +114,60 @@ enum GalleryActions {
         return (onDevice.count + cloudRecorded, cloudOnly.count - cloudRecorded)
     }
 
+    /// True when `id` is a real PhotoKit album identifier rather than a synthetic `"cloud-album|..."` node id.
+    private static func isPhotoKitAlbumId(_ id: String?) -> Bool {
+        guard let id, !id.isEmpty else { return false }
+        return !id.hasPrefix("cloud-album|") && !id.hasPrefix("cloud-folder|")
+    }
+
     /// Takes the entries out of an album, like Remove from Album in Photos. Items on this device leave the album in
-    /// Photos at once; items in the Telegram library get a note (docs/CLOUD_FORMAT.md §7.3, the same one Android
-    /// writes), so every device follows. No photo is deleted, from the device or the Telegram library.
+    /// Photos at once; items in the Telegram/Drive library get a note (docs/CLOUD_FORMAT.md §7.3, the same one Android
+    /// writes), so every device follows. No photo is deleted, from the device or the cloud library.
     /// Returns how many items left the album.
-    static func removeFromAlbum(_ entries: [GalleryEntry], title: String) async throws -> Int {
+    static func removeFromAlbum(_ entries: [GalleryEntry], title: String, localAlbumId: String? = nil, cloudKey: String? = nil) async throws -> Int {
         let env = AppEnvironment.shared
         let onDevice = entries.compactMap { $0.asset?.localIdentifier }
-        try await env.photos.remove(onDevice, fromAlbumsTitled: title)
-        let name = MetaLog.albumName(title)
-        if let name {
-            let members = entries.compactMap(\.item).filter { $0.albums?.contains(name) == true }
-            _ = try MetaSync.shared.change(members, key: .album(name), value: false)
+        if isPhotoKitAlbumId(localAlbumId), let localAlbumId {
+            try await env.photos.remove(onDevice, fromAlbumId: localAlbumId)
+        } else if localAlbumId == nil {
+            try await env.photos.remove(onDevice, fromAlbumsTitled: title)
+        }
+        let targetKey = MetaLog.albumName(cloudKey ?? title)
+        if let targetKey {
+            let members = entries.compactMap(\.item).filter { $0.albums?.contains(targetKey) == true }
+            _ = try MetaSync.shared.change(members, key: .album(targetKey), value: false)
         }
         await MainActor.run { NotificationCenter.default.post(name: .albumsChanged, object: nil) }
         return entries.filter { e in
-            e.asset != nil || name.map { e.item?.albums?.contains($0) == true } == true
+            e.asset != nil || targetKey.map { e.item?.albums?.contains($0) == true } == true
         }.count
     }
 
     /// Whether the album is one the user can take photos out of: an editable album in Photos, or a Lelvo album some
     /// of these entries are in. False for smart albums such as Videos.
-    static func canRemove(fromAlbum title: String, entries: [GalleryEntry]) -> Bool {
-        if let name = MetaLog.albumName(title), entries.contains(where: { $0.item?.albums?.contains(name) == true }) { return true }
+    static func canRemove(fromAlbum title: String, localAlbumId: String? = nil, cloudKey: String? = nil, entries: [GalleryEntry]) -> Bool {
+        let targetKey = MetaLog.albumName(cloudKey ?? title)
+        if let targetKey, entries.contains(where: { $0.item?.albums?.contains(targetKey) == true }) { return true }
+        if isPhotoKitAlbumId(localAlbumId), let localAlbumId {
+            return AppEnvironment.shared.photos.hasEditableAlbum(localIdentifier: localAlbumId)
+        }
+        if localAlbumId != nil { return false }
         return AppEnvironment.shared.photos.hasEditableAlbum(titled: title)
     }
 
     /// Deletes an album everywhere, like Delete Album in Photos: the album goes from Photos on this device and, through
-    /// a note, from every device's Lelvo. No photo is deleted, from the device or the Telegram library.
-    static func deleteAlbum(_ title: String) async throws {
+    /// a note, from every device's Lelvo. No photo is deleted, from the device or the cloud library.
+    static func deleteAlbum(_ title: String, localAlbumId: String? = nil, cloudKey: String? = nil) async throws {
         let env = AppEnvironment.shared
         // Photos first: if the user cancels its confirmation, nothing changes anywhere.
-        _ = try await env.photos.deleteAlbums(titled: title)
-        if let name = MetaLog.albumName(title) {
-            let members = try env.store.allItems().filter { $0.albums?.contains(name) == true }
-            try MetaSync.shared.change(members, key: .album(name), value: false)
+        if isPhotoKitAlbumId(localAlbumId), let localAlbumId {
+            _ = try await env.photos.deleteAlbum(localIdentifier: localAlbumId)
+        } else if localAlbumId == nil {
+            _ = try await env.photos.deleteAlbums(titled: title)
+        }
+        if let targetKey = MetaLog.albumName(cloudKey ?? title) {
+            let members = try env.store.allItems().filter { $0.albums?.contains(targetKey) == true }
+            try MetaSync.shared.change(members, key: .album(targetKey), value: false)
         }
         appLog("Deleted an album; its photos stay")
         await MainActor.run { NotificationCenter.default.post(name: .albumsChanged, object: nil) }
@@ -158,8 +178,26 @@ enum GalleryActions {
     static func setFavorite(_ entries: [GalleryEntry], _ favorite: Bool) async throws {
         let env = AppEnvironment.shared
         let onDevice = entries.compactMap { $0.asset?.localIdentifier }
-        if !onDevice.isEmpty { try await env.photos.setFavorite(onDevice, favorite) }
-        try MetaSync.shared.change(entries.compactMap(\.item), key: .favorite, value: favorite)
+        var firstError: Error?
+        if !onDevice.isEmpty {
+            do {
+                try await env.photos.setFavorite(onDevice, favorite)
+                await MainActor.run {
+                    NotificationCenter.default.post(name: .photoLibraryChanged, object: nil)
+                }
+            } catch {
+                firstError = error
+            }
+        }
+        let items = entries.compactMap(\.item)
+        if !items.isEmpty {
+            do {
+                _ = try MetaSync.shared.change(items, key: .favorite, value: favorite)
+            } catch {
+                if firstError == nil { firstError = error }
+            }
+        }
+        if let firstError { throw firstError }
     }
 
     /// Whether every entry is a favorite, on this device or in the Telegram library.

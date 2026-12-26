@@ -251,21 +251,76 @@ final class LibraryService: @unchecked Sendable {
 
     /// Channels the user owns or administers, marking ones that already hold a Lelvo header.
     func candidateChannels() async throws -> [ChannelChoice] {
+        let started = Date()
         let api = try td.api()
-        _ = try? await api.loadChats(chatList: .chatListMain, limit: 500)
-        let chats: Chats
-        do { chats = try await api.getChats(chatList: .chatListMain, limit: 500) } catch { throw error.asTD }
-        var out: [ChannelChoice] = []
-        for id in chats.chatIds {
-            guard let chat = try? await td.chat(id), case .chatTypeSupergroup(let sg) = chat.type, sg.isChannel,
-                  let group = try? await api.getSupergroup(supergroupId: sg.supergroupId) else { continue }
-            switch group.status {
-            case .chatMemberStatusCreator, .chatMemberStatusAdministrator: break
-            default: continue
+        var seen = Set<Int64>()
+
+        func inspect(_ chatIds: [Int64], inlineHeaders: [Int64: LibraryHeader] = [:]) async throws -> [ChannelChoice] {
+            var found: [ChannelChoice] = []
+            for id in chatIds {
+                try Task.checkCancellation()
+                guard seen.insert(id).inserted else { continue }
+                guard let chat = try? await td.chat(id), case .chatTypeSupergroup(let sg) = chat.type, sg.isChannel,
+                      let group = try? await api.getSupergroup(supergroupId: sg.supergroupId) else { continue }
+                switch group.status {
+                case .chatMemberStatusCreator, .chatMemberStatusAdministrator: break
+                default: continue
+                }
+                let header: LibraryHeader?
+                if let inline = inlineHeaders[id] {
+                    header = inline
+                } else {
+                    header = await readHeader(chatId: id)
+                }
+                found.append(ChannelChoice(id: id, title: LibraryNames.plain(chat.title), isLibrary: header != nil, encrypted: header?.encrypted == true))
             }
-            let header = await readHeader(chatId: id)
-            out.append(ChannelChoice(id: id, title: LibraryNames.plain(chat.title), isLibrary: header != nil, encrypted: header?.encrypted == true))
+            return found
         }
+
+        // Fast path: server-side hashtag search finds real Lelvo libraries (including empty, archived, or deep channels)
+        // in under a second without paging through hundreds of unrelated chats. Parse the returned header inline to
+        // avoid extra per-channel network round trips.
+        var out: [ChannelChoice] = []
+        if let found = try? await api.searchMessages(chatList: nil, chatTypeFilter: nil, filter: nil, limit: 50,
+                                                     maxDate: 0, minDate: 0, offset: "", query: "#cloudgallery-library") {
+            var inlineHeaders: [Int64: LibraryHeader] = [:]
+            for msg in found.messages {
+                if case .messageText(let t) = msg.content,
+                   case .found(let h) = LibraryHeader.parseResult(t.text.text) {
+                    inlineHeaders[msg.chatId] = h
+                }
+            }
+            let matches = try await inspect(found.messages.map(\.chatId), inlineHeaders: inlineHeaders)
+            out.append(contentsOf: matches)
+            if out.contains(where: \.isLibrary) {
+                appLog(String(format: "Library discovery: hashtag fast path found %d library(s) in %.2f s",
+                              out.filter(\.isLibrary).count, Date().timeIntervalSince(started)))
+                return out.sorted { ($0.isLibrary ? 0 : 1, $0.title) < ($1.isLibrary ? 0 : 1, $1.title) }
+            }
+        }
+
+        // Fallback when hashtag search returned no libraries (brand-new user or unindexed channel):
+        // load a bounded slice of Main and Archive instead of paging through 1,000+ chats.
+        for (list, pages) in [(ChatList.chatListMain, 2), (ChatList.chatListArchive, 1)] {
+            for _ in 0..<pages {
+                try Task.checkCancellation()
+                do {
+                    _ = try await api.loadChats(chatList: list, limit: 100)
+                } catch {
+                    break
+                }
+            }
+        }
+        // Main chat list must succeed so a failed lookup is never mistaken for "no existing library".
+        let mainChats: Chats
+        do { mainChats = try await api.getChats(chatList: .chatListMain, limit: 200) } catch { throw error.asTD }
+        var fallbackIds = mainChats.chatIds
+        if let archived = try? await api.getChats(chatList: .chatListArchive, limit: 100) {
+            fallbackIds.append(contentsOf: archived.chatIds)
+        }
+        out.append(contentsOf: try await inspect(fallbackIds))
+        appLog(String(format: "Library discovery: fallback inspected %d chat(s), found %d library(s) in %.2f s",
+                      fallbackIds.count, out.filter(\.isLibrary).count, Date().timeIntervalSince(started)))
         return out.sorted { ($0.isLibrary ? 0 : 1, $0.title) < ($1.isLibrary ? 0 : 1, $1.title) }
     }
 
@@ -313,6 +368,28 @@ final class LibraryService: @unchecked Sendable {
             do { _ = try await api.setChatPhoto(chatId: chatId, photo: photo) } catch {
                 AppLog.shared.warn("Setting the library photo failed: \(error.asTD.localizedDescription)")
             }
+        }
+        // Mute notifications so backup uploads don't buzz the user's other Telegram devices.
+        let muted = ChatNotificationSettings(
+            disableMentionNotifications: true,
+            disablePinnedMessageNotifications: true,
+            muteFor: Int(Int32.max),
+            muteStories: true,
+            showPreview: false,
+            showStoryPoster: false,
+            soundId: 0,
+            storySoundId: 0,
+            useDefaultDisableMentionNotifications: false,
+            useDefaultDisablePinnedMessageNotifications: false,
+            useDefaultMuteFor: false,
+            useDefaultMuteStories: true,
+            useDefaultShowPreview: true,
+            useDefaultShowStoryPoster: true,
+            useDefaultSound: true,
+            useDefaultStorySound: true
+        )
+        do { _ = try await api.setChatNotificationSettings(chatId: chatId, notificationSettings: muted) } catch {
+            appLog("Library not muted in Telegram: \(error.asTD.localizedDescription)")
         }
         // Telegram refuses when the user's pinned chats are full; it never unpins another chat, so a refusal just
         // leaves the library unpinned.
@@ -745,14 +822,14 @@ final class LibraryService: @unchecked Sendable {
     /// Reads the newest pages of the library so onboarding can open the gallery within seconds, then continues
     /// restoring older pages in the background while persisting each batch to SQLite.
     func scanInitial(initialPages: Int = 2, progress: ((Int) -> Void)? = nil) async throws -> InitialScanResult {
-        if case .drive? = location {
-            let summary = try await scan(full: true, progress: progress)
-            return InitialScanResult(summary: summary, continuingInBackground: false)
-        }
         await scanGate.acquire()
         let result: InitialScanResult
         do {
-            result = try await scanChannelProgressive(maxPages: initialPages, progress: progress)
+            if case .drive? = location {
+                result = try await scanDriveProgressive(maxPages: 1, progress: progress)
+            } else {
+                result = try await scanChannelProgressive(maxPages: initialPages, progress: progress)
+            }
         } catch {
             await scanGate.release()
             throw error
@@ -766,7 +843,7 @@ final class LibraryService: @unchecked Sendable {
 
     /// Resumes an interrupted or ongoing progressive restore in the background without blocking the UI.
     func resumeRestoreInBackground() {
-        guard hasPendingRestore, isUnlocked, location?.telegramChatId != nil else { return }
+        guard hasPendingRestore, isUnlocked, let startedLocation = location else { return }
         let token = UUID()
         let claimed: Bool = lock.withLock {
             guard backgroundRestoreToken == nil else { return false }
@@ -794,8 +871,14 @@ final class LibraryService: @unchecked Sendable {
                 await scanGate.acquire()
                 let result: InitialScanResult
                 do {
-                    result = try await scanChannelProgressive(maxPages: nil) { n in
-                        Task { @MainActor in RestoreActivity.shared.found = n }
+                    if case .drive = startedLocation {
+                        result = try await scanDriveProgressive(maxPages: nil) { n in
+                            Task { @MainActor in RestoreActivity.shared.found = n }
+                        }
+                    } else {
+                        result = try await scanChannelProgressive(maxPages: nil) { n in
+                            Task { @MainActor in RestoreActivity.shared.found = n }
+                        }
                     }
                 } catch {
                     await scanGate.release()
@@ -878,7 +961,7 @@ final class LibraryService: @unchecked Sendable {
         guard let provider = AppEnvironment.shared.storage(for: chatId) as? TelegramProvider else { throw LibraryError.noLibrary }
         let stopAt: Int64 = full ? 0 : Int64(UserDefaults.standard.integer(forKey: Self.lastScanKey))
         // A device with an empty index (new phone, reinstall) can take everything older than the newest snapshot from it.
-        let allowSnapshot = full && !((try? store.allItems()) ?? []).contains { $0.cloudParts != nil }
+        let allowSnapshot = full && !((try? store.hasAnyCloudParts()) ?? false)
         var fromSnapshot: IndexSnapshot.Body?
         var summary = ScanSummary()
         var cloud: [CloudMessage] = []
@@ -1024,7 +1107,7 @@ final class LibraryService: @unchecked Sendable {
 
         let resumeFrom = Int64(store.meta(Self.restoreCursorKey) ?? "") ?? 0
         let resumeCount = Int(store.meta(Self.restoreCountKey) ?? "") ?? 0
-        let allowSnapshot = resumeFrom == 0 && !((try? store.allItems()) ?? []).contains { $0.cloudParts != nil }
+        let allowSnapshot = resumeFrom == 0 && !((try? store.hasAnyCloudParts()) ?? false)
 
         var summary = ScanSummary()
         summary.messages = resumeCount
@@ -1210,6 +1293,113 @@ final class LibraryService: @unchecked Sendable {
                 lock.withLock { _ = headerCheckedFor.remove(location.key) }
             }
         }
+    }
+
+    /// Reads Google Drive in pages so onboarding can open the timeline within seconds, then continues restoring
+    /// remaining pages in the background while persisting each batch to SQLite.
+    private func scanDriveProgressive(maxPages: Int?, progress: ((Int) -> Void)?) async throws -> InitialScanResult {
+        guard let startedLocation = location, case .drive = startedLocation else { throw LibraryError.noLibrary }
+        guard isUnlocked else { throw LibraryError.locked }
+        guard let provider = AppEnvironment.shared.storage(for: startedLocation) as? DriveProvider else { throw StorageError.authExpired }
+
+        repairDriveHeaderOnce(provider, location: startedLocation)
+        var cursor: ListCursor? = store.meta(Self.restoreCursorKey).map(ListCursor.init)
+        let resumeCount = Int(store.meta(Self.restoreCountKey) ?? "") ?? 0
+        var summary = ScanSummary()
+        summary.messages = resumeCount
+        var newestSeen = store.meta(Self.driveSeenUpToKey).flatMap(Double.init).map(Foundation.Date.init(timeIntervalSince1970:)) ?? .distantPast
+        var reachedEnd = false
+        var pagesFetched = 0
+
+        while true {
+            try Task.checkCancellation()
+            guard self.location == startedLocation else {
+                appLog("Progressive Drive restore aborted: library changed")
+                return InitialScanResult(summary: summary, continuingInBackground: false)
+            }
+            // Fetch a small first batch so the timeline opens right away, then larger pages in the background.
+            let pageSize = maxPages != nil ? 200 : 1000
+            let page = try await provider.list(after: cursor, pageSize: pageSize)
+            pagesFetched += 1
+            summary.messages += page.objects.count
+
+            let keyed = page.objects.map { (DriveFormat.OrderKey(created: $0.date, fileId: $0.ref.id), $0) }
+            let ranks = DriveFormat.orderedRanks(keyed.map(\.0))
+            var pageCloud: [CloudMessage] = []
+            var pageTrash: [StoredObject] = []
+            var pageMeta: [StoredObject] = []
+            for (key, object) in keyed {
+                if object.date > newestSeen { newestSeen = object.date }
+                let caption = object.meta.caption
+                if TrashLog.isNote(caption) { pageTrash.append(object); continue }
+                if MetaLog.isNote(caption) { pageMeta.append(object); continue }
+                guard CaptionCodec.isLelvo(caption) else { continue }
+                do {
+                    let meta = try CaptionCodec.decode(caption, captionKey: captionKey)
+                    pageCloud.append(CloudMessage(messageId: ranks[key] ?? 0, meta: meta, fileId: "", uniqueId: "", size: object.size,
+                                                  objectRef: object.ref))
+                } catch {
+                    summary.unreadable += 1
+                }
+            }
+
+            guard self.location == startedLocation else {
+                appLog("Progressive Drive restore discarded: library changed")
+                return InitialScanResult(summary: summary, continuingInBackground: false)
+            }
+
+            if !pageCloud.isEmpty {
+                var pageSummary = ScanSummary()
+                try merge(cloud: pageCloud, full: false, summary: &pageSummary)
+                AppEnvironment.shared.engine.relinkRestoredItems()
+                summary.items += pageSummary.items
+                summary.incomplete += pageSummary.incomplete
+            }
+            if !pageTrash.isEmpty {
+                try await readDriveTrashNotes(pageTrash, provider: provider)
+                try applyTrashNotes(messagesSeen: false)
+            }
+            let newMetaIds = pageMeta.isEmpty ? Set<String>() : try await readDriveMetaNotes(pageMeta, provider: provider)
+            if !newMetaIds.isEmpty || !pageCloud.isEmpty {
+                try applyMetaNotes(only: newMetaIds.union(pageCloud.map(\.meta.id)))
+            }
+            if newestSeen > .distantPast {
+                store.setMeta(Self.driveSeenUpToKey, String(newestSeen.timeIntervalSince1970))
+            }
+
+            if let next = page.next {
+                cursor = next
+                store.setMeta(Self.restoreCursorKey, next.value)
+                store.setMeta(Self.restoreCountKey, String(summary.messages))
+            } else {
+                reachedEnd = true
+                break
+            }
+
+            progress?(summary.messages)
+            if let maxPages, pagesFetched >= maxPages {
+                appLog("Initial Drive restore batch ready after \(pagesFetched) page (\(summary.messages) files found); continuing in background")
+                return InitialScanResult(summary: summary, continuingInBackground: true)
+            }
+        }
+
+        if reachedEnd {
+            store.setMeta(Self.restoreCursorKey, nil)
+            store.setMeta(Self.restoreCountKey, nil)
+            store.setMeta(Self.lastFullScanAtKey, String(Foundation.Date().timeIntervalSince1970))
+            store.setMeta(Self.repairedKey, "1")
+            try applyTrashNotes(messagesSeen: false)
+            try applyMetaNotes(only: nil)
+            let found = summary
+            lock.withLock {
+                lastFullScan = (startedLocation.key, Foundation.Date(), found)
+                lastRecentScan = (startedLocation.key, Foundation.Date(), found)
+            }
+            progress?(summary.messages)
+            appLog("Progressive Drive restore finished: \(summary.messages) objects scanned")
+            await followDriveChanges(provider)
+        }
+        return InitialScanResult(summary: summary, continuingInBackground: !reachedEnd && hasPendingRestore)
     }
 
     private func scanDrive(full requestedFull: Bool, progress: ((Int) -> Void)?) async throws -> ScanSummary {
@@ -1905,18 +2095,53 @@ final class LibraryService: @unchecked Sendable {
         if !merged.isEmpty { try store.upsert(merged) }
     }
 
-    /// Deletes the extra copies found by the last full scan.
+    /// Deletes the extra copies found by the last full scan, updating the stored list after each batch.
     func removeDuplicateMessages() async throws {
-        try await deleteOrphans(duplicateMessageIds)
-        UserDefaults.standard.removeObject(forKey: Self.duplicatesKey)
+        var remaining = duplicateMessageIds
+        guard let chatId, !remaining.isEmpty else {
+            UserDefaults.standard.removeObject(forKey: Self.duplicatesKey)
+            return
+        }
+        while !remaining.isEmpty {
+            let batch = Array(remaining.prefix(100))
+            try await deleteBatchHonouringFloodWait(chatId: chatId, ids: batch)
+            remaining.removeFirst(batch.count)
+            if remaining.isEmpty {
+                UserDefaults.standard.removeObject(forKey: Self.duplicatesKey)
+            } else {
+                UserDefaults.standard.set(remaining.map { NSNumber(value: $0) }, forKey: Self.duplicatesKey)
+            }
+        }
         appLog("Removed duplicate messages from the library channel")
     }
 
-    /// Deletes duplicate messages reported by a scan.
+    /// Deletes duplicate messages reported by a scan, honouring Telegram `FLOOD_WAIT` on each batch.
     func deleteOrphans(_ ids: [Int64]) async throws {
         guard let chatId else { return }
         for batch in stride(from: 0, to: ids.count, by: 100).map({ Array(ids[$0..<min($0 + 100, ids.count)]) }) {
-            try await td.deleteMessages(chatId: chatId, ids: batch)
+            try await deleteBatchHonouringFloodWait(chatId: chatId, ids: batch)
+        }
+    }
+
+    private func deleteBatchHonouringFloodWait(chatId: Int64, ids: [Int64]) async throws {
+        while true {
+            try Task.checkCancellation()
+            do {
+                try await td.deleteMessages(chatId: chatId, ids: ids)
+                return
+            } catch {
+                let waitSeconds: Int?
+                if case .floodWait(let s)? = (error as? TDServiceError)?.kind {
+                    waitSeconds = s
+                } else if case StorageError.rateLimited(let s) = error {
+                    waitSeconds = s
+                } else {
+                    waitSeconds = nil
+                }
+                guard let waitSeconds else { throw error }
+                appLog("FLOOD_WAIT \(waitSeconds) s while removing duplicate messages; waiting before retrying batch")
+                try await Task.sleep(nanoseconds: UInt64(max(waitSeconds, 1)) * 1_000_000_000)
+            }
         }
     }
 }

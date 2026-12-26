@@ -218,6 +218,13 @@ import LelvoCore
         #expect(ticks.allSatisfy { $0.fraction >= 0 && $0.fraction <= 1 })
     }
 
+    @Test func tinyTopYearDoesNotHideLargerYearBelowIt() {
+        // Two photos in 2026 at the very top, then a large 2025 section before 2024.
+        let m = marks([(2026, 0), (2025, 0.01), (2024, 0.25), (2023, 0.55), (2022, 0.78)])
+        let ticks = ScrubberTicks.make(marks: m, maxLabels: 15)
+        #expect(ticks.map(\.year) == [2025, 2024, 2023, 2022])
+    }
+
     @Test func shortLibrariesGetNoMarks() {
         #expect(!ScrubberTicks.isLongEnough(contentHeight: 3000, viewportHeight: 800))
         #expect(ScrubberTicks.isLongEnough(contentHeight: 8000, viewportHeight: 800))
@@ -317,5 +324,69 @@ import LelvoCore
         #expect(step(10) < 0 && step(550) > 0)
         #expect(abs(step(5)) > abs(step(50)))
         #expect(step(2000) == 30 && step(-500) == -30)
+    }
+}
+
+
+@Suite struct TimelineRefreshPolicyTests {
+    @Test func defersIncrementalRefreshWhileBackupActiveAndTimelineHidden() {
+        let delay = TimelineRefreshPolicy.delay(
+            elapsedSinceLastFinish: 10,
+            lastDuration: 0.2,
+            entryCount: 20_000,
+            backupActive: true,
+            timelineVisible: false,
+            fullReload: false
+        )
+        #expect(delay == nil)
+    }
+
+    @Test func fullReloadStillRunsWhenBackupActiveAndTimelineHidden() {
+        let delay = TimelineRefreshPolicy.delay(
+            elapsedSinceLastFinish: 10,
+            lastDuration: 0.2,
+            entryCount: 20_000,
+            backupActive: true,
+            timelineVisible: false,
+            fullReload: true
+        )
+        #expect(delay == 0.15)
+    }
+
+    @Test func spacesLargeLibraryRefreshesWhileBackupActiveAndVisible() {
+        // A 2-second merge should wait 8 seconds (4x) from finish, not loop after 0.15 s.
+        let delay = TimelineRefreshPolicy.delay(
+            elapsedSinceLastFinish: 0.5,
+            lastDuration: 2.0,
+            entryCount: 19_675,
+            backupActive: true,
+            timelineVisible: true,
+            fullReload: false
+        )
+        #expect(delay == 7.5)
+    }
+
+    @Test func capsAdaptiveBackoffAtFifteenSecondsDuringBackup() {
+        let delay = TimelineRefreshPolicy.delay(
+            elapsedSinceLastFinish: 0,
+            lastDuration: 6.0,
+            entryCount: 25_000,
+            backupActive: true,
+            timelineVisible: true,
+            fullReload: false
+        )
+        #expect(delay == 15.0)
+    }
+
+    @Test func idleRefreshRunsPromptlyAfterQuietPeriod() {
+        let delay = TimelineRefreshPolicy.delay(
+            elapsedSinceLastFinish: 5.0,
+            lastDuration: 0.2,
+            entryCount: 20_000,
+            backupActive: false,
+            timelineVisible: true,
+            fullReload: false
+        )
+        #expect(delay == 0.15)
     }
 }

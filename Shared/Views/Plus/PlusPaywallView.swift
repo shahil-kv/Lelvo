@@ -388,6 +388,14 @@ struct PlusPaywallView: View {
             }
             .font(.caption.weight(.medium))
             .foregroundStyle(.secondary)
+
+            HStack(spacing: 12) {
+                Link("Terms of use", destination: AppLinks.termsOfUse)
+                Text("·").foregroundStyle(.tertiary)
+                Link("Privacy policy", destination: AppLinks.privacyPolicy)
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
         }
         .padding(.top, DS.Spacing.xs)
     }

@@ -7,10 +7,15 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         _ = NetworkStatus.shared
+        AppDiagnostics.install()
+        appLog(AppMemory.deviceSummary())
         let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
         pressure.setEventHandler {
+            let before = AppMemory.footprintMB()
             AppEnvironment.shared.media.trimMemory()
             ThumbnailPipeline.shared.clearMemory()
+            let after = AppMemory.footprintMB()
+            AppLog.shared.warn("Memory pressure: footprint \(before) -> \(after) MB, thermal \(AppMemory.thermalStateName())")
         }
         pressure.resume()
         memoryPressure = pressure
@@ -42,6 +47,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        appLog("App: willTerminate (footprint \(AppMemory.footprintMB()) MB, thermal \(AppMemory.thermalStateName()))")
         TrashSync.shared.stopForegroundPolling()
         let env = AppEnvironment.shared
         env.originalsCache.flush()

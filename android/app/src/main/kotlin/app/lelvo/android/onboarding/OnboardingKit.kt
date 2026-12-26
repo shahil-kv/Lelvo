@@ -133,9 +133,12 @@ fun BackCircle(onBack: () -> Unit) {
 
 @Composable
 private fun IconTile(icon: Int) {
-    Box(Modifier.size(64.dp).clip(RoundedCornerShape(18.dp)).background(Lelvo.colors.accent.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
-        Icon(painterResource(icon), null, Modifier.size(34.dp), tint = Lelvo.colors.accent)
-    }
+    Icon(
+        painterResource(icon),
+        contentDescription = null,
+        modifier = Modifier.size(36.dp),
+        tint = Lelvo.colors.accent,
+    )
 }
 
 /**

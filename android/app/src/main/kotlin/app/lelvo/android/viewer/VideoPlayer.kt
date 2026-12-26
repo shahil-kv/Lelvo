@@ -146,6 +146,8 @@ internal class VideoSession(
 
     /** The fast version shows the wrong picture (stretched or with bars: an older build wrote some): the original plays and the menu offers a remake. */
     var fastBroken by mutableStateOf(item0?.id?.let(brokenFast::contains) == true)
+    /** The fast version failed to load/play in this session: stay on the original instead of bouncing back after a stall. */
+    private var fastFailed = false
 
     /** "Make fast version" is running, or just failed (shown briefly in the pill), as on iOS. */
     var making by mutableStateOf(false)
@@ -280,7 +282,8 @@ internal class VideoSession(
         val currentItem = item ?: return false
         if (DemoMode.assetUri(currentItem) != null) return false
         val alt = if (version == VideoVersion.Original) VideoVersion.Fast else VideoVersion.Original
-        if (alt == VideoVersion.Fast && (!hasFast || fastBroken || making)) return false
+        if (alt == VideoVersion.Fast && (!hasFast || fastBroken || fastFailed || making)) return false
+        if (version == VideoVersion.Fast) fastFailed = true
         AppLog.warn("Video quality: ${source()} failed, falling back to ${if (alt == VideoVersion.Fast) "fast version" else "original"}")
         switchTo(alt)
         return true
@@ -289,6 +292,7 @@ internal class VideoSession(
     /** "Try again" after an error: ExoPlayer stays failed until it is prepared again, with the same source. */
     fun retry() {
         fellBackAfterError = false
+        fastFailed = false
         error = null
         wantsPlay = true
         player.prepare()
@@ -314,7 +318,7 @@ internal class VideoSession(
     private fun watchStall() {
         stall?.cancel()
         val waiting = player.playWhenReady && player.playbackState == Player.STATE_BUFFERING
-        if (!waiting || switching || !VideoQualityPolicy.fallsBackOnStall(version, preference, hasFast, userChose)) return
+        if (!waiting || switching || fastBroken || fastFailed || !VideoQualityPolicy.fallsBackOnStall(version, preference, hasFast, userChose)) return
         stall = scope.launch {
             delay((VideoQualityPolicy.STALL_SECONDS_BEFORE_FALLBACK * 1000).toLong())
             if (player.playbackState != Player.STATE_BUFFERING) return@launch
@@ -326,6 +330,7 @@ internal class VideoSession(
     /** From the quality menu: never switch on our own after that. */
     fun choose(v: VideoVersion) {
         userChose = true
+        if (v == VideoVersion.Fast) fastFailed = false
         switchTo(v)
     }
 

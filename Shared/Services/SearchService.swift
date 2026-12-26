@@ -39,12 +39,13 @@ final class SearchService: @unchecked Sendable {
     }
 
     /// The inverted index of every entry's words, built once per library change so typing is a lookup.
-    func index(for entries: [GalleryEntry]) -> Indexes {
+    /// Pass `includeFree: false` for Pro users so only the full index is built (half the CPU and RAM).
+    func index(for entries: [GalleryEntry], includeFree: Bool = true) -> Indexes {
         let indexed = (try? store.searchWords()) ?? [:]
         let places = loadPlaces()
         var freePairs: [(id: String, words: [String])] = []
         var fullPairs: [(id: String, words: [String])] = []
-        freePairs.reserveCapacity(entries.count)
+        if includeFree { freePairs.reserveCapacity(entries.count) }
         fullPairs.reserveCapacity(entries.count)
         for e in entries {
             var free = SearchMatcher.dateWords(e.date)
@@ -53,12 +54,13 @@ final class SearchService: @unchecked Sendable {
                 free += SearchMatcher.words(((item.albums ?? []) + [item.filename]).joined(separator: " "))
             }
             free += Self.kindWords(e)
+            if includeFree { freePairs.append((e.id, free)) }
             var full = free
             if let words = indexed[e.id] { full += words.split(separator: " ").map(String.init) }
-            freePairs.append((e.id, free))
             fullPairs.append((e.id, full))
         }
-        return Indexes(free: SearchIndex(entries: freePairs), full: SearchIndex(entries: fullPairs))
+        return Indexes(free: includeFree ? SearchIndex(entries: freePairs) : .empty,
+                       full: SearchIndex(entries: fullPairs))
     }
 
     /// Places, months and kinds for Search, each with its newest item as the cover, in one pass over the timeline.
@@ -142,14 +144,14 @@ final class SearchService: @unchecked Sendable {
             }
             if again { indexInForeground() }
         }
-        guard PhotoLibraryService.hasAccess || !((try? store.items(status: .backedUp)) ?? []).isEmpty else { return }
+        guard PhotoLibraryService.hasAccess || ((try? store.hasItems(status: .backedUp)) ?? false) else { return }
         let started = Date()
 
         // Policy guardrail (Telegram API 1.5 & Google Limited Use): on-device Vision ML runs ONLY on local
         // device photos — never downloads cloud-only media from Telegram or Google Drive for ML indexing.
         // Locked Folder items are never indexed or cached for search.
         let lockedLocal = await MainActor.run { LockedFolderStore.shared.pendingLocalIds }
-            .union(((try? store.items(status: .backedUp)) ?? []).filter { $0.locked == true }.compactMap(\.localIdentifier))
+            .union(((try? store.lockedItems()) ?? []).compactMap(\.localIdentifier))
         var work: [(key: String, stamp: String, asset: PHAsset)] = []
         if PhotoLibraryService.hasAccess {
             photos.fetchAllAssets().enumerateObjects { a, _, _ in

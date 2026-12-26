@@ -1,5 +1,6 @@
 import SwiftUI
 import Photos
+import AVKit
 import LelvoCore
 
 @MainActor
@@ -27,12 +28,31 @@ final class BackupStatsModel: ObservableObject {
     @Published var removedFromBackup = 0
     /// Photos set aside as unreadable (ignore list).
     @Published var skipped = 0
-    private var observer: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
     private var pendingRefresh: Task<Void, Never>?
+    /// Cached PhotoKit snapshot so 2–5 s backup stat refreshes don't re-scan the whole Photos library.
+    private var photoSnapshot: PhotoSnapshot?
+    /// Bumped whenever `photoSnapshot` is invalidated so an in-flight refresh can't overwrite with stale data.
+    private var photoSnapshotGeneration = 0
+
+    private struct PhotoSnapshot: Sendable {
+        let onDevice: Int
+        let allIds: Set<String>
+        let candidates: [String]
+    }
 
     init() {
-        observer = NotificationCenter.default.addObserver(forName: LibraryStore.didChange, object: nil, queue: .main) { [weak self] _ in
+        observers.append(NotificationCenter.default.addObserver(forName: LibraryStore.didChange, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.scheduleRefresh() }
+        })
+        for name in [Notification.Name.photoLibraryChanged, PhotoAvailability.didChange, UserDefaults.didChangeNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.photoSnapshot = nil
+                    self.photoSnapshotGeneration &+= 1
+                }
+            })
         }
     }
 
@@ -47,7 +67,7 @@ final class BackupStatsModel: ObservableObject {
         }
     }
 
-    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+    deinit { observers.forEach { NotificationCenter.default.removeObserver($0) } }
 
     /// Accurate counts: verified items only count as backed up (#17).
     /// One recount at a time: on a large library one can take longer than the gap between two.
@@ -59,6 +79,8 @@ final class BackupStatsModel: ObservableObject {
         guard !refreshing else { refreshAgain = true; return }
         refreshing = true
         let env = AppEnvironment.shared
+        let cachedSnapshot = self.photoSnapshot
+        let snapshotGen = self.photoSnapshotGeneration
         Task.detached {
             // Photos deleted in the Photos app while queued would otherwise count as left to back up.
             env.engine.dropDeletedQueuedItems()
@@ -72,6 +94,7 @@ final class BackupStatsModel: ObservableObject {
             let all = (try? env.store.localIdentifiers(status: .backedUp)) ?? []
             var onDevice = 0, cloudOnly = 0, removed = 0, backedUpCount = counts[.backedUp] ?? 0
             var work: BackupCounts
+            var nextSnapshot = cachedSnapshot
             if DemoMode.isActive {
                 // App Review demo: the sample items waiting for "Back up now" stand in for this iPhone's photos.
                 work = BackupCounts.compute(queued: queued, failed: failedItems, candidates: [], known: [], offBackup: [], autoBackup: autoBackup, ignored: ignored)
@@ -81,20 +104,38 @@ final class BackupStatsModel: ObservableObject {
                 backedUpCount = onDevice - work.notQueued
                 cloudOnly = max(all.count - backedUpCount, 0)
             } else if PhotoLibraryService.hasAccess {
-                let assets = env.photos.fetchAllAssets()
-                onDevice = assets.count
-                work = BackupCounts.compute(queued: queued, failed: failedItems, candidates: env.photos.backupCandidates().map(\.localIdentifier),
+                let snapshot: PhotoSnapshot
+                if let cachedSnapshot {
+                    snapshot = cachedSnapshot
+                } else {
+                    let assets = env.photos.fetchAllAssets()
+                    var allIds = Set<String>()
+                    allIds.reserveCapacity(assets.count)
+                    assets.enumerateObjects { a, _, _ in allIds.insert(a.localIdentifier) }
+                    let candidates = env.photos.backupCandidates().map(\.localIdentifier)
+                    snapshot = PhotoSnapshot(onDevice: assets.count, allIds: allIds, candidates: candidates)
+                    nextSnapshot = snapshot
+                }
+                onDevice = snapshot.onDevice
+                work = BackupCounts.compute(queued: queued, failed: failedItems, candidates: snapshot.candidates,
                                             known: (try? env.store.knownLocalIdentifiers()) ?? [],
                                             offBackup: (try? env.store.offBackupLocalIdentifiers()) ?? [], autoBackup: autoBackup, ignored: ignored)
-                let present = env.photos.existingIdentifiers(all.compactMap { $0 })
-                cloudOnly = all.filter { $0.map { !present.contains($0) } ?? true }.count
+                cloudOnly = all.filter { $0.map { !snapshot.allIds.contains($0) } ?? true }.count
                 removed = RemovedFromBackupModel.photos().count
             } else {
+                nextSnapshot = nil
                 work = BackupCounts.compute(queued: queued, failed: failedItems, candidates: [], known: [], offBackup: [], autoBackup: autoBackup, ignored: ignored)
                 cloudOnly = all.count
             }
-            let (onDeviceCount, cloudOnlyCount, removedCount, backedUpTotal, result) = (onDevice, cloudOnly, removed, backedUpCount, work)
+            let (onDeviceCount, cloudOnlyCount, removedCount, backedUpTotal, result, updatedSnapshot) = (onDevice, cloudOnly, removed, backedUpCount, work, nextSnapshot)
             await MainActor.run {
+                guard self.photoSnapshotGeneration == snapshotGen else {
+                    self.refreshing = false
+                    self.refreshAgain = false
+                    self.refresh()
+                    return
+                }
+                self.photoSnapshot = updatedSnapshot
                 self.backedUp = backedUpTotal
                 self.pending = result.pending(autoBackup: autoBackup)
                 self.failed = result.failed
@@ -129,8 +170,13 @@ struct BackupDashboardView: View {
     @AppStorage(Prefs.Key.keepAwakeDuringBackup) private var keepAwake = true
     @AppStorage(Prefs.Key.autoBackup) private var autoBackup = false
     @AppStorage(Prefs.Key.firstFullBackupAt) private var firstFullBackupAt: Double = 0
+    @AppStorage(Prefs.Key.howBackupWorksShown) private var howBackupWorksShown = false
     private var firstFullBackupDone: Bool { firstFullBackupAt > 0 }
     @State private var showAutomationGuide = false
+    @State private var showHowBackupWorks = false
+    #if os(iOS)
+    @State private var dimmedMode = false
+    #endif
 
     /// The first time nothing is left to send, so the Camera automation is offered when they trust Lelvo.
     private func markFirstFullBackup() {
@@ -163,83 +209,126 @@ struct BackupDashboardView: View {
                 BackgroundRefreshCard()
                 AutomationOfferCard(firstFullBackupDone: firstFullBackupDone, showGuide: $showAutomationGuide)
                 #endif
+                if !howBackupWorksShown {
+                    Section {
+                        HStack(spacing: 12) {
+                            Image(systemName: "book.pages")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 30, height: 30)
+                                .background(DS.ColorToken.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("How backup works")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("Icons, freeing space and restoring your library.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 4)
+                            Button {
+                                withAnimation(.snappy(duration: 0.25)) { howBackupWorksShown = true }
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 28, height: 28)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Dismiss guide card")
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture { showHowBackupWorks = true }
+                    }
+                }
                 Section {
                     statusHeader
                     if !activity.isRunning && !activity.isStarting,
                        let cause = activity.lastSummary?.stopCause, let label = cause.actionLabel(for: StorageWords.current.kind) {
                         switch cause {
                         case .sessionEnded:
-                            Button {
+                            PrimaryActionButton(title: label, symbol: "person.crop.circle.badge.exclamationmark", style: .prominent) {
                                 // Drive: sign in to Google again, never a reset (that would remove this library here).
                                 if AppEnvironment.shared.usesTelegram { app.reset(keepingChoices: true) } else { GoogleReconnect.start() }
-                            } label: {
-                                Label(label, systemImage: "person.crop.circle.badge.exclamationmark").frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.borderedProminent)
                             .listRowSeparator(.hidden)
                         case .channelUnavailable:
                             NavigationLink {
                                 LibrarySettingsView()
                             } label: {
-                                Label(label, systemImage: "folder.badge.gearshape").frame(maxWidth: .infinity)
+                                HStack(spacing: 8) {
+                                    Image(systemName: "folder.badge.gearshape").font(.body.weight(.semibold))
+                                    Text(label).font(.body.weight(.semibold))
+                                }
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(minHeight: 48)
+                                .background(DS.ColorToken.brand, in: Capsule())
                             }
-                            .buttonStyle(.borderedProminent)
                             .listRowSeparator(.hidden)
                         case .deviceStorageFull, .storageFull:
                             EmptyView()
                         }
                     }
                     if activity.isRunning {
-                        Button(role: .destructive) {
-                            debugLog("UI tap: Pause backup")
-                            AppEnvironment.shared.engine.pause()
-                            ToastCenter.shared.show(.info, "Pausing the backup")
-                        } label: {
-                            Label("Pause backup", systemImage: "pause.circle.fill").frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                        .listRowSeparator(.hidden)
-                    } else if activity.isStarting {
-                        Button {} label: {
-                            HStack(spacing: 8) {
-                                ProgressView().controlSize(.small)
-                                Text("Starting backup…")
+                        HStack(spacing: 10) {
+                            PrimaryActionButton(title: "Pause backup", symbol: "pause.fill", style: .destructive) {
+                                debugLog("UI tap: Pause backup")
+                                AppEnvironment.shared.engine.pause()
+                                ToastCenter.shared.show(.info, "Pausing the backup")
                             }
-                            .frame(maxWidth: .infinity)
+                            #if os(iOS)
+                            Button {
+                                dimmedMode = true
+                            } label: {
+                                Image(systemName: "moon.zzz.fill")
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .frame(width: 48, height: 48)
+                                    .background(DS.ColorToken.surfaceSubtle, in: Circle())
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Dim screen while backing up")
+                            .help("Dim screen while backing up")
+                            #endif
                         }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(true)
                         .listRowSeparator(.hidden)
+                        if StorageWords.current.kind == .telegram {
+                            Text("Telegram’s free tier uploads at about 1 MB/s, so large videos take a little longer.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .listRowSeparator(.hidden)
+                        }
+                    } else if activity.isStarting {
+                        PrimaryActionButton(title: "Starting backup…", style: .prominent, busy: true) {}
+                            .listRowSeparator(.hidden)
                     } else if stats.pending > 0 || stats.notQueued > 0 {
                         let hasStopAction = activity.lastSummary?.stopCause?.actionLabel(for: StorageWords.current.kind) != nil
-                        Button {
+                        PrimaryActionButton(
+                            title: paused ? "Resume backup" : "Back up now",
+                            symbol: "icloud.and.arrow.up",
+                            style: hasStopAction ? .secondary : .prominent
+                        ) {
                             let everything = stats.pending == 0
                             debugLog("UI tap: \(paused ? "Resume backup" : "Back up now") (everything=\(everything))")
                             Haptics.start()
                             ContinuedBackup.start(everything: everything)
-                        } label: {
-                            Label(paused ? "Resume backup" : "Back up now", systemImage: "icloud.and.arrow.up.fill")
-                                .frame(maxWidth: .infinity)
                         }
-                        .modifier(BackupPrimaryButtonStyle(prominent: !hasStopAction))
                         .listRowSeparator(.hidden)
                         if paused {
                             Label("Paused. Automatic backups won't run until you resume.", systemImage: "pause.circle")
                                 .font(.footnote).foregroundStyle(.orange)
                         }
                     } else if stats.retryable > 0 {
-                        Button {
+                        PrimaryActionButton(title: stats.failureWords.retryLabel, symbol: "arrow.clockwise", style: .secondary) {
                             Haptics.start()
                             ToastCenter.shared.show(.info, "Retrying \(stats.retryable) failed")
                             Task {
                                 await Task.detached { AppEnvironment.shared.engine.retryFailed() }.value
                                 ContinuedBackup.start()
                             }
-                        } label: {
-                            Label(stats.failureWords.retryLabel, systemImage: "arrow.clockwise")
-                                .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.bordered)
                         .listRowSeparator(.hidden)
                     }
                     if activity.isRunning && activity.total > 0 {
@@ -327,9 +416,8 @@ struct BackupDashboardView: View {
                 }
 
                 #if os(iOS)
-                // Its own row, like a switch in Settings (squeezed into the status card it overflowed the card).
-                // Only while there is something to back up: under "Backup complete" it has nothing to do.
-                if headerState == .running || headerState == .pending || headerState == .notBackedUp {
+                // Gradual revelation: only show while a backup is actively running so the idle Backup tab stays calm.
+                if activity.isRunning || activity.isStarting {
                     Section {
                         Toggle("Keep \(Device.name) awake", isOn: $keepAwake)
                     } footer: {
@@ -349,21 +437,21 @@ struct BackupDashboardView: View {
                 }
 
                 Section("Library") {
-                    LazyVGrid(
-                        columns: [GridItem(.flexible(), spacing: DS.Spacing.xs), GridItem(.flexible(), spacing: DS.Spacing.xs)],
-                        spacing: DS.Spacing.xs
-                    ) {
-                        MetricTile(title: "On this \(Device.name)", value: stats.onDevice, symbol: Device.symbol, tint: .secondary)
-                        MetricTile(title: "Backed up", value: stats.backedUp, symbol: BackupBadge.backedUp.symbol, tint: DS.ColorToken.verified)
-                        MetricTile(title: "Only in cloud", value: stats.cloudOnly, symbol: BackupBadge.cloudOnly.symbol, tint: DS.ColorToken.brand)
-                        MetricTile(title: "Waiting", value: stats.pending, symbol: BackupBadge.waiting.symbol, tint: stats.pending > 0 ? DS.ColorToken.attention : .secondary)
+                    HStack(spacing: 0) {
+                        summaryColumn(title: "On \(Device.name)", value: stats.onDevice)
+                        Divider().frame(height: 30)
+                        summaryColumn(title: "Backed up", value: stats.backedUp, tint: DS.ColorToken.verified)
+                        Divider().frame(height: 30)
+                        summaryColumn(title: "Cloud only", value: stats.cloudOnly)
+                        if stats.pending > 0 {
+                            Divider().frame(height: 30)
+                            summaryColumn(title: "Waiting", value: stats.pending, tint: DS.ColorToken.attention)
+                        }
                     }
-                    .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+                    .padding(.vertical, 6)
                     CloudSpaceRow()
                     NavigationLink { FailedItemsView() } label: {
-                        statRow("Failed", stats.failed, "exclamationmark.icloud.fill", stats.failed > 0 ? .red : .secondary)
+                        statRow("Failed", stats.failed, "exclamationmark.icloud", stats.failed > 0 ? .red : Color.primary.opacity(0.72))
                     }
                     if stats.skipped > 0 {
                         NavigationLink { SkippedPhotosView() } label: {
@@ -395,7 +483,7 @@ struct BackupDashboardView: View {
                         ToolLabel("Save all to Photos", "Download \(StorageWords.current.yourLibrary) here", symbol: "square.and.arrow.down.on.square", tint: .teal)
                     }
                     NavigationLink { ImportSourcesView() } label: {
-                        ToolLabel("Import", "From Google Photos or Google Drive", symbol: "photo.stack", tint: DS.ColorToken.attention)
+                        ToolLabel("Import", "From a folder, drive or Google Photos", symbol: "photo.stack", tint: DS.ColorToken.attention)
                     }
                     #if os(iOS)
                     NavigationLink { AutomaticBackupExplainerView() } label: {
@@ -414,13 +502,31 @@ struct BackupDashboardView: View {
                 }
             }
             .navigationTitle("Backup")
+            .toolbar {
+                ToolbarItem(placement: .automatic) {
+                    Button { showHowBackupWorks = true } label: {
+                        Image(systemName: "questionmark.circle")
+                            .foregroundStyle(.primary)
+                    }
+                    .accessibilityLabel("How backup works")
+                }
+            }
             #if os(iOS)
             .settingsButton()
             #endif
+            .sheet(isPresented: $showHowBackupWorks, onDismiss: { howBackupWorksShown = true }) {
+                HowBackupWorksSheet()
+                    #if os(iOS)
+                    .presentationDetents([.large])
+                    #endif
+            }
             .navigationDestination(isPresented: $app.showFreeUpSpace) { FreeUpSpaceView() }
             #if os(iOS)
             .navigationDestination(isPresented: $showAutomationGuide) { AutomaticBackupExplainerView() }
             .sheet(isPresented: $showNudge) { AutoBackupNudgeSheet(backedUp: stats.backedUp) }
+            .fullScreenCover(isPresented: $dimmedMode) {
+                DimmedBackupOverlay(activity: activity) { dimmedMode = false }
+            }
             #endif
             .refreshable { stats.refresh() }
             .onAppear { stats.refresh() }
@@ -467,30 +573,28 @@ struct BackupDashboardView: View {
         // A run that is still listing its photos has no total yet: show the waiting queue, or all unbacked-up items when starting from scratch.
         let left = activity.isRunning
             ? (activity.total > 0 ? activity.remaining : (stats.pending > 0 ? stats.pending : stats.notQueued))
-            : stats.pending
+            : (stats.pending > 0 ? stats.pending : stats.notQueued)
         let state = headerState
-        let icon: String, tint: Color, title: String
+        let title: String
         switch state {
         case .loading:
-            (icon, tint, title) = ("icloud", .secondary, "Checking your photos…")
+            title = "Checking your photos…"
         case .complete where stats.loaded && stats.onDevice == 0:
             // Nothing in Photos at all: "complete" would claim photos are safe that don't exist.
-            (icon, tint, title) = ("photo.on.rectangle", .secondary, "No photos on this \(Device.name)")
+            title = "No photos on this \(Device.name)"
         case .complete:
-            (icon, tint, title) = ("checkmark.icloud.fill", .green, "Backup complete")
+            title = "Backup complete"
         case .completeWithFailures:
-            (icon, tint, title) = ("exclamationmark.icloud.fill", .orange,
-                                   stats.failureWords.failedHeadline(storage: StorageWords.current))
+            title = stats.failureWords.failedHeadline(storage: StorageWords.current)
         case .stopped:
-            (icon, tint, title) = ("exclamationmark.icloud.fill", .orange, "Backup stopped")
+            title = "Backup stopped"
         case .running, .pending:
             let unit = state == .running && activity.videosWaitingForWiFi > 0
                 ? (left == 1 ? "photo" : "photos")
                 : (left == 1 ? "item" : "items")
-            (icon, tint, title) = ("icloud.and.arrow.up", .accentColor, "\(left) \(unit) left to back up")
+            title = "\(left) \(unit) left to back up"
         case .notBackedUp:
-            (icon, tint, title) = ("icloud.slash", .secondary,
-                                   "\(stats.notQueued) item\(stats.notQueued == 1 ? "" : "s") not in the cloud")
+            title = "\(stats.notQueued) item\(stats.notQueued == 1 ? "" : "s") not in the cloud"
         }
         let mark: CatchingMark.Status = switch state {
         case .complete: .complete
@@ -498,19 +602,15 @@ struct BackupDashboardView: View {
         case .running: .working
         case .loading, .pending, .notBackedUp: .idle
         }
-        return VStack(spacing: 10) {
+        return VStack(spacing: 8) {
             CatchingMark(status: mark)
                 .padding(.top, 8)
-                .padding(.bottom, 4)
-            Label {
-                Text(title).font(.headline).multilineTextAlignment(.center)
-                    .contentTransition(.numericText())
-            } icon: {
-                if state == .completeWithFailures || state == .notBackedUp || state == .stopped {
-                    Image(systemName: icon).foregroundStyle(tint)
-                }
-            }
-            .motion(Motion.standard, value: title)
+                .padding(.bottom, 6)
+            Text(title)
+                .font(.title3.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .contentTransition(.numericText())
+                .motion(Motion.standard, value: title)
             // Photos deleted from the library on another device stay here and aren't sent again. Say so: "Everything else"
             // alone read like a bug next to their crossed-out cloud badges in the grid.
             Text(state == .complete && stats.loaded && stats.onDevice == 0
@@ -519,15 +619,19 @@ struct BackupDashboardView: View {
                     ? "Everything else on this \(Device.name) is backed up. \(Self.removedLine(stats.removedFromBackup, device: Device.name))"
                     : "Everything on this \(Device.name) is backed up")
                  : state == .stopped ? (activity.lastSummary?.error ?? "")
-                 : state == .notBackedUp ? "Back up now uploads them all, or choose photos in Photos and tap Back up."
+                 : state == .notBackedUp ? "Back up now uploads them all, or select items in Photos."
                  : "To \(StorageWords.current.yourLibrary)")
-                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
             if state != .running, let last = UserDefaults.standard.object(forKey: Prefs.Key.lastBackupAt) as? Date {
-                Text("Last upload \(Format.relative(last))").font(.caption).foregroundStyle(.secondary)
+                Text("Last upload \(Format.relative(last))").font(.caption).foregroundStyle(.tertiary)
+                    .padding(.top, 2)
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
         .accessibilityElement(children: .combine)
     }
 
@@ -555,21 +659,37 @@ struct BackupDashboardView: View {
         }.first
     }
 
-    private func statRow(_ title: String, _ value: Int, _ icon: String, _ color: Color) -> some View {
-        HStack {
-            Label { Text(title) } icon: { Image(systemName: icon).foregroundStyle(color) }
-            Spacer()
-            Text("\(value)").monospacedDigit().foregroundStyle(.secondary)
+    private func summaryColumn(title: String, value: Int, tint: Color = .primary) -> some View {
+        VStack(spacing: 3) {
+            Text(value.formatted())
+                .font(.headline.monospacedDigit())
+                .foregroundStyle(tint)
+                .contentTransition(.numericText())
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
+        .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
     }
-}
 
-private struct BackupPrimaryButtonStyle: ViewModifier {
-    let prominent: Bool
-    func body(content: Content) -> some View {
-        if prominent { content.buttonStyle(.borderedProminent) }
-        else { content.buttonStyle(.bordered) }
+    private func statRow(_ title: String, _ value: Int, _ icon: String, _ color: Color) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: icon)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(color)
+                .frame(width: 24, height: 24)
+            Text(title)
+            Spacer()
+            Text(value.formatted()).monospacedDigit().foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 2)
+        .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] + 38 }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -634,6 +754,21 @@ struct FailedItemsView: View {
                                 Text(itemMetadata(item))
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
+                            }
+                            if !item.isStrandedInCloud, item.lastError?.hasPrefix("Not enough free space") == true {
+                                Spacer(minLength: 4)
+                                Button {
+                                    alert = GalleryAlert(
+                                        title: "Why this needs temporary \(Device.name) space",
+                                        message: "Your \(Device.name) is low on storage — not \(libraryName).\n\nBefore uploading, Lelvo makes a temporary encrypted copy on this \(Device.name) (and for videos, a smaller fast-streaming copy) so your unencrypted original never leaves your device. Lelvo has no servers and never keeps a copy: the temporary files are deleted automatically the moment the upload finishes.\n\nFree up space on this \(Device.name) (or use Free up space for items already backed up), then tap Retry."
+                                    )
+                                } label: {
+                                    Image(systemName: "info.circle")
+                                        .font(.body)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Why backup needs temporary space")
                             }
                         }
                         .swipeActions {
@@ -809,6 +944,7 @@ struct DuplicatesView: View {
     @State private var smart = SmartCleanupService.Report()
     @State private var selectedSmart = Set<String>()
     @State private var confirmSmart: SmartBucket?
+    @State private var previewVideo: SmartCleanupService.Item?
     private var env: AppEnvironment { AppEnvironment.shared }
 
     private enum SmartBucket: String, Identifiable {
@@ -960,6 +1096,17 @@ struct DuplicatesView: View {
             if let busy { ProgressView(busy).padding(20).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)) }
         }
         .sheet(isPresented: $showPlusPaywall) { PlusPaywallView(context: .smartCleanup) }
+        .sheet(item: $previewVideo) { item in
+            SmartVideoPreviewSheet(
+                item: item,
+                isSelected: Binding(
+                    get: { selectedSmart.contains(item.id) },
+                    set: { on in
+                        if on { selectedSmart.insert(item.id) } else { selectedSmart.remove(item.id) }
+                    }
+                )
+            )
+        }
         .task { await load() }
         .task(id: plus.isPlus) { if plus.isPlus { await findSimilar() } else { similar = []; similarProgress = nil } }
         .refreshable {
@@ -1087,19 +1234,46 @@ struct DuplicatesView: View {
             Section {
                 ForEach(items.prefix(40)) { item in
                     let selected = selectedSmart.contains(item.id)
-                    Button {
-                        if selected { selectedSmart.remove(item.id) } else { selectedSmart.insert(item.id) }
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(selected ? Color.accentColor : .secondary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.asset.creationDate.map { Format.date($0) } ?? "Photo")
-                                    .foregroundStyle(.primary)
-                                Text(item.subtitle).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
+                    HStack(spacing: 12) {
+                        if bucket == .largeVideos {
+                            SmartVideoThumb(asset: item.asset)
+                                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .onTapGesture { previewVideo = item }
+                                .contextMenu {
+                                    Button {
+                                        previewVideo = item
+                                    } label: {
+                                        Label("Play Video", systemImage: "play.fill")
+                                    }
+                                    Button(role: selected ? nil : .destructive) {
+                                        if selected { selectedSmart.remove(item.id) } else { selectedSmart.insert(item.id) }
+                                    } label: {
+                                        Label(selected ? "Deselect" : "Select to Delete",
+                                              systemImage: selected ? "checkmark.circle" : "trash")
+                                    }
+                                } preview: {
+                                    SmartVideoPeekView(item: item)
+                                }
+                                .accessibilityLabel("Preview video")
+                                .accessibilityHint("Tap to play or hold for a quick preview")
+                                .accessibilityAddTraits(.isButton)
                         }
+                        Button {
+                            if selected { selectedSmart.remove(item.id) } else { selectedSmart.insert(item.id) }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.asset.creationDate.map { Format.date($0) } ?? "Photo")
+                                        .foregroundStyle(.primary)
+                                    Text(item.subtitle).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
                 if items.count > 40 {
@@ -1310,7 +1484,176 @@ private struct DuplicateThumb: View {
     }
 }
 
-/// A Tools row like Settings: a coloured symbol tile, a title and one short line saying what it does.
+private struct SmartVideoThumb: View {
+    let asset: PHAsset
+    @State private var image: PlatformImage?
+
+    var body: some View {
+        Color.tileBackground
+            .frame(width: 64, height: 46)
+            .overlay {
+                if let image {
+                    Image(platformImage: image).resizable().scaledToFill()
+                }
+            }
+            .overlay {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(6)
+                    .background(.black.opacity(0.55), in: Circle())
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .task(id: asset.localIdentifier) {
+                let env = AppEnvironment.shared
+                image = await Task.detached(priority: .userInitiated) {
+                    await env.photos.image(for: asset, targetSize: CGSize(width: 192, height: 138))
+                }.value
+            }
+    }
+}
+
+/// Quick live preview shown on iOS Haptic Touch long-press (and available to macOS context menus).
+private struct SmartVideoPeekView: View {
+    let item: SmartCleanupService.Item
+    @State private var player: AVPlayer?
+    @State private var poster: PlatformImage?
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let player {
+                VideoPlayer(player: player)
+                    .disabled(true)
+            } else if let poster {
+                Image(platformImage: poster)
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                ProgressView().tint(.white)
+            }
+        }
+        .frame(width: 320, height: 220)
+        .task(id: item.id) {
+            let env = AppEnvironment.shared
+            poster = await Task.detached(priority: .userInitiated) {
+                await env.photos.image(for: item.asset, targetSize: CGSize(width: 640, height: 440))
+            }.value
+            guard !Task.isCancelled, let avItem = await SmartVideoLoader.playerItem(for: item.asset), !Task.isCancelled else { return }
+            let p = AVPlayer(playerItem: avItem)
+            p.isMuted = true
+            player = p
+            p.play()
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
+        }
+    }
+}
+
+/// Full local video preview sheet for Large Videos cleanup so users can verify a clip before deleting it.
+private struct SmartVideoPreviewSheet: View {
+    let item: SmartCleanupService.Item
+    @Binding var isSelected: Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var player: AVPlayer?
+    @State private var failed = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                ZStack {
+                    Color.black
+                    if let player {
+                        VideoPlayer(player: player)
+                    } else if failed {
+                        ContentUnavailableView("Couldn't load video", systemImage: "video.slash",
+                                               description: Text("Try again when this video is available on this \(Device.name)."))
+                            .foregroundStyle(.white)
+                    } else {
+                        ProgressView().tint(.white)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.asset.creationDate.map { Format.date($0) } ?? "Video")
+                            .font(.subheadline.weight(.medium))
+                        Text(item.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(role: isSelected ? nil : .destructive) {
+                        isSelected.toggle()
+                    } label: {
+                        Label(isSelected ? "Selected" : "Select to Delete",
+                              systemImage: isSelected ? "checkmark.circle.fill" : "trash")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(isSelected ? Color.accentColor : DS.ColorToken.destructive)
+                }
+                .padding()
+                .background(.bar)
+            }
+            .navigationTitle("Video Preview")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 540, minHeight: 420)
+        #endif
+        .task(id: item.id) {
+            guard let avItem = await SmartVideoLoader.playerItem(for: item.asset), !Task.isCancelled else {
+                if !Task.isCancelled { failed = true }
+                return
+            }
+            let p = AVPlayer(playerItem: avItem)
+            player = p
+            p.play()
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
+        }
+    }
+}
+
+private enum SmartVideoLoader {
+    static func playerItem(for asset: PHAsset) async -> AVPlayerItem? {
+        let options = PHVideoRequestOptions()
+        options.isNetworkAccessAllowed = true
+        options.deliveryMode = .automatic
+        let requestBox = PhotoRequestBox<PHImageRequestID> { PHImageManager.default().cancelImageRequest($0) }
+        let resumeLock = NSLock()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                var resumed = false
+                let id = PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { item, _ in
+                    let shouldResume = resumeLock.withLock { () -> Bool in
+                        guard !resumed else { return false }
+                        resumed = true
+                        return true
+                    }
+                    if shouldResume { cont.resume(returning: item) }
+                }
+                requestBox.set(id)
+            }
+        } onCancel: {
+            requestBox.cancel()
+        }
+    }
+}
+
+/// A calm, studio-crafted Settings/Tools row: monochrome glyph (red only for destructive actions), title, and optional detail.
 struct ToolLabel: View {
     let title: String
     let detail: String?
@@ -1324,21 +1667,92 @@ struct ToolLabel: View {
         self.tint = tint
     }
 
-    @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 30
-
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 14) {
             Image(systemName: symbol)
-                .font(.system(size: tile * 0.5, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: tile, height: tile)
-                .background(tint.gradient, in: RoundedRectangle(cornerRadius: tile * 0.26, style: .continuous))
-            VStack(alignment: .leading, spacing: 1) {
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(tint == DS.ColorToken.destructive ? DS.ColorToken.destructive : Color.primary.opacity(0.72))
+                .frame(width: 24, height: 24)
+            VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                 if let detail { Text(detail).font(.footnote).foregroundStyle(.secondary).lineLimit(2) }
             }
         }
         .padding(.vertical, 2)
+        .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] + 38 }
         .accessibilityElement(children: .combine)
     }
 }
+
+#if os(iOS)
+/// Ultra-dark OLED-safe screen for long first-time backups so the device stays awake without draining
+/// battery or lighting up a dark room. Restores the exact previous screen brightness on exit.
+private struct DimmedBackupOverlay: View {
+    @ObservedObject var activity: BackupActivity
+    let onWake: () -> Void
+    @State private var savedBrightness: CGFloat?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            VStack(spacing: 14) {
+                Image(systemName: "icloud.and.arrow.up")
+                    .font(.system(size: 30, weight: .light))
+                    .foregroundStyle(.white.opacity(0.45))
+
+                if activity.total > 0 {
+                    Text("\(activity.done.formatted()) of \(activity.total.formatted())")
+                        .font(.system(.title2, design: .rounded, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.75))
+                } else {
+                    Text("Backing up…")
+                        .font(.title3.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+
+                if let eta = activity.overallTimeLeft {
+                    Text(eta)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.45))
+                }
+
+                Text("Tap anywhere to wake")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.32))
+                    .padding(.top, 24)
+            }
+            .padding(32)
+        }
+        .statusBarHidden(true)
+        .contentShape(Rectangle())
+        .onTapGesture { wake() }
+        .onAppear {
+            if let screen = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first?.screen {
+                savedBrightness = screen.brightness
+                screen.brightness = min(screen.brightness, 0.06)
+            }
+        }
+        .onDisappear { restoreBrightness() }
+        .onChange(of: activity.isRunning) { _, running in
+            if !running { wake() }
+        }
+    }
+
+    private func restoreBrightness() {
+        guard let prev = savedBrightness else { return }
+        savedBrightness = nil
+        if let screen = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first?.screen {
+            screen.brightness = prev
+        }
+    }
+
+    private func wake() {
+        restoreBrightness()
+        onWake()
+    }
+}
+#endif

@@ -9,15 +9,31 @@ final class CloudMediaService: @unchecked Sendable {
     private unowned let env: AppEnvironment
     private let memory = NSCache<NSString, PlatformImage>()
     /// Thumbnails are small; more in parallel fills the grid faster without starving full-size downloads.
-    /// Thumbnails being downloaded: 8 at a time, tiles on screen first (`PriorityGate`).
-    private let gate = PriorityGate(limit: 8)
+    /// Thumbnails being downloaded: 12 at a time, tiles on screen first (`PriorityGate`).
+    private let gate = PriorityGate(limit: 12)
     private let inflight = InflightRegistry()
     private let originals = SharedWork<URL>()
 
     init(environment: AppEnvironment) {
         self.env = environment
+        #if os(macOS)
         memory.countLimit = 800
         memory.totalCostLimit = 120 * 1024 * 1024
+        #else
+        // `ThumbnailPipeline.memory` already caches decoded grid tiles; keep this secondary cache compact on iOS
+        // so cloud thumbnails are never double-buffered across two large NSCaches.
+        let ramGB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0
+        if ramGB <= 4.5 {
+            memory.countLimit = 120
+            memory.totalCostLimit = 12 * 1024 * 1024
+        } else if ramGB <= 6.5 {
+            memory.countLimit = 200
+            memory.totalCostLimit = 20 * 1024 * 1024
+        } else {
+            memory.countLimit = 320
+            memory.totalCostLimit = 32 * 1024 * 1024
+        }
+        #endif
     }
 
     static func thumbnailKey(_ item: MediaItem) -> String { "t_\(item.id)" }
@@ -245,11 +261,13 @@ final class CloudMediaService: @unchecked Sendable {
         let thumbnails: Int64
         let originals: Int64
         let telegram: Int64
-        var total: Int64 { thumbnails + originals + telegram }
+        let staging: Int64
+        var total: Int64 { thumbnails + originals + telegram + staging }
     }
 
     var cacheUsage: CacheUsage {
-        CacheUsage(thumbnails: env.thumbnailCache.totalSize, originals: env.originalsCache.totalSize, telegram: env.td.storageUsage())
+        CacheUsage(thumbnails: env.thumbnailCache.totalSize, originals: env.originalsCache.totalSize,
+                   telegram: env.td.storageUsage(), staging: env.stagingUsage())
     }
 
     func clearCaches() async {
@@ -257,10 +275,11 @@ final class CloudMediaService: @unchecked Sendable {
         env.thumbnailCache.clear()
         env.originalsCache.clear()
         await env.td.clearAllFiles()
+        env.clearStagingIfIdle()
         env.reader.forgetCaches()
         CopiedFiles.clear()
         let left = cacheUsage
-        appLog("Cleared caches: \(Format.bytes(left.total)) left (thumbnails \(Format.bytes(left.thumbnails)), viewed \(Format.bytes(left.originals)), Telegram \(Format.bytes(left.telegram)))")
+        appLog("Cleared caches: \(Format.bytes(left.total)) left (thumbnails \(Format.bytes(left.thumbnails)), viewed \(Format.bytes(left.originals)), Telegram \(Format.bytes(left.telegram)), staging \(Format.bytes(left.staging)))")
     }
 
     func trimMemory() { memory.removeAllObjects() }

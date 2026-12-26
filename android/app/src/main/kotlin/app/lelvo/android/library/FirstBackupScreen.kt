@@ -95,7 +95,7 @@ import kotlin.math.pow
  * (iOS `LibraryReadyView`). "Safe" means the engine saw Telegram confirm every part at the right size.
  */
 @Composable
-fun FirstBackupScreen(app: LelvoApp, onDone: () -> Unit, previewNew: Boolean = false) {
+fun FirstBackupScreen(app: LelvoApp, onDone: () -> Unit, previewNew: Boolean = false, restoringMore: Boolean = false) {
     // `previewNew`: debug preview of a new library's version over a library that already has photos.
     val restored by produceState<Int?>(null) { value = if (previewNew) 0 else withContext(Dispatchers.IO) { app.store.backedUpCount() } }
     val count = restored ?: return
@@ -157,7 +157,7 @@ fun FirstBackupScreen(app: LelvoApp, onDone: () -> Unit, previewNew: Boolean = f
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(top = 24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
             when {
-                returning -> WelcomeBack(count, photos.orEmpty())
+                returning -> WelcomeBack(count, photos.orEmpty(), restoringMore)
                 phase == Phase.Choosing -> {
                     Text("Choose your first photo", style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold))
                     Text("Pick one that matters to you. You'll watch it arrive in your library.", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -225,7 +225,7 @@ private suspend fun recentPhotos(app: LelvoApp, limit: Int): List<Recent> = with
 }
 
 @Composable
-private fun WelcomeBack(total: Int, photos: List<Recent>) {
+private fun WelcomeBack(total: Int, photos: List<Recent>, restoringMore: Boolean = false) {
     val haptics = LocalHapticFeedback.current
     val reduce = rememberReduceMotion()
     var shown by remember { mutableIntStateOf(if (reduce) total else 0) }
@@ -247,11 +247,16 @@ private fun WelcomeBack(total: Int, photos: List<Recent>) {
     Text("Welcome back", style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold))
     Column(Modifier.semantics(mergeDescendants = true) {}) {
         Text(
-            NumberFormat.getIntegerInstance().format(shown),
+            if (restoringMore) "${NumberFormat.getIntegerInstance().format(shown)}+"
+            else NumberFormat.getIntegerInstance().format(shown),
             style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.ExtraBold), color = Lelvo.colors.accent,
         )
         val words = (androidx.compose.ui.platform.LocalContext.current.applicationContext as LelvoApp).library.words
-        Text("photos and videos are in ${words.yourLibrary}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            if (restoringMore) "photos and videos found so far — the rest will finish restoring in the background while you browse."
+            else "photos and videos are in ${words.yourLibrary}",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
     PhotoGrid(photos, null, onPick = null)
     Row(verticalAlignment = Alignment.Top) {

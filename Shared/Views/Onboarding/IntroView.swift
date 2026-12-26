@@ -27,8 +27,9 @@ struct IntroView: View {
     /// Accessibility text sizes: one column, no photos behind text, the fine print scrolls with the page.
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    private static let steps: [IntroStep] = [.hook, .privacy, .memories]
     private let copy = OnboardingCopy.current
-    private var current: IntroStep { IntroStep(rawValue: page) ?? .hook }
+    private var current: IntroStep { Self.steps.indices.contains(page) ? Self.steps[page] : .hook }
     private var motion: IntroMotion { IntroMotion(reduceMotion: reduceMotion) }
     private var hasAccess: Bool { photoStatus == .authorized || photoStatus == .limited }
 
@@ -107,15 +108,15 @@ struct IntroView: View {
     private var footer: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                ForEach(IntroStep.allCases, id: \.self) { step in
+                ForEach(Array(Self.steps.enumerated()), id: \.offset) { index, _ in
                     Capsule()
-                        .fill(step == current ? Color.brandAccent : Color.secondary.opacity(0.32))
-                        .frame(width: step == current ? 20 : 6, height: 6)
+                        .fill(index == page ? Color.brandAccent : Color.secondary.opacity(0.32))
+                        .frame(width: index == page ? 20 : 6, height: 6)
                 }
             }
             .motion(Motion.tap, value: current)
             .accessibilityElement()
-            .accessibilityLabel("Page \(page + 1) of \(IntroStep.allCases.count)")
+            .accessibilityLabel("Page \(page + 1) of \(Self.steps.count)")
             .padding(.bottom, DS.Spacing.md)
 
             HStack(spacing: 12) {
@@ -171,11 +172,11 @@ struct IntroView: View {
     private var pager: some View {
         ScrollView(.horizontal) {
             LazyHStack(spacing: 0) {
-                ForEach(IntroStep.allCases, id: \.self) { step in
+                ForEach(Array(Self.steps.enumerated()), id: \.offset) { index, step in
                     pageView(step)
-                        .environment(\.introPageActive, step == current)
+                        .environment(\.introPageActive, index == page)
                         .containerRelativeFrame(.horizontal)
-                        .id(step.rawValue)
+                        .id(index)
                 }
             }
             .scrollTargetLayout()
@@ -198,9 +199,10 @@ struct IntroView: View {
     }
 
     private func go(_ delta: Int) {
-        guard let next = IntroStep(rawValue: page + delta) else { return }
+        let next = page + delta
+        guard Self.steps.indices.contains(next) else { return }
         played.insert(current)
-        page = next.rawValue
+        page = next
     }
 
     private var buttonTitle: String {
@@ -309,6 +311,7 @@ private struct PageHeader: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.system(size: large ? largeTitleSize : titleSize, weight: .bold))
+                .tracking(-0.4)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
             Text(text)
@@ -827,12 +830,11 @@ private struct MemoriesPage: View {
     private var ask: some View {
         VStack(alignment: .leading, spacing: 0) {
             Image(systemName: "photo.on.rectangle.angled")
-                .font(.system(size: 34, weight: .semibold))
+                .font(.system(size: 40, weight: .medium))
                 .foregroundStyle(Color.brandAccent)
-                .frame(width: 64, height: 64)
-                .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .padding(.top, 24)
-                .padding(.bottom, 20)
+                .symbolRenderingMode(.hierarchical)
+                .padding(.top, 28)
+                .padding(.bottom, 18)
                 .accessibilityHidden(true)
             PageHeader(copy.permissionTitle, copy.permissionBody)
             if let note = copy.permissionNote {
@@ -1309,6 +1311,8 @@ private struct QuestionsSheet: View {
 struct FirstBackupView: View {
     /// Items found in the library that was just restored; nil or 0 for a new or empty library.
     var restored: Int?
+    /// True when older pages of the library are still restoring in the background.
+    var restoringMore = false
     let done: () -> Void
 
     enum Phase: Equatable { case choosing, uploading, safe, alreadySafe, nothing, stuck(String) }
@@ -1360,11 +1364,15 @@ struct FirstBackupView: View {
                 .symbolEffect(.bounce, value: shownCount > 0)
             Text("Welcome back").font(.system(size: 34, weight: .bold))
             VStack(alignment: .leading, spacing: 2) {
-                Text(shownCount, format: .number)
+                Text(restoringMore ? "\(shownCount.formatted())+" : shownCount.formatted())
                     .font(.system(size: 52, weight: .heavy, design: .rounded)).monospacedDigit()
                     .foregroundStyle(Color.accentColor)
                     .contentTransition(.numericText(value: Double(shownCount)))
-                Text("photos and videos are in \(StorageWords.current.yourLibrary)").foregroundStyle(.secondary)
+                Text(restoringMore
+                     ? "photos and videos found so far — the rest will finish restoring in the background while you browse."
+                     : "photos and videos are in \(StorageWords.current.yourLibrary)")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             photoGrid(selectable: false)
             Label("A green cloud means that photo on this \(Device.name) is already in your library.\(autoBackup ? "" : " Back up now sends the rest.")",

@@ -100,14 +100,15 @@ struct BadgeView: View {
 
     private var pointSize: CGFloat {
         guard let side = tileSide else { return 11 }
-        return min(10, max(7, side * 0.065))
+        if side < 46 { return 5.5 }
+        return min(10, max(6.5, side * 0.065))
     }
 
     var body: some View {
         icon
             .font(.system(size: pointSize, weight: .bold))
             .foregroundStyle(badge.tint)
-            .padding(pointSize * 0.28)
+            .padding(pointSize * (pointSize <= 6 ? 0.22 : 0.28))
             .background(.black.opacity(0.5), in: Circle())
             .accessibilityLabel(badge.label)
     }

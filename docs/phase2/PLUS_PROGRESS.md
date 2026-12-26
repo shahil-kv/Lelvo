@@ -93,9 +93,9 @@ Every feature in `phase2_plus` MUST pass these checks before coding and before r
 
 ## 4. Resume Here (Live Development Status)
 
-- **Last updated:** 2026-12-09
-- **Current Branch & Worktree:** `phase2_plus` at `/Users/shahil/Dev/Coding/Personal/Startup/Memvo-plus` (branched from clean `main` @ `1.3.0`).
-- **Active Step:** **Wave 1 Complete (Steps 0–5)** — ready for device/simulator QA and PR to `main` (`1.4.0`), or continue to **Wave 2 (Step 6 — AI Semantic Search)**
+- **Last updated:** 2026-12-26
+- **Current Branch & Worktree:** `phase2_plus` at `/Users/shahil/Dev/Coding/Personal/Startup/Memvo-plus` (synced with `origin/main` @ `v1.5.7` / `a955ef2`).
+- **Active Step:** **Wave 1 Complete (Steps 0–5) & synced with `v1.5.7`** — ready for device/simulator QA and PR to `main` (`1.6.0`), or continue to **Wave 2 (Step 6 — AI Semantic Search)**
 - **Completed:**
   - **Step 0 — Plus Foundation + Design-System Paywall Upgrade:** Renamed `PRO` → `PLUS` (`lelvo_plus_monthly`, `lelvo_plus_yearly` w/ 7-day trial, `lelvo_plus_lifetime`, offer code `LELVOFOUNDERS`), wired StoreKit 2 (iOS/macOS) and Google Play Billing Library `8.3.0` (Android) with Restore Purchases and Redeem Code, and upgraded `PlusPaywallView` (Apple) & `PlusSettingsScreen` / `PlusPaywallSheet` (Android) to Lelvo's design system (`DS`, `Brand.gradient`, `LelvoMark`/`StaticMark`, grouped feature card, selectable plan cards, single primary CTA, trust & expiration promise card).
   - **Step 1 — Multi-Copy Backup (3-2-1 Safety) + Integrity Audit:** Added cross-platform `MultiCopyPlan` (`LelvoCore` Swift + Android `core` Kotlin + unit tests), `MultiCopyService` (Apple & Android), Free Up Space dual-copy safety gate, and native Destinations / Add Second Copy / Integrity Audit & 1-tap repair UI in `BackupDashboardView` (iOS/macOS) and `BackupScreen` (Android).
@@ -110,8 +110,7 @@ Every feature in `phase2_plus` MUST pass these checks before coding and before r
   - `Shared/Services/SecondCopyService.swift` — Mac second-copy folder sync
 - **Next Concrete Actions:**
   1. Work inside `/Users/shahil/Dev/Coding/Personal/Startup/Memvo-plus` (branch `phase2_plus`).
-  2. Read `docs/phase2/phase-4-multi-copy.md` and execute **Step 1 — Multi-Copy Backup (3-2-1 Safety) + Integrity Audit**.
-  3. Ship **Wave 1** (Steps 0–5) via PR to `main` as `1.4.0`, then clean up worktree (or continue to Wave 2).
+  2. QA **Wave 1** (Steps 0–5) on iOS, macOS, and Android, then ship Wave 1 via PR to `main` (e.g. `1.6.0`) — OR start **Wave 2 (Step 6 — AI Semantic Search)** cleanly on `phase2_plus`.
 
 ---
 
@@ -219,4 +218,5 @@ Status: `[x]` shipped & verified · `[~]` partial code exists · `[ ]` not start
 
 - **2026-12-09:** Created & finalized `PLUS_PROGRESS.md` with full compliance guardrails (Telegram API Terms, Google Drive Limited Use, App Store/Play), future-proof `git worktree` branching workflow (`main` vs `phase2_plus`), expanded 12-step pain-ordered feature list (incl. Offline Travel Mode, Cloud-to-Cloud Migration, Safe Share, Recovery Key Drill, Batch Export), and 3-layer native ML architecture. Ready to create `phase2_plus` worktree and begin **Step 0**.
 - **2026-12-09 (Step 0):** Completed Step 0 across Apple (StoreKit 2 `PlusStore`, `PlusPaywallView`, `PlusBadge`, `Config/Lelvo.storekit`, `MacSettingsView` Plus pane) and Android (Google Play Billing Library `8.3.0` `PlusStore`, `PlusPaywallSheet`, `PlusSettingsScreen`, `PlusBadge`, `PlusStoreTest`). Updated `docs/APP_STORE_RELEASE.md` and `docs/PLAYSTORE.md` with Lelvo Plus monetization disclosures per Telegram API Terms 3.1–3.2. Verified core tests, iOS/macOS builds, and Android unit tests + Debug APK build. Ready for **Step 1**.
+- **2026-12-26 (Sync `main` `v1.5.7` → `phase2_plus`):** Merged all 17 commits from `origin/main` (`1.4.0`–`1.5.7`, including `1.4.3` UI redesign, OOM fixes, nested Apple Photos folders, instant library launch, `1.5.7` native macOS Settings redesign & Logs console) into `phase2_plus`. Preserved `1.5.7` native UI (`MacSettingsView`, interactive `HowBackupWorksSheet`, `HelpSupportView`, `LargestFilesView`, `SmartVideoPreviewSheet`), re-wired `PlusStore`/`PlusPaywallView`, fixed leftover `ProStore` reference in `SearchModel.swift`, and added `Terms of use` & `Privacy policy` links to both Apple (`PlusPaywallView.swift`) and Android (`PlusSettingsScreen.kt`) paywalls. Verified: Swift core 731/731 pass, iOS & macOS build succeeded (0 new warnings), Android `:core:test` + `:data:testDebugUnitTest` + `:app:assembleDebug` pass.
 - **2026-12-09 (Wave 1 — Paywall + Steps 1–5):** Upgraded Lelvo Plus paywall on iOS, macOS, and Android to Lelvo's design system (`DS`, `Brand.gradient`, `LelvoMark`/`StaticMark`, selectable plan cards, single primary CTA, trust card). Built Step 1 (Multi-Copy Backup & Integrity Audit across Swift/Kotlin core, Apple & Android), Step 2 (Multiple Libraries Plus gating with Expiration Promise), Step 3 (Locked Folder Expiration Promise + Full-App Lock + Stealth Hide), Step 4 (Smart Cleanup Studio Tools entry + live reclaimed bytes), and Step 5 (Smart Search + OCR local-only ML compliance fix + Plus gating). Verified all core unit tests, iOS/macOS builds, and Android tests + Debug APK.

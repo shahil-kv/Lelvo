@@ -138,7 +138,7 @@ fun PhotosStepScreen(setup: LibrarySetup, photos: PhotoAccess, onFinish: () -> U
     val app = context.applicationContext as app.lelvo.android.LelvoApp
     val isDemo by app.demo.active.collectAsState()
     if (!isDemo && (status == PhotoAccess.Status.Full || status == PhotoAccess.Status.Partial)) {
-        FirstBackupScreen(app, onDone = onFinish)
+        FirstBackupScreen(app, onDone = onFinish, restoringMore = setup.restoringMore)
         return
     }
     val found = setup.found

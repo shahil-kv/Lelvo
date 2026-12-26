@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import app.lelvo.android.LelvoApp
 import app.lelvo.android.shell.Messages
+import app.lelvo.core.index.ItemStatus
 import app.lelvo.data.media.CloudMedia
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -29,17 +30,47 @@ internal fun StorageScreen(app: LelvoApp, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var usage by remember { mutableStateOf<CloudMedia.Usage?>(null) }
+    var mediaBreakdown by remember { mutableStateOf<Triple<Pair<Int, Long>, Pair<Int, Long>, Pair<Int, Long>>?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     var mediaMB by remember { mutableIntStateOf(app.prefs.cacheCapMB) }
     var thumbMB by remember { mutableIntStateOf(app.prefs.thumbnailCacheMB) }
     var picking by remember { mutableStateOf<String?>(null) }
     var clearing by remember { mutableStateOf(false) }
-    LaunchedEffect(refresh) { usage = withContext(Dispatchers.IO) { app.media.usage() } }
+    LaunchedEffect(refresh) {
+        usage = withContext(Dispatchers.IO) { app.media.usage() }
+        mediaBreakdown = withContext(Dispatchers.IO) {
+            val items = app.store.items(ItemStatus.BackedUp)
+            var vCount = 0; var vBytes = 0L
+            var pCount = 0; var pBytes = 0L
+            var lCount = 0; var lBytes = 0L
+            for (item in items) {
+                val sz = item.fileSize + (item.pairedVideoSize ?: 0L)
+                when {
+                    (item.duration ?: 0.0) > 0.0 && item.pairedVideoSize == null -> { vCount++; vBytes += sz }
+                    item.pairedVideoSize != null -> { lCount++; lBytes += sz }
+                    else -> { pCount++; pBytes += sz }
+                }
+            }
+            Triple(vCount to vBytes, pCount to pBytes, lCount to lBytes)
+        }
+    }
 
     fun size(pick: (CloudMedia.Usage) -> Long) = usage?.let { bytesText(context, pick(it)) } ?: "…"
     fun limitsChanged() = scope.launch { withContext(Dispatchers.IO) { app.media.enforceLimits() }; refresh++ }
 
     SettingsPage("Storage", onBack) {
+        mediaBreakdown?.let { (videos, photos, live) ->
+            if (videos.first + photos.first + live.first > 0) {
+                SectionHeader("Backed-up library breakdown")
+                SettingRow("Videos", "${"%,d".format(videos.first)} · ${bytesText(context, videos.second)}")
+                SettingRow("Photos", "${"%,d".format(photos.first)} · ${bytesText(context, photos.second)}")
+                if (live.first > 0) {
+                    SettingRow("Motion / Live Photos", "${"%,d".format(live.first)} · ${bytesText(context, live.second)}")
+                }
+                Footnote("Total original size of items verified in ${app.library.words.yourLibrary}.")
+                SectionDivider()
+            }
+        }
         SectionHeader("Used on this phone")
         SettingRow("Thumbnails", size { it.thumbnails })
         SettingRow("Viewed photos", size { it.originals })

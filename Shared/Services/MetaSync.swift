@@ -99,7 +99,7 @@ final class MetaSync: @unchecked Sendable {
         defer { lock.withLock { cleaning = false } }
         // The whole index only when a note is old enough for its items to have been deleted for good.
         let anyOld = notes.contains { Date().timeIntervalSince($0.date) > MetaLog.goneAfter }
-        let known = anyOld ? Set(((try? env.store.allItems()) ?? []).map(\.id)) : []
+        let known = anyOld ? ((try? env.store.allItemIds()) ?? []) : []
         let finished = MetaLog.notesToRemove(notes, known: known.isEmpty ? nil : known)
         for start in stride(from: 0, to: finished.count, by: CloudTrash.maxMessagesPerDelete) {
             let batch = Array(finished[start..<min(start + CloudTrash.maxMessagesPerDelete, finished.count)])

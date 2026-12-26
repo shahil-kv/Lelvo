@@ -120,8 +120,24 @@ final class BackupActivity: ObservableObject {
         var name: String
         var sent: Int64
         var total: Int64
+        /// Current step and file size for PII-free memory/crash diagnostics (`export`, `hash`, `upload`, `encode-sp`, `encode-d`).
+        /// Kept separate from `total` so the UI still shows "Preparing…" until upload bytes start flowing.
+        var stage: String = "preparing"
+        var itemBytes: Int64 = 0
         /// Last time this lane published progress, so the UI shows an actively moving upload instead of a stalled/encoding one.
         var updatedAt: Date = Date()
+    }
+
+    /// Compact PII-free summary of active lanes for memory/thermal diagnostics, e.g. `hash(2400MB)+upload(20MB)`.
+    var diagnosticLanes: String {
+        let parts = lanes.values.map { lane -> String in
+            let step = lane.sent > 0 && lane.stage == "preparing" ? "upload" : lane.stage
+            let bytes = max(lane.total, lane.itemBytes)
+            guard bytes > 0 else { return step }
+            let mb = max(1, Int((bytes + 524_288) / 1_048_576))
+            return "\(step)(\(mb)MB)"
+        }.sorted()
+        return parts.isEmpty ? "none" : parts.joined(separator: "+")
     }
 
     /// Items not yet handled in the current run.
@@ -344,11 +360,16 @@ final class BackupEngine: @unchecked Sendable {
         }
     }
 
+    /// True when either a backup run or an external uploader (Takeout / folder import) is actively staging or uploading.
+    var hasActiveUploadWork: Bool { isRunning || gate.withLock { activeExternalUploads > 0 } }
+    private var activeExternalUploads = 0
+
     /// An upload from outside the backup (the Takeout importer) still takes one of the two lane slots, with the same
     /// start spacing. A `FLOOD_WAIT` pauses the backup as well, then goes back to the caller to retry its own file.
     func withUploadSlot<T>(isCancelled: @escaping () -> Bool, _ body: () async throws -> T) async throws -> T {
         guard await acquireLaneSlot(isCancelled: isCancelled) else { throw CancellationError() }
-        defer { gate.withLock { uploadSlots.release() } }
+        gate.withLock { activeExternalUploads += 1 }
+        defer { gate.withLock { activeExternalUploads -= 1; uploadSlots.release() } }
         while true {
             if isCancelled() || Task.isCancelled { throw CancellationError() }
             let wait = gate.withLock { pausedUntil }.timeIntervalSinceNow
@@ -435,6 +456,7 @@ final class BackupEngine: @unchecked Sendable {
     /// Upload lanes currently waiting in `waitForConditions`.
     private var waitingLanes = 0
     private var pauseRequested = false
+    private var lastLanePublish: [String: CFAbsoluteTime] = [:]
     private var switchStopRequested = false
     private var laneTask: Task<Void, Never>?
     private var activeQueue: JobQueue?
@@ -579,10 +601,9 @@ final class BackupEngine: @unchecked Sendable {
         // Deleted from the cloud on purpose while still on this device: on the phone only until the user backs it up.
         let known = ((try? env.store.knownLocalIdentifiers()) ?? []).union((try? env.store.offBackupLocalIdentifiers()) ?? [])
         let fresh = env.photos.backupCandidates(among: ids).filter { !known.contains($0.localIdentifier) }
-        // Looking up PHAssetResource for thousands of photos up front stalls for 15–25 s; `process` sets the real
-        // `primaryFilename` before uploading anyway.
-        let lookupNames = fresh.count <= 200
-        let items = fresh.map { makeItem($0, lookupFilename: lookupNames) }
+        // Never block "Checking your photos…" with per-asset PHAssetResource XPC round-trips; `process` sets the real
+        // `primaryFilename` right before uploading each item.
+        let items = fresh.map { makeItem($0, lookupFilename: false) }
         try? env.store.upsert(items)
         return items.count
     }
@@ -591,15 +612,20 @@ final class BackupEngine: @unchecked Sendable {
     /// `PhotoChangeScan.queuedButDeleted`). Only queue rows go; backed-up items and the cloud copies are untouched.
     @discardableResult
     func dropDeletedQueuedItems() -> Int {
+        guard !DemoMode.isActive else { return 0 }
+        let queued = (try? env.store.items(status: .queued)) ?? []
+        guard !queued.isEmpty else { return 0 }
         // Queued by an earlier Retry with no photo here to upload: back to failed, where the counts and the list agree.
-        if !DemoMode.isActive, let stuck = try? env.store.items(status: .queued).filter(\.isStrandedInCloud), !stuck.isEmpty {
+        let stuck = queued.filter(\.isStrandedInCloud)
+        if !stuck.isEmpty {
             try? env.store.upsert(stuck.map { var i = $0; i.photoLeftDevice(); return i })
         }
-        guard PhotoLibraryService.hasAccess, !DemoMode.isActive else { return 0 }
-        let queued = (try? env.store.items(status: .queued)) ?? []
+        guard PhotoLibraryService.hasAccess else { return 0 }
         let ids = queued.compactMap(\.localIdentifier)
         guard !ids.isEmpty else { return 0 }
         let present = env.photos.existingIdentifiers(ids)
+        // Fast path: every queued local identifier still exists in Photos, so nothing was deleted.
+        guard present.count < Set(ids).count else { return 0 }
         let gone = PhotoChangeScan.queuedButDeleted(queued, present: present, libraryIsEmpty: env.photos.fetchAllAssets().count == 0)
         // The list was read before the photo check; an upload may have started since, so only rows still queued go.
         // Part of an upload stays in the channel: `process` shows those as failed, so they can be deleted.
@@ -699,34 +725,38 @@ final class BackupEngine: @unchecked Sendable {
         relinkLock.lock()
         defer { relinkLock.unlock() }
         guard PhotoLibraryService.hasAccess, !DemoMode.isActive else { return 0 }
-        let all = (try? env.store.allItems()) ?? []
-        let unlinked = all.filter { $0.status == .backedUp && $0.localIdentifier == nil }
+        // Fast SQL check: skip decoding the library when every backed-up item is already linked to a local photo.
+        guard (try? env.store.hasCloudOnlyBackedUpItems()) == true else { return 0 }
+        let unlinked = (try? env.store.cloudOnlyBackedUpItems()) ?? []
         guard !unlinked.isEmpty else { return 0 }
-        let linked = Set(all.filter { $0.status == .backedUp }.compactMap(\.localIdentifier))
+        let linked = Set(((try? env.store.localIdentifiers(status: .backedUp)) ?? []).compactMap { $0 })
         let filter = RestoreLinker.Prefilter(unlinked: unlinked)
         var assets: [AssetKey] = []
         var namesLookedUp = 0
         let started = Date()
         env.photos.fetchAllAssets().enumerateObjects { asset, _, _ in
-            guard !linked.contains(asset.localIdentifier) else { return }
-            let name: String
-            if filter.linksById(asset.localIdentifier) {
-                name = ""
-            } else if filter.needsFilename(creationDate: asset.creationDate, pixelWidth: asset.pixelWidth, pixelHeight: asset.pixelHeight),
-                      let found = self.env.photos.originalResources(for: asset)?.primary.originalFilename {
-                name = found
-                namesLookedUp += 1
-            } else {
-                return
+            autoreleasepool {
+                guard !linked.contains(asset.localIdentifier) else { return }
+                let name: String
+                if filter.linksById(asset.localIdentifier) {
+                    name = ""
+                } else if filter.needsFilename(creationDate: asset.creationDate, pixelWidth: asset.pixelWidth, pixelHeight: asset.pixelHeight),
+                          let found = self.env.photos.originalResources(for: asset)?.primary.originalFilename {
+                    name = found
+                    namesLookedUp += 1
+                } else {
+                    return
+                }
+                assets.append(AssetKey(localIdentifier: asset.localIdentifier, filename: name, creationDate: asset.creationDate,
+                                       pixelWidth: asset.pixelWidth, pixelHeight: asset.pixelHeight))
             }
-            assets.append(AssetKey(localIdentifier: asset.localIdentifier, filename: name, creationDate: asset.creationDate,
-                                   pixelWidth: asset.pixelWidth, pixelHeight: asset.pixelHeight))
         }
         appLog(String(format: "Relink: %d candidate photos, %d file names looked up, in %.1f s", assets.count, namesLookedUp, Date().timeIntervalSince(started)))
         let links = RestoreLinker.match(unlinked: unlinked, assets: assets)
         guard !links.isEmpty else { return 0 }
         let linkedAssets = Set(links.values)
-        let duplicates = all.filter { $0.status != .backedUp && $0.status != .uploading && $0.localIdentifier.map(linkedAssets.contains) == true }
+        let pending = ((try? env.store.items(status: .queued)) ?? []) + ((try? env.store.items(status: .failed)) ?? []) + ((try? env.store.items(status: .tooLarge)) ?? [])
+        let duplicates = pending.filter { $0.localIdentifier.map(linkedAssets.contains) == true }
         for d in duplicates { try? env.store.delete(id: d.id) }
         try? env.store.upsert(unlinked.compactMap { item in
             links[item.id].map { var i = item; i.localIdentifier = $0; return i }
@@ -900,6 +930,8 @@ final class BackupEngine: @unchecked Sendable {
                 $0.lastSummary = summary
             }
             if userStarted { await announce(summary) }
+            // Launch skipped foreground search indexing expecting this backup to run; resume it when blocked.
+            if PhotoLibraryService.hasAccess { env.search.indexInForeground() }
             return summary
         }
         let claim: () -> Bool = { [self] in
@@ -928,11 +960,25 @@ final class BackupEngine: @unchecked Sendable {
         }
         gate.withLock { pauseRequested = false; switchStopRequested = false; frozenStopRequested = false; runStopCause = nil; heartbeat = RunHeartbeat(startedAt: Date()) }
         // Beats while the process is awake; a long gap between beats means iOS suspended it.
+        // Also tracks peak RAM footprint and logs a warning if memory climbs into the Jetsam danger zone.
+        let peakRAM = PeakMemoryTracker()
         let beating = Task.detached { [weak self] in
+            var lastMemWarn = Date.distantPast
+            var lastWarnedMB = 0
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 guard let self else { return }
                 self.gate.withLock { self.heartbeat.beat(at: Date()) }
+                let mb = AppMemory.footprintMB()
+                let peak = peakRAM.record(mb)
+                let now = Date()
+                if (mb >= 350 || (lastWarnedMB > 0 && mb >= lastWarnedMB + 100)),
+                   now.timeIntervalSince(lastMemWarn) >= 30 {
+                    lastMemWarn = now
+                    lastWarnedMB = mb
+                    let lanes = await MainActor.run { BackupActivity.shared.diagnosticLanes }
+                    AppLog.shared.warn("High memory during backup: footprint \(mb) MB (peak \(peak) MB), thermal \(AppMemory.thermalStateName()), lanes=\(lanes)")
+                }
             }
         }
         defer { beating.cancel() }
@@ -957,7 +1003,7 @@ final class BackupEngine: @unchecked Sendable {
             }
         }
         if isCancelled() {
-            if isPauseRequested { summary.error = "Backup paused. Tap Resume backup to continue where it stopped." }
+            if isPauseRequested { summary.error = pausedSummaryMessage() }
             let final = summary
             await publish { $0.isRunning = false; $0.lastSummary = final; $0.message = final.text }
             if userStarted { await announce(final) }
@@ -973,7 +1019,7 @@ final class BackupEngine: @unchecked Sendable {
         await publish { $0.message = "Checking \(libraryWords)…" }
         _ = try? await env.library.scan(full: false)
         if isCancelled() {
-            if isPauseRequested { summary.error = "Backup paused. Tap Resume backup to continue where it stopped." }
+            if isPauseRequested { summary.error = pausedSummaryMessage() }
             let final = summary
             await publish { $0.isRunning = false; $0.lastSummary = final; $0.message = final.text }
             if userStarted { await announce(final) }
@@ -1030,7 +1076,9 @@ final class BackupEngine: @unchecked Sendable {
             a.failed = 0
             a.beginEstimate(photos: photoCount, videos: videoItems.count, videoSeconds: videoSeconds)
         }
-        appLog("Backup run: \(total) items queued\(initialDeferredVideos > 0 ? " (\(initialDeferredVideos) videos waiting for Wi-Fi)" : "")")
+        let startMB = AppMemory.footprintMB()
+        _ = peakRAM.record(startMB)
+        appLog("Backup run: \(total) items queued\(initialDeferredVideos > 0 ? " (\(initialDeferredVideos) videos waiting for Wi-Fi)" : "") (footprint \(startMB) MB, thermal \(AppMemory.thermalStateName()))")
         debugLog({
             let net = NetworkStatus.shared
             let freeMB = (CloudUploader.freeSpace(at: FileManager.default.temporaryDirectory) ?? 0) >> 20
@@ -1149,7 +1197,7 @@ final class BackupEngine: @unchecked Sendable {
         if isPauseRequested {
             summary.error = summary.uploaded > 0
                 ? "Paused after \(summary.uploaded) \(summary.uploaded == 1 ? "item" : "items"). Tap Resume backup to continue."
-                : "Backup paused. Tap Resume backup to continue where it stopped."
+                : pausedSummaryMessage()
         }
         if let cause = currentRunStopCause {
             summary.stopCause = cause
@@ -1157,7 +1205,9 @@ final class BackupEngine: @unchecked Sendable {
         }
         let final = summary
         await publish { a in a.isRunning = false; a.lastSummary = final; a.message = final.text; a.lanes = [:]; a.notice = nil; a.videosWaitingForWiFi = 0 }
-        appLog("Backup run finished: \(summary.text)")
+        let endMB = AppMemory.footprintMB()
+        let peakMB = peakRAM.record(endMB)
+        appLog("Backup run finished: \(summary.text) (footprint \(endMB) MB, peak \(peakMB) MB, thermal \(AppMemory.thermalStateName()))")
         if userStarted { await announce(final) }
         let shouldRerun = gate.withLock { () -> Bool in
             defer { rerunNeeded = false }
@@ -1405,6 +1455,8 @@ final class BackupEngine: @unchecked Sendable {
                 return .duplicate
             }
             try await checkFreeSpace(for: asset, name: item.filename)
+            let estBytes = env.photos.exportSizes(of: asset)?.reduce(0, +) ?? item.fileSize
+            await publish { $0.lanes[laneKey] = BackupActivity.LaneProgress(name: displayName, sent: 0, total: 0, stage: "export", itemBytes: estBytes) }
             let exp = try await env.photos.exportOriginal(of: asset, into: rawDirectory, extras: true)
             exported = exp
 
@@ -1413,6 +1465,7 @@ final class BackupEngine: @unchecked Sendable {
             let sizes = (primary: try CloudUploader.size(of: exp.primaryURL),
                          paired: try exp.pairedVideoURL.map { try CloudUploader.size(of: $0) },
                          edited: try exp.editedURL.map { try CloudUploader.size(of: $0) })
+            await publish { $0.lanes[laneKey] = BackupActivity.LaneProgress(name: exp.primaryFilename, sent: 0, total: 0, stage: "hash", itemBytes: sizes.primary) }
             let reuse = Deduplicator.canReuseHashes(of: item, modified: asset.modificationDate, sizes: sizes)
             if reuse { appLog("Reusing the stored hash of \(exp.primaryFilename) (unchanged since the last try)") }
             let primaryHash = reuse ? item.sha256 : try Deduplicator.sha256(of: exp.primaryURL)
@@ -1521,6 +1574,7 @@ final class BackupEngine: @unchecked Sendable {
             defer { if let metadataFile { try? FileManager.default.removeItem(at: metadataFile.url) } }
 
             let streamTotal = resources.reduce(Int64(0)) { $0 + ((try? CloudUploader.size(of: $1.fileURL)) ?? 0) }
+            await publish { $0.lanes[laneKey] = BackupActivity.LaneProgress(name: item.filename, sent: 0, total: streamTotal, stage: "upload") }
             var sentBefore: Int64 = 0
             let store = env.store
             let itemId = item.id
@@ -1536,8 +1590,7 @@ final class BackupEngine: @unchecked Sendable {
                         try store.update(id: itemId) { $0.setParts(parts, role: resource.role, expected: expected, resume: resume) }
                     },
                     progress: { [weak self] sent, _ in
-                        let name = item.filename
-                        self?.noteMoved(); Task { await self?.publish { $0.lanes[laneKey] = BackupActivity.LaneProgress(name: name, sent: min(base + sent, streamTotal), total: streamTotal) } }
+                        self?.publishLaneProgress(laneKey, name: item.filename, sent: min(base + sent, streamTotal), total: streamTotal, stage: "upload")
                     })
                 item = (try store.item(id: itemId)) ?? item
                 item.setParts(parts, role: resource.role, expected: parts.count)
@@ -1566,6 +1619,7 @@ final class BackupEngine: @unchecked Sendable {
                !isCancelled(), !Self.isDeviceHot, await hasUnmeteredNetwork(isCancelled: isCancelled) {
                 let source = exp.editedURL ?? exp.primaryURL
                 let backedUp = item
+                await publish { $0.lanes[laneKey] = BackupActivity.LaneProgress(name: backedUp.filename, sent: 0, total: 0, stage: "encode-sp", itemBytes: backedUp.fileSize) }
                 do {
                     // Same document thumbnail as the original, so it doesn't show as a blank file in Telegram.
                     uploadedSP = try await uploadStreamingCopy(backedUp, laneKey: laneKey,
@@ -1580,6 +1634,7 @@ final class BackupEngine: @unchecked Sendable {
             if item.kind != .video, ScreenCopyPolicy.shouldMake(item), !isCancelled(), !Self.isDeviceHot,
                await hasUnmeteredNetwork(isCancelled: isCancelled) {
                 let backedUp = item
+                await publish { $0.lanes[laneKey] = BackupActivity.LaneProgress(name: backedUp.filename, sent: 0, total: 0, stage: "encode-d", itemBytes: backedUp.fileSize) }
                 do {
                     uploadedD = try await uploadScreenCopy(backedUp, source: exp.editedURL ?? exp.primaryURL, laneKey: laneKey,
                                                            thumbnail: thumbData != nil ? (thumbURL, thumbSize.0, thumbSize.1) : nil)
@@ -1680,10 +1735,14 @@ final class BackupEngine: @unchecked Sendable {
     func requeueEditedSinceBackup(among changed: Set<String>? = nil) -> Int {
         guard PhotoLibraryService.hasAccess else { return 0 }
         if let changed, changed.isEmpty { return 0 }
-        let items = ((try? env.store.items(status: .backedUp)) ?? []).filter {
-            $0.cloudParts != nil && $0.localIdentifier.map { changed?.contains($0) ?? true } == true
+        let rawItems: [MediaItem]
+        if let changed {
+            rawItems = (try? env.store.items(localIdentifiers: changed, status: .backedUp)) ?? []
+        } else {
+            rawItems = (try? env.store.items(status: .backedUp)) ?? []
         }
-        let assets = env.photos.assets(localIdentifiers: items.compactMap(\.localIdentifier))
+        let items = rawItems.filter { $0.cloudParts != nil && $0.localIdentifier != nil }
+        let assets = items.isEmpty ? [:] : env.photos.assets(localIdentifiers: items.compactMap(\.localIdentifier))
         var queued: [MediaItem] = []
         var unknownDate = 0
         for var item in items {
@@ -1701,15 +1760,18 @@ final class BackupEngine: @unchecked Sendable {
         // Copies linked to a backed-up photo as duplicates, edited while the cloud has no edit: taken for duplicates
         // before edits counted, they're backed up as their own photos.
         var editedCopies = 0
-        let byId = Dictionary(((try? env.store.items(status: .backedUp)) ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let aliases = ((try? env.store.aliases()) ?? []).filter { changed?.contains($0.localIdentifier) ?? true }
-        let aliasAssets = env.photos.assets(localIdentifiers: aliases.map(\.localIdentifier))
-        for alias in aliases {
-            guard let asset = aliasAssets[alias.localIdentifier], let twin = byId[alias.itemId], twin.hasEdit != true,
-                  env.photos.editedResource(for: asset) != nil else { continue }
-            try? env.store.removeAlias(localIdentifier: alias.localIdentifier)
-            queued.append(makeItem(asset))
-            editedCopies += 1
+        if !aliases.isEmpty {
+            let byId = Dictionary(((try? env.store.items(ids: Set(aliases.map(\.itemId)))) ?? []).filter { $0.status == .backedUp }.map { ($0.id, $0) },
+                                  uniquingKeysWith: { a, _ in a })
+            let aliasAssets = env.photos.assets(localIdentifiers: aliases.map(\.localIdentifier))
+            for alias in aliases {
+                guard let asset = aliasAssets[alias.localIdentifier], let twin = byId[alias.itemId], twin.hasEdit != true,
+                      env.photos.editedResource(for: asset) != nil else { continue }
+                try? env.store.removeAlias(localIdentifier: alias.localIdentifier)
+                queued.append(makeItem(asset, lookupFilename: false))
+                editedCopies += 1
+            }
         }
         try? env.store.upsert(queued)
         if editedCopies > 0 { appLog("\(editedCopies) edited copies of backed-up photos will be backed up as their own photos") }
@@ -1782,7 +1844,7 @@ final class BackupEngine: @unchecked Sendable {
                 encrypted: item.encrypted, thumbnail: nil, existing: [],
                 checkpoint: { parts, expected, resume in try store.update(id: itemId) { $0.setParts(parts, role: "e", expected: expected, resume: resume) } },
                 progress: { [weak self] sent, total in
-                    self?.noteMoved(); Task { await self?.publish { $0.lanes[laneKey] = BackupActivity.LaneProgress(name: "\(name) (edit)", sent: sent, total: total) } }
+                    self?.publishLaneProgress(laneKey, name: "\(name) (edit)", sent: sent, total: total)
                 })
             item = (try store.item(id: itemId)) ?? item
             item.setParts(parts, role: "e", expected: parts.count)
@@ -2334,7 +2396,9 @@ final class BackupEngine: @unchecked Sendable {
     /// already on this device.
     private func makeEarlierStreamingCopies(deadline: Date?, isCancelled: @escaping @Sendable () -> Bool, limit: Int = 5) async {
         guard !DemoMode.isActive, env.library.location != nil, Prefs.streamingCopies else { return }
-        let candidates = ((try? env.store.items(status: .backedUp)) ?? []).filter { $0.cloudParts != nil && StreamingCopyPolicy.shouldMake($0) }
+        let candidates = ((try? env.store.items(status: .backedUp)) ?? []).filter {
+            $0.cloudParts != nil && !$0.hasStreamingCopy && StreamingCopyPolicy.shouldMake($0)
+        }
         guard !candidates.isEmpty else { return }
         let assets = env.photos.assets(localIdentifiers: candidates.compactMap(\.localIdentifier))
         var made = 0
@@ -2450,6 +2514,32 @@ final class BackupEngine: @unchecked Sendable {
         let unconvertible = error is StreamingCopyError || Self.unconvertibleAVErrors.contains((error as? AVError)?.code ?? .unknown)
         if unconvertible { _ = try? env.store.update(id: item.id) { $0.streamingCopySkipped = true } }
         AppLog.shared.warn("No fast version for \(item.filename)\(unconvertible ? "" : " yet"): \(error.localizedDescription)")
+    }
+
+    /// Publishes byte-progress for `laneKey` at most every 200 ms (or immediately at completion) so fast uploads
+    /// don't re-evaluate the Backup tab's SwiftUI List 30–60 times/sec while scrolling.
+    private func publishLaneProgress(_ laneKey: String, name: String, sent: Int64, total: Int64, stage: String = "upload") {
+        noteMoved()
+        let now = CFAbsoluteTimeGetCurrent()
+        let shouldSend: Bool = gate.withLock {
+            if sent >= total && total > 0 {
+                lastLanePublish[laneKey] = now
+                return true
+            }
+            if let prev = lastLanePublish[laneKey], now - prev < 0.2 { return false }
+            lastLanePublish[laneKey] = now
+            return true
+        }
+        guard shouldSend else { return }
+        Task { await self.publish { $0.lanes[laneKey] = BackupActivity.LaneProgress(name: name, sent: sent, total: total, stage: stage) } }
+    }
+
+    /// Honest pause wording: Drive resumes an in-flight part at its byte offset, while Telegram keeps completed
+    /// items and split parts and restarts the current in-flight part.
+    private func pausedSummaryMessage() -> String {
+        env.usesTelegram
+            ? "Backup paused. Completed items and parts are saved. Tap Resume backup to continue."
+            : "Backup paused. Tap Resume backup to continue where it stopped."
     }
 
     /// Stopped on purpose (pause, cancel, app going away), from any layer: not a failure.

@@ -8,6 +8,7 @@ Lelvo shows device and cloud items in one timeline, and encrypts every file end 
 
 - [About](https://lelvo.app/about): what Lelvo is, how it works and who makes it
 - [Privacy policy](https://lelvo.app/privacy): what happens to your data
+- [Terms of use](https://lelvo.app/terms): open-source license, third-party storage responsibility and limitation of liability
 - [Changelog](https://lelvo.app/changelog): what changed in each version
 - [FAQ](https://github.com/shahil-kv/Lelvo/blob/main/docs/FAQ.md): answers about Telegram, encryption and storage
 - [Source code](https://github.com/shahil-kv/Lelvo)

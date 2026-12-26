@@ -201,7 +201,11 @@ private final class NewPhotosWatcher: NSObject, PHPhotoLibraryChangeObserver, @u
             defer { registered = true }
             return !registered
         }
-        if first { PHPhotoLibrary.shared().register(self) }
+        // Off the main thread: registering opens the photo library via photolibraryd, which can stall
+        // applicationDidFinishLaunching for 15+ s on a cold daemon.
+        if first {
+            Task.detached(priority: .utility) { PHPhotoLibrary.shared().register(self) }
+        }
     }
 
     func photoLibraryDidChange(_ changeInstance: PHChange) {
@@ -316,7 +320,12 @@ enum AutoStart {
         guard env.isConfigured, !activity.isRunning, !activity.isStarting, !env.engine.isRunning,
               ContinuedBackup.foregroundTask == nil, !looking,
               Date().timeIntervalSince(lastStart) > 5 * 60,
-              env.engine.blocker() == nil else { return }
+              env.engine.blocker() == nil else {
+            if !activity.isRunning, !activity.isStarting, !env.engine.isRunning, PhotoLibraryService.hasAccess {
+                env.search.indexInForeground()
+            }
+            return
+        }
         looking = true
         Task.detached(priority: .utility) {
             // Photos' change history: cheap when nothing changed, unlike reading the whole library.
@@ -327,6 +336,7 @@ enum AutoStart {
             guard waiting > 0 else {
                 await MainActor.run { looking = false }
                 appLog("Auto-start on open: nothing new")
+                if PhotoLibraryService.hasAccess { env.search.indexInForeground() }
                 return
             }
             appLog("Auto-start on open: \(fresh) new photos, \(waiting) waiting")

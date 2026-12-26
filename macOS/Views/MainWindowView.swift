@@ -7,7 +7,7 @@ enum SidebarItem: Hashable {
     case library, favorites, videos, livePhotos
     case notBackedUp, cloudOnly
     case smart(String)
-    case album(String)
+    case album(id: String, title: String)
     case backup, recentlyDeleted, locked
     case search, map, memories
 
@@ -19,7 +19,7 @@ enum SidebarItem: Hashable {
         case .livePhotos: return "Live Photos"
         case .notBackedUp: return "Not Backed Up"
         case .cloudOnly: return "Only in Cloud"
-        case .smart(let t), .album(let t): return t
+        case .smart(let t), .album(_, let t): return t
         case .backup: return "Backup"
         case .recentlyDeleted: return "Recently Deleted"
         case .locked: return "Locked"
@@ -52,7 +52,7 @@ enum SidebarItem: Hashable {
         case .locked: return "lock.fill"
         case .search: return "magnifyingglass"
         case .map: return "map"
-        case .memories: return "sparkles"
+        case .memories: return "photo.on.rectangle.angled"
         }
     }
 
@@ -99,10 +99,32 @@ final class MacLibraryIndex: ObservableObject {
         (.smartAlbumRAW, "RAW", "r.square")
     ]
 
-    @Published private(set) var albums: [Album] = []
+    @Published private(set) var albumTree: [AlbumTreeNode] = []
     @Published private(set) var smartTypes: [Album] = []
     @Published private(set) var counts: [SidebarItem: Int] = [:]
+    private var albumIdsByNodeId: [String: Set<String>] = [:]
+    private var albumPathByNodeId: [String: String] = [:]
     private var loadedRevision = -1
+    private var lastEntries: [GalleryEntry] = []
+    private var rawAlbumTree: [AlbumTreeNode] = []
+    private var rawSmartTypes: [Album] = []
+    private var albumsStale = true
+    private var observers: [NSObjectProtocol] = []
+
+    init() {
+        for name in [Notification.Name.photoLibraryChanged, .albumsChanged] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.albumsStale = true
+                    guard self.loadedRevision >= 0 else { return }
+                    await self.refresh(entries: self.lastEntries, revision: self.loadedRevision)
+                }
+            })
+        }
+    }
+
+    deinit { observers.forEach { NotificationCenter.default.removeObserver($0) } }
 
     func filter(for item: SidebarItem) -> GalleryFilter? {
         switch item {
@@ -114,53 +136,108 @@ final class MacLibraryIndex: ObservableObject {
         case .notBackedUp: return .notBackedUp
         case .cloudOnly: return .cloudOnly
         case .smart(let t): return .album(title: t, localIds: smartTypes.first { $0.title == t }?.ids ?? [])
-        case .album(let t): return .album(title: t, localIds: albums.first { $0.title == t }?.ids ?? [])
+        case .album(let id, let t): return .album(title: t, localIds: albumIdsByNodeId[id] ?? [], cloudKey: albumPathByNodeId[id], albumId: id)
         }
     }
 
     func refresh(entries: [GalleryEntry], revision: Int) async {
-        guard revision != loadedRevision else { return }
+        guard revision != loadedRevision || albumsStale else { return }
+        lastEntries = entries
         loadedRevision = revision
-        let cloudNames = Set(entries.compactMap(\.item).flatMap { $0.albums ?? [] })
-        let smart = Self.smartAlbums
-        let (albums, smartTypes) = await Task.detached(priority: .utility) { () -> ([Album], [Album]) in
-            var byTitle: [String: Set<String>] = [:]
-            var types: [Album] = []
-            if PhotoLibraryService.hasAccess {
-                PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil).enumerateObjects { c, _, _ in
-                    var ids = Set<String>()
-                    PHAsset.fetchAssets(in: c, options: nil).enumerateObjects { a, _, _ in ids.insert(a.localIdentifier) }
-                    byTitle[c.localizedTitle ?? "Album", default: []].formUnion(ids)
-                }
-                for (subtype, title, _) in smart {
-                    var ids = Set<String>()
-                    PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: subtype, options: nil).enumerateObjects { c, _, _ in
-                        PHAsset.fetchAssets(in: c, options: nil).enumerateObjects { a, _, _ in ids.insert(a.localIdentifier) }
+        let reloadAlbums = albumsStale
+        albumsStale = false
+        if reloadAlbums {
+            let smart = Self.smartAlbums
+            let (loadedTree, loadedSmart) = await Task.detached(priority: .utility) { () -> ([AlbumTreeNode], [Album]) in
+                let tree = PhotoLibraryService.fetchAlbumTree()
+                var types: [Album] = []
+                if PhotoLibraryService.hasAccess {
+                    for (subtype, title, _) in smart {
+                        var ids = Set<String>()
+                        PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: subtype, options: nil).enumerateObjects { c, _, _ in
+                            PHAsset.fetchAssets(in: c, options: nil).enumerateObjects { a, _, _ in ids.insert(a.localIdentifier) }
+                        }
+                        if !ids.isEmpty { types.append(Album(title: title, ids: ids)) }
                     }
-                    if !ids.isEmpty { types.append(Album(title: title, ids: ids)) }
                 }
-            }
-            for name in cloudNames where byTitle[name] == nil { byTitle[name] = [] }
-            let albums = byTitle.map { Album(title: $0.key, ids: $0.value) }
-                .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-            return (albums, types)
-        }.value
-
-        let rows: [SidebarItem] = [.library, .favorites, .videos, .livePhotos, .notBackedUp, .cloudOnly]
-            + smartTypes.map { .smart($0.title) } + albums.map { .album($0.title) }
-        let filters = rows.map { item -> (SidebarItem, GalleryFilter?) in
-            switch item {
-            case .smart(let t): return (item, .album(title: t, localIds: smartTypes.first { $0.title == t }?.ids ?? []))
-            case .album(let t): return (item, .album(title: t, localIds: albums.first { $0.title == t }?.ids ?? []))
-            default: return (item, filter(for: item))
-            }
+                return (tree, types)
+            }.value
+            self.rawAlbumTree = loadedTree
+            self.rawSmartTypes = loadedSmart
         }
-        let counts = await Task.detached(priority: .utility) { () -> [SidebarItem: Int] in
-            var out: [SidebarItem: Int] = [:]
-            for (item, f) in filters { out[item] = f.map { f in entries.lazy.filter(f.matches).count } ?? entries.count }
-            return out
+
+        let baseTree = self.rawAlbumTree
+        let smartTypes = self.rawSmartTypes
+        // Single O(N) pass over `entries` for every sidebar count (including nested folder albums).
+        let (prunedTree, idsByNode, pathsByNode, counts) = await Task.detached(priority: .utility) { () -> ([AlbumTreeNode], [String: Set<String>], [String: String], [SidebarItem: Int]) in
+            let cloudNames = Set(entries.compactMap(\.item).flatMap { $0.albums ?? [] })
+            let mergedTree = AlbumFolderTree.mergingCloudAlbums(cloudNames, into: baseTree)
+            let leaves = AlbumFolderTree.allAlbums(in: mergedTree)
+
+            var assetToAlbums: [String: [Int]] = [:]
+            var pathToAlbums: [String: [Int]] = [:]
+            var idsByNode: [String: Set<String>] = [:]
+            var pathsByNode: [String: String] = [:]
+            idsByNode.reserveCapacity(leaves.count)
+            pathsByNode.reserveCapacity(leaves.count)
+            for (i, a) in leaves.enumerated() {
+                idsByNode[a.id] = a.localIds
+                pathsByNode[a.id] = a.path
+                let normPath = MetaLog.albumName(a.path) ?? a.path
+                pathToAlbums[normPath, default: []].append(i)
+                for id in a.localIds { assetToAlbums[id, default: []].append(i) }
+            }
+            var assetToSmart: [String: [Int]] = [:]
+            var titleToSmart: [String: Int] = [:]
+            for (i, s) in smartTypes.enumerated() {
+                titleToSmart[s.title] = i
+                for id in s.ids { assetToSmart[id, default: []].append(i) }
+            }
+            var albumCounts = Array(repeating: 0, count: leaves.count)
+            var smartCounts = Array(repeating: 0, count: smartTypes.count)
+            var fav = 0, videos = 0, live = 0, notBacked = 0, cloudOnly = 0
+            for e in entries {
+                if e.asset?.isFavorite == true || e.item?.favorite == true { fav += 1 }
+                if e.isVideo { videos += 1 }
+                if e.isLive { live += 1 }
+                if [.phoneOnly, .waiting, .failed].contains(e.badge) { notBacked += 1 }
+                if e.isCloudOnly { cloudOnly += 1 }
+                var matchedAlbums = Set<Int>()
+                if let localId = e.asset?.localIdentifier, let idxs = assetToAlbums[localId] { matchedAlbums.formUnion(idxs) }
+                if let itemAlbums = e.item?.albums {
+                    for name in itemAlbums {
+                        if let idxs = pathToAlbums[MetaLog.albumName(name) ?? name] { matchedAlbums.formUnion(idxs) }
+                    }
+                }
+                for idx in matchedAlbums { albumCounts[idx] += 1 }
+                var matchedSmart = Set<Int>()
+                if let localId = e.asset?.localIdentifier, let idxs = assetToSmart[localId] { matchedSmart.formUnion(idxs) }
+                if let itemAlbums = e.item?.albums {
+                    for name in itemAlbums { if let idx = titleToSmart[name] { matchedSmart.insert(idx) } }
+                }
+                for idx in matchedSmart { smartCounts[idx] += 1 }
+            }
+            var out: [SidebarItem: Int] = [
+                .library: entries.count,
+                .favorites: fav,
+                .videos: videos,
+                .livePhotos: live,
+                .notBackedUp: notBacked,
+                .cloudOnly: cloudOnly
+            ]
+            var countsByAlbumId: [String: Int] = [:]
+            countsByAlbumId.reserveCapacity(leaves.count)
+            for (i, s) in smartTypes.enumerated() { out[.smart(s.title)] = smartCounts[i] }
+            for (i, a) in leaves.enumerated() {
+                countsByAlbumId[a.id] = albumCounts[i]
+                out[.album(id: a.id, title: a.title)] = albumCounts[i]
+            }
+            let pruned = AlbumFolderTree.pruning(mergedTree, albumCounts: countsByAlbumId, keepEmptyAlbums: false)
+            return (pruned, idsByNode, pathsByNode, out)
         }.value
-        self.albums = albums.filter { (counts[.album($0.title)] ?? 0) > 0 }
+        self.albumTree = prunedTree
+        self.albumIdsByNodeId = idsByNode
+        self.albumPathByNodeId = pathsByNode
         self.smartTypes = smartTypes
         self.counts = counts
     }
@@ -169,6 +246,7 @@ final class MacLibraryIndex: ObservableObject {
 struct MainWindowView: View {
     @EnvironmentObject private var navigation: MacNavigation
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var activity: BackupActivity
     /// Telegram was picked in the chooser; its sign-in opens once the chooser sheet has gone.
     @State private var signInAfterChooser = false
     @StateObject private var gallery = GalleryModel()
@@ -177,24 +255,64 @@ struct MainWindowView: View {
     @StateObject private var memories = MemoriesModel()
     @StateObject private var search = SearchModel()
     @AppStorage("backupCardDismissed") private var backupCardDismissed = false
+    @ObservedObject private var updater = MacUpdateChecker.shared
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             MacSidebar()
                 .navigationSplitViewColumnWidth(min: 210, ideal: 236, max: 320)
         } detail: {
-            detail
+            VStack(spacing: 0) {
+                if let available = updater.bannerUpdate {
+                    MacUpdateBanner(
+                        update: available,
+                        phase: updater.installPhase,
+                        onUpdate: { updater.installUpdate() },
+                        onCancel: { updater.cancelInstall() },
+                        onManualDownload: { updater.openDownload() },
+                        onDismiss: { updater.dismissBanner() }
+                    )
+                    Divider()
+                }
+                detail
+            }
         }
         .environmentObject(gallery)
         .environmentObject(index)
         .environmentObject(search)
         .frame(minWidth: 900, minHeight: 600)
-        .task { if !gallery.loaded { await gallery.reload() } }
-        .task(id: gallery.revision) {
+        .task {
+            if !gallery.loaded { await gallery.reload() }
+            await updater.checkIfDue()
+        }
+        .onChange(of: navigation.selection, initial: true) { _, sel in
+            gallery.setTimelineVisible(sel != .backup)
+        }
+        .onChange(of: activity.isRunning || activity.isStarting, initial: true) { _, busy in
+            gallery.setBackupActive(busy)
+        }
+        .onChange(of: gallery.lockedRevision) { _, _ in
+            guard gallery.loaded else { return }
             let entries = gallery.entries, rev = gallery.revision
-            if gallery.loaded { search.update(entries: entries) }
-            async let idx: Void = index.refresh(entries: entries, revision: rev)
-            async let mem: Void = gallery.loaded ? memories.refresh(entries: entries, revision: rev) : ()
+            search.update(entries: entries)
+            Task {
+                async let idx: Void = index.refresh(entries: entries, revision: rev)
+                async let mem: Void = memories.refresh(entries: entries, revision: rev)
+                _ = await (idx, mem)
+            }
+        }
+        .task(id: MacDerivedRefreshKey(revision: gallery.revision, selection: navigation.selection, backupActive: activity.isRunning || activity.isStarting)) {
+            let entries = gallery.entries, rev = gallery.revision
+            let busy = activity.isRunning || activity.isStarting
+            let selection = navigation.selection
+            let refreshIndex = !busy || selection != .backup
+            // Only build Search's inverted index on Search, and Memories on Memories (matching iOS RootView)
+            // so scrolling the main Library never competes with background index/memory rebuilds.
+            let refreshSearch = gallery.loaded && selection == .search
+            let refreshMemories = gallery.loaded && selection == .memories
+            if refreshSearch { search.update(entries: entries) }
+            async let idx: Void = refreshIndex ? index.refresh(entries: entries, revision: rev) : ()
+            async let mem: Void = refreshMemories ? memories.refresh(entries: entries, revision: rev) : ()
             _ = await (idx, mem)
         }
         .sheet(isPresented: $model.showStorageChooser, onDismiss: {
@@ -211,6 +329,12 @@ struct MainWindowView: View {
                 .environmentObject(model)
                 .frame(minWidth: 820, minHeight: 640)
         }
+    }
+
+    private struct MacDerivedRefreshKey: Equatable {
+        let revision: Int
+        let selection: SidebarItem?
+        let backupActive: Bool
     }
 
     @ViewBuilder private var detail: some View {
@@ -284,9 +408,9 @@ struct MacSidebar: View {
                     ForEach(index.smartTypes) { row(.smart($0.title)) }
                 }
             }
-            if !index.albums.isEmpty {
+            if !index.albumTree.isEmpty {
                 Section(isExpanded: $albumsExpanded) {
-                    ForEach(index.albums) { row(.album($0.title)) }
+                    MacAlbumTreeRows(nodes: index.albumTree, row: row)
                 } header: {
                     Text("Albums")
                 }
@@ -319,6 +443,31 @@ struct MacSidebar: View {
         case .notBackedUp, .cloudOnly, .favorites: return index.counts[item] ?? 0
         case .locked: return 0
         default: return 0
+        }
+    }
+}
+
+/// Renders Apple Photos' nested folder and album hierarchy inside the macOS sidebar using native disclosure rows.
+private struct MacAlbumTreeRows<RowContent: View>: View {
+    let nodes: [AlbumTreeNode]
+    let row: (SidebarItem) -> RowContent
+
+    var body: some View {
+        ForEach(nodes) { node in
+            switch node {
+            case .folder(_, let title, let children):
+                DisclosureGroup {
+                    MacAlbumTreeRows(nodes: children, row: row)
+                } label: {
+                    Label {
+                        Text(title).lineLimit(1)
+                    } icon: {
+                        Image(systemName: "folder").foregroundStyle(.secondary)
+                    }
+                }
+            case .album(let id, let title, _):
+                row(.album(id: id, title: title))
+            }
         }
     }
 }

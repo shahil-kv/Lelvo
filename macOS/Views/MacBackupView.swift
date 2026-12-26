@@ -108,15 +108,6 @@ struct MacBackupView: View {
                         status: state == .complete ? .complete : state == .running ? .working : (state == .failures || state == .stopped) ? .attention : .idle,
                         width: 72
                     )
-                    .overlay(alignment: .bottomTrailing) {
-                        if state != .complete && state != .running {
-                            Image(systemName: icon)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(tint)
-                                .background(Circle().fill(DS.ColorToken.surface).padding(-3))
-                                .offset(x: 4, y: 4)
-                        }
-                    }
 
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: DS.Spacing.xs) {
@@ -410,7 +401,7 @@ struct MacBackupView: View {
                     Divider().padding(.leading, DS.Spacing.md)
 
                     NavigationLink { ImportSourcesView() } label: {
-                        toolRow("Import from Google Photos or Drive", symbol: "photo.stack", tint: DS.ColorToken.attention)
+                        toolRow("Import from a folder, drive or Google", symbol: "photo.stack", tint: DS.ColorToken.attention)
                     }
                     .buttonStyle(.plain)
 

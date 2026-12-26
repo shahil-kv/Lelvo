@@ -4,6 +4,72 @@ What's new in Lelvo for iPhone, Mac and Android, newest first. Get Lelvo on the
 [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone, or download Mac and Android builds
 from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
+## 1.5.7, 2026-12-26
+
+- **Faster macOS app launch:** moves the background Photos change observer registration off the main thread during startup so the app window opens immediately instead of stalling in the Dock for 15+ seconds while `photolibraryd` wakes up.
+- **Native macOS Settings redesign:** replaces the broken Settings sidebar with a standard macOS top-tabbed Settings window (**General**, **Backup**, **Libraries**, **Storage**, **Logs**) and a clean, non-overlapping native Mac Logs console with date filtering, Copy, Show in Finder, and Clear controls.
+
+## 1.5.6, 2026-12-26
+
+- **One-click in-app updates on Mac:** clicking **Update & Relaunch** in the update banner or Settings downloads the signed update inside Lelvo with live progress, verifies its Apple code signature and developer team ID, installs it automatically, and relaunches without opening a browser or dragging a DMG.
+
+## 1.5.5, 2026-12-26
+
+- **Instant Library launch on Mac & iPhone:** renders your backed-up cloud library directly from local SQLite on startup instead of waiting for Apple PhotoKit's cold `photolibraryd` fetch (which could stall Mac launches for 20+ seconds), then merges local Photos in the background once PhotoKit responds.
+
+## 1.5.4, 2026-12-26
+
+- **Faster cloud video playback & no more quality fallback loops (iPhone, iPad, Mac & Android):** stops grid video preloading from restarting while a viewer is open so tapped videos don't wait behind off-screen preloads, prevents a failed fast version from bouncing back and stalling playback on iOS, macOS, and Android, and raises Google Drive HTTP connection concurrency from 6 to 16.
+- **Instant cloud thumbnails after relaunch (iPhone, iPad & Mac):** checks the local disk thumbnail cache on the fast path during relaunch and scrolling instead of RAM only, and raises parallel cloud thumbnail loading from 8 to 12.
+
+## 1.5.3, 2026-12-26
+
+- **Nested Apple Photos folders & cross-device folder sync (iPhone, iPad & Mac):** preserves your Apple Photos folder hierarchy (`2017 → chicago`, `2017 → Europe → Italy`) as expandable folders in the macOS sidebar and nested folder cards in iPhone Collections, and syncs folder paths in Format 1 cloud metadata so your folder structure survives Free Up Space and restores cleanly on your other devices without album name collisions.
+
+## 1.5.2, 2026-12-25
+
+- **Instant backup start & lag-free Backup tab (iPhone, iPad & Mac):** removes upfront PhotoKit filename stalls, redundant full-database decodes, and repeated PhotoKit stat scans so tapping **Back up now** or **Resume backup** begins uploading almost immediately, and throttles live upload-progress UI redraws so scrolling the Backup tab stays smooth while uploading.
+- **Faster SQLite, Search, Collections & ThumbHash placeholders (iPhone, iPad & Mac):** parallelizes multi-core SQLite JSON decoding across `allItems()`, `items(status:)`, and `cloudOnlyBackedUpItems()`, adds indexed lookups and local 25-byte ThumbHash placeholders for instant cloud tiles, moves Search chip filtering and Oldest-first sorting off the main thread, skips duplicate Search index builds for Pro, and upgrades the macOS sidebar to a single-pass `O(N)` count.
+- **Free duplicate-upload cleanup & clearer Telegram pause status (iPhone, iPad & Mac):** adds one-tap duplicate upload cleanup right inside **Settings → Libraries** for all users, and clarifies that paused Telegram backups keep completed items and split parts.
+- **Better Diagnostics Logs & Mac auto-update check (iPhone, iPad & Mac):** fixes the Logs screen header spacing and single-line date selector, makes sharing export all retained logs (up to 10 days) in one tap, and adds in-app Mac update notifications.
+- **Video playback & Android scrubber polish (iPhone, iPad, Mac & Android):** improves cloud video streaming quality/buffering and smooths the Android timeline date scrubber.
+
+## 1.5.1, 2026-12-23
+
+- **Fixed large-video out-of-memory crashes & smoother large-library backups (iPhone, iPad & Mac):** fixes Jetsam OOM crashes when preparing multi-GB videos by eliminating autoreleased `NSData` buildup across hashing, PhotoKit export, encryption, uploads, and imports; scales in-memory image caches to device RAM for 3–6 GB iPhones; skips redundant grid snapshot rebuilds during backup; defers timeline/search/memories/collections refreshes while on the Backup tab; and serializes fast-version video encodes.
+- **Instant folder import & duplicate prevention (iPhone, iPad & Mac):** replaces full-file folder scanning with a fast 128 KB head-and-tail fingerprint so selecting folders with large videos finishes immediately without hanging on `Reading…` or crashing, and prevents adding the same folder twice.
+- **Video & photo preview before deleting (iPhone, iPad, Mac & Android):** tap any thumbnail or row in **Collections → Largest files**, **Backup → Free up space**, or **Smart Cleanup → Large Videos** to play/preview it before removing, or long-press a thumbnail for a quick peek preview.
+- **Cleaner photo swipe-down & paused count fix (iPhone & iPad):** hides the top bar, filmstrip, video controls, and `LIVE` badge immediately when swiping down from a photo (and hides the destination grid tile cleanly), and fixes paused backups displaying `0 items left to back up` when items remain.
+- **WhatsApp & Telegram community prompt + better diagnostics (iPhone, iPad, Mac & Android):** adds both **WhatsApp** and **Telegram** to the one-time community sheet, and logs privacy-safe memory footprint, thermal state, and active backup stage/size diagnostics locally for faster troubleshooting.
+
+## 1.4.3, 2026-12-17
+
+- **Redesigned Backup, Settings & 3-page Onboarding (iPhone, iPad, Mac & Android):** cleaner Backup tab with an optically centered primary action button, compact single-row library summary strip, and progressive `Keep awake` disclosure; calm monochrome Settings with text-aligned dividers, consolidated **Help & support** + **About**, and a monochrome community/social footer (**Telegram**, **WhatsApp**, **Instagram**, **X**, **GitHub**); and a streamlined 3-page Welcome Intro (**PhotoWall** → **Encryption Seal** → **Your Memories**).
+- **Recently Saved collection (iPhone & iPad):** replaces the duplicate pinned Map shortcut with **Recently Saved** (ordered newest saved/AirDropped first) so AirDropped photos, WhatsApp saves, and downloads are one tap away at the top of Collections.
+- **Instant Telegram library discovery (iPhone, iPad, Mac & Android):** inspects `#cloudgallery-library` matches first with inline header parsing and strict cancellation checks so existing libraries appear in under a second instead of paging through hundreds of unrelated chats.
+- **Local storage, viewer delete & fresh-install fixes (iPhone, iPad & Mac):** fixes local TDLib/staging cache buildup, fixes deleting local and cloud items from the photo viewer, clears stale Keychain state on fresh install, and restores the labeled **Back up** media picker (`Photos and videos`, `Photos only`, `Videos only`).
+- **Clearer library setup & Drive restore (iPhone, iPad, Mac & Android):** adds clear progress labels while creating, unlocking, or opening an encrypted library, progressive Google Drive restore with "found so far" status, and a cleaner pill-clipped Storage breakdown bar.
+
+## 1.4.2, 2026-12-16
+
+- **Reliable cross-device library discovery & muted library channels (iPhone, iPad, Mac & Android):** signing in on another device (such as an iPad) now reliably finds existing Telegram libraries even when no photos have been backed up yet, when the channel is archived, or when it sits deep in the chat list (by searching `#cloudgallery-library`, paging through Main and Archive chats, and falling back to the channel description if reading the pinned message fails). Newly created Telegram library channels are also muted automatically so uploads don't trigger notifications on other devices. The cloud storage format is unchanged and 100% compatible with all existing libraries.
+- **Cleaner timeline date scrubber (iPhone, iPad & Android):** removed conflicting floating year labels over the grid, switched the scrubber bubble to a calm **Month + Year** label tracked at the handle's exact position, and anchored handle drags to your finger so scrubbing never jumps.
+- **Separate Photos & Videos backup switches (iPhone, iPad, Mac & Android):** Settings › Backup options now shows separate **Photos** and **Videos** switches so you can back up photos only (or videos only) for both automatic and manual backups without extra clutter.
+- **Import from a folder or external drive (iPhone, iPad & Mac):** the Import screen now includes **Folder or external drive** so you can back up photos and videos straight from an external hard drive, SD card, or local folder — with preview before uploading, one-tap **Cancel import** / **Clear list**, and automatic date handling for folders without Takeout sidecars.
+- **Calmer active-backup UI & app-wide keep-awake (iPhone, iPad & Android):** added a subtle live **`Backing up · X of Y`** pill at the top of the Photos timeline, tucked **Dim screen** into a compact moon button beside **Pause backup**, and kept the screen awake anywhere in the app while backing up (returning to normal auto-lock as soon as backup pauses or finishes).
+
+## 1.4.1, 2026-12-10
+
+- **Privacy & safety hardening (iPhone & Mac):** **Share without location** now refuses to share unstripped geotagged videos and stops cleanly if location stripping fails; Locked Folder items are excluded from **Largest files** and the **How Lelvo Works** guide; **Largest files** local deletions now verify each item in the cloud before removing the device copy.
+- **Performance & stability (iPhone & Mac):** Emergency Recovery Sheet PDF rendering now runs off the main thread, and caption duration/size parsing guards against out-of-range values.
+
+## 1.4.0, 2026-12-10
+
+- **How Lelvo Works guide & contextual help (iPhone, Mac & Android):** a calm 4-page visual guide explaining where photos live, why deleting from your phone keeps your cloud copy safe, how to download everything back, and realistic backup speed expectations — available anytime from Backup and Settings, plus tappable cloud status pills in the viewer.
+- **Better organization & Free Up Space (iPhone, Mac & Android):** sort Videos and Free Up Space by **Largest files** (with file size and duration), browse a new **Not in an album** utility collection, bulk-select by day or month header in Select mode, and see a clear media-type storage breakdown plus a configurable local cache limit in Settings.
+- **Privacy & recovery upgrades (iPhone, Mac & Android):** one-tap **Share without location** (strips GPS metadata before sharing), a printable/saveable 1-page **Emergency Recovery Sheet** PDF in Encryption settings, Face ID / device lock on Recently Deleted, clear delete wording contrasting device-only vs. cloud deletion, and a standalone offline decryptor ([lelvo-decrypt](https://github.com/shahil-kv/lelvo-decrypt)) for Telegram Desktop exports.
+- **Calmer overnight backups & search polish (iPhone & Mac):** OLED-safe **Dim screen** mode during active backups, Background App Refresh guidance when off, newest/oldest search sorting with file-type and camera-model matching plus quick filter chips, and a "Verified in your cloud" row in photo Info.
+
 ## 1.3.0, 2026-12-07
 
 - **Google Drive backup (iPhone, Mac & Android):** back up your photos and videos with end-to-end encryption to a

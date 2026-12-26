@@ -1,18 +1,18 @@
 package app.lelvo.android.timeline
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,7 +38,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -48,24 +51,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.unit.Dp
 import app.lelvo.android.R
 import app.lelvo.core.index.ScrubberMark
-import app.lelvo.core.index.ScrubberTicks
-import kotlin.math.floor
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
 
 /** One section for the scrubber: its title and the grid index of its header. */
 internal class ScrubSection(val title: String, val index: Int)
 
 /**
- * The date scrubber (iOS `DateScrubber`): a slim handle on the trailing edge. It appears while the grid scrolls,
- * hides 1.5 s after, and follows the finger. The date sits against the handle, and each new section ticks once.
- *
- * The drag reads the finger's place on the edge, not a running delta. A delta starting at zero jumped the handle
- * to the top on the first move.
+ * The date scrubber (iOS `DateScrubber`): a slim pill tucked against the trailing edge while scrolling so stray
+ * right-edge touches never hijack the grid. Hold the handle briefly to expand it and scrub smoothly through the
+ * timeline.
  */
 @Composable
 internal fun DateScrubber(
@@ -89,81 +87,56 @@ internal fun DateScrubber(
     var dragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
     var current by remember { mutableIntStateOf(-1) }
+    var thumbCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val latest by rememberUpdatedState(sections)
     val grid by rememberUpdatedState(state)
     val jump by rememberUpdatedState(onFraction)
-    val openJump by rememberUpdatedState(onJumpToDate)
+    val libStart by rememberUpdatedState(libraryStart)
+    val libCount by rememberUpdatedState(libraryCount)
+    val loaded by rememberUpdatedState(loadedCount)
+
+    fun liveFraction(): Float {
+        val scrolled = scrollFraction(grid)
+        return if (libCount <= 0) scrolled else ((libStart + scrolled * loaded) / libCount).coerceIn(0f, 1f)
+    }
 
     LaunchedEffect(state.isScrollInProgress, dragging) {
-        if (state.isScrollInProgress || dragging) visible = true else { delay(1_500); visible = false }
+        if (state.isScrollInProgress || dragging) visible = true else { delay(1_200); visible = false }
     }
     val alpha by animateFloatAsState(if (visible || dragging) 1f else 0f, tween(150), label = "scrubber")
+    val thumbWidth by animateDpAsState(if (dragging) 28.dp else 8.dp, tween(160), label = "scrubberWidth")
+    val thumbHeight by animateDpAsState(if (dragging) 48.dp else 34.dp, tween(160), label = "scrubberHeight")
     val open = visible || dragging
 
     BoxWithConstraints(
         modifier
             .width(44.dp)
             .fillMaxHeight()
-            .semantics { contentDescription = "Date scrubber. Drag to jump to a date" }
-            .then(if (open) Modifier.pointerInput(Unit) {
-                val thumb = 44.dp.toPx()
-                fun place(y: Float, draggingNow: Boolean) {
-                    val track = (size.height - thumb).coerceAtLeast(1f)
-                    dragFraction = ((y - thumb / 2f) / track).coerceIn(0f, 1f)
-                    val report = jump
-                    if (report != null) {
-                        report(dragFraction, draggingNow)
-                        return
-                    }
-                    val list = latest
-                    if (list.isEmpty()) return
-                    val i = (dragFraction * list.size).toInt().coerceIn(0, list.lastIndex)
-                    if (i == current) return
-                    current = i
-                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                    grid.requestScrollToItem(list[i].index)
-                }
-                detectVerticalDragGestures(
-                    onDragStart = { offset ->
-                        dragging = true
-                        place(offset.y, true)
-                    },
-                    onDragEnd = {
-                        jump?.invoke(dragFraction, false)
-                        dragging = false
-                        current = -1
-                    },
-                    onDragCancel = {
-                        jump?.invoke(dragFraction, false)
-                        dragging = false
-                        current = -1
-                    },
-                ) { change, _ ->
-                    change.consume()
-                    place(change.position.y, true)
-                }
-            } else Modifier),
+            .semantics { contentDescription = "Date scrubber. Hold and drag to jump to a date" },
     ) {
         val density = LocalDensity.current
-        val thumb = 44.dp
-        val track = with(density) { (maxHeight - thumb).toPx().coerceAtLeast(1f) }
+        val activeThumb = 48.dp
+        val track = with(density) { (maxHeight - activeThumb).toPx().coerceAtLeast(1f) }
+        val trackPx by rememberUpdatedState(track)
         // Read scrollFraction inside the layout-phase offset lambda so scrolling doesn't recompose DateScrubber every frame.
-        fun currentFraction(): Float = if (dragging) dragFraction else {
-            val scrolled = scrollFraction(state)
-            if (libraryCount <= 0) scrolled
-            else ((libraryStart + scrolled * loadedCount) / libraryCount).coerceIn(0f, 1f)
-        }
-        // Year marks only on long libraries (more than 8 viewports): item count over what one screen shows.
-        val longLibrary by remember(state, libraryCount) {
-            derivedStateOf {
-                val shown = state.layoutInfo.visibleItemsInfo.size
-                libraryCount > 0 && shown > 0 && ScrubberTicks.isLongEnough(libraryCount.toDouble(), shown.toDouble())
+        fun currentFraction(): Float = if (dragging) dragFraction else liveFraction()
+
+        fun applyFraction(fraction: Float, draggingNow: Boolean) {
+            dragFraction = fraction.coerceIn(0f, 1f)
+            val report = jump
+            if (report != null) {
+                report(dragFraction, draggingNow)
+                return
             }
+            val list = latest
+            if (list.isEmpty()) return
+            val i = (dragFraction * list.size).toInt().coerceIn(0, list.lastIndex)
+            if (i == current) return
+            current = i
+            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+            grid.requestScrollToItem(list[i].index)
         }
-        if (yearMarks.isNotEmpty() && longLibrary && alpha > 0f) {
-            val labels = remember(yearMarks, maxHeight) { ScrubberTicks.make(yearMarks, floor(maxHeight.value / 28f).toInt()) }
-            YearMarks(labels, thumb, maxHeight, Modifier.align(Alignment.TopEnd).alpha(alpha))
-        }
+
         Row(
             Modifier
                 .align(Alignment.TopEnd)
@@ -183,47 +156,72 @@ internal fun DateScrubber(
                     )
                 }
             }
-            Surface(
-                shape = RoundedCornerShape(13.dp),
-                tonalElevation = 6.dp,
-                shadowElevation = 3.dp,
+            // Hit target lives only on the handle itself (never the full rail) so normal grid scrolling along the
+            // right edge is never interrupted. Hold briefly (140 ms) to expand and scrub.
+            Box(
+                contentAlignment = Alignment.CenterEnd,
                 modifier = Modifier
-                    .padding(end = 4.dp)
-                    .size(width = 26.dp, height = thumb)
+                    .padding(end = if (dragging) 6.dp else 3.dp)
+                    .size(width = if (dragging) 36.dp else 26.dp, height = activeThumb)
+                    .onGloballyPositioned { thumbCoords = it }
                     .then(
-                        if (onJumpToDate != null) Modifier.pointerInput(Unit) {
-                            detectTapGestures(onLongPress = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                openJump?.invoke()
-                            })
+                        if (open) Modifier.pointerInput(Unit) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val downRootY = thumbCoords?.localToRoot(down.position)?.y ?: down.position.y
+                                var cancelled = false
+                                withTimeoutOrNull(140L) {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id }
+                                        if (change == null || change.changedToUpIgnoreConsumed()) {
+                                            cancelled = true
+                                            return@withTimeoutOrNull
+                                        }
+                                        val nowRootY = thumbCoords?.localToRoot(change.position)?.y ?: change.position.y
+                                        if (abs(nowRootY - downRootY) > viewConfiguration.touchSlop) {
+                                            cancelled = true
+                                            return@withTimeoutOrNull
+                                        }
+                                    }
+                                }
+                                if (cancelled) return@awaitEachGesture
+                                val startFraction = liveFraction()
+                                val startRootY = downRootY
+                                dragging = true
+                                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                applyFraction(startFraction, true)
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id }
+                                        if (change == null || change.changedToUpIgnoreConsumed()) break
+                                        change.consume()
+                                        val nowRootY = thumbCoords?.localToRoot(change.position)?.y ?: change.position.y
+                                        val delta = (nowRootY - startRootY) / trackPx
+                                        applyFraction(startFraction + delta, true)
+                                    }
+                                } finally {
+                                    jump?.invoke(dragFraction, false)
+                                    dragging = false
+                                    current = -1
+                                }
+                            }
                         } else Modifier,
                     ),
             ) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(painterResource(R.drawable.ic_unfold), contentDescription = null, modifier = Modifier.size(16.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    tonalElevation = 6.dp,
+                    shadowElevation = if (dragging) 4.dp else 2.dp,
+                    modifier = Modifier.size(width = thumbWidth, height = thumbHeight),
+                ) {
+                    if (dragging) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(painterResource(R.drawable.ic_unfold), contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                    }
                 }
-            }
-        }
-    }
-}
-
-/** Small year labels with a short tick, placed where the thumb's centre sits for that fraction. Not focusable. */
-@Composable
-private fun YearMarks(marks: List<ScrubberMark>, thumb: Dp, height: Dp, modifier: Modifier = Modifier) {
-    val color = MaterialTheme.colorScheme.onSurfaceVariant
-    val track = (height - thumb).coerceAtLeast(1.dp)
-    Box(modifier.fillMaxHeight().width(44.dp).clearAndSetSemantics { }) {
-        for (mark in marks) {
-            Row(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .wrapContentWidth(Alignment.End, unbounded = true)
-                    .offset(y = track * mark.fraction.toFloat() + thumb / 2 - 8.dp)
-                    .padding(end = 32.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(mark.year.toString(), style = MaterialTheme.typography.labelSmall, color = color, maxLines = 1)
-                Box(Modifier.padding(start = 3.dp).size(width = 5.dp, height = 1.dp).background(color))
             }
         }
     }

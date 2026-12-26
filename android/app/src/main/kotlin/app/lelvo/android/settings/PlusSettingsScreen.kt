@@ -376,6 +376,38 @@ private fun PlusPaywallBody(
                     Text("Redeem code", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            Row(
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AppLinks.TERMS)))
+                        }
+                    },
+                ) {
+                    Text(
+                        "Terms of use",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text("·", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AppLinks.PRIVACY)))
+                        }
+                    },
+                ) {
+                    Text(
+                        "Privacy policy",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
 
         if (BuildConfig.DEBUG) {

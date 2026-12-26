@@ -8,20 +8,25 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -35,10 +40,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -50,12 +57,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
 import app.lelvo.android.BuildConfig
 import app.lelvo.android.LelvoApp
 import app.lelvo.android.settings.PlusPaywallSheet
@@ -63,6 +83,7 @@ import app.lelvo.data.PlusFeature
 import app.lelvo.android.R
 import app.lelvo.android.media.CloudThumbnail
 import app.lelvo.android.media.PhoneThumbnail
+import app.lelvo.android.media.VideoDecoders
 import app.lelvo.android.shell.Messages
 import app.lelvo.core.backup.CloudDuplicateGroup
 import app.lelvo.core.index.GalleryEntry
@@ -81,7 +102,7 @@ import kotlinx.coroutines.withContext
  * Smart cleanup (iOS `DuplicatesView`): exact duplicates free; similar / screenshots / large videos need Pro.
  * Nothing is removed without a tap; one copy of everything always stays.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Modifier) {
     BackHandler(onBack = onBack)
@@ -105,6 +126,8 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
     var smart by remember { mutableStateOf(SmartCleanupService.Report()) }
     var selectedSmart by remember { mutableStateOf(setOf<String>()) }
     var confirmSmart by remember { mutableStateOf<List<SmartCleanupService.Item>?>(null) }
+    var previewVideo by remember { mutableStateOf<SmartCleanupService.Item?>(null) }
+    var peekVideo by remember { mutableStateOf<SmartCleanupService.Item?>(null) }
     val isPlus by app.plus.isPlus.collectAsState()
     var openPlus by remember { mutableStateOf(false) }
 
@@ -273,6 +296,40 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
                     smart.largeVideos.take(40).forEach { item ->
                         val on = item.localId in selectedSmart
                         ListItem(
+                            leadingContent = {
+                                Box(
+                                    Modifier
+                                        .size(width = 64.dp, height = 46.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .combinedClickable(
+                                            onClick = { previewVideo = item },
+                                            onLongClick = { peekVideo = item },
+                                        )
+                                        .semantics { contentDescription = "Preview video" },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AsyncImage(
+                                        PhoneThumbnail(item.uri),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                    Box(
+                                        Modifier
+                                            .size(24.dp)
+                                            .background(Color.Black.copy(alpha = 0.55f), CircleShape),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            painterResource(R.drawable.ic_play),
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                }
+                            },
                             headlineContent = { Text(item.subtitle) },
                             trailingContent = {
                                 Icon(
@@ -429,6 +486,35 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
             reload++
         }
     }
+    peekVideo?.let { item ->
+        val isSel = item.localId in selectedSmart
+        LargeVideoPreviewDialog(
+            item = item,
+            selected = isSel,
+            isPeek = true,
+            onToggleSelect = {
+                selectedSmart = if (isSel) selectedSmart - item.localId else selectedSmart + item.localId
+            },
+            onOpenFull = {
+                peekVideo = null
+                previewVideo = item
+            },
+            onDismiss = { peekVideo = null },
+        )
+    }
+    previewVideo?.let { item ->
+        val isSel = item.localId in selectedSmart
+        LargeVideoPreviewDialog(
+            item = item,
+            selected = isSel,
+            isPeek = false,
+            onToggleSelect = {
+                selectedSmart = if (isSel) selectedSmart - item.localId else selectedSmart + item.localId
+            },
+            onOpenFull = {},
+            onDismiss = { previewVideo = null },
+        )
+    }
     confirmSmart?.let { items ->
         AlertDialog(
             onDismissRequest = { confirmSmart = null },
@@ -524,5 +610,157 @@ private fun SimilarTile(app: LelvoApp, entry: GalleryEntry, isBest: Boolean, sel
         // A selected photo here is one to delete, so it says so: a tick next to "Best" would read as "keep these".
         if (selected) Icon(painterResource(R.drawable.ic_delete), null, tint = MaterialTheme.colorScheme.error,
             modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(18.dp))
+    }
+}
+
+@Composable
+private fun LargeVideoPreviewDialog(
+    item: SmartCleanupService.Item,
+    selected: Boolean,
+    isPeek: Boolean,
+    onToggleSelect: () -> Unit,
+    onOpenFull: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val player = remember(item.localId, isPeek) {
+        ExoPlayer.Builder(context, VideoDecoders.renderers(context))
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                !isPeek,
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+            .apply {
+                setMediaItem(MediaItem.fromUri(item.uri))
+                repeatMode = if (isPeek) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                volume = if (isPeek) 0f else 1f
+                playWhenReady = true
+                prepare()
+            }
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(player, lifecycle) {
+        val observer = LifecycleEventObserver { _, e ->
+            if (e == Lifecycle.Event.ON_STOP) player.pause()
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            player.release()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = isPeek),
+    ) {
+        if (isPeek) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 6.dp,
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 10f)
+                            .background(Color.Black),
+                    ) {
+                        AndroidView(
+                            factory = { ctx ->
+                                PlayerView(ctx).apply {
+                                    useController = false
+                                    this.player = player
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    Text(
+                        item.subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    )
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = onOpenFull) { Text("Play") }
+                        TextButton(onClick = {
+                            onToggleSelect()
+                            onDismiss()
+                        }) {
+                            Text(
+                                if (selected) "Deselect" else "Select to Delete",
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        TextButton(onClick = onDismiss) { Text("Close") }
+                    }
+                }
+            }
+        } else {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = Color.Black,
+            ) {
+                Column(Modifier.fillMaxSize()) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        IconButton(onClick = onDismiss) {
+                            Icon(painterResource(R.drawable.ic_close), "Close", tint = Color.White)
+                        }
+                        Text(item.subtitle, style = MaterialTheme.typography.titleSmall, color = Color.White)
+                        TextButton(onClick = onToggleSelect) {
+                            Text(
+                                if (selected) "Selected" else "Select",
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        AndroidView(
+                            factory = { ctx ->
+                                PlayerView(ctx).apply {
+                                    useController = true
+                                    this.player = player
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(64.dp)
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        Button(
+                            onClick = onToggleSelect,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.error,
+                                contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onError,
+                            ),
+                        ) {
+                            Text(if (selected) "Selected for Deletion" else "Select to Delete")
+                        }
+                    }
+                }
+            }
+        }
     }
 }

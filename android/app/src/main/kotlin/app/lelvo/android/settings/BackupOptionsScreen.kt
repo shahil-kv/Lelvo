@@ -73,8 +73,9 @@ internal fun BackupOptionsScreen(prefs: Prefs, onAlbums: () -> Unit, onRulesChan
     val albumMode by produceState(prefs.albumMode) { prefs.changes().collect { value = prefs.albumMode } }
 
     SettingsPage("Backup options", onBack) {
-        SectionHeader("What Back up now includes")
+        SectionHeader("What to back up")
         SettingRow("Back up", media.title) { picking = "media" }
+        Footnote("Applies to both automatic backup and Back up now. Choose Photos only to skip videos.")
         ToggleRow("Include screenshots", null, screenshots) { screenshots = it; prefs.includeScreenshots = it; onRulesChanged(false) }
         SettingRow("Albums", albumMode.title, onClick = onAlbums)
         ToggleRow("Only photos taken after a date", null, dateFrom != null) { on ->

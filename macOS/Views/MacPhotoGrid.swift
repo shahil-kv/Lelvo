@@ -195,12 +195,14 @@ struct MacPhotoGrid: NSViewRepresentable {
         private var sectionIds: [String] = []
 
         private func apply(_ list: [GallerySection]) {
-            GridSnapshot.build(list, task: &snapshotBuild) { [weak self] built in
+            GridSnapshot.build(list, existingSectionIds: sectionIds, existingSections: sections, task: &snapshotBuild) { [weak self] built in
                 guard let self else { return }
                 self.entries = built.entries
                 self.sections = built.sections
                 self.sectionIds = built.sectionIds
-                self.dataSource?.apply(built.snapshot, animatingDifferences: false)
+                if let snapshot = built.snapshot {
+                    self.dataSource?.apply(snapshot, animatingDifferences: false)
+                }
                 // Same ids with new content (backup status changed): update the visible tiles in place.
                 self.refreshVisible()
                 self.refreshHeaders()

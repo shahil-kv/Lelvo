@@ -132,6 +132,8 @@ object StreamingCopyPolicy {
     /** Below this the original streams about as easily as a fast version would. */
     const val MINIMUM_BITS_PER_SECOND = 2_500_000.0
     const val MINIMUM_BYTES = 4L shl 20
+    /** Videos at or above this size always qualify for a fast version, even at 1080p or when duration is missing. */
+    const val LARGE_VIDEO_BYTES = 200L shl 20
     const val MAXIMUM_SIZE_RATIO = 0.7
 
     fun bitsPerSecond(item: app.lelvo.core.index.LibraryItem): Double? {
@@ -147,10 +149,10 @@ object StreamingCopyPolicy {
 
     fun shouldMake(item: app.lelvo.core.index.LibraryItem): Boolean {
         if (item.kind != app.lelvo.core.index.ItemKind.Video || item.fileSize < MINIMUM_BYTES || item.streamingCopySkipped || hasCopy(item)) return false
-        val bits = bitsPerSecond(item) ?: return false
         val long = maxOf(item.width, item.height); val short = minOf(item.width, item.height)
-        // Only force by resolution above 1080p (4K/1440p for low-end decoders); already-small 1080p (<= 2.5 Mbit/s) streams fine as-is.
-        return bits > MINIMUM_BITS_PER_SECOND || long > 1920 || short > 1080
+        if (item.fileSize >= LARGE_VIDEO_BYTES || long > 1920 || short > 1080) return true
+        val bits = bitsPerSecond(item) ?: return false
+        return bits > MINIMUM_BITS_PER_SECOND
     }
 
     fun isWorthKeeping(copyBytes: Long, originalBytes: Long): Boolean = copyBytes > 0 && copyBytes < originalBytes * MAXIMUM_SIZE_RATIO

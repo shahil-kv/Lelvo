@@ -21,6 +21,7 @@ struct SettingsView: View {
     @State private var confirmReset = false
     @State private var confirmSwitch = false
     @State private var deleting = false
+    @State private var showHowBackupWorks = false
 
     private var env: AppEnvironment { AppEnvironment.shared }
     @Environment(\.dismiss) private var dismiss
@@ -78,10 +79,11 @@ struct SettingsView: View {
                 if app.onboardingComplete {
                     Section {
                         Toggle(isOn: $autoBackup) {
-                            ToolLabel("Automatic backup", symbol: "icloud.and.arrow.up.fill", tint: .accentColor)
+                            ToolLabel("Automatic backup", symbol: "icloud.and.arrow.up", tint: .accentColor)
                         }
                         #if os(iOS)
                         .onChange(of: autoBackup) { _, on in
+                            Haptics.selection()
                             if on { BackgroundTasks.scheduleAll() }
                         }
                         #endif
@@ -101,17 +103,17 @@ struct SettingsView: View {
                                     Text(env.library.needsHeaderUpgrade ? "Add key" : "End-to-end")
                                         .foregroundStyle(env.library.needsHeaderUpgrade ? DS.ColorToken.attention : .secondary)
                                 } label: {
-                                    ToolLabel("Encryption", symbol: "lock.fill", tint: DS.ColorToken.verified)
+                                    ToolLabel("Encryption", symbol: "lock", tint: DS.ColorToken.verified)
                                 }
                             }
                         } else {
                             LabeledContent { Text("Standard") } label: {
-                                ToolLabel("Encryption", symbol: "lock.open.fill", tint: .gray)
+                                ToolLabel("Encryption", symbol: "lock.open", tint: .gray)
                             }
                         }
                         if PlusStore.offered && (plus.isPlus || locked.isSetUp || locked.count > 0) {
                             NavigationLink { LockedFolderSettingsView() } label: {
-                                ToolLabel("Locked Folder", symbol: "lock.rectangle.stack.fill", tint: DS.ColorToken.brand)
+                                ToolLabel("Locked Folder", symbol: "lock.rectangle.stack", tint: DS.ColorToken.brand)
                             }
                         }
                     }
@@ -119,32 +121,29 @@ struct SettingsView: View {
 
                 Section("Photos & Data") {
                     NavigationLink { MemoriesSettingsView() } label: {
-                        ToolLabel("Memories", symbol: "sparkles.rectangle.stack.fill", tint: DS.ColorToken.attention)
+                        ToolLabel("Memories", symbol: "photo.on.rectangle.angled", tint: DS.ColorToken.attention)
                     }
                     NavigationLink { StorageSettingsView() } label: {
-                        LabeledContent { Text(usage.map { Format.bytes($0.thumbnails + $0.originals + $0.telegram) } ?? "…") } label: {
-                            ToolLabel("Storage on this \(Device.name)", symbol: "internaldrive.fill", tint: .gray)
+                        LabeledContent {
+                            Text(usage.map { Format.bytes($0.thumbnails + $0.originals + $0.telegram) } ?? "…")
+                                .monospacedDigit()
+                        } label: {
+                            ToolLabel("Storage on this \(Device.name)", symbol: "internaldrive", tint: .gray)
                         }
                     }
                     if app.onboardingComplete {
                         NavigationLink { ExportLibraryView() } label: {
-                            ToolLabel("Download a copy", "Export to Files or an external drive", symbol: "square.and.arrow.down.fill", tint: .teal)
+                            ToolLabel("Download a copy", symbol: "square.and.arrow.down", tint: .teal)
                         }
                     }
                 }
 
-                Section("Help") {
-                    Link(destination: AppLinks.faq) {
-                        ToolLabel("Questions and answers", symbol: "questionmark.circle.fill", tint: .teal)
-                    }
-                    Link(destination: AppLinks.community) {
-                        ToolLabel("Community on Telegram", "\(AppLinks.developerName) reads every message", symbol: "bubble.left.and.bubble.right.fill", tint: DS.ColorToken.brand)
-                    }
-                    NavigationLink { FeedbackView(kind: .bug) } label: {
-                        ToolLabel("Send feedback", "Report a problem or suggest a feature", symbol: "envelope.fill", tint: DS.ColorToken.attention)
+                Section {
+                    NavigationLink { HelpSupportView(showHowBackupWorks: $showHowBackupWorks) } label: {
+                        ToolLabel("Help & support", symbol: "questionmark.circle", tint: .teal)
                     }
                     NavigationLink { AboutView() } label: {
-                        ToolLabel("About", "Version, licenses and logs", symbol: "info.circle.fill", tint: .gray)
+                        ToolLabel("About", symbol: "info.circle", tint: .gray)
                     }
                 }
                 .foregroundStyle(.primary)
@@ -154,7 +153,7 @@ struct SettingsView: View {
                         // Only when there's another kind to move to in this build (D-009: no rows that lead nowhere).
                         if OnboardingCopy.current.kinds.count > 1 {
                             Button { confirmSwitch = true } label: {
-                                ToolLabel("Change storage", "Sign out, then choose where to back up", symbol: "arrow.left.arrow.right", tint: .gray)
+                                ToolLabel("Change storage", symbol: "arrow.left.arrow.right", tint: .gray)
                             }
                             .foregroundStyle(.primary)
                         }
@@ -163,7 +162,7 @@ struct SettingsView: View {
                         }
                         .foregroundStyle(.primary)
                         Button(role: .destructive) { deleting = true } label: {
-                            ToolLabel("Delete library", symbol: "trash.fill", tint: DS.ColorToken.destructive)
+                            ToolLabel("Delete library", symbol: "trash", tint: DS.ColorToken.destructive)
                         }
                         .foregroundStyle(DS.ColorToken.destructive)
                     } header: {
@@ -177,7 +176,14 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             // Opened as a sheet from the gear in Photos.
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        Haptics.selection()
+                        dismiss()
+                    }
+                }
+            }
             .disabled(busy)
             .overlay { if busy { ProgressView().padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)) } }
             .onAppear { refreshUsage() }
@@ -198,6 +204,12 @@ struct SettingsView: View {
                 libraryName = await env.library.title()
                 // Telegram deletes inactive accounts; Drive doesn't, so there's nothing to warn about there.
                 if env.usesTelegram { accountTtl = await env.td.accountTtlDays() }
+            }
+            .sheet(isPresented: $showHowBackupWorks) {
+                HowBackupWorksSheet()
+                    #if os(iOS)
+                    .presentationDetents([.large])
+                    #endif
             }
             .alert("Sign out of Lelvo?", isPresented: $confirmReset) {
                 Button("Cancel", role: .cancel) {}
@@ -235,10 +247,11 @@ struct SettingsView: View {
     }
 
     private var backupSummary: String {
-        var parts: [String] = [Prefs.MediaFilter(rawValue: mediaFilter)?.title ?? "Photos and videos"]
-        if wifiOnly { parts.append(photosOnMobile ? "videos on Wi-Fi" : "Wi-Fi") }
-        if chargingOnly { parts.append("charging") }
-        return parts.joined(separator: ", ")
+        let filter = Prefs.MediaFilter(rawValue: mediaFilter) ?? .all
+        var parts: [String] = [filter == .all && wifiOnly && photosOnMobile ? "All" : filter.title]
+        if wifiOnly { parts.append(photosOnMobile ? "Videos on Wi-Fi" : "Wi-Fi only") }
+        if chargingOnly { parts.append("Charging") }
+        return parts.joined(separator: " · ")
     }
 
     private func refreshUsage() {
@@ -304,47 +317,235 @@ struct AlbumPickerView: View {
 }
 
 struct LogsView: View {
-    @State private var text = ""
+    @State private var days: [AppLog.LogDay] = []
+    /// `nil` means all retained days combined; otherwise a specific `"YYYY-MM-DD"` day.
+    @State private var selectedDay: String? = nil
+    @State private var initialized = false
+    /// Split into small line blocks so a 3,000-line log never exceeds iOS Metal's 16,384 px texture height
+    /// (a single `Text` with thousands of lines renders completely blank on iOS).
+    @State private var chunks: [String] = []
     @State private var share: ShareItems?
+    @State private var exporting = false
+
+    private var selectedLabel: String {
+        if let selectedDay, let day = days.first(where: { $0.dateString == selectedDay }) {
+            return "\(day.dateString) · \(Format.bytes(day.bytes))"
+        }
+        let totalBytes = days.reduce(Int64(0)) { $0 + $1.bytes }
+        return "All (\(days.count) \(days.count == 1 ? "day" : "days")) · \(Format.bytes(totalBytes))"
+    }
 
     var body: some View {
         ScrollView {
-            Text(text.isEmpty ? "No log entries yet." : text)
-                .font(.caption.monospaced())
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            if chunks.isEmpty {
+                Text("No log entries yet.")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+            } else {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(chunks.enumerated()), id: \.offset) { _, block in
+                        Text(block)
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
                 .padding()
+            }
         }
         .navigationTitle("Logs")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                // Always share all retained days (up to 10 days) in one tap so bug reports have full context
+                // without asking the user to pick dates.
                 Button {
-                    guard let url = AppLog.shared.exportFile() else { return }
-                    #if os(macOS)
-                    NSWorkspace.shared.activateFileViewerSelecting([url])
-                    #else
-                    share = ShareItems(urls: [url])
-                    #endif
+                    exportAll()
                 } label: {
                     Image(systemName: Device.name == "Mac" ? "folder" : "square.and.arrow.up")
                 }
-                .accessibilityLabel(Device.name == "Mac" ? "Show log file in Finder" : "Share logs")
-                Button(role: .destructive) { AppLog.shared.clear(); text = "" } label: { Image(systemName: "trash") }
+                .disabled(exporting || (days.isEmpty && chunks.isEmpty))
+                .accessibilityLabel(Device.name == "Mac" ? "Show all logs in Finder" : "Share all logs")
+                Button(role: .destructive) {
+                    AppLog.shared.clear()
+                    days = []
+                    selectedDay = nil
+                    chunks = []
+                } label: { Image(systemName: "trash") }
+                    .disabled(days.isEmpty && chunks.isEmpty)
                     .accessibilityLabel("Clear logs")
             }
         }
-        .safeAreaInset(edge: .top) {
-            Text(Feedback.logPrivacyNote)
-                .font(.caption2).foregroundStyle(.secondary).padding(.horizontal).padding(.top, 4)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                if !days.isEmpty {
+                    HStack(spacing: 12) {
+                        Menu {
+                            ForEach(days) { day in
+                                Button {
+                                    selectedDay = day.dateString
+                                } label: {
+                                    if selectedDay == day.dateString {
+                                        Label("\(day.dateString) (\(Format.bytes(day.bytes)))", systemImage: "checkmark")
+                                    } else {
+                                        Text("\(day.dateString) (\(Format.bytes(day.bytes)))")
+                                    }
+                                }
+                            }
+                            if days.count > 1 {
+                                Divider()
+                                Button {
+                                    selectedDay = nil
+                                } label: {
+                                    if selectedDay == nil {
+                                        Label("All (\(days.count) days)", systemImage: "checkmark")
+                                    } else {
+                                        Text("All (\(days.count) days)")
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text(selectedLabel)
+                                    .font(.subheadline.weight(.medium))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .foregroundStyle(DS.ColorToken.brand)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(DS.ColorToken.brandSoft, in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .accessibilityLabel("Select log day")
+                        Spacer(minLength: 8)
+                        Text("Kept for \(AppLog.retentionDays) days")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Text(Feedback.logPrivacyNote)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.bar)
+            .overlay(alignment: .bottom) { Divider() }
         }
         .task {
-            text = await Task.detached(priority: .userInitiated) {
-                AppLog.shared.contents()
-            }.value
+            let found = await Task.detached(priority: .userInitiated) { AppLog.shared.availableDays() }.value
+            days = found
+            if !initialized {
+                initialized = true
+                selectedDay = found.first?.dateString
+            }
+            await loadSelected()
+        }
+        .onChange(of: selectedDay) { _, _ in
+            guard initialized else { return }
+            Task { await loadSelected() }
         }
         #if os(iOS)
         .sheet(item: $share) { ActivityView(items: $0.urls) }
         #endif
+    }
+
+    private func loadSelected() async {
+        let day = selectedDay
+        chunks = await Task.detached(priority: .userInitiated) {
+            let raw = AppLog.shared.contents(day: day)
+            guard !raw.isEmpty else { return [] }
+            let lines = raw.split(separator: "\n", omittingEmptySubsequences: false)
+            let blockSize = 40
+            var out: [String] = []
+            out.reserveCapacity((lines.count + blockSize - 1) / blockSize)
+            var i = 0
+            while i < lines.count {
+                let end = min(i + blockSize, lines.count)
+                out.append(lines[i..<end].joined(separator: "\n"))
+                i = end
+            }
+            return out
+        }.value
+    }
+
+    private func exportAll() {
+        guard !exporting else { return }
+        exporting = true
+        Task {
+            let url = await Task.detached(priority: .userInitiated) {
+                AppLog.shared.exportFile(day: nil)
+            }.value
+            exporting = false
+            guard let url else { return }
+            #if os(macOS)
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+            #else
+            share = ShareItems(urls: [url])
+            #endif
+        }
+    }
+}
+
+struct HelpSupportView: View {
+    @Binding var showHowBackupWorks: Bool
+
+    var body: some View {
+        Form {
+            Section("Guides") {
+                Button { showHowBackupWorks = true } label: {
+                    ToolLabel("How backup works", symbol: "book.pages", tint: DS.ColorToken.brand)
+                }
+                .foregroundStyle(.primary)
+                Link(destination: AppLinks.faq) {
+                    ToolLabel("Questions and answers", symbol: "questionmark.circle", tint: .teal)
+                }
+                .foregroundStyle(.primary)
+            }
+
+            Section("Community") {
+                Link(destination: AppLinks.whatsappCommunity) {
+                    HStack(spacing: 14) {
+                        WhatsAppGlyph()
+                            .fill(Color.primary.opacity(0.72), style: FillStyle(eoFill: true))
+                            .frame(width: 19, height: 19)
+                            .frame(width: 24, height: 24)
+                        Text("WhatsApp community")
+                    }
+                    .padding(.vertical, 2)
+                    .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] + 38 }
+                }
+                .foregroundStyle(.primary)
+                Link(destination: AppLinks.community) {
+                    HStack(spacing: 14) {
+                        TelegramGlyph()
+                            .fill(Color.primary.opacity(0.72), style: FillStyle(eoFill: true))
+                            .frame(width: 19, height: 19)
+                            .frame(width: 24, height: 24)
+                        Text("Telegram community")
+                    }
+                    .padding(.vertical, 2)
+                    .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] + 38 }
+                }
+                .foregroundStyle(.primary)
+            }
+
+            Section("Contact") {
+                NavigationLink { FeedbackView(kind: .bug) } label: {
+                    ToolLabel("Send feedback", symbol: "envelope", tint: DS.ColorToken.attention)
+                }
+            }
+        }
+        .navigationTitle("Help & support")
     }
 }
 
@@ -372,6 +573,7 @@ struct AboutView: View {
                 NavigationLink { FeedbackView(kind: .idea) } label: { Label("Suggest a feature", systemImage: "lightbulb") }
                 #endif
                 Link(destination: AppLinks.privacyPolicy) { Label("Privacy policy", systemImage: "hand.raised") }
+                Link(destination: AppLinks.termsOfUse) { Label("Terms of use", systemImage: "doc.plaintext") }
                 NavigationLink { LogsView() } label: { Label("Logs", systemImage: "doc.text.magnifyingglass") }
             } header: {
                 #if os(macOS)
@@ -460,6 +662,8 @@ struct LibrarySettingsView: View {
     @State private var newConfirm = ""
     @State private var newAcknowledged = false
     @State private var newRecoveryKey: RecoveryKey?
+    @State private var duplicateCount = 0
+    @State private var confirmCleanDuplicates = false
     private var env: AppEnvironment { AppEnvironment.shared }
 
     private var libraries: [LibraryService.ChannelChoice] {
@@ -506,6 +710,13 @@ struct LibrarySettingsView: View {
                         .font(.subheadline)
                 }
                 .padding(.top, 4)
+                if env.usesTelegram && duplicateCount > 0 {
+                    Button { confirmCleanDuplicates = true } label: {
+                        Label("Remove \(duplicateCount) duplicate \(duplicateCount == 1 ? "upload" : "uploads") from \(StorageWords.current.name)",
+                              systemImage: "sparkles")
+                            .font(.subheadline)
+                    }
+                }
                 if env.library.isEncrypted {
                     NavigationLink { EncryptionSettingsView() } label: {
                         Label(env.library.needsHeaderUpgrade ? "Add a recovery key" : "Passphrase and recovery key", systemImage: "key.horizontal")
@@ -552,6 +763,14 @@ struct LibrarySettingsView: View {
             Button("Cancel", role: .cancel) { renaming = nil }
             Button("Save") { if let c = renaming { rename(c, to: renameText) }; renaming = nil }
         } message: { Text("Only the name changes. Your photos stay where they are.") }
+        .confirmationDialog("Remove duplicate uploads?", isPresented: $confirmCleanDuplicates, titleVisibility: .visible) {
+            Button("Remove \(duplicateCount) \(duplicateCount == 1 ? "duplicate" : "duplicates")", role: .destructive) {
+                cleanDuplicates()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Removes extra copies of files that are already backed up in your Telegram library. Your photos and videos stay safe.")
+        }
         .sheet(item: $switching) { c in switchSheet(c) }
         .sheet(isPresented: $creating, onDismiss: {
             newPassphrase = ""
@@ -609,9 +828,28 @@ struct LibrarySettingsView: View {
 
     private func load() async {
         loading = true
+        duplicateCount = env.usesTelegram ? env.library.duplicateMessageIds.count : 0
         // The libraries where this one lives: channels in Telegram, or Lelvo's libraries in Google Drive.
         channels = (try? await (env.usesTelegram ? env.library.candidateChannels() : env.library.driveChoices())) ?? channels
         loading = false
+    }
+
+    private func cleanDuplicates() {
+        Task {
+            busy = "Removing duplicate uploads…"
+            defer { busy = nil }
+            do {
+                try await env.waitForStorage(timeout: 20)
+                let count = env.library.duplicateMessageIds.count
+                try await env.library.removeDuplicateMessages()
+                duplicateCount = env.library.duplicateMessageIds.count
+                Haptics.success()
+                ToastCenter.shared.show(.success, "Removed \(count) duplicate \(count == 1 ? "upload" : "uploads")")
+            } catch {
+                Haptics.error()
+                alert = GalleryAlert(title: "Couldn't remove duplicates", message: error.localizedDescription)
+            }
+        }
     }
 
     private func rescan() {
@@ -631,9 +869,9 @@ struct LibrarySettingsView: View {
                     AppEnvironment.shared.engine.relinkRestoredItems()
                     return await TrashSync.shared.afterCatchUp()
                 }.value
-                let dupSuffix = PlusStore.offered ? " (see Smart Cleanup)" : ""
+                duplicateCount = env.usesTelegram ? env.library.duplicateMessageIds.count : 0
                 let foundText = "\(s.items) \(s.items == 1 ? "item" : "items") found"
-                let dupText = s.orphans.isEmpty ? "" : ", \(s.orphans.count) duplicate \(s.orphans.count == 1 ? "upload" : "uploads")\(dupSuffix)"
+                let dupText = s.orphans.isEmpty ? "" : ", \(s.orphans.count) duplicate \(s.orphans.count == 1 ? "upload" : "uploads")"
                 alert = GalleryAlert(title: "Library re-scanned",
                                      message: "\(foundText)\(s.incomplete > 0 ? ", \(s.incomplete) incomplete (tap Retry on the Backup tab)" : "")\(dupText).")
             } catch { alert = GalleryAlert(title: "Couldn't re-scan", message: error.localizedDescription) }
@@ -1000,7 +1238,9 @@ struct BackupOptionsView: View {
                 }
                 NavigationLink("Albums") { AlbumPickerView() }
                 Toggle("Screenshots", isOn: $includeScreenshots)
-            } header: { Text("What to back up") }
+            } header: { Text("What to back up") } footer: {
+                Text("Applies to both automatic backup and Back up now. Choose Photos only to skip videos.")
+            }
 
             #if os(iOS)
             Section {
@@ -1086,15 +1326,85 @@ struct StorageSettingsView: View {
     @AppStorage(Prefs.Key.cacheCapMB) private var cacheCapMB = 1000
     @AppStorage(Prefs.Key.thumbnailCacheMB) private var thumbnailCacheMB = 300
     @State private var usage: CloudMediaService.CacheUsage?
+    @State private var mediaBreakdown: MediaBreakdown?
     @State private var clearing = false
     private var env: AppEnvironment { AppEnvironment.shared }
 
+    private struct MediaBreakdown {
+        let photoBytes: Int64
+        let videoBytes: Int64
+        let liveBytes: Int64
+        let photoCount: Int
+        let videoCount: Int
+        let liveCount: Int
+        var total: Int64 { max(photoBytes + videoBytes + liveBytes, 1) }
+    }
+
     var body: some View {
         Form {
+            if let mb = mediaBreakdown, (mb.photoCount + mb.videoCount + mb.liveCount) > 0 {
+                Section {
+                    GeometryReader { geo in
+                        let w = max(geo.size.width, 1)
+                        HStack(spacing: 2) {
+                            if mb.videoBytes > 0 {
+                                Rectangle()
+                                    .fill(DS.ColorToken.brand)
+                                    .frame(width: max(6, w * CGFloat(mb.videoBytes) / CGFloat(mb.total)))
+                            }
+                            if mb.photoBytes > 0 {
+                                Rectangle()
+                                    .fill(Color.teal)
+                                    .frame(width: max(6, w * CGFloat(mb.photoBytes) / CGFloat(mb.total)))
+                            }
+                            if mb.liveBytes > 0 {
+                                Rectangle()
+                                    .fill(DS.ColorToken.attention)
+                                    .frame(width: max(6, w * CGFloat(mb.liveBytes) / CGFloat(mb.total)))
+                            }
+                        }
+                        .clipShape(Capsule())
+                    }
+                    .frame(height: 12)
+                    .padding(.vertical, 4)
+
+                    LabeledContent {
+                        Text("\(mb.videoCount.formatted()) · \(Format.bytes(mb.videoBytes))").monospacedDigit().foregroundStyle(.secondary)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Circle().fill(DS.ColorToken.brand).frame(width: 9, height: 9)
+                            Text("Videos")
+                        }
+                    }
+                    LabeledContent {
+                        Text("\(mb.photoCount.formatted()) · \(Format.bytes(mb.photoBytes))").monospacedDigit().foregroundStyle(.secondary)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Circle().fill(Color.teal).frame(width: 9, height: 9)
+                            Text("Photos")
+                        }
+                    }
+                    if mb.liveCount > 0 {
+                        LabeledContent {
+                            Text("\(mb.liveCount.formatted()) · \(Format.bytes(mb.liveBytes))").monospacedDigit().foregroundStyle(.secondary)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Circle().fill(DS.ColorToken.attention).frame(width: 9, height: 9)
+                                Text("Live Photos")
+                            }
+                        }
+                    }
+                } header: { Text("Backed-up library breakdown") } footer: {
+                    Text("Total original size of items verified in \(StorageWords.current.yourLibrary).")
+                }
+            }
             Section {
                 LabeledContent("Thumbnails", value: usage.map { Format.bytes($0.thumbnails) } ?? "…")
                 LabeledContent("Viewed photos", value: usage.map { Format.bytes($0.originals) } ?? "…")
                 LabeledContent(StorageWords.current.cachedFilesLabel, value: usage.map { Format.bytes($0.telegram) } ?? "…")
+                if let staging = usage?.staging, staging > 0 {
+                    LabeledContent("Temporary upload files", value: Format.bytes(staging))
+                }
                 Button(clearing ? "Clearing…" : "Clear", role: .destructive) {
                     clearing = true
                     Task {
@@ -1127,7 +1437,30 @@ struct StorageSettingsView: View {
     }
 
     private func refresh() {
-        Task.detached { let u = AppEnvironment.shared.media.cacheUsage; await MainActor.run { usage = u } }
+        Task.detached {
+            let u = AppEnvironment.shared.media.cacheUsage
+            let items = (try? AppEnvironment.shared.store.items(status: .backedUp)) ?? []
+            var pBytes: Int64 = 0, vBytes: Int64 = 0, lBytes: Int64 = 0
+            var pCount = 0, vCount = 0, lCount = 0
+            for item in items {
+                let sz = item.fileSize + (item.pairedVideoSize ?? 0)
+                if (item.duration ?? 0) > 0 && item.pairedVideoSize == nil {
+                    vBytes += sz; vCount += 1
+                } else if item.pairedVideoSize != nil {
+                    lBytes += sz; lCount += 1
+                } else {
+                    pBytes += sz; pCount += 1
+                }
+            }
+            let breakdown = MediaBreakdown(
+                photoBytes: pBytes, videoBytes: vBytes, liveBytes: lBytes,
+                photoCount: pCount, videoCount: vCount, liveCount: lCount
+            )
+            await MainActor.run {
+                usage = u
+                mediaBreakdown = breakdown
+            }
+        }
     }
 }
 

@@ -8,8 +8,10 @@ import LelvoCore
 @MainActor
 final class CollectionsModel: ObservableObject {
     @Published private(set) var content = AlbumsView.Content()
-    private var albums: [(title: String, ids: Set<String>)] = []
+    private var albumTree: [AlbumTreeNode] = []
     private var smartTypes: [(title: String, symbol: String, ids: Set<String>)] = []
+    /// PhotoKit `.smartAlbumRecentlyAdded` localIdentifiers in newest-saved-first order (AirDrop, downloads, saves).
+    private var recentlySavedIds: [String] = []
     private var albumsStale = true
     private var revision = -1
     private var wanted = -1
@@ -69,15 +71,11 @@ final class CollectionsModel: ObservableObject {
             forceAgain = false
             if reloadAlbums {
                 let types = Self.smartAlbums
-                let (loaded, smart) = await Task.detached(priority: .utility) { () -> ([(title: String, ids: Set<String>)], [(title: String, symbol: String, ids: Set<String>)]) in
-                    var byTitle: [String: Set<String>] = [:]
+                let (loadedTree, smart, recentIds) = await Task.detached(priority: .utility) { () -> ([AlbumTreeNode], [(title: String, symbol: String, ids: Set<String>)], [String]) in
+                    let tree = PhotoLibraryService.fetchAlbumTree()
                     var smart: [(title: String, symbol: String, ids: Set<String>)] = []
+                    var recentIds: [String] = []
                     if PhotoLibraryService.hasAccess {
-                        PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil).enumerateObjects { c, _, _ in
-                            var ids = Set<String>()
-                            PHAsset.fetchAssets(in: c, options: nil).enumerateObjects { a, _, _ in ids.insert(a.localIdentifier) }
-                            byTitle[c.localizedTitle ?? "Album", default: []].formUnion(ids)
-                        }
                         for (subtype, title, symbol) in types {
                             var ids = Set<String>()
                             PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: subtype, options: nil).enumerateObjects { c, _, _ in
@@ -85,17 +83,26 @@ final class CollectionsModel: ObservableObject {
                             }
                             if !ids.isEmpty { smart.append((title, symbol, ids)) }
                         }
+                        // PhotoKit returns Recently Added oldest-saved → newest-saved; reverse so newest AirDropped/saved is first.
+                        var ascending: [String] = []
+                        PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .smartAlbumRecentlyAdded, options: nil).enumerateObjects { c, _, _ in
+                            PHAsset.fetchAssets(in: c, options: nil).enumerateObjects { a, _, _ in ascending.append(a.localIdentifier) }
+                        }
+                        recentIds = ascending.reversed()
                     }
-                    let albums = byTitle.map { (title: $0.key, ids: $0.value) }.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-                    return (albums, smart)
+                    return (tree, smart, recentIds)
                 }.value
-                self.albums = loaded
+                self.albumTree = loadedTree
                 self.smartTypes = smart
+                self.recentlySavedIds = recentIds
             }
-            let albums = self.albums, smartTypes = self.smartTypes
+            let albumTree = self.albumTree, smartTypes = self.smartTypes, recentIds = self.recentlySavedIds
+            let savedOrder = Prefs.albumOrder
+            let savedCovers = Prefs.albumCovers
             let store = AppEnvironment.shared.store
             let computed = await Task.detached(priority: .utility) {
-                Self.compute(entries: entries, albums: albums, smartTypes: smartTypes, store: store)
+                Self.compute(entries: entries, albumTree: albumTree, smartTypes: smartTypes, recentlySavedIds: recentIds,
+                             savedOrder: savedOrder, savedCovers: savedCovers, store: store)
             }.value
             self.revision = rev
             self.content = computed
@@ -105,25 +112,28 @@ final class CollectionsModel: ObservableObject {
 
     nonisolated private static func compute(
         entries: [GalleryEntry],
-        albums: [(title: String, ids: Set<String>)],
+        albumTree: [AlbumTreeNode],
         smartTypes: [(title: String, symbol: String, ids: Set<String>)],
+        recentlySavedIds: [String],
+        savedOrder: [String],
+        savedCovers: [String: String],
         store: LibraryStore
     ) -> AlbumsView.Content {
         var c = AlbumsView.Content()
-        // Every album, as Photos shows them: also empty ones (just made) and ones that so far hold only items in the
-        // Telegram library. Normalized via `MetaLog.albumName` so trailing spaces don't create duplicate rows.
-        var all = albums
-        let known = Set(all.map { MetaLog.albumName($0.title) ?? $0.title })
-        let cloudNames = Set(entries.compactMap(\.item).flatMap { $0.albums ?? [] }.compactMap { MetaLog.albumName($0) }).subtracting(known)
-        all += cloudNames.map { (title: $0, ids: Set<String>()) }
-        all.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        // Every album and folder, as Photos shows them: also empty ones (just made) and ones that so far hold only
+        // items in the Telegram/Drive library. Normalized via `MetaLog.albumName` so trailing spaces don't duplicate.
+        let cloudNames = Set(entries.compactMap(\.item).flatMap { $0.albums ?? [] })
+        let mergedTree = AlbumFolderTree.mergingCloudAlbums(cloudNames, into: albumTree)
+        let all = AlbumFolderTree.allAlbums(in: mergedTree)
 
-        // Reverse indexes so every album, smart album and media type is counted in one O(N) pass over `entries`.
+        // Reverse indexes so every album (including nested folder albums), smart album and media type is counted in
+        // one O(N) pass over `entries`.
         var assetToAlbums: [String: [Int]] = [:]
-        var titleToAlbum: [String: Int] = [:]
+        var pathToAlbums: [String: [Int]] = [:]
         for (i, album) in all.enumerated() {
-            titleToAlbum[MetaLog.albumName(album.title) ?? album.title] = i
-            for id in album.ids { assetToAlbums[id, default: []].append(i) }
+            let normPath = MetaLog.albumName(album.path) ?? album.path
+            pathToAlbums[normPath, default: []].append(i)
+            for id in album.localIds { assetToAlbums[id, default: []].append(i) }
         }
         var assetToSmart: [String: [Int]] = [:]
         var titleToSmart: [String: Int] = [:]
@@ -135,10 +145,24 @@ final class CollectionsModel: ObservableObject {
 
         var albumCounts = Array(repeating: 0, count: all.count)
         var albumCovers = Array<GalleryEntry?>(repeating: nil, count: all.count)
+        var customAlbumCovers = Array<GalleryEntry?>(repeating: nil, count: all.count)
+        let wantedAlbumCovers: [String?] = all.map {
+            savedCovers["\(AlbumsView.userAlbumSymbol)|\($0.title)|\($0.id)"]
+                ?? savedCovers["\(AlbumsView.userAlbumSymbol)|\($0.title)"]
+        }
         var smartCounts = Array(repeating: 0, count: smartTypes.count)
         var smartCovers = Array<GalleryEntry?>(repeating: nil, count: smartTypes.count)
+        var customSmartCovers = Array<GalleryEntry?>(repeating: nil, count: smartTypes.count)
+        let wantedSmartCovers: [String?] = smartTypes.map { savedCovers["\($0.symbol)|\($0.title)"] }
         var favCount = 0, videoCount = 0, liveCount = 0, inCloudCount = 0, cloudCount = 0, notBackedCount = 0, docCount = 0
-        var favCover: GalleryEntry?, videoCover: GalleryEntry?, liveCover: GalleryEntry?, inCloudCover: GalleryEntry?, cloudCover: GalleryEntry?, notBackedCover: GalleryEntry?, docCover: GalleryEntry?
+        var favCover: GalleryEntry?, customFavCover: GalleryEntry?, videoCover: GalleryEntry?, liveCover: GalleryEntry?, inCloudCover: GalleryEntry?, cloudCover: GalleryEntry?, notBackedCover: GalleryEntry?, docCover: GalleryEntry?
+        let wantedFavCover = savedCovers["heart|\(GalleryFilter.favorites.title)"]
+        var notInAlbumIds = Set<String>()
+        var notInAlbumCover: GalleryEntry?
+
+        func matchesCover(_ entry: GalleryEntry, _ wanted: String) -> Bool {
+            entry.id == wanted || entry.item?.id == wanted || entry.asset?.localIdentifier == wanted
+        }
 
         let calendar = Calendar.current
         var days: [(Date, [GalleryEntry])] = []
@@ -157,6 +181,7 @@ final class CollectionsModel: ObservableObject {
             }
             if e.asset?.isFavorite == true || e.item?.favorite == true {
                 favCount += 1; if favCover == nil { favCover = e }
+                if let wantedFavCover, customFavCover == nil, matchesCover(e, wantedFavCover) { customFavCover = e }
             }
             if e.isVideo {
                 videoCount += 1; if videoCover == nil { videoCover = e }
@@ -190,11 +215,18 @@ final class CollectionsModel: ObservableObject {
             }
             if let itemAlbums = e.item?.albums {
                 for name in itemAlbums {
-                    if let idx = titleToAlbum[MetaLog.albumName(name) ?? name] { matchedAlbums.insert(idx) }
+                    if let idxs = pathToAlbums[MetaLog.albumName(name) ?? name] { matchedAlbums.formUnion(idxs) }
                 }
             }
             for idx in matchedAlbums {
                 albumCounts[idx] += 1; if albumCovers[idx] == nil { albumCovers[idx] = e }
+                if let wanted = wantedAlbumCovers[idx], customAlbumCovers[idx] == nil, matchesCover(e, wanted) {
+                    customAlbumCovers[idx] = e
+                }
+            }
+            if matchedAlbums.isEmpty {
+                notInAlbumIds.insert(e.id)
+                if notInAlbumCover == nil { notInAlbumCover = e }
             }
             var matchedSmart = Set<Int>()
             if let localId = e.asset?.localIdentifier, let idxs = assetToSmart[localId] {
@@ -207,6 +239,9 @@ final class CollectionsModel: ObservableObject {
             }
             for idx in matchedSmart {
                 smartCounts[idx] += 1; if smartCovers[idx] == nil { smartCovers[idx] = e }
+                if let wanted = wantedSmartCovers[idx], customSmartCovers[idx] == nil, matchesCover(e, wanted) {
+                    customSmartCovers[idx] = e
+                }
             }
         }
 
@@ -220,17 +255,48 @@ final class CollectionsModel: ObservableObject {
             count == 0 ? nil : .init(filter: f, symbol: symbol, count: count, cover: cover)
         }
         // Like Photos: Favorites and Screenshots first, then every album, including the ones apps make (WhatsApp,
-        // Instagram, Snapchat…).
+        // Instagram, Snapchat…). Custom order (if set) overrides the default ordering.
         let pinned = ["Screenshots"]
-        var albumRows: [AlbumsView.Content.Row?] = [makeRow(.favorites, "heart", count: favCount, cover: favCover)]
+        var albumRows: [AlbumsView.Content.Row?] = [makeRow(.favorites, "heart", count: favCount, cover: customFavCover ?? favCover)]
         for (i, s) in smartTypes.enumerated() where pinned.contains(s.title) {
-            albumRows.append(makeRow(.album(title: s.title, localIds: s.ids), s.symbol, count: smartCounts[i], cover: smartCovers[i]))
+            albumRows.append(makeRow(.album(title: s.title, localIds: s.ids), s.symbol, count: smartCounts[i], cover: customSmartCovers[i] ?? smartCovers[i]))
         }
+        var albumRowById: [String: AlbumsView.Content.Row] = [:]
+        var coverByAlbumId: [String: GalleryEntry] = [:]
+        albumRowById.reserveCapacity(all.count)
         for (i, album) in all.enumerated() {
-            let filter = GalleryFilter.album(title: album.title, localIds: album.ids)
-            albumRows.append(.init(filter: filter, symbol: "photo.on.rectangle", count: albumCounts[i], cover: albumCovers[i]))
+            let filter = GalleryFilter.album(title: album.title, localIds: album.localIds, cloudKey: album.path, albumId: album.id)
+            let cover = customAlbumCovers[i] ?? albumCovers[i]
+            if let cover { coverByAlbumId[album.id] = cover }
+            albumRowById[album.id] = .init(filter: filter, symbol: AlbumsView.userAlbumSymbol, count: albumCounts[i], cover: cover, nodeId: album.id, cloudKey: album.path)
         }
-        c.albums = albumRows.compactMap { $0 }
+
+        func buildRows(from nodes: [AlbumTreeNode]) -> [AlbumsView.Content.Row] {
+            nodes.compactMap { node in
+                switch node {
+                case .album(let id, _, _):
+                    return albumRowById[id]
+                case .folder(let id, let title, let children):
+                    let childRows = buildRows(from: children)
+                    guard !childRows.isEmpty else { return nil }
+                    let nestedCount = AlbumFolderTree.albumCount(in: children)
+                    let cover = AlbumFolderTree.firstCover(in: children, coversByAlbumId: coverByAlbumId)
+                    return .init(filter: .album(title: title, localIds: []), symbol: AlbumsView.folderSymbol,
+                                 count: nestedCount, cover: cover, nodeId: id, folderChildren: childRows)
+                }
+            }
+        }
+        albumRows += buildRows(from: mergedTree)
+        let defaultAlbums = albumRows.compactMap { $0 }
+        if savedOrder.isEmpty {
+            c.albums = defaultAlbums
+        } else {
+            let byId = Dictionary(uniqueKeysWithValues: defaultAlbums.map { ($0.id, $0) })
+            var ordered = savedOrder.compactMap { byId[$0] }
+            let placed = Set(ordered.map(\.id))
+            ordered += defaultAlbums.filter { !placed.contains($0.id) }
+            c.albums = ordered
+        }
         var media: [AlbumsView.Content.Row?] = [
             makeRow(.videos, "video", count: videoCount, cover: videoCover),
             makeRow(.livePhotos, "livephoto", count: liveCount, cover: liveCover)
@@ -245,6 +311,23 @@ final class CollectionsModel: ObservableObject {
         ].compactMap { $0 }
         c.media = media.compactMap { $0 }
         c.documents = makeRow(.matching(title: "Documents and Receipts", ids: documents), "doc.text", count: docCount, cover: docCover)
+        c.notInAlbum = makeRow(.matching(title: "Not in an album", ids: notInAlbumIds), "rectangle.stack.badge.minus", count: notInAlbumIds.count, cover: notInAlbumCover)
+        if !recentlySavedIds.isEmpty {
+            var entryByLocalId: [String: GalleryEntry] = [:]
+            entryByLocalId.reserveCapacity(entries.count)
+            for e in entries {
+                if let localId = e.asset?.localIdentifier { entryByLocalId[localId] = e }
+            }
+            let ordered = recentlySavedIds.filter { entryByLocalId[$0] != nil }
+            if let firstId = ordered.first {
+                c.recentlySaved = AlbumsView.Content.Row(
+                    filter: .recentlySaved(localIds: ordered),
+                    symbol: "square.and.arrow.down.fill",
+                    count: ordered.count,
+                    cover: entryByLocalId[firstId]
+                )
+            }
+        }
         c.trashed = GalleryActions.trashedItems().count
         return c
     }
@@ -256,11 +339,14 @@ final class CollectionsModel: ObservableObject {
 /// drawing; albums are read from Photos once, then again only when its library changes.
 struct AlbumsView: View {
     @AppStorage(Prefs.Key.hideLockedFolderEntry) private var hideLockedFolderEntry = false
+    nonisolated static let userAlbumSymbol = "photo.on.rectangle"
+    nonisolated static let folderSymbol = "folder"
     @EnvironmentObject private var app: AppModel
     @EnvironmentObject private var memories: MemoriesModel
     @EnvironmentObject private var collections: CollectionsModel
     @State private var playing: MemoriesModel.Card?
     @State private var showingAll: MemoriesModel.Card?
+    @State private var reorderingAlbums = false
     @Environment(\.dynamicTypeSize) private var typeSize
     /// Each section shows this many first; Show More or See All opens the rest.
     private static let shown = 4
@@ -275,14 +361,23 @@ struct AlbumsView: View {
             let symbol: String
             let count: Int
             let cover: GalleryEntry?
-            /// Kind and title: an album named "Favorites" or "Screenshots" is not the pinned row of that name.
-            var id: String { "\(symbol)|\(filter.title)" }
+            var nodeId: String? = nil
+            var cloudKey: String? = nil
+            /// Non-nil for Apple Photos folders containing nested folders/albums.
+            var folderChildren: [Row]? = nil
+            /// Kind and title (plus PhotoKit id for folders/albums when titles collide across folders).
+            var id: String { "\(symbol)|\(filter.title)\(nodeId.map { "|\($0)" } ?? "")" }
+            /// Legacy cover key (`symbol|title`) kept as a read fallback for covers saved before 1.5.3.
+            var legacyCoverKey: String { "\(symbol)|\(filter.title)" }
+            var isFolder: Bool { folderChildren != nil }
         }
         var cloud: [Row] = []
         var days: [Row] = []
         var albums: [Row] = []
         var media: [Row] = []
         var documents: Row?
+        var notInAlbum: Row?
+        var recentlySaved: Row?
         var trashed = 0
         /// The newest photo with a location, for the map preview: (latitude, longitude).
         var mapCenter: (Double, Double)?
@@ -301,19 +396,27 @@ struct AlbumsView: View {
                     placesSection
                     if !content.media.isEmpty { mediaSection }
                     let showLocked = PlusStore.offered && app.onboardingComplete && !hideLockedFolderEntry
-                    if showLocked || content.documents != nil || app.onboardingComplete {
+                    if showLocked || content.documents != nil || content.notInAlbum != nil || app.onboardingComplete {
                         groupedSection("Utilities") {
                             if showLocked {
                                 linkRow("Locked Folder", symbol: "lock.fill", plus: true) {
                                     LockedFolderView()
                                 }
                             }
-                            if let docs = content.documents {
+                            if let notInAlbum = content.notInAlbum {
                                 if showLocked { Divider().padding(.leading, 52) }
+                                linkRow(notInAlbum.filter.title, symbol: notInAlbum.symbol, count: notInAlbum.count) {
+                                    GalleryView(filter: notInAlbum.filter, embedInNavigation: false)
+                                }
+                            }
+                            if let docs = content.documents {
+                                if showLocked || content.notInAlbum != nil { Divider().padding(.leading, 52) }
                                 linkRow(docs.filter.title, symbol: docs.symbol, count: docs.count) { GalleryView(filter: docs.filter, embedInNavigation: false) }
                             }
                             if app.onboardingComplete {
-                                if showLocked || content.documents != nil { Divider().padding(.leading, 52) }
+                                if showLocked || content.notInAlbum != nil || content.documents != nil { Divider().padding(.leading, 52) }
+                                linkRow("Largest files", symbol: "internaldrive") { LargestFilesView() }
+                                Divider().padding(.leading, 52)
                                 linkRow("Recently Deleted", symbol: "trash", count: content.trashed) { RecentlyDeletedView() }
                             }
                         }
@@ -339,6 +442,9 @@ struct AlbumsView: View {
             .navigationDestination(item: $showingAll) { card in
                 GalleryView(filter: .matching(title: card.title, ids: Set(card.memory.allIds)), embedInNavigation: false, showsAlbumHeader: true)
             }
+            .sheet(isPresented: $reorderingAlbums) {
+                ReorderAlbumsSheet(albums: content.albums)
+            }
         }
     }
 
@@ -352,8 +458,8 @@ struct AlbumsView: View {
         }
     }
 
-    /// Shortcuts to what people open most, like Photos' pinned collections: Favorites, Videos, the map and Recently
-    /// Deleted, each one tap away.
+    /// Shortcuts to what people open most, like Photos' pinned collections: Favorites, Recently Saved, Videos and
+    /// Recently Deleted, each one tap away. (Map sits directly in the full-width Places card below.)
     private var pinnedRow: some View {
         let count = app.onboardingComplete ? 4 : 3
         let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: typeSize.isAccessibilitySize ? 2 : count)
@@ -361,11 +467,11 @@ struct AlbumsView: View {
             pinnedTile("Favorites", symbol: "heart.fill", cover: content.favorites?.cover) {
                 GalleryView(filter: .favorites, embedInNavigation: false, showsAlbumHeader: true)
             }
+            pinnedTile("Recently Saved", symbol: "square.and.arrow.down.fill", cover: content.recentlySaved?.cover) {
+                GalleryView(filter: content.recentlySaved?.filter ?? .recentlySaved(localIds: []), embedInNavigation: false)
+            }
             pinnedTile("Videos", symbol: "play.fill", cover: content.videos?.cover) {
                 GalleryView(filter: .videos, embedInNavigation: false)
-            }
-            pinnedTile("Map", symbol: "map.fill", cover: nil) {
-                PhotoMapView { filter in GalleryView(filter: filter, embedInNavigation: false) }
             }
             if app.onboardingComplete {
                 pinnedTile("Recently Deleted", symbol: "trash.fill", cover: nil) { RecentlyDeletedView() }
@@ -457,11 +563,22 @@ struct AlbumsView: View {
         }
     }
 
-    /// The first four albums (Favorites and Screenshots first); See All opens every one.
+    /// The first four albums (Favorites and Screenshots first, or custom order); See All opens every one.
     private var albumsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            sectionHeader("Albums", seeAll: content.albums.count > Self.shown ? { AllAlbumsView(albums: content.albums) } : nil)
-            AlbumGrid(albums: Array(content.albums.prefix(Self.shown)))
+            HStack(alignment: .firstTextBaseline) {
+                Text("Albums").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                Spacer()
+                if content.albums.count > 1 {
+                    Button("Reorder") { reorderingAlbums = true }
+                        .font(.subheadline)
+                }
+                if content.albums.count > Self.shown {
+                    NavigationLink("See All") { AllAlbumsView() }
+                        .padding(.leading, 8)
+                }
+            }
+            AlbumGrid(albums: Array(content.albums.prefix(Self.shown)), allAlbums: content.albums, onReorder: { reorderingAlbums = true })
         }
     }
 
@@ -499,17 +616,17 @@ struct AlbumsView: View {
             LazyVGrid(columns: columns, spacing: 8) {
                 ForEach(content.media) { row in
                     NavigationLink { GalleryView(filter: row.filter, embedInNavigation: false) } label: {
-                        HStack(spacing: 10) {
+                        HStack(spacing: 9) {
                             Image(systemName: row.symbol)
-                                .font(.body.weight(.semibold))
+                                .font(.body.weight(.medium))
                                 .foregroundStyle(.tint)
-                                .frame(width: 24)
+                                .frame(width: 22)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(row.filter.title)
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
+                                    .minimumScaleFactor(0.75)
                                 Text(row.count.formatted())
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
@@ -518,7 +635,7 @@ struct AlbumsView: View {
                             }
                             Spacer(minLength: 0)
                         }
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 11)
                         .padding(.vertical, 10)
                         .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
                         .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
@@ -572,7 +689,12 @@ private struct MapPreview: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.displayScale) private var scale
     @State private var image: UIImage?
-    private static let cache = NSCache<NSString, UIImage>()
+    private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 8
+        c.totalCostLimit = 12 * 1024 * 1024
+        return c
+    }()
     private static let size = CGSize(width: 400, height: 150)
 
     private var key: String {
@@ -598,7 +720,7 @@ private struct MapPreview: View {
                     Image(systemName: "map").font(.largeTitle).foregroundStyle(.secondary)
                 }
             }
-            .overlay(alignment: .bottomLeading) {
+            .overlay(alignment: .topTrailing) {
                 Label("Map", systemImage: "map")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
@@ -631,36 +753,82 @@ private struct MapPreview: View {
 /// Album covers two across, like Photos.
 private struct AlbumGrid: View {
     let albums: [AlbumsView.Content.Row]
+    let allAlbums: [AlbumsView.Content.Row]
+    var onReorder: () -> Void
     private let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
-    @State private var deleting: String?
+    @State private var deleting: AlbumsView.Content.Row?
     /// Hidden at once after a delete, before the album list is read again.
     @State private var deleted = Set<String>()
     @State private var failure: String?
+    @State private var pickingCoverFor: AlbumsView.Content.Row?
 
     var body: some View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
             ForEach(albums.filter { !deleted.contains($0.id) }) { row in
-                NavigationLink { GalleryView(filter: row.filter, embedInNavigation: false, showsAlbumHeader: true) } label: {
+                NavigationLink {
+                    if let children = row.folderChildren {
+                        AlbumFolderView(title: row.filter.title, items: children)
+                    } else {
+                        GalleryView(filter: row.filter, embedInNavigation: false, showsAlbumHeader: true)
+                    }
+                } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         AlbumCover(entry: row.cover, symbol: row.symbol)
+                            .overlay(alignment: .topLeading) {
+                                if row.isFolder {
+                                    Image(systemName: "folder.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(6)
+                                        .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                        .padding(8)
+                                        .accessibilityHidden(true)
+                                }
+                            }
                         Text(row.filter.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1).padding(.top, 4)
-                        Text(row.count.formatted()).font(.subheadline).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                        Text(row.isFolder ? "\(row.count.formatted()) \(row.count == 1 ? "album" : "albums")" : row.count.formatted())
+                            .font(.subheadline).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
                     }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("\(row.filter.title), \(row.count) \(row.count == 1 ? "item" : "items")")
+                .accessibilityLabel(row.isFolder
+                                    ? "\(row.filter.title) folder, \(row.count) \(row.count == 1 ? "album" : "albums")"
+                                    : "\(row.filter.title), \(row.count) \(row.count == 1 ? "item" : "items")")
                 .contextMenu {
-                    // Only albums people make: not Favorites or the ones Photos keeps (Screenshots).
-                    if row.symbol == Self.userAlbumSymbol {
-                        Button(role: .destructive) { deleting = row.filter.title } label: { Label("Delete Album", systemImage: "trash") }
+                    if allAlbums.first?.id != row.id {
+                        Button { moveToTop(row) } label: { Label("Move to Top", systemImage: "arrow.up.to.line") }
+                    }
+                    if allAlbums.count > 1 {
+                        Button { onReorder() } label: { Label("Reorder Albums", systemImage: "arrow.up.arrow.down") }
+                    }
+                    if !row.isFolder && row.count > 0 {
+                        Button { pickingCoverFor = row } label: { Label("Change Cover", systemImage: "photo.artframe") }
+                    }
+                    if !row.isFolder && (Prefs.albumCover(for: row.id) != nil || Prefs.albumCover(for: row.legacyCoverKey) != nil) {
+                        Button {
+                            Prefs.setAlbumCover(nil, for: row.id)
+                            Prefs.setAlbumCover(nil, for: row.legacyCoverKey)
+                            NotificationCenter.default.post(name: .albumsChanged, object: nil)
+                            Haptics.selection()
+                        } label: {
+                            Label("Reset Cover", systemImage: "arrow.counterclockwise")
+                        }
+                    }
+                    // Only albums people make: not Favorites, folders, or the ones Photos keeps (Screenshots).
+                    if row.symbol == AlbumsView.userAlbumSymbol {
+                        Divider()
+                        Button(role: .destructive) { deleting = row } label: { Label("Delete Album", systemImage: "trash") }
                     }
                 }
             }
         }
-        .alert("Delete “\(deleting ?? "")”?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
+        .sheet(item: $pickingCoverFor) { row in
+            AlbumCoverPickerSheet(row: row)
+        }
+        .alert("Delete “\(deleting?.filter.title ?? "")”?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
             Button("Delete Album", role: .destructive) {
-                guard let title = deleting else { return }
-                Task { await delete(title) }
+                guard let row = deleting else { return }
+                Task { await delete(row) }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -675,13 +843,26 @@ private struct AlbumGrid: View {
         }
     }
 
-    static let userAlbumSymbol = "photo.on.rectangle"
+    private func moveToTop(_ row: AlbumsView.Content.Row) {
+        var ids = allAlbums.map(\.id)
+        ids.removeAll { $0 == row.id }
+        ids.insert(row.id, at: 0)
+        Prefs.albumOrder = ids
+        NotificationCenter.default.post(name: .albumsChanged, object: nil)
+        Haptics.success()
+    }
 
-    private func delete(_ title: String) async {
+    private func delete(_ row: AlbumsView.Content.Row) async {
         do {
-            try await Task.detached { try await GalleryActions.deleteAlbum(title) }.value
+            try await Task.detached {
+                try await GalleryActions.deleteAlbum(row.filter.title, localAlbumId: row.nodeId, cloudKey: row.cloudKey)
+            }.value
             Haptics.success()
-            deleted.insert("\(Self.userAlbumSymbol)|\(title)")
+            deleted.insert(row.id)
+            Prefs.setAlbumCover(nil, for: row.id)
+            if !Prefs.albumOrder.isEmpty {
+                Prefs.albumOrder = Prefs.albumOrder.filter { $0 != row.id }
+            }
         } catch let error as NSError where error.domain == PHPhotosErrorDomain && error.code == PHPhotosError.userCancelled.rawValue {
             // Cancelled in iOS's own confirmation: nothing changed.
         } catch PhotoLibraryError.albumNotDeletable {
@@ -694,15 +875,155 @@ private struct AlbumGrid: View {
     }
 }
 
-/// Every album (Collections → My Albums → See All).
-private struct AllAlbumsView: View {
-    let albums: [AlbumsView.Content.Row]
+/// Nested folder contents (an Apple Photos folder containing subfolders and albums).
+private struct AlbumFolderView: View {
+    let title: String
+    let items: [AlbumsView.Content.Row]
 
     var body: some View {
         ScrollView {
-            AlbumGrid(albums: albums).padding(16)
+            AlbumGrid(albums: items, allAlbums: [], onReorder: {})
+                .padding(16)
+        }
+        .navigationTitle(title)
+    }
+}
+
+/// Every album (Collections → Albums → See All).
+private struct AllAlbumsView: View {
+    @EnvironmentObject private var collections: CollectionsModel
+    @State private var reordering = false
+
+    var body: some View {
+        ScrollView {
+            AlbumGrid(albums: collections.content.albums, allAlbums: collections.content.albums, onReorder: { reordering = true })
+                .padding(16)
         }
         .navigationTitle("Albums")
+        .toolbar {
+            if collections.content.albums.count > 1 {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Reorder") { reordering = true }
+                }
+            }
+        }
+        .sheet(isPresented: $reordering) {
+            ReorderAlbumsSheet(albums: collections.content.albums)
+        }
+    }
+}
+
+/// Drag-to-reorder sheet for album positions in Collections. Uses native `List.onMove` for reliable touch and VoiceOver reordering.
+private struct ReorderAlbumsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var rows: [AlbumsView.Content.Row]
+
+    init(albums: [AlbumsView.Content.Row]) {
+        _rows = State(initialValue: albums)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(rows) { row in
+                    HStack(spacing: 12) {
+                        AlbumCover(entry: row.cover, symbol: row.symbol)
+                            .frame(width: 44, height: 44)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(row.filter.title).font(.body.weight(.medium)).lineLimit(1)
+                            Text(row.count.formatted()).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                    }
+                }
+                .onMove { from, to in
+                    rows.move(fromOffsets: from, toOffset: to)
+                    Prefs.albumOrder = rows.map(\.id)
+                    NotificationCenter.default.post(name: .albumsChanged, object: nil)
+                }
+            }
+            .environment(\.editMode, .constant(.active))
+            .navigationTitle("Reorder Albums")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if !Prefs.albumOrder.isEmpty {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Reset") {
+                            Prefs.albumOrder = []
+                            NotificationCenter.default.post(name: .albumsChanged, object: nil)
+                            Haptics.selection()
+                            dismiss()
+                        }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }.fontWeight(.semibold)
+                }
+            }
+        }
+    }
+}
+
+/// Picks any photo in an album as its custom cover.
+private struct AlbumCoverPickerSheet: View {
+    let row: AlbumsView.Content.Row
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var gallery: GalleryModel
+    @State private var entries: [GalleryEntry] = []
+    private let columns = [GridItem(.flexible(), spacing: 2), GridItem(.flexible(), spacing: 2), GridItem(.flexible(), spacing: 2)]
+
+    private var currentCoverKey: String? { Prefs.albumCover(for: row.id) ?? Prefs.albumCover(for: row.legacyCoverKey) }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 2) {
+                    ForEach(entries) { entry in
+                        let selected = currentCoverKey.map { entry.id == $0 || entry.item?.id == $0 || entry.asset?.localIdentifier == $0 } ?? false
+                        Button {
+                            Prefs.setAlbumCover(entry.item?.id ?? entry.id, for: row.id)
+                            NotificationCenter.default.post(name: .albumsChanged, object: nil)
+                            Haptics.success()
+                            dismiss()
+                        } label: {
+                            AlbumCover(entry: entry, symbol: row.symbol)
+                                .clipShape(Rectangle())
+                                .overlay(alignment: .bottomTrailing) {
+                                    if selected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.title3)
+                                            .foregroundStyle(.white, Color.brandAccent)
+                                            .padding(6)
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .navigationTitle("Choose Cover")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if currentCoverKey != nil {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Reset") {
+                            Prefs.setAlbumCover(nil, for: row.id)
+                            Prefs.setAlbumCover(nil, for: row.legacyCoverKey)
+                            NotificationCenter.default.post(name: .albumsChanged, object: nil)
+                            Haptics.selection()
+                            dismiss()
+                        }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+            .task(id: gallery.revision) {
+                let source = gallery.entries
+                let filter = row.filter
+                entries = await Task.detached(priority: .userInitiated) { source.filter { filter.matches($0) } }.value
+            }
+        }
     }
 }
 

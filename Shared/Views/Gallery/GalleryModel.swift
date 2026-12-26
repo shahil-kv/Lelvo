@@ -49,7 +49,9 @@ struct GalleryEntry: Identifiable, Equatable, Hashable {
 /// What a grid shows: the whole timeline, or a smart/device album.
 enum GalleryFilter: Hashable {
     case videos, livePhotos, favorites, inCloud, cloudOnly, notBackedUp
-    case album(title: String, localIds: Set<String>)
+    case album(title: String, localIds: Set<String>, cloudKey: String? = nil, albumId: String? = nil)
+    /// Photos in the order they were added/saved to this device (AirDrop, downloads, saves), newest saved first.
+    case recentlySaved(localIds: [String])
     /// Search results and other fixed sets of timeline entries, by entry id.
     case matching(title: String, ids: Set<String>)
     /// Locked folder (synced `MediaItem.locked` + pending phone-only; source is `GalleryModel.allEntries`).
@@ -63,7 +65,8 @@ enum GalleryFilter: Hashable {
         case .inCloud: return "In the cloud"
         case .cloudOnly: return "Only in the cloud"
         case .notBackedUp: return "Not backed up"
-        case .album(let t, _): return t
+        case .album(let t, _, _, _): return t
+        case .recentlySaved: return "Recently Saved"
         case .matching(let t, _): return t
         case .locked: return "Locked"
         }
@@ -85,8 +88,17 @@ enum GalleryFilter: Hashable {
         case .notBackedUp: return [.phoneOnly, .waiting, .failed].contains(e.badge)
         case .matching(_, let ids): return ids.contains(e.id)
         case .locked: return true // caller already restricted the source to locked ids
-        case .album(let title, let ids):
-            return e.asset.map { ids.contains($0.localIdentifier) } == true || e.item?.albums?.contains(title) == true
+        case .album(let title, let ids, let cloudKey, _):
+            if let local = e.asset?.localIdentifier, ids.contains(local) { return true }
+            guard let itemAlbums = e.item?.albums else { return false }
+            if let cloudKey {
+                if itemAlbums.contains(cloudKey) { return true }
+                // For nested albums (encoded with folder path), only match exact path so `2016 › Trip` never pulls in `2017 › Trip`.
+                if AlbumFolderTree.isNestedPath(cloudKey) { return false }
+            }
+            return itemAlbums.contains(title)
+        case .recentlySaved(let order):
+            return e.asset.map { order.contains($0.localIdentifier) } == true
         }
     }
 }
@@ -108,6 +120,9 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     @Published private(set) var revision = 0
     /// Bumped whenever `sections` changes (reload or regrouping), for views that mirror them.
     @Published private(set) var sectionsRevision = 0
+    /// Bumped whenever Locked Folder filtering changes `entries`, so derived views purge locked items immediately
+    /// even when ordinary backup refreshes are deferred.
+    @Published private(set) var lockedRevision = 0
     @Published var authorization = PhotoLibraryService.authorizationStatus
 
     private let env = AppEnvironment.shared
@@ -117,14 +132,20 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     private var pending = TimelineSource.Changes()
     /// One refresh at a time: each compares against what the one before it showed.
     private var refreshing = false, refreshAgain = false
+    /// Whether the user is viewing a timeline-backed tab (not the Backup tab or backgrounded).
+    private var timelineVisible = true
+    /// Whether a backup run is actively uploading or starting.
+    private var backupActive = false
+    /// Duration of the previous `refreshOnce` pass, used to space refreshes so slow merges never loop back-to-back.
+    private var lastRefreshDuration: TimeInterval = 0
     private var observer: NSObjectProtocol?
     private var lockedObserver: NSObjectProtocol?
     private var grouping: Grouping = .day
 
     enum Grouping: Equatable {
         case day, month, year
-        /// Denser grids group more coarsely, like Photos.
-        init(columns: Int) { self = columns >= 8 ? .year : (columns >= 6 ? .month : .day) }
+        /// Denser grids group by month so date headers always stay visible instead of vanishing into a dateless wall.
+        init(columns: Int) { self = columns >= 6 ? .month : .day }
     }
 
     private var availabilityObserver: NSObjectProtocol?
@@ -219,13 +240,39 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
     }
 
+    /// Updates whether the user is currently viewing a timeline-backed screen; flushes deferred changes when shown.
+    func setTimelineVisible(_ visible: Bool) {
+        guard visible != timelineVisible else { return }
+        timelineVisible = visible
+        if visible { flushDeferredIfNeeded() }
+    }
+
+    /// Updates whether a backup is active; flushes deferred changes once the backup stops.
+    func setBackupActive(_ active: Bool) {
+        guard active != backupActive else { return }
+        backupActive = active
+        if !active { flushDeferredIfNeeded() }
+    }
+
+    private func flushDeferredIfNeeded() {
+        guard !pending.isEmpty else { return }
+        scheduleReload()
+    }
+
     /// Throttled, not debounced: during a backup the store changes every second, and a debounce would keep
-    /// postponing the reload; this reloads at most every 1.5 s and never starves.
+    /// postponing the reload; when the Backup tab is open we defer refreshes until backup ends or the user
+    /// switches back, and when the grid is visible we space refreshes based on how long the last merge took.
     func scheduleReload() {
         guard reloadTask == nil else { return }
-        // First change after a quiet moment shows almost at once (e.g. green ticks after linking); during a busy
-        // backup, reloads are spaced 1.5 s apart.
-        let wait = max(0.15, 1.5 - Date().timeIntervalSince(lastReload))
+        let full = pending.everything || !loaded
+        guard let wait = TimelineRefreshPolicy.delay(
+            elapsedSinceLastFinish: Date().timeIntervalSince(lastReload),
+            lastDuration: lastRefreshDuration,
+            entryCount: entries.count,
+            backupActive: backupActive,
+            timelineVisible: timelineVisible,
+            fullReload: full
+        ) else { return }
         reloadTask = Task {
             try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
             reloadTask = nil
@@ -256,18 +303,38 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     private func refreshOnce() async {
-        lastReload = Date()
         authorization = PhotoLibraryService.authorizationStatus
         registerForChangesIfNeeded()
         var changes = pending
         pending = TimelineSource.Changes()
-        if !loaded { changes.everything = true }
         let grouping = self.grouping
-        let old = loaded ? (entries: self.entries, allEntries: self.allEntries, sections: self.sections) : nil
         let folder = LockedFolderStore.shared
         let syncedLocked = folder.syncedLockedIds
         let pendingLocked = folder.pendingLocalIds
         let source = self.source
+        if !loaded {
+            changes.everything = true
+            // Show cloud items from local SQLite right away (~50 ms) instead of blocking the first frame on
+            // PhotoKit's cold `fetchAllAssets()` IPC (which can stall for 20+ s on macOS).
+            let fastStarted = Date()
+            let fast = await Task.detached(priority: .userInitiated) { () -> (all: [GalleryEntry], visible: [GalleryEntry], sections: [GallerySection])? in
+                let merged = await source.cloudEntriesOnly()
+                guard !merged.isEmpty else { return nil }
+                let visible = Self.filterVisible(merged, syncedLocked: syncedLocked, pendingLocked: pendingLocked)
+                return (merged, visible, Self.group(visible, grouping: grouping))
+            }.value
+            if let fast {
+                appLog(String(format: "Timeline refresh (instant cloud) took %.0f ms for %d entries",
+                              Date().timeIntervalSince(fastStarted) * 1000, fast.visible.count))
+                self.allEntries = fast.all
+                self.entries = fast.visible
+                self.sections = fast.sections
+                sectionsRevision += 1
+                revision += 1
+                loaded = true
+            }
+        }
+        let old = loaded ? (entries: self.entries, allEntries: self.allEntries, sections: self.sections) : nil
         let started = Date()
         let result = await Task.detached(priority: .userInitiated) { () -> (all: [GalleryEntry], visible: [GalleryEntry], sections: [GallerySection])? in
             let merged = await source.entries(applying: changes)
@@ -277,8 +344,13 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             let sections = old.flatMap { Self.sections($0.sections, refilledFrom: $0.entries, with: visible) }
             return (merged, visible, sections ?? Self.group(visible, grouping: grouping))
         }.value
+        // Measure completion time and duration *after* the work finishes so a slow merge doesn't immediately
+        // re-trigger after 0.15 s in a back-to-back CPU loop.
+        let finished = Date()
+        let took = finished.timeIntervalSince(started)
+        lastReload = finished
+        lastRefreshDuration = took
         // Slow refreshes are what made the timeline stutter during backups in large libraries (#25).
-        let took = Date().timeIntervalSince(started)
         if changes.everything || took > 0.1 {
             appLog(String(format: "Timeline refresh (%@) took %.0f ms for %d entries", changes.everything ? "full" : "changes",
                           took * 1000, result?.visible.count ?? self.entries.count))
@@ -327,6 +399,7 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             self.sections = sections
             sectionsRevision += 1
             revision += 1
+            lockedRevision += 1
             loaded = true
         }
     }
@@ -461,6 +534,7 @@ actor TimelineSource {
         var everything = false
         var itemIds = Set<String>()
         var photoChanges: [PHChange] = []
+        var isEmpty: Bool { !everything && itemIds.isEmpty && photoChanges.isEmpty }
     }
 
     private var fetch: PHFetchResult<PHAsset>?
@@ -469,6 +543,16 @@ actor TimelineSource {
     /// Photos linked to a backed-up item as copies of it (`LibraryStore.aliases`), by local identifier.
     private var aliases: [String: String] = [:]
     private var loaded = false
+
+    /// Fast launch pass: reads the local SQLite library without waiting for PhotoKit's first IPC (which can take
+    /// 20+ s on macOS when `photolibraryd` warms up). Returns empty when there are no backed-up cloud items yet.
+    func cloudEntriesOnly() -> [GalleryEntry] {
+        let env = AppEnvironment.shared
+        guard let all = try? env.store.allItems(), !all.isEmpty else { return [] }
+        let ordered = OrderedItems(all)
+        let localAliases = Dictionary(((try? env.store.aliases()) ?? []).map { ($0.localIdentifier, $0.itemId) }, uniquingKeysWith: { a, _ in a })
+        return GalleryModel.merge(assets: [], items: ordered, aliases: localAliases)
+    }
 
     func entries(applying changes: Changes) -> [GalleryEntry] {
         let env = AppEnvironment.shared

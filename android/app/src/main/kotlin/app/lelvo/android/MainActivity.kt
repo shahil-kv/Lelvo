@@ -1,6 +1,7 @@
 package app.lelvo.android
 
 import app.lelvo.android.background.BackupScheduler
+import app.lelvo.android.backup.KeepScreenOnHold
 import app.lelvo.android.backup.SaveAllScreen
 import android.os.Build
 import android.os.Bundle
@@ -238,6 +239,15 @@ class MainActivity : ComponentActivity() {
             }
         }
         setContent {
+            // Keep the screen on anywhere in the app while a backup is running; returns to normal sleep when paused/done.
+            val backupActivity by app.backup.activity.collectAsState()
+            val keepAwake by androidx.compose.runtime.produceState(app.prefs.keepAwakeDuringBackup) {
+                app.prefs.changes().collect { value = app.prefs.keepAwakeDuringBackup }
+            }
+            androidx.compose.runtime.DisposableEffect(backupActivity.isRunning, keepAwake) {
+                KeepScreenOnHold.set(window, "backup", backupActivity.isRunning && keepAwake)
+                onDispose { KeepScreenOnHold.set(window, "backup", false) }
+            }
             LelvoTheme { LaunchHost(play = opening) {
                 val step by app.telegram.auth.collectAsState()
                 val demo by app.demo.active.collectAsState()

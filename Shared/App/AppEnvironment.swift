@@ -152,32 +152,65 @@ final class AppEnvironment: @unchecked Sendable {
     }
 
     /// Temporary export, encode and encrypted-part folders a run left behind when the app was closed or killed mid-way
-    /// (a finished or failed run removes its own). Two hours leaves any active upload alone while reclaiming GBs quickly.
+    /// (a finished or failed run removes its own). When no backup is running, orphaned `raw` and `up-*` folders are
+    /// reclaimed right away instead of sitting for hours on low-storage phones; while a backup is active, a 2-hour
+    /// guard leaves active uploads alone.
     private static func removeStaleStagingFiles(olderThan age: TimeInterval = 2 * 60 * 60) {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.contentModificationDateKey]
-        let staging = AppEnvironment.shared.stagingDirectory
+        let env = AppEnvironment.shared
+        let staging = env.stagingDirectory
+        let idleAge: TimeInterval = env.engine.hasActiveUploadWork ? age : 0
         let raw = staging.appendingPathComponent("raw", isDirectory: true)
         for url in (try? fm.contentsOfDirectory(at: raw, includingPropertiesForKeys: keys)) ?? [] {
             let date = (try? url.resourceValues(forKeys: Set(keys)))?.contentModificationDate
-            if let date, Date().timeIntervalSince(date) > age { try? fm.removeItem(at: url) }
+            if idleAge == 0 || (date.map { Date().timeIntervalSince($0) > idleAge } ?? true) {
+                try? fm.removeItem(at: url)
+            }
         }
         // Also reap orphaned `Staging/up-<UUID>/` part directories leaked when iOS kills the process mid-upload.
         for url in (try? fm.contentsOfDirectory(at: staging, includingPropertiesForKeys: keys)) ?? [] where url.lastPathComponent.hasPrefix("up-") {
             let date = (try? url.resourceValues(forKeys: Set(keys)))?.contentModificationDate
+            if idleAge == 0 || (date.map { Date().timeIntervalSince($0) > idleAge } ?? true) {
+                try? fm.removeItem(at: url)
+            }
+        }
+        // Reap abandoned Takeout/folder import extraction folders.
+        for url in (try? fm.contentsOfDirectory(at: staging, includingPropertiesForKeys: keys)) ?? [] where url.lastPathComponent.hasPrefix("import-") {
+            let date = (try? url.resourceValues(forKeys: Set(keys)))?.contentModificationDate
             if let date, Date().timeIntervalSince(date) > age { try? fm.removeItem(at: url) }
         }
+        KeptPart.prune(in: staging)
+    }
+
+    /// Bytes currently used by temporary upload staging (`raw`, `up-*`, `kept`, `import-*`).
+    func stagingUsage() -> Int64 {
+        let fm = FileManager.default
+        guard let e = fm.enumerator(at: stagingDirectory, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
+        var total: Int64 = 0
+        for case let url as URL in e { total += Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+        return total
+    }
+
+    /// Reclaims temporary upload staging when no backup or import is running (called from Settings → Storage → Clear).
+    func clearStagingIfIdle() {
+        Self.removeOldShareCopies(olderThan: 0)
+        let active = engine.hasActiveUploadWork
+        Self.removeStaleStagingFiles(olderThan: active ? 2 * 60 * 60 : 0)
+        guard !active else { return }
+        let kept = stagingDirectory.appendingPathComponent("kept", isDirectory: true)
+        try? FileManager.default.removeItem(at: kept)
     }
 
     /// Sharing copies the whole file so it carries its real name, and the system can't say when the share ended. A
     /// few big videos would otherwise sit in temporary storage. A day leaves any share in progress alone.
-    private static func removeOldShareCopies(olderThan age: TimeInterval = 24 * 60 * 60) {
+    static func removeOldShareCopies(olderThan age: TimeInterval = 24 * 60 * 60) {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.contentModificationDateKey]
         let found = (try? fm.contentsOfDirectory(at: fm.temporaryDirectory, includingPropertiesForKeys: keys)) ?? []
         for url in found where url.lastPathComponent.hasPrefix("Share-") {
             let date = (try? url.resourceValues(forKeys: Set(keys)))?.contentModificationDate
-            if let date, Date().timeIntervalSince(date) > age { try? fm.removeItem(at: url) }
+            if age == 0 || (date.map { Date().timeIntervalSince($0) > age } ?? true) { try? fm.removeItem(at: url) }
         }
     }
 

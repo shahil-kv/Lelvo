@@ -22,7 +22,7 @@ struct CommunityNoteView: View {
                 Group {
                     Text("Lelvo collects nothing.").foregroundStyle(.primary).fontWeight(.medium)
                         + Text(" No account with us, no analytics, no tracking. That keeps your photos private, but it also means we never see when something goes wrong, and we have no way to reach you.")
-                    Text("So tell us. Join the Lelvo group on Telegram to report a bug or ask for a feature. I read every message myself, reply, and fix what you find fast.")
+                    Text("So tell us. Join the Lelvo community on WhatsApp or Telegram to report a bug or ask for a feature. I read every message myself, reply, and fix what you find fast.")
                     Text("No ads or promotions there. Only updates and your questions.")
                 }
                 .font(.body)
@@ -31,14 +31,30 @@ struct CommunityNoteView: View {
                 Text("\(AppLinks.developerName), founder")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                VStack(spacing: 4) {
+                VStack(spacing: 8) {
+                    Button {
+                        PlatformActions.open(AppLinks.whatsappCommunity)
+                        onClose()
+                    } label: {
+                        HStack(spacing: 8) {
+                            WhatsAppGlyph().frame(width: 18, height: 18)
+                            Text("Join on WhatsApp")
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
                     Button {
                         PlatformActions.open(AppLinks.community)
                         onClose()
                     } label: {
-                        Text("Join the Lelvo group").frame(maxWidth: .infinity, minHeight: 44)
+                        HStack(spacing: 8) {
+                            TelegramGlyph().frame(width: 18, height: 18)
+                            Text("Join on Telegram")
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
                     Button("Not now", action: onClose)
                         .frame(maxWidth: .infinity, minHeight: 44)

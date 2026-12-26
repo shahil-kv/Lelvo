@@ -30,13 +30,29 @@ final class ThumbnailPipeline: @unchecked Sendable {
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var lastScrollSample: Double = 0
     private var watchdog: Task<Void, Never>?
+    /// Item IDs that already have a persisted ThumbHash, avoiding a per-tile SQLite read while scrolling.
+    private var knownThumbHashIds: Set<String>?
+    /// Bumped on `clearMemory()` so an in-flight SQLite load can't repopulate stale IDs after a library switch.
+    private var thumbHashGen: UInt64 = 0
 
     private init() {
-        memory.countLimit = 3000
         #if os(macOS)
+        memory.countLimit = 3000
         memory.totalCostLimit = 400 * 1024 * 1024
         #else
-        memory.totalCostLimit = 150 * 1024 * 1024
+        // Scale in-memory thumbnail cache to device RAM so 3–4 GB iPhones stay well clear of Jetsam limits
+        // while keeping scrolled-back screens warm (disk LRU + PhotoKit refill evicted tiles in a few ms).
+        let ramGB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0
+        if ramGB <= 4.5 {
+            memory.countLimit = 600
+            memory.totalCostLimit = 24 * 1024 * 1024
+        } else if ramGB <= 6.5 {
+            memory.countLimit = 1000
+            memory.totalCostLimit = 40 * 1024 * 1024
+        } else {
+            memory.countLimit = 1600
+            memory.totalCostLimit = 64 * 1024 * 1024
+        }
         #endif
     }
 
@@ -121,8 +137,9 @@ final class ThumbnailPipeline: @unchecked Sendable {
         }
     }
 
-    /// Grid sizes in 128-pixel steps, so zooming the grid doesn't reload every frame.
-    static func bucket(_ pixels: CGFloat) -> Int { (Int(pixels) / 128 + 1) * 128 }
+    /// Grid sizes in 64-pixel steps: zooming doesn't reload every frame, and 4-column tiles never decode oversized
+    /// 384 px bitmaps when ~280 px is needed (~35–50% less decoded RAM per tile).
+    static func bucket(_ pixels: CGFloat) -> Int { max(64, ((Int(pixels.rounded(.up)) + 63) / 64) * 64) }
 
     /// The cached image, if any (any size: a smaller one is shown until the sharp one arrives).
     func cached(_ entry: GalleryEntry) -> (image: PlatformImage, pixels: Int)? {
@@ -167,12 +184,18 @@ final class ThumbnailPipeline: @unchecked Sendable {
                         cont.yield(img)
                     }
                 } else if let item = entry.item {
-                    // Already cached on local disk: decode and show right away even during fast scroll.
-                    if let cached = env.media.cachedThumbnail(for: item), !Task.isCancelled {
+                    // Already cached in memory or on local disk: decode and show right away even during fast scroll.
+                    if let cached = env.media.diskCachedThumbnail(for: item), !Task.isCancelled {
                         let img = await Self.decoded(cached)
                         store(img, pixels: Int.max, for: entry.id)
                         cont.yield(img)
+                        Self.recordThumbHashIfNeeded(img, for: item.id)
                     } else {
+                        // Draw a 0 ms local ThumbHash placeholder while waiting for disk/network or during a fling.
+                        if let hash = env.store.thumbHash(itemId: item.id),
+                           let placeholder = Self.decodeThumbHash(hash), !Task.isCancelled {
+                            cont.yield(placeholder)
+                        }
                         await waitWhileDeferring()
                         if Task.isCancelled { cont.finish(); return }
                         if let raw = try? await env.media.thumbnail(for: item), !Task.isCancelled {
@@ -180,6 +203,7 @@ final class ThumbnailPipeline: @unchecked Sendable {
                             // Cloud thumbnails come from Telegram at ~320 px; that is the sharpest there is.
                             store(img, pixels: Int.max, for: entry.id)
                             cont.yield(img)
+                            Self.recordThumbHashIfNeeded(img, for: item.id)
                         }
                     }
                 }
@@ -194,7 +218,118 @@ final class ThumbnailPipeline: @unchecked Sendable {
         #if os(iOS)
         return await image.byPreparingForDisplay() ?? image
         #else
-        return image
+        // Force bitmap decompression off the main thread on macOS (NSImage is lazy and would otherwise decode
+        // JPEG/PNG bytes synchronously on the main thread inside `cgImage(forProposedRect:)` while scrolling).
+        var rect = CGRect(origin: .zero, size: image.size)
+        guard let cg = image.cgImage(forProposedRect: &rect, context: nil, hints: nil) else { return image }
+        let w = cg.width, h = cg.height
+        guard w > 0, h > 0 else { return image }
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: colorSpace, bitmapInfo: bitmapInfo) else { return image }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let ready = ctx.makeImage() else { return image }
+        return NSImage(cgImage: ready, size: image.size)
+        #endif
+    }
+
+    // MARK: - Local ThumbHash placeholders
+
+    /// Computes and persists a ~25-byte local ThumbHash once per cloud item (off-main-thread, zero format change).
+    private static func recordThumbHashIfNeeded(_ image: PlatformImage, for itemId: String) {
+        let pipeline = ThumbnailPipeline.shared
+        let (alreadyKnown, needsSeed, gen): (Bool, Bool, UInt64) = pipeline.lock.withLock {
+            if let known = pipeline.knownThumbHashIds {
+                return (known.contains(itemId), false, pipeline.thumbHashGen)
+            }
+            return (false, true, pipeline.thumbHashGen)
+        }
+        if alreadyKnown { return }
+        let store = AppEnvironment.shared.store
+        Task.detached(priority: .background) {
+            if needsSeed {
+                // Load IDs outside `pipeline.lock` so main-thread scrolling never waits on SQLite.
+                let loaded = store.thumbHashIds()
+                let known: Bool = pipeline.lock.withLock {
+                    guard pipeline.thumbHashGen == gen else { return loaded.contains(itemId) }
+                    if pipeline.knownThumbHashIds == nil {
+                        pipeline.knownThumbHashIds = loaded
+                    } else {
+                        pipeline.knownThumbHashIds?.formUnion(loaded)
+                    }
+                    return pipeline.knownThumbHashIds?.contains(itemId) == true
+                }
+                if known { return }
+            }
+            guard let hash = Self.encodeThumbHash(image) else { return }
+            store.setThumbHash(hash, for: itemId)
+            pipeline.lock.withLock {
+                if pipeline.thumbHashGen == gen {
+                    _ = pipeline.knownThumbHashIds?.insert(itemId)
+                }
+            }
+        }
+    }
+
+    /// Shrinks `image` to ≤ 32 px on its long side (RGBA, non-premultiplied) and encodes a ~25-byte ThumbHash.
+    private static func encodeThumbHash(_ image: PlatformImage) -> Data? {
+        #if os(iOS)
+        guard let cg = image.cgImage else { return nil }
+        #else
+        var rect = CGRect(origin: .zero, size: image.size)
+        guard let cg = image.cgImage(forProposedRect: &rect, context: nil, hints: nil) else { return nil }
+        #endif
+        let srcW = cg.width, srcH = cg.height
+        guard srcW > 0, srcH > 0 else { return nil }
+        let maxSide = 32.0
+        let scale = min(1.0, maxSide / Double(max(srcW, srcH)))
+        let w = max(1, Int((Double(srcW) * scale).rounded()))
+        let h = max(1, Int((Double(srcH) * scale).rounded()))
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        // Render premultiplied first (CGContext requirement), then un-premultiply if any pixel is translucent.
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        guard let ctx = CGContext(data: &rgba, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: colorSpace, bitmapInfo: bitmapInfo) else { return nil }
+        ctx.interpolationQuality = .low
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        for i in stride(from: 0, to: rgba.count, by: 4) {
+            let a = Int(rgba[i + 3])
+            if a > 0 && a < 255 {
+                rgba[i] = UInt8(min(255, Int(rgba[i]) * 255 / a))
+                rgba[i + 1] = UInt8(min(255, Int(rgba[i + 1]) * 255 / a))
+                rgba[i + 2] = UInt8(min(255, Int(rgba[i + 2]) * 255 / a))
+            }
+        }
+        guard let bytes = ThumbHash.encode(width: w, height: h, rgba: rgba) else { return nil }
+        return Data(bytes)
+    }
+
+    /// Decodes a ~25-byte ThumbHash into a tiny 32 px blurred placeholder image (< 0.1 ms).
+    private static func decodeThumbHash(_ data: Data) -> PlatformImage? {
+        guard let decoded = ThumbHash.decode([UInt8](data)) else { return nil }
+        let w = decoded.width, h = decoded.height
+        var rgba = decoded.rgba
+        // Premultiply alpha for CoreGraphics.
+        for i in stride(from: 0, to: rgba.count, by: 4) {
+            let a = Int(rgba[i + 3])
+            if a < 255 {
+                rgba[i] = UInt8((Int(rgba[i]) * a) / 255)
+                rgba[i + 1] = UInt8((Int(rgba[i + 1]) * a) / 255)
+                rgba[i + 2] = UInt8((Int(rgba[i + 2]) * a) / 255)
+            }
+        }
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+        guard let provider = CGDataProvider(data: Data(rgba) as CFData),
+              let cg = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                               space: colorSpace, bitmapInfo: bitmapInfo, provider: provider,
+                               decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return nil }
+        #if os(iOS)
+        return UIImage(cgImage: cg)
+        #else
+        return NSImage(cgImage: cg, size: NSSize(width: w, height: h))
         #endif
     }
 
@@ -275,6 +410,10 @@ final class ThumbnailPipeline: @unchecked Sendable {
     func clearMemory() {
         memory.removeAllObjects()
         ThumbHashImages.shared.clearMemory()
+        lock.withLock {
+            knownThumbHashIds = nil
+            thumbHashGen &+= 1
+        }
         caching.stopCachingImagesForAllAssets()
     }
 

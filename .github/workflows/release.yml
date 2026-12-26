@@ -420,9 +420,9 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           mkdir -p out
-          cp dist/lelvo-ios/*.ipa out/ 2>/dev/null || true
-          cp dist/lelvo-mac/*.dmg dist/lelvo-mac/*.zip out/ 2>/dev/null || true
-          cp dist/lelvo-android/*.apk out/ 2>/dev/null || true
+          # `actions/download-artifact@v7` extracts directly into `dist/` when a single artifact matches `pattern`,
+          # and into `dist/<name>/` when multiple match; `find` handles both layouts cleanly.
+          find dist -maxdepth 2 -type f \( -name '*.ipa' -o -name '*.dmg' -o -name '*.zip' -o -name '*.apk' \) -exec cp {} out/ \;
 
           if [ "$PRERELEASE" = "true" ]; then
             TAG="v$VERSION"

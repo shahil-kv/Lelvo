@@ -12,7 +12,7 @@ enum TakeoutFilePicker {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = false
         panel.prompt = "Choose"
-        panel.message = "Choose Takeout zip files, or a folder of them."
+        panel.message = "Choose a folder, external drive, or Takeout zip files."
         guard panel.runModal() == .OK else { return }
         onPick(panel.urls)
     }

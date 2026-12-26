@@ -5,6 +5,8 @@ import LelvoCore
 enum Prefs {
     enum Key {
         static let onboardingComplete = "onboardingComplete"
+        /// Set on first launch of an install. Absent on a fresh install after Delete App (while iOS Keychain survives).
+        static let installedMarker = "installedMarker"
         /// The welcome pages were seen. With no library yet, Lelvo opens on this device's photos (D-008).
         static let introDone = "introDone"
         static let wifiOnly = "wifiOnly"
@@ -61,6 +63,10 @@ enum Prefs {
         static let appLockEnabled = "appLockEnabled"
         /// Stealth mode: hide Locked Folder entry from Collections (still reachable via Settings → Locked Folder).
         static let hideLockedFolderEntry = "hideLockedFolderEntry"
+        /// Custom display order of album rows in Collections (local-only; row IDs).
+        static let albumOrder = "albumOrder"
+        /// Custom album cover photo per album title (local-only; normalized album title → item/entry id).
+        static let albumCovers = "albumCovers"
     }
 
     enum AlbumMode: String, CaseIterable, Identifiable {
@@ -219,5 +225,32 @@ enum Prefs {
     static var albumIds: Set<String> {
         get { Set(defaults.stringArray(forKey: Key.albumIds) ?? []) }
         set { defaults.set(Array(newValue), forKey: Key.albumIds) }
+    }
+
+    static var albumOrder: [String] {
+        get { defaults.stringArray(forKey: Key.albumOrder) ?? [] }
+        set {
+            if newValue.isEmpty { defaults.removeObject(forKey: Key.albumOrder) }
+            else { defaults.set(newValue, forKey: Key.albumOrder) }
+        }
+    }
+
+    static var albumCovers: [String: String] {
+        get { defaults.dictionary(forKey: Key.albumCovers) as? [String: String] ?? [:] }
+        set {
+            if newValue.isEmpty { defaults.removeObject(forKey: Key.albumCovers) }
+            else { defaults.set(newValue, forKey: Key.albumCovers) }
+        }
+    }
+
+    static func albumCover(for key: String) -> String? {
+        albumCovers[key]
+    }
+
+    static func setAlbumCover(_ entryKey: String?, for albumKey: String) {
+        var map = albumCovers
+        if let entryKey, !entryKey.isEmpty { map[albumKey] = entryKey }
+        else { map.removeValue(forKey: albumKey) }
+        albumCovers = map
     }
 }

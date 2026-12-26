@@ -69,7 +69,6 @@ import app.lelvo.android.R
 import app.lelvo.android.shell.LelvoTopBar
 import app.lelvo.android.shell.Messages
 import app.lelvo.android.ui.theme.Lelvo
-import app.lelvo.android.ui.theme.LelvoMetricTile
 import app.lelvo.android.ui.theme.LelvoSpacing
 import app.lelvo.core.backup.BackupCounts
 import app.lelvo.core.backup.RunStopCause
@@ -207,14 +206,8 @@ fun BackupScreen(
         Page.SecondCopy -> return SecondCopyScreen(app, back, modifier)
         Page.Main -> Unit
     }
-    // While a backup runs and Lelvo is open, the screen stays on (iOS "Keep iPhone awake").
     val context = androidx.compose.ui.platform.LocalContext.current
     var keepAwake by remember { mutableStateOf(app.prefs.keepAwakeDuringBackup) }
-    if (activity.isRunning && keepAwake) androidx.compose.runtime.DisposableEffect(Unit) {
-        val window = (context as? android.app.Activity)?.window
-        KeepScreenOnHold.set(window, "backup", true)
-        onDispose { KeepScreenOnHold.set(window, "backup", false) }
-    }
     val access = remember(stats) { app.photos.status() }
     var offerAuto by remember { mutableStateOf(!isDemo && !app.prefs.autoBackup && !app.prefs.autoBackupAsked) }
 
@@ -332,48 +325,40 @@ fun BackupScreen(
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(start = LelvoSpacing.md, top = LelvoSpacing.sm, bottom = LelvoSpacing.sm).semantics { heading() },
                 )
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = LelvoSpacing.md),
-                    verticalArrangement = Arrangement.spacedBy(LelvoSpacing.xs),
+                val pendingCount = stats.counts.pending(app.prefs.autoBackup)
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = LelvoSpacing.md, vertical = 4.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(LelvoSpacing.xs),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp, horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        LelvoMetricTile(
-                            title = "On this phone",
+                        SummaryStatColumn(
+                            title = "On phone",
                             count = if (stats.ready) stats.onPhone else 0,
-                            iconRes = R.drawable.ic_phone,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
                         )
-                        LelvoMetricTile(
+                        SummaryStatColumn(
                             title = "Backed up",
                             count = if (stats.ready) stats.backedUp else 0,
-                            iconRes = R.drawable.ic_cloud_done,
                             tint = Lelvo.colors.green,
                             modifier = Modifier.weight(1f),
                         )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(LelvoSpacing.xs),
-                    ) {
-                        LelvoMetricTile(
-                            title = "Only in cloud",
+                        SummaryStatColumn(
+                            title = "Cloud only",
                             count = if (stats.ready) stats.cloudOnly else 0,
-                            iconRes = R.drawable.ic_cloud,
-                            tint = Lelvo.colors.accent,
                             modifier = Modifier.weight(1f),
                         )
-                        val pendingCount = stats.counts.pending(app.prefs.autoBackup)
-                        LelvoMetricTile(
-                            title = "Waiting",
-                            count = if (stats.ready) pendingCount else 0,
-                            iconRes = R.drawable.ic_schedule,
-                            tint = if (pendingCount > 0) Lelvo.colors.orange else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                        )
+                        if (pendingCount > 0) {
+                            SummaryStatColumn(
+                                title = "Waiting",
+                                count = if (stats.ready) pendingCount else 0,
+                                tint = Lelvo.colors.orange,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
                 // Always shown, as on iOS: "Failed 0" is the reassurance people look for.
@@ -652,6 +637,20 @@ private fun FailedScreen(app: LelvoApp, items: List<LibraryItem>, onBack: () -> 
         },
         dismissButton = { TextButton(onClick = { confirmStranded = false }) { Text("Cancel") } },
     )
+    var showSpaceInfo by remember { mutableStateOf(false) }
+    if (showSpaceInfo) AlertDialog(
+        onDismissRequest = { showSpaceInfo = false },
+        title = { Text("Why this needs temporary phone space") },
+        text = {
+            Text(
+                "Your phone is low on storage — not $libraryName.\n\n" +
+                    "Before uploading, Lelvo makes a temporary encrypted copy on this phone (and for videos, a smaller fast-streaming copy) so your unencrypted original never leaves your phone. " +
+                    "Lelvo has no servers and never keeps a copy: the temporary files are deleted automatically the moment the upload finishes.\n\n" +
+                    "Free up space on this phone (or use Free up space for items already backed up), then tap Retry.",
+            )
+        },
+        confirmButton = { TextButton(onClick = { showSpaceInfo = false }) { Text("OK") } },
+    )
     val format = remember { DateFormat.getDateInstance(DateFormat.MEDIUM) }
     Scaffold(modifier, topBar = {
         TopAppBar(
@@ -693,16 +692,28 @@ private fun FailedScreen(app: LelvoApp, items: List<LibraryItem>, onBack: () -> 
                             Text(meta, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     },
-                    trailingContent = item.localId?.takeIf { android.os.Build.VERSION.SDK_INT >= 30 }?.let { id ->
-                        {
-                            IconButton(onClick = {
-                                scope.launch {
-                                    val uri = withContext(Dispatchers.IO) { app.backup.phone.file(id)?.uri } ?: return@launch
-                                    pendingDelete = item
-                                    val pi = android.provider.MediaStore.createTrashRequest(context.contentResolver, listOf(uri), true)
-                                    trash.launch(androidx.activity.result.IntentSenderRequest.Builder(pi.intentSender).build())
+                    trailingContent = {
+                        val isLowSpace = !item.isStrandedInCloud && item.lastError?.startsWith("Not enough free space") == true
+                        val canDelete = item.localId != null && android.os.Build.VERSION.SDK_INT >= 30
+                        if (isLowSpace || canDelete) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (isLowSpace) {
+                                    IconButton(onClick = { showSpaceInfo = true }) {
+                                        Icon(painterResource(R.drawable.ic_info), contentDescription = "Why backup needs temporary space")
+                                    }
                                 }
-                            }) { Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete from this phone") }
+                                if (canDelete) {
+                                    val id = item.localId!!
+                                    IconButton(onClick = {
+                                        scope.launch {
+                                            val uri = withContext(Dispatchers.IO) { app.backup.phone.file(id)?.uri } ?: return@launch
+                                            pendingDelete = item
+                                            val pi = android.provider.MediaStore.createTrashRequest(context.contentResolver, listOf(uri), true)
+                                            trash.launch(androidx.activity.result.IntentSenderRequest.Builder(pi.intentSender).build())
+                                        }
+                                    }) { Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete from this phone") }
+                                }
+                            }
                         }
                     },
                 )
@@ -792,6 +803,33 @@ private fun AutomaticBackupOffer(onTurnOn: () -> Unit, onNotNow: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SummaryStatColumn(
+    title: String,
+    count: Int,
+    modifier: Modifier = Modifier,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = count.toString(),
+            style = MaterialTheme.typography.titleMedium,
+            color = tint,
+            maxLines = 1,
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
     }
 }
 

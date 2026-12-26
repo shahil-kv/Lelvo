@@ -5,6 +5,7 @@ enum AppLinks {
     static let repository = URL.literal("https://github.com/shahil-kv/Lelvo")
     static let faq = URL.literal("https://github.com/shahil-kv/Lelvo/blob/main/docs/FAQ.md")
     static let privacyPolicy = URL.literal("https://lelvo.app/privacy")
+    static let termsOfUse = URL.literal("https://lelvo.app/terms")
     static let license = URL.literal("https://www.gnu.org/licenses/gpl-3.0.html")
     /// The chat login codes arrive in: Telegram's official service account (blue tick), number 42777 for every user.
     /// Hardcoded because sign-in happens before the app can ask Telegram anything. Tested on iPhone: opens the chat
@@ -17,6 +18,12 @@ enum AppLinks {
 
     /// The Lelvo group on Telegram: bugs, ideas and help, read by the founder.
     static let community = URL.literal("https://t.me/lelvo_chat")
+    /// The Lelvo community on WhatsApp.
+    static let whatsappCommunity = URL.literal("https://chat.whatsapp.com/D9CeS2TPXwQ5HZU4QgffXi")
+    /// Official Instagram page (tracking params stripped).
+    static let instagram = URL.literal("https://www.instagram.com/lelvo.app")
+    /// Founder's X profile (tracking params stripped).
+    static let xProfile = URL.literal("https://x.com/shahileee")
     /// The template pinned at the top of each topic. A message link opens its topic in Telegram, scrolled to the
     /// template, just above where the user pastes. If those pinned messages are ever deleted, these need new numbers.
     static let communityBugs = URL.literal("https://t.me/lelvo_chat/16")

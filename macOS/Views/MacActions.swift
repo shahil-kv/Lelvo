@@ -207,10 +207,10 @@ enum MacActions {
     }
 
     /// Like Remove from Album in Photos: the items leave the album on every device and stay in the library.
-    static func removeFromAlbum(_ entries: [GalleryEntry], title: String, toast: ToastCenter) async {
+    static func removeFromAlbum(_ entries: [GalleryEntry], title: String, localAlbumId: String? = nil, cloudKey: String? = nil, toast: ToastCenter) async {
         guard !entries.isEmpty else { return }
         do {
-            let removed = try await GalleryActions.removeFromAlbum(entries, title: title)
+            let removed = try await GalleryActions.removeFromAlbum(entries, title: title, localAlbumId: localAlbumId, cloudKey: cloudKey)
             if removed < entries.count {
                 toast.show(.failure, "Removed \(removed) from “\(title)”",
                            detail: "The others are still backing up. Remove them once they're in \(StorageWords.current.yourLibrary).")
