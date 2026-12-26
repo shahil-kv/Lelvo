@@ -51,6 +51,6 @@ Let Lelvo Plus users share original-quality photos or albums via a private zero-
 |---|---|---|---|---|---|---|
 | 7.1 | Prior art + spec (`PRIOR_ART.md`, `phase-7-sharing.md`) | [x] | [-] | [-] | [-] | [-] |
 | 7.2 | `ShareLink` (256-bit key, URL builder/parser, provider gate rejecting Telegram, AES-256-GCM manifest encrypt/decrypt, expiry) + Swift & Kotlin unit tests | [x] | [-] | [-] | [x] | [-] |
-| 7.3 | Drive share-folder uploader & revoker (`ShareLinkService` on Apple & Android) | [-] | [ ] | [ ] | [ ] | [-] |
-| 7.4 | Native "Create Share Link" sheet (expiry picker, download toggle, copy/share, manage & revoke active links) | [-] | [ ] | [ ] | [ ] | [-] |
-| 7.5 | Zero-knowledge static WebCrypto viewer (`website/s/index.html`) | [-] | [-] | [-] | [-] | [ ] |
+| 7.3 | Drive share-folder uploader & revoker (`ShareLinkService` on Apple & Android) | [x] | [x] | [x] | [x] | [-] |
+| 7.4 | Native "Share Links" management & revoke UI (`ShareLinksView` / `ShareLinksScreen`) | [-] | [x] | [x] | [x] | [-] |
+| 7.5 | Zero-knowledge static WebCrypto viewer (`website/s/index.html`) | [-] | [-] | [-] | [-] | [x] |

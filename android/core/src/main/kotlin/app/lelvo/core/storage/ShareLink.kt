@@ -220,4 +220,34 @@ object ShareLink {
         }
         return manifest
     }
+
+    /** Encrypts one shared media/thumbnail blob with AES-256-GCM using item-scoped AAD `"lelvo-share-v1:<itemId>"`. */
+    fun encryptBlob(plaintext: ByteArray, key: ByteArray, itemId: String): ByteArray {
+        if (key.size != KEY_BYTE_COUNT) throw ShareLinkException(ShareLinkException.Kind.InvalidKeyLength)
+        val nonce = ByteArray(NONCE_BYTES).also { rng.nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(TAG_BITS, nonce))
+        cipher.updateAAD("lelvo-share-v1:$itemId".toByteArray(Charsets.UTF_8))
+        val cipherAndTag = cipher.doFinal(plaintext)
+        return ByteArray(NONCE_BYTES + cipherAndTag.size).also { out ->
+            System.arraycopy(nonce, 0, out, 0, NONCE_BYTES)
+            System.arraycopy(cipherAndTag, 0, out, NONCE_BYTES, cipherAndTag.size)
+        }
+    }
+
+    /** Decrypts one shared media/thumbnail blob encrypted by [encryptBlob]. */
+    fun decryptBlob(combined: ByteArray, key: ByteArray, itemId: String): ByteArray {
+        if (key.size != KEY_BYTE_COUNT) throw ShareLinkException(ShareLinkException.Kind.InvalidKeyLength)
+        if (combined.size <= NONCE_BYTES + 16) throw ShareLinkException(ShareLinkException.Kind.DecryptionFailed)
+        return try {
+            val nonce = combined.copyOfRange(0, NONCE_BYTES)
+            val cipherAndTag = combined.copyOfRange(NONCE_BYTES, combined.size)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(TAG_BITS, nonce))
+            cipher.updateAAD("lelvo-share-v1:$itemId".toByteArray(Charsets.UTF_8))
+            cipher.doFinal(cipherAndTag)
+        } catch (_: Exception) {
+            throw ShareLinkException(ShareLinkException.Kind.DecryptionFailed)
+        }
+    }
 }

@@ -1,0 +1,221 @@
+import Foundation
+import LelvoCore
+
+/// Persisted record of an active encrypted share link created by the user (for management & 1-tap revoke).
+struct ActiveShareLink: Codable, Identifiable, Equatable, Sendable {
+    let id: String
+    let title: String
+    let urlString: String
+    let manifestFileId: String
+    let blobFileIds: [String]
+    let itemCount: Int
+    let createdAt: Date
+    let expiresAt: Date?
+    let allowDownload: Bool
+
+    var allRemoteFileIds: [String] { [manifestFileId] + blobFileIds }
+    var isExpired: Bool {
+        guard let expiresAt else { return false }
+        return Date() >= expiresAt
+    }
+}
+
+/// Manages zero-knowledge encrypted share links on Google Drive (Step 7, Plus).
+/// - Strictly Drive/S3 only — NEVER Telegram (Telegram API terms).
+/// - Generates a fresh 256-bit `shareKey` per link (never touches or shares the library master key).
+/// - One-tap revoke deletes the encrypted manifest and every shared blob file from Drive.
+@MainActor
+final class ShareLinkService: ObservableObject {
+    static let shared = ShareLinkService()
+
+    @Published private(set) var activeLinks: [ActiveShareLink] = []
+    @Published private(set) var isWorking = false
+    @Published private(set) var progress: (done: Int, total: Int)?
+    @Published var errorMessage: String?
+
+    private nonisolated static let sharesFolderTagKey = "lelvoShares"
+    private nonisolated static let sharesFolderTagValue = "v1"
+
+    private init() {
+        activeLinks = Self.loadLinks()
+    }
+
+    var canCreateShareLink: Bool {
+        PlusStore.shared.isPlus && GoogleSignIn.isSignedIn && AppEnvironment.shared.driveClient() != nil
+    }
+
+    struct ShareInput: Sendable {
+        let id: String
+        let name: String
+        let mime: String
+        let width: Int
+        let height: Int
+        let data: Data
+    }
+
+    /// Encrypts `items` with a fresh 256-bit share key, uploads to Google Drive's `Lelvo Shares` folder,
+    /// grants read-only access to the ciphertext files only, and returns the zero-knowledge `#fragment` link.
+    func createLink(
+        title: String,
+        items: [ShareInput],
+        expiry: ShareExpiry,
+        allowDownload: Bool
+    ) async -> ActiveShareLink? {
+        errorMessage = nil
+        guard PlusStore.shared.isPlus else {
+            errorMessage = "Lelvo Plus is required to create encrypted share links."
+            return nil
+        }
+        guard !items.isEmpty else {
+            errorMessage = "Choose at least one photo to share."
+            return nil
+        }
+        guard let client = AppEnvironment.shared.driveClient() else {
+            errorMessage = "Sign in to Google Drive first. Encrypted share links use Google Drive, never Telegram."
+            return nil
+        }
+        guard !isWorking else { return nil }
+        isWorking = true
+        progress = (0, items.count)
+        defer {
+            isWorking = false
+            progress = nil
+        }
+
+        let staging = AppEnvironment.shared.stagingDirectory
+        let shareKey = ShareLink.generateKey()
+        let shareId = UUID().uuidString.lowercased()
+        let now = Date()
+        let expiresAt = expiry.expirationDate(from: now)
+
+        var uploadedFileIds: [String] = []
+        do {
+            let folderId = try await ensureSharesFolder(client: client)
+            var entries: [SharedMediaEntry] = []
+            entries.reserveCapacity(items.count)
+
+            for (idx, item) in items.enumerated() {
+                let encrypted = try ShareLink.encryptBlob(item.data, key: shareKey, itemId: item.id)
+                let tmp = staging.appendingPathComponent("share-\(UUID().uuidString).lvb")
+                try encrypted.write(to: tmp, options: .atomic)
+                defer { try? FileManager.default.removeItem(at: tmp) }
+
+                let uploaded = try await client.upload(
+                    file: tmp,
+                    size: Int64(encrypted.count),
+                    name: "\(shareId)_\(idx).lvb",
+                    description: nil,
+                    parent: folderId,
+                    sessions: nil,
+                    sessionKey: nil,
+                    progress: { _ in }
+                )
+                try await client.makeAnyoneReader(uploaded.id)
+                uploadedFileIds.append(uploaded.id)
+
+                entries.append(SharedMediaEntry(
+                    id: item.id,
+                    name: item.name,
+                    mime: item.mime,
+                    size: Int64(item.data.count),
+                    width: item.width,
+                    height: item.height,
+                    objectId: uploaded.id,
+                    thumbId: nil
+                ))
+                progress = (idx + 1, items.count)
+            }
+
+            let manifest = ShareManifest(
+                id: shareId,
+                title: title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Shared Photos" : title,
+                createdAt: now,
+                expiresAt: expiresAt,
+                allowDownload: allowDownload,
+                items: entries
+            )
+            let sealedManifest = try ShareLink.encryptManifest(manifest, key: shareKey)
+            let manifestTmp = staging.appendingPathComponent("share-\(UUID().uuidString).lvs")
+            try sealedManifest.write(to: manifestTmp, options: .atomic)
+            defer { try? FileManager.default.removeItem(at: manifestTmp) }
+
+            let manifestFile = try await client.upload(
+                file: manifestTmp,
+                size: Int64(sealedManifest.count),
+                name: "\(shareId).lvs",
+                description: nil,
+                parent: folderId,
+                sessions: nil,
+                sessionKey: nil,
+                progress: { _ in }
+            )
+            try await client.makeAnyoneReader(manifestFile.id)
+
+            let url = try ShareLink.buildURL(host: .drive, manifestObjectId: manifestFile.id, key: shareKey)
+            let record = ActiveShareLink(
+                id: shareId,
+                title: manifest.title,
+                urlString: url.absoluteString,
+                manifestFileId: manifestFile.id,
+                blobFileIds: uploadedFileIds,
+                itemCount: entries.count,
+                createdAt: now,
+                expiresAt: expiresAt,
+                allowDownload: allowDownload
+            )
+            activeLinks.insert(record, at: 0)
+            Self.saveLinks(activeLinks)
+            AppLog.shared.log("ShareLink: created encrypted Drive link (\(entries.count) items)")
+            return record
+        } catch {
+            // Roll back partially uploaded share files on failure so no orphans are left behind.
+            for id in uploadedFileIds { try? await client.delete(id) }
+            errorMessage = (error as? LocalizedError)?.errorDescription ?? "Couldn't create the share link. Try again."
+            AppLog.shared.warn("ShareLink: create failed (\(error.localizedDescription))")
+            return nil
+        }
+    }
+
+    /// Immediately revokes a share link by deleting its encrypted manifest and all shared blobs on Drive.
+    func revoke(_ link: ActiveShareLink) async {
+        errorMessage = nil
+        guard let client = AppEnvironment.shared.driveClient() else {
+            errorMessage = "Reconnect Google Drive to revoke this link."
+            return
+        }
+        isWorking = true
+        defer { isWorking = false }
+        for fileId in link.allRemoteFileIds {
+            try? await client.delete(fileId)
+        }
+        activeLinks.removeAll { $0.id == link.id }
+        Self.saveLinks(activeLinks)
+        AppLog.shared.log("ShareLink: revoked encrypted Drive link (\(link.allRemoteFileIds.count) files deleted)")
+    }
+
+    private func ensureSharesFolder(client: DriveClient) async throws -> String {
+        let existing = try await client.tagged(Self.sharesFolderTagKey, Self.sharesFolderTagValue)
+        if let first = existing.first { return first.id }
+        let made = try await client.createFolder(
+            named: "Lelvo Shares",
+            appProperties: [Self.sharesFolderTagKey: Self.sharesFolderTagValue]
+        )
+        return made.id
+    }
+
+    private nonisolated static var storageURL: URL {
+        AppPaths.support.appendingPathComponent("active-share-links.json")
+    }
+
+    private nonisolated static func loadLinks() -> [ActiveShareLink] {
+        guard let data = try? Data(contentsOf: storageURL),
+              let decoded = try? JSONDecoder().decode([ActiveShareLink].self, from: data) else { return [] }
+        return decoded
+    }
+
+    private nonisolated static func saveLinks(_ links: [ActiveShareLink]) {
+        if let data = try? JSONEncoder().encode(links) {
+            try? data.write(to: storageURL, options: .atomic)
+        }
+    }
+}

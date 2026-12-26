@@ -212,4 +212,28 @@ public enum ShareLink {
         }
         return manifest
     }
+
+    /// Encrypts one shared media/thumbnail blob with AES-256-GCM using item-scoped AAD `"lelvo-share-v1:<itemId>"`.
+    /// Decrypted directly in the zero-knowledge browser viewer via WebCrypto `crypto.subtle.decrypt`.
+    public static func encryptBlob(_ plaintext: Data, key: Data, itemId: String) throws -> Data {
+        guard key.count == keyByteCount else { throw ShareLinkError.invalidKeyLength }
+        let symKey = SymmetricKey(data: key)
+        let itemAAD = Data("lelvo-share-v1:\(itemId)".utf8)
+        let sealed = try AES.GCM.seal(plaintext, using: symKey, authenticating: itemAAD)
+        guard let combined = sealed.combined else { throw ShareLinkError.decryptionFailed }
+        return combined
+    }
+
+    /// Decrypts one shared media/thumbnail blob encrypted by `encryptBlob`.
+    public static func decryptBlob(_ combined: Data, key: Data, itemId: String) throws -> Data {
+        guard key.count == keyByteCount else { throw ShareLinkError.invalidKeyLength }
+        let symKey = SymmetricKey(data: key)
+        let itemAAD = Data("lelvo-share-v1:\(itemId)".utf8)
+        do {
+            let box = try AES.GCM.SealedBox(combined: combined)
+            return try AES.GCM.open(box, using: symKey, authenticating: itemAAD)
+        } catch {
+            throw ShareLinkError.decryptionFailed
+        }
+    }
 }

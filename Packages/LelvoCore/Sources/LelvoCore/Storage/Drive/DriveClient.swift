@@ -232,6 +232,14 @@ public struct DriveClient: Sendable {
                            contentType: "application/json; charset=UTF-8")
     }
 
+    /// Grants public read-only access to one encrypted share ciphertext file created by Lelvo (`drive.file` scope).
+    /// Never called on library originals — only on isolated per-link encrypted share blobs and manifests.
+    public func makeAnyoneReader(_ id: String) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["role": "reader", "type": "anyone"])
+        _ = try await call("POST", "/drive/v3/files/\(Self.pathSafe(id))/permissions", query: ["fields": "id"], body: body,
+                           contentType: "application/json; charset=UTF-8")
+    }
+
     /// Everything this app made with the hidden tag `key = value`, wherever the user moved it and whatever it is called
     /// now, oldest first. `inTrash` looks in Drive's trash instead.
     public func tagged(_ key: String, _ value: String, in folder: String? = nil, inTrash: Bool = false) async throws -> [DriveFile] {

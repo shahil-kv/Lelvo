@@ -41,4 +41,15 @@ interface DriveBridge {
      */
     suspend fun goneSince(folderId: String, token: String?): Pair<Set<String>, String>?
     fun provider(folderId: String, hadItems: () -> Boolean): StorageProvider
+
+    /** Ensures the dedicated `Lelvo Shares` folder exists on Drive (Step 7 encrypted share links). */
+    suspend fun ensureSharesFolder(): String =
+        throw UnsupportedOperationException("Google Drive sharing is not available in this build.")
+
+    /** Uploads an encrypted share file into [folderId] and grants read-only access to the ciphertext only. */
+    suspend fun uploadPublicEncryptedFile(folderId: String, name: String, file: File): String =
+        throw UnsupportedOperationException("Google Drive sharing is not available in this build.")
+
+    /** Deletes shared encrypted files on revoke (best-effort idempotent). */
+    suspend fun deleteFiles(fileIds: List<String>) {}
 }

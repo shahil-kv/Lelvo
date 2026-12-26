@@ -61,4 +61,15 @@ class ShareLinkTest {
         assertFailsWith<ShareLinkException> { ShareLink.decryptManifest(sealed, wrongKey, nowSec = now) }
         assertFailsWith<ShareLinkException> { ShareLink.decryptManifest(sealed, key, nowSec = now + 25L * 3600L) }
     }
+
+    @Test
+    fun blobEncryptionRoundTripsAndBindsToItemId() {
+        val key = ShareLink.generateKey()
+        val payload = "fake-jpeg-bytes-12345".toByteArray(Charsets.UTF_8)
+        val sealed = ShareLink.encryptBlob(payload, key, "item-A")
+        val opened = ShareLink.decryptBlob(sealed, key, "item-A")
+        assertContentEquals(payload, opened)
+
+        assertFailsWith<ShareLinkException> { ShareLink.decryptBlob(sealed, key, "item-B") }
+    }
 }

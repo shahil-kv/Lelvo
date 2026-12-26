@@ -230,6 +230,23 @@ class DriveHttp(
         )
     }
 
+    /**
+     * Grants public read-only access to one encrypted share ciphertext file created by Lelvo (`drive.file` scope).
+     * Never called on library originals — only on isolated per-link encrypted share blobs and manifests.
+     */
+    suspend fun makeAnyoneReader(fileId: String) {
+        val url = "$apiBaseUrl/drive/v3/files/${enc(fileId)}/permissions?fields=id"
+        val body = JsonObject(
+            mapOf("role" to JsonPrimitive("reader"), "type" to JsonPrimitive("anyone")),
+        ).toString().toByteArray(Charsets.UTF_8)
+        executeWithRetry(
+            method = "POST",
+            url = url,
+            contentType = JSON_CONTENT_TYPE,
+            body = body,
+        )
+    }
+
     /** Sets hidden tags on a file or folder; a null value removes that tag. Name, place and other tags stay. */
     suspend fun setAppProperties(fileId: String, properties: Map<String, String?>) {
         val url = "$apiBaseUrl/drive/v3/files/${enc(fileId)}?fields=id"

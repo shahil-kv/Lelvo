@@ -123,4 +123,29 @@ internal class DebugDriveBridge(
             sessionStore = sessionStore,
             hadItemsPreviously = hadItems,
         )
+
+    override suspend fun ensureSharesFolder(): String {
+        val existing = http.findTagged("lelvoShares", "v1")
+        if (existing.isNotEmpty()) return existing.first().id
+        return http.createFolder("Lelvo Shares", appProperties = mapOf("lelvoShares" to "v1")).id
+    }
+
+    override suspend fun uploadPublicEncryptedFile(folderId: String, name: String, file: File): String {
+        val uploaded = http.uploadResumable(
+            folderId = folderId,
+            name = name,
+            description = null,
+            file = file,
+            sessionKey = "share-$name",
+            sessionStore = sessionStore,
+        )
+        http.makeAnyoneReader(uploaded.id)
+        return uploaded.id
+    }
+
+    override suspend fun deleteFiles(fileIds: List<String>) {
+        for (id in fileIds) {
+            runCatching { http.deleteFile(id) }
+        }
+    }
 }

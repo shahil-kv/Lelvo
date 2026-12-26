@@ -59,4 +59,16 @@ struct ShareLinkTests {
             _ = try ShareLink.decryptManifest(sealed, key: key, now: now.addingTimeInterval(25 * 3600))
         }
     }
+
+    @Test func blobEncryptionRoundTripsAndBindsToItemId() throws {
+        let key = ShareLink.generateKey()
+        let payload = Data("fake-jpeg-bytes-12345".utf8)
+        let sealed = try ShareLink.encryptBlob(payload, key: key, itemId: "item-A")
+        let opened = try ShareLink.decryptBlob(sealed, key: key, itemId: "item-A")
+        #expect(opened == payload)
+
+        #expect(throws: ShareLinkError.decryptionFailed) {
+            _ = try ShareLink.decryptBlob(sealed, key: key, itemId: "item-B")
+        }
+    }
 }

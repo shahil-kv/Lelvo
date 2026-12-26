@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Lelvo — Encrypted Share</title>
+  <style>
+    :root {
+      --bg: #0b0b0f;
+      --surface: #15151d;
+      --border: rgba(255, 255, 255, 0.1);
+      --text: #f5f5f7;
+      --muted: #9a9aa6;
+      --accent: #7c3aed;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f7f7fa;
+        --surface: #ffffff;
+        --border: rgba(0, 0, 0, 0.08);
+        --text: #111118;
+        --muted: #5d5d6b;
+        --accent: #6d28d9;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    header {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 24px 20px 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand { font-weight: 700; letter-spacing: -0.02em; font-size: 18px; }
+    .pill {
+      font-size: 12px;
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 5px 11px;
+      background: var(--surface);
+    }
+    main { max-width: 1080px; margin: 0 auto; padding: 12px 20px 64px; }
+    .status {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px 20px;
+      text-align: center;
+      color: var(--muted);
+    }
+    h1 { margin: 0 0 6px; font-size: 24px; letter-spacing: -0.02em; }
+    .meta { color: var(--muted); font-size: 14px; margin-bottom: 20px; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 12px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .card img {
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      object-fit: cover;
+      background: #1c1c26;
+      display: block;
+    }
+    .card-foot {
+      padding: 10px 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+    }
+    .card-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--muted);
+    }
+    .btn {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">Lelvo</div>
+    <div class="pill">End-to-end encrypted · Decrypted in your browser</div>
+  </header>
+  <main id="app">
+    <div class="status" id="status">Decrypting share link locally…</div>
+  </main>
+
+  <script>
+    (async () => {
+      const app = document.getElementById("app");
+      const setStatus = (msg) => { app.innerHTML = `<div class="status">${msg}</div>`; };
+
+      function base64UrlToBytes(str) {
+        const pad = str.length % 4 === 0 ? "" : "=".repeat(4 - (str.length % 4));
+        const b64 = (str + pad).replace(/-/g, "+").replace(/_/g, "/");
+        const bin = atob(b64);
+        const out = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+        return out;
+      }
+
+      async function decryptAesGcm(combined, cryptoKey, aadText) {
+        if (combined.byteLength <= 28) throw new Error("Invalid ciphertext");
+        const nonce = combined.slice(0, 12);
+        const ciphertext = combined.slice(12);
+        const aad = new TextEncoder().encode(aadText);
+        return crypto.subtle.decrypt({ name: "AES-GCM", iv: nonce, additionalData: aad }, cryptoKey, ciphertext);
+      }
+
+      function driveDownloadUrl(fileId) {
+        return `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`;
+      }
+
+      try {
+        const fragment = (window.location.hash || "").replace(/^#/, "").trim();
+        const parts = window.location.pathname.split("/").filter(Boolean);
+        // Expected: /s/<host>/<manifestObjectId>
+        if (!fragment || parts.length < 3 || parts[0] !== "s" || parts[1] !== "d") {
+          setStatus("This share link is incomplete or missing its decryption key.");
+          return;
+        }
+        const manifestId = parts[2];
+        const rawKey = base64UrlToBytes(fragment);
+        if (rawKey.length !== 32) {
+          setStatus("Invalid decryption key in link fragment.");
+          return;
+        }
+        const cryptoKey = await crypto.subtle.importKey("raw", rawKey, { name: "AES-GCM" }, false, ["decrypt"]);
+
+        const res = await fetch(driveDownloadUrl(manifestId));
+        if (!res.ok) {
+          setStatus("This share link was revoked or is no longer available.");
+          return;
+        }
+        const manifestBytes = new Uint8Array(await res.arrayBuffer());
+        const plainManifestBuf = await decryptAesGcm(manifestBytes, cryptoKey, "lelvo-share-v1");
+        const manifest = JSON.parse(new TextDecoder().decode(plainManifestBuf));
+
+        if (manifest.expiresAt && Math.floor(Date.now() / 1000) >= manifest.expiresAt) {
+          setStatus("This share link has expired.");
+          return;
+        }
+
+        app.innerHTML = "";
+        const h1 = document.createElement("h1");
+        h1.textContent = manifest.title || "Shared Photos";
+        const meta = document.createElement("div");
+        meta.className = "meta";
+        meta.textContent = `${manifest.items.length} ${manifest.items.length === 1 ? "item" : "items"} · Decrypted privately on this device`;
+        const grid = document.createElement("div");
+        grid.className = "grid";
+        app.append(h1, meta, grid);
+
+        for (const item of manifest.items) {
+          const card = document.createElement("div");
+          card.className = "card";
+          const img = document.createElement("img");
+          img.alt = item.name;
+          const foot = document.createElement("div");
+          foot.className = "card-foot";
+          const nameEl = document.createElement("span");
+          nameEl.className = "card-name";
+          nameEl.textContent = item.name;
+          foot.append(nameEl);
+          card.append(img, foot);
+          grid.append(card);
+
+          try {
+            const blobRes = await fetch(driveDownloadUrl(item.objectId));
+            if (!blobRes.ok) continue;
+            const encBuf = new Uint8Array(await blobRes.arrayBuffer());
+            const plainBuf = await decryptAesGcm(encBuf, cryptoKey, `lelvo-share-v1:${item.id}`);
+            const blob = new Blob([plainBuf], { type: item.mime || "application/octet-stream" });
+            const objUrl = URL.createObjectURL(blob);
+            img.src = objUrl;
+            if (manifest.allowDownload) {
+              const dl = document.createElement("a");
+              dl.className = "btn";
+              dl.href = objUrl;
+              dl.download = item.name;
+              dl.textContent = "Download";
+              foot.append(dl);
+            }
+          } catch (_) {
+            nameEl.textContent = `${item.name} (couldn't decrypt)`;
+          }
+        }
+      } catch (_) {
+        setStatus("Couldn't decrypt this share link. Check that the full URL including #key was copied.");
+      }
+    })();
+  </script>
+</body>
+</html>
