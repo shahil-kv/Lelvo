@@ -112,6 +112,9 @@ struct StorageChooserSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selected: StorageKind?
     @State private var infoKind: StorageKind?
+    @State private var showS3Setup = false
+    @State private var showPlusPaywall = false
+    @ObservedObject private var plus = PlusStore.shared
     /// Measured heights so the sheet opens tall enough for the whole card + button on compact screens and large fonts.
     @State private var contentHeight: CGFloat = 0
     @State private var footerHeight: CGFloat = 0
@@ -240,6 +243,49 @@ struct StorageChooserSheet: View {
                             )
                             .platformHover()
                         }
+
+                        if PlusStore.offered {
+                            Button {
+                                Haptics.selection()
+                                if plus.isPlus { showS3Setup = true } else { showPlusPaywall = true }
+                            } label: {
+                                HStack(spacing: DS.Spacing.sm) {
+                                    Image(systemName: "externaldrive.badge.icloud")
+                                        .font(.system(size: 18, weight: .semibold))
+                                        .foregroundStyle(DS.ColorToken.brand)
+                                        .frame(width: 44, height: 44)
+                                        .background(DS.ColorToken.brandSoft, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                                        .accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack(spacing: 6) {
+                                            Text("Your own S3 cloud")
+                                                .font(.body.weight(.semibold))
+                                                .foregroundStyle(.primary)
+                                            PlusBadge()
+                                        }
+                                        Text("Cloudflare R2, Backblaze B2, Amazon S3, Wasabi, or MinIO.")
+                                            .font(.footnote)
+                                            .foregroundStyle(.secondary)
+                                            .multilineTextAlignment(.leading)
+                                    }
+                                    Spacer(minLength: DS.Spacing.xs)
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .padding(.horizontal, DS.Spacing.md)
+                                .padding(.vertical, 16)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
+                                    .strokeBorder(DS.ColorToken.hairline, lineWidth: 0.75)
+                            )
+                            .platformHover()
+                            .accessibilityIdentifier("storage-s3-plus")
+                        }
                     }
                 }
                 .padding(.horizontal, DS.Spacing.lg)
@@ -291,6 +337,12 @@ struct StorageChooserSheet: View {
             }
             .sheet(item: $infoKind) { kind in
                 StorageProviderInfoSheet(kind: kind, hasDrive: hasDrive)
+            }
+            .sheet(isPresented: $showS3Setup) {
+                S3SetupView()
+            }
+            .sheet(isPresented: $showPlusPaywall) {
+                PlusPaywallView(context: .multiCopy)
             }
         }
         .tint(Color.brandAccent)

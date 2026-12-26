@@ -50,10 +50,12 @@ import androidx.compose.ui.unit.dp
 import app.lelvo.android.R
 import app.lelvo.android.settings.AppLinks
 import app.lelvo.android.settings.openLink
+import app.lelvo.android.ui.PlusBadge
 import app.lelvo.android.ui.theme.Lelvo
 import app.lelvo.core.onboarding.OnboardingCopy
 import app.lelvo.core.onboarding.StorageCardCopy
 import app.lelvo.core.onboarding.StorageKind
+import app.lelvo.data.PlusStore
 
 /**
  * Shown at the top of the Photos timeline when no storage provider is connected yet.
@@ -126,6 +128,7 @@ fun StorageChooserSheet(
     driveAvailable: Boolean = false,
     onSelect: (StorageKind) -> Unit,
     onDismiss: () -> Unit,
+    onSelectS3: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var infoKind by remember { mutableStateOf<StorageKind?>(null) }
@@ -174,6 +177,51 @@ fun StorageChooserSheet(
                     onClick = { selectedKind = card.kind },
                     onInfo = { infoKind = card.kind },
                 )
+            }
+            if (PlusStore.OFFERED && onSelectS3 != null) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { onSelectS3() },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Lelvo.colors.accentSoft),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painterResource(R.drawable.ic_cloud),
+                                contentDescription = null,
+                                tint = Lelvo.colors.accent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text("Your own S3 cloud", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                PlusBadge()
+                            }
+                            Text(
+                                "Cloudflare R2, Backblaze B2, Amazon S3, Wasabi, or MinIO.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
             }
             val hasDrive = visibleCards.any { it.kind == StorageKind.OwnCloud }
             if (activeCard != null) {

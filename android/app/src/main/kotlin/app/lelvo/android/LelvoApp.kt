@@ -46,6 +46,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
     lateinit var multiCopy: app.lelvo.data.MultiCopyService private set
     lateinit var semanticSearch: app.lelvo.data.SemanticSearchService private set
     lateinit var shareLinks: app.lelvo.data.ShareLinkService private set
+    lateinit var s3: app.lelvo.data.S3ConnectionService private set
     lateinit var lockedFolder: app.lelvo.data.LockedFolderStore private set
     lateinit var files: TdFiles private set
     lateinit var scanner: LibraryScanner private set
@@ -147,6 +148,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         multiCopy = app.lelvo.data.MultiCopyService(this, library, store, plus, drive) { storage.current() }
         semanticSearch = app.lelvo.data.SemanticSearchService(this, store, plus)
         shareLinks = app.lelvo.data.ShareLinkService(this, plus, drive)
+        s3 = app.lelvo.data.S3ConnectionService(this)
         scanner = LibraryScanner(files, library, store, telegram, storage).also { scanner ->
             scanner.onMetaApplied = {
                 kotlinx.coroutines.MainScope().launch(Dispatchers.IO) {

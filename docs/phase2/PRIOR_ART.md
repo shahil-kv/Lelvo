@@ -142,6 +142,19 @@ stands on each. Status marks match [EDGE_CASES.md](EDGE_CASES.md): âœ… proven, ð
 - **Instant revoke:** Revoking deletes the encrypted share manifest and shared objects on the user's provider.
 - **WebCrypto-native:** AES-256-GCM manifest + chunked decryption so the static zero-knowledge web viewer (`lelvo.app/s/`) works in any modern browser with zero backend servers.
 
+### S3-compatible BYO clouds: R2, B2, AWS S3, Wasabi, MinIO (Step 8, read 2026-12-26)
+
+| Project | What they do | What still hurts them |
+|---|---|---|
+| [rclone S3](https://rclone.org/s3/) | One SigV4 backend covering AWS S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO, Ceph; supports path-style and virtual-hosted URLs. | Custom headers with non-ASCII chars fail on strict S3 gateways; clock skew > 15 min triggers `RequestTimeTooSkewed`; multipart ETags are not MD5. |
+| [restic S3](https://restic.readthedocs.io/en/stable/030_preparing_a_new_repo.html#amazon-s3) | Pure Go SigV4, content-addressed encrypted blobs, `ListObjectsV2`, zero server dependencies. | Users frequently misconfigure bucket region or path-style vs virtual-hosted style on R2/MinIO. |
+
+**Lelvo (Step 8):**
+- **Presets remove guesswork:** Built-in presets for **Cloudflare R2**, **Backblaze B2**, **AWS S3**, **Wasabi**, and **Custom S3 / MinIO** auto-select the right region (`auto` for R2) and path-style setting.
+- **Zero new dependencies:** Pure `AWS4-HMAC-SHA256` signer in `LelvoCore` (Swift `CryptoKit` + Kotlin `javax.crypto`) tested against AWS SigV4 test vectors.
+- **Base64-safe encrypted metadata:** Encrypted captions are Base64-encoded in `x-amz-meta-lelvo` so no S3 gateway ever rejects header characters.
+- **Strict secrets hygiene:** `accessKeyId` and `secretAccessKey` live only in Keychain / `SecretStore`, never in logs or SQLite.
+
 ### Deleting, restoring, signing back in
 
 | Lesson | Lelvo |
