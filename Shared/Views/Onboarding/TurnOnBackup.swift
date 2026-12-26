@@ -244,6 +244,7 @@ struct StorageChooserSheet: View {
                             .platformHover()
                         }
 
+                        #if DEBUG
                         if PlusStore.offered {
                             Button {
                                 Haptics.selection()
@@ -286,6 +287,7 @@ struct StorageChooserSheet: View {
                             .platformHover()
                             .accessibilityIdentifier("storage-s3-plus")
                         }
+                        #endif
                     }
                 }
                 .padding(.horizontal, DS.Spacing.lg)

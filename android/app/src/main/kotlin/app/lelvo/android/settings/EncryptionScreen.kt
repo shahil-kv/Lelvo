@@ -48,6 +48,7 @@ import app.lelvo.core.crypto.Passphrase
 import app.lelvo.core.crypto.RecoveryKey
 import app.lelvo.core.storage.StorageError
 import app.lelvo.data.LibraryException
+import app.lelvo.data.PlusStore
 import app.lelvo.telegram.TelegramException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -68,6 +69,7 @@ internal fun EncryptionScreen(app: LelvoApp, onBack: () -> Unit) {
     var hasSavedKey by remember { mutableStateOf(library.hasSavedRecoveryKey) }
     var change by rememberSaveable { mutableStateOf<Change?>(null) }
     var confirmRemoveSaved by rememberSaveable { mutableStateOf(false) }
+    var showDrill by rememberSaveable { mutableStateOf(false) }
     // Keep the recovery key in memory only (never rememberSaveable / savedInstanceState Bundle).
     var shownKeyText by remember { mutableStateOf<String?>(null) }
     var shownKeyAlreadySaved by remember { mutableStateOf(false) }
@@ -129,6 +131,11 @@ internal fun EncryptionScreen(app: LelvoApp, onBack: () -> Unit) {
         SettingRow("Change passphrase", if (needsUpgrade) "Your library also gets a recovery key" else "Your recovery key keeps working", icon = R.drawable.ic_lock) {
             change = Change.Passphrase
         }
+        if (PlusStore.OFFERED) {
+            SettingRow("Test recovery key or passphrase", "Prove your key unlocks this library locally", icon = R.drawable.ic_verified) {
+                showDrill = true
+            }
+        }
         if (!needsUpgrade && hasSavedKey) {
             SettingRow("View recovery key", "Saved on this phone · locked behind your screen lock", icon = R.drawable.ic_key) {
                 scope.launch {
@@ -148,6 +155,53 @@ internal fun EncryptionScreen(app: LelvoApp, onBack: () -> Unit) {
                 confirmRemoveSaved = true
             }
         }
+    }
+
+    if (showDrill) {
+        var secret by remember { mutableStateOf("") }
+        var checking by remember { mutableStateOf(false) }
+        var result by remember { mutableStateOf<Boolean?>(null) }
+        AlertDialog(
+            onDismissRequest = { if (!checking) showDrill = false },
+            title = { Text("Recovery Key Drill") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Enter your passphrase or recovery key to confirm it unlocks this library. Checked locally; never logged.")
+                    OutlinedTextField(
+                        value = secret,
+                        onValueChange = { secret = it; result = null },
+                        label = { Text("Passphrase or recovery key") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                    )
+                    when (result) {
+                        true -> Text("Verified — this key unlocks your library.", color = Lelvo.colors.green)
+                        false -> Text("Doesn't match this library. Check spelling and try again.", color = Lelvo.colors.red)
+                        null -> Unit
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !checking && secret.isNotBlank(),
+                    onClick = {
+                        val candidate = secret
+                        checking = true
+                        scope.launch {
+                            val ok = library.verifySecret(candidate)
+                            checking = false
+                            result = ok
+                            if (ok) secret = ""
+                        }
+                    },
+                ) {
+                    Text(if (checking) "Verifying…" else "Verify")
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !checking, onClick = { showDrill = false }) { Text("Close") }
+            },
+        )
     }
 
     if (confirmRemoveSaved) {

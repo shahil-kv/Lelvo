@@ -438,6 +438,12 @@ class LibraryService(
         }
     }
 
+    /** Step 12 (Plus): Verifies a passphrase or recovery key against the library header without changing or storing anything. */
+    suspend fun verifySecret(secret: String): Boolean {
+        val h = header ?: return false
+        return runCatching { keysFor(h, secret); true }.getOrDefault(false)
+    }
+
     private suspend fun keysFor(header: LibraryHeader, secret: String): E2EKeys = withContext(Dispatchers.Default) {
         when (header) {
             is LibraryHeader.V2 -> RecoveryKey.parse(secret)?.let { header.unlock(it) } ?: header.unlock(secret, argon2)

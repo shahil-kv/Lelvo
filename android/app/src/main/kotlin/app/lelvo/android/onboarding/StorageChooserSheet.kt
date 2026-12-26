@@ -178,7 +178,7 @@ fun StorageChooserSheet(
                     onInfo = { infoKind = card.kind },
                 )
             }
-            if (PlusStore.OFFERED && onSelectS3 != null) {
+            if (app.lelvo.android.BuildConfig.DEBUG && PlusStore.OFFERED && onSelectS3 != null) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface,

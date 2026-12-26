@@ -28,6 +28,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         appLog("App: willTerminate (footprint \(AppMemory.footprintMB()) MB, thermal \(AppMemory.thermalStateName()))")
     }
 
+    func application(_ application: UIApplication,
+                     handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        BackgroundUploadSession.shared.registerSystemCompletionHandler(identifier: identifier, handler: completionHandler)
+    }
+
     func applicationDidReceiveMemoryWarning(_ application: UIApplication) {
         let before = AppMemory.footprintMB()
         AppEnvironment.shared.media.trimMemory()

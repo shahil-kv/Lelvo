@@ -1225,7 +1225,15 @@ struct BackupOptionsView: View {
         Form {
             #if os(iOS)
             // Only with automatic backup on: "Working" next to a switch that's off read as a contradiction.
-            if autoBackup { Section { MinuteBackupRow() } }
+            if autoBackup {
+                Section {
+                    MinuteBackupRow()
+                } footer: {
+                    Text(AppEnvironment.shared.usesTelegram
+                         ? "Keep Background App Refresh on and don't swipe Lelvo closed. Telegram finishes larger batches while Lelvo is open or charging overnight on Wi-Fi."
+                         : "Keep Background App Refresh on and don't swipe Lelvo closed. Encrypted uploads continue automatically in the background.")
+                }
+            }
             #endif
             Section {
                 Toggle("Wi-Fi only", isOn: $wifiOnly)
