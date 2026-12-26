@@ -116,6 +116,19 @@ stands on each. Status marks match [EDGE_CASES.md](EDGE_CASES.md): ✅ proven, �
 | Downloaded videos lost the capture date (Ente v1.3.71, iOS). | ❓ 1.19 covered photos only. |
 | Dates around daylight-saving changes (Ente v1.3.65). | ❓ Memories. |
 
+### On-device AI semantic search (Step 6, read 2026-12-26)
+
+| Project | What they do | What still hurts them |
+|---|---|---|
+| [Ente Photos](https://ente.com) | Zero-knowledge on-device CLIP ("Magic Search") + face recognition via ONNX Runtime Mobile wrapped in Rust; rewrote model graphs (fused GELUs, static batch dims) to reduce accelerator fallbacks. | Mali GPU Vulkan/WebGPU driver hangs; hardened-malloc / custom ROM (GrapheneOS) execution-provider crashes forcing slow CPU fallback; rapid thermal throttling & OOM crashes when ML indexing runs concurrently with uploads. |
+| [Apple MobileCLIP / MobileCLIP2](https://huggingface.co/apple/coreml-mobileclip) | Dual-encoder (image + text) ~11.4M + 42.4M params; official CoreML `.mlpackage` runs on Apple Neural Engine (ANE) in ~1.5–3 ms/photo with 0 MB app binary overhead. | CoreML is Apple-only; Android requires ONNX Runtime Mobile or LiteRT (~3–8.5 MB) with careful delegate fallback. |
+
+**Lelvo (Step 6):**
+- **Apple (iOS & macOS):** Native CoreML (`MobileCLIP2-S0`) directly on ANE (0 MB added to app binary) + `Accelerate`/`vDSP` vector search.
+- **Android:** ONNX Runtime Mobile (quantized `MobileCLIP2-S0` sharing the exact same 512-dim vector space) defaulting to rock-solid XNNPACK CPU with opt-in accelerator delegate — avoiding Mali GPU hangs and GrapheneOS crashes.
+- **Better than Ente on thermals & accuracy:** Always pauses during active uploads, warm thermal states, and Battery Saver; stores float16 vectors (1 KB/photo) in local SQLite/Room; combines Layer 1 (exact OCR/tags/places/dates) + Layer 2 (semantic cosine score) in `HybridSearchRanker` so exact receipts/dates stay pinned above fuzzy semantic hits.
+- **Policy guardrail (Telegram API 1.5 & Google Limited Use):** Strictly local device photos only (`PHAsset` / `MediaStore`). Never downloads cloud-only media from Telegram or Google Drive for ML. Locked Folder items are never indexed.
+
 ### Deleting, restoring, signing back in
 
 | Lesson | Lelvo |
