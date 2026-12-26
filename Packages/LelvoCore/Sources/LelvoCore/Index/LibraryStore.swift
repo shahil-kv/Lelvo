@@ -134,6 +134,20 @@ public final class LibraryStore: @unchecked Sendable {
         CREATE TABLE IF NOT EXISTS thumbhashes (item_id TEXT PRIMARY KEY, hash BLOB NOT NULL);
         CREATE INDEX IF NOT EXISTS idx_items_status_date ON items(status, creation_date DESC);
         """,
+        // 10 → 11: local-only on-device ML embeddings (Step 6 semantic search & Step 10 people/pets).
+        // Keyed by (key, model_id) with dims so newer models can be swapped in without schema migrations
+        // or mixing incompatible vector spaces. Never synced to Telegram; Locked Folder items are never stored.
+        """
+        CREATE TABLE IF NOT EXISTS search_embeddings (
+            key TEXT NOT NULL,
+            model_id TEXT NOT NULL,
+            dims INTEGER NOT NULL,
+            stamp TEXT NOT NULL,
+            vector BLOB NOT NULL,
+            PRIMARY KEY (key, model_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_search_embeddings_model ON search_embeddings(model_id);
+        """,
     ]
 
     /// The database's schema version (`PRAGMA user_version`).
@@ -1057,6 +1071,93 @@ public final class LibraryStore: @unchecked Sendable {
     public func deleteSearch(keys: some Collection<String>) throws {
         for key in keys {
             try withStatement("DELETE FROM search WHERE key = ?;", bind: { bindText($0, 1, key) }) { _ = sqlite3_step($0) }
+            try withStatement("DELETE FROM search_embeddings WHERE key = ?;", bind: { bindText($0, 1, key) }) { _ = sqlite3_step($0) }
+        }
+    }
+
+    // MARK: - On-device ML Embeddings (Model-Swappable, Local Only)
+
+    public struct StoredEmbedding: Equatable, Sendable {
+        public let key: String
+        public let modelId: String
+        public let dims: Int
+        public let stamp: String
+        public let vector: Data
+
+        public init(key: String, modelId: String, dims: Int, stamp: String, vector: Data) {
+            self.key = key
+            self.modelId = modelId
+            self.dims = dims
+            self.stamp = stamp
+            self.vector = vector
+        }
+    }
+
+    public func embeddingStamps(modelId: String) throws -> [String: String] {
+        try withReadStatement("SELECT key, stamp FROM search_embeddings WHERE model_id = ?;", bind: { bindText($0, 1, modelId) }) { s in
+            var out: [String: String] = [:]
+            while sqlite3_step(s) == SQLITE_ROW {
+                if let k = sqlite3_column_text(s, 0), let v = sqlite3_column_text(s, 1) {
+                    out[String(cString: k)] = String(cString: v)
+                }
+            }
+            return out
+        }
+    }
+
+    public func embeddings(modelId: String) throws -> [StoredEmbedding] {
+        try withReadStatement("SELECT key, dims, stamp, vector FROM search_embeddings WHERE model_id = ?;", bind: { bindText($0, 1, modelId) }) { s in
+            var out: [StoredEmbedding] = []
+            while sqlite3_step(s) == SQLITE_ROW {
+                guard let k = sqlite3_column_text(s, 0),
+                      let st = sqlite3_column_text(s, 2),
+                      let blob = sqlite3_column_blob(s, 3) else { continue }
+                let dims = Int(sqlite3_column_int(s, 1))
+                let byteCount = Int(sqlite3_column_bytes(s, 3))
+                let data = Data(bytes: blob, count: byteCount)
+                out.append(StoredEmbedding(key: String(cString: k), modelId: modelId, dims: dims, stamp: String(cString: st), vector: data))
+            }
+            return out
+        }
+    }
+
+    public func setEmbedding(key: String, modelId: String, dims: Int, stamp: String, vector: Data) throws {
+        try withStatement(
+            "INSERT OR REPLACE INTO search_embeddings (key, model_id, dims, stamp, vector) VALUES (?, ?, ?, ?, ?);",
+            bind: { s in
+                bindText(s, 1, key)
+                bindText(s, 2, modelId)
+                sqlite3_bind_int(s, 3, Int32(dims))
+                bindText(s, 4, stamp)
+                vector.withUnsafeBytes { raw in
+                    _ = sqlite3_bind_blob(s, 5, raw.baseAddress, Int32(vector.count), SQLITE_TRANSIENT)
+                }
+            }
+        ) { s in
+            guard sqlite3_step(s) == SQLITE_DONE else { throw StoreError.sqlite(String(cString: sqlite3_errmsg(db))) }
+        }
+    }
+
+    public func deleteEmbeddings(keys: some Collection<String>) throws {
+        for key in keys {
+            try withStatement("DELETE FROM search_embeddings WHERE key = ?;", bind: { bindText($0, 1, key) }) { _ = sqlite3_step($0) }
+        }
+    }
+
+    public func deleteEmbeddings(modelId: String) throws {
+        try withStatement("DELETE FROM search_embeddings WHERE model_id = ?;", bind: { bindText($0, 1, modelId) }) { _ = sqlite3_step($0) }
+    }
+
+    public func pruneEmbeddings(keepingModelIds active: Set<String>) throws {
+        let existing = try withReadStatement("SELECT DISTINCT model_id FROM search_embeddings;") { s -> [String] in
+            var ids: [String] = []
+            while sqlite3_step(s) == SQLITE_ROW {
+                if let m = sqlite3_column_text(s, 0) { ids.append(String(cString: m)) }
+            }
+            return ids
+        }
+        for id in existing where !active.contains(id) {
+            try deleteEmbeddings(modelId: id)
         }
     }
 

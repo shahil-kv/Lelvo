@@ -56,8 +56,8 @@ Pure CLIP search sometimes ranks vague visual matches above exact OCR receipts o
 |---|---|---|---|---|---|
 | 6.1 | Prior art + spec (`PRIOR_ART.md`, `phase-6-semantic-search.md`) | [x] | [-] | [-] | [-] |
 | 6.2 | `SemanticVector` (L2 norm, float16 codec, cosine similarity, top-K index) + `HybridSearchRanker` + `SemanticModelManifest` + unit tests (incl. 10k-vector speed test) | [x] | [-] | [-] | [x] |
-| 6.3 | Additive SQLite (`LibraryStore`) & Room (`IndexDatabase`) `search_embeddings` table + migration tests | [ ] | [-] | [-] | [ ] |
-| 6.4 | `SemanticModelManager` (Wi-Fi on-demand download from GitHub Releases + SHA-256 verification + delete from Storage) | [ ] | [ ] | [ ] | [ ] |
+| 6.3 | Additive SQLite (`LibraryStore`) & Room (`IndexDatabase`) `search_embeddings` table + migration tests | [x] | [-] | [-] | [x] |
+| 6.4 | `SemanticModelManager` (Wi-Fi on-demand download from GitHub Releases + SHA-256 verification + delete from Storage) | [x] | [x] | [x] | [x] |
 | 6.5 | Apple CoreML `MobileCLIP2` runner + background local-only indexer + `SearchModel` hybrid wiring | [-] | [ ] | [ ] | [-] |
 | 6.6 | Android `EmbeddingRunner` (ONNX Runtime Mobile after Rule 7 issue) + background local-only indexer + `SearchScreen` hybrid wiring | [-] | [-] | [-] | [ ] |
 | 6.7 | Native Search UI polish (model download progress/status row, subtle semantic match indicator, Storage cleanup row) | [-] | [ ] | [ ] | [ ] |

@@ -113,4 +113,28 @@ struct SemanticSearchTests {
         #expect(hits.count == 50)
         #expect(elapsedMs < 500)
     }
+
+    @Test func libraryStorePersistsAndIsolatesMultipleModelIdsForFutureSwaps() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("lelvo-emb-\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = try LibraryStore(url: url)
+
+        let v1 = SemanticVector.encodeFloat16(SemanticVector.normalize([1, 0, 0, 0]))
+        let v2 = SemanticVector.encodeFloat16(SemanticVector.normalize([0, 1, 0]))
+
+        try store.setEmbedding(key: "p1", modelId: "mobileclip2-s0-v1", dims: 4, stamp: "s1", vector: v1)
+        try store.setEmbedding(key: "p1", modelId: "mobileclip3-nano-2027", dims: 3, stamp: "s1", vector: v2)
+
+        let m1 = try store.embeddings(modelId: "mobileclip2-s0-v1")
+        let m2 = try store.embeddings(modelId: "mobileclip3-nano-2027")
+        #expect(m1.count == 1 && m1[0].dims == 4 && m1[0].vector == v1)
+        #expect(m2.count == 1 && m2[0].dims == 3 && m2[0].vector == v2)
+
+        try store.pruneEmbeddings(keepingModelIds: ["mobileclip3-nano-2027"])
+        #expect(try store.embeddings(modelId: "mobileclip2-s0-v1").isEmpty)
+        #expect(try store.embeddings(modelId: "mobileclip3-nano-2027").count == 1)
+
+        try store.deleteEmbeddings(keys: ["p1"])
+        #expect(try store.embeddings(modelId: "mobileclip3-nano-2027").isEmpty)
+    }
 }

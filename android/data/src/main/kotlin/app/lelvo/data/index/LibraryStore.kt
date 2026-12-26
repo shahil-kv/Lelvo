@@ -343,6 +343,29 @@ class LibraryStore(private val db: IndexDatabase) {
     suspend fun meta(key: String): String? = notes.meta(key)
     suspend fun setMeta(key: String, value: String?) = if (value == null) notes.removeMeta(key) else notes.setMeta(MetaRow(key, value))
 
+    // On-device ML Embeddings (Model-Swappable, Local Only — Step 6 & Step 10)
+
+    suspend fun embeddingStamps(modelId: String): Map<String, String> =
+        db.embeddings().stamps(modelId).associate { it.key to it.stamp }
+
+    suspend fun embeddings(modelId: String): List<SearchEmbeddingRow> =
+        db.embeddings().allForModel(modelId)
+
+    suspend fun setEmbedding(key: String, modelId: String, dims: Int, stamp: String, vector: ByteArray) =
+        db.embeddings().upsert(SearchEmbeddingRow(key = key, modelId = modelId, dims = dims, stamp = stamp, vector = vector))
+
+    suspend fun deleteEmbeddings(keys: Collection<String>) = db.withTransaction {
+        for (k in keys) db.embeddings().deleteKey(k)
+    }
+
+    suspend fun deleteEmbeddingsForModel(modelId: String) = db.embeddings().deleteModel(modelId)
+
+    suspend fun pruneEmbeddings(keepingModelIds: Set<String>) = db.withTransaction {
+        for (id in db.embeddings().modelIds()) {
+            if (id !in keepingModelIds) db.embeddings().deleteModel(id)
+        }
+    }
+
     /** Closes the underlying Room database (used by migration tests). */
     fun close() = db.close()
 

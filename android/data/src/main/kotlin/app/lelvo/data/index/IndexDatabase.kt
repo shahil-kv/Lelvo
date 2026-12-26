@@ -256,18 +256,59 @@ interface NotesDao {
     @Query("DELETE FROM ignored_assets") suspend fun unignoreAllAssets()
 }
 
+@Entity(
+    tableName = "search_embeddings",
+    primaryKeys = ["key", "model_id"],
+    indices = [Index(value = ["model_id"])],
+)
+data class SearchEmbeddingRow(
+    val key: String,
+    @ColumnInfo(name = "model_id") val modelId: String,
+    val dims: Int,
+    val stamp: String,
+    val vector: ByteArray,
+)
+
+data class EmbeddingStampRow(
+    val key: String,
+    val stamp: String,
+)
+
+@Dao
+interface EmbeddingDao {
+    @Query("SELECT key, stamp FROM search_embeddings WHERE model_id = :modelId")
+    suspend fun stamps(modelId: String): List<EmbeddingStampRow>
+
+    @Query("SELECT * FROM search_embeddings WHERE model_id = :modelId")
+    suspend fun allForModel(modelId: String): List<SearchEmbeddingRow>
+
+    @Upsert
+    suspend fun upsert(row: SearchEmbeddingRow)
+
+    @Query("DELETE FROM search_embeddings WHERE key = :key")
+    suspend fun deleteKey(key: String)
+
+    @Query("DELETE FROM search_embeddings WHERE model_id = :modelId")
+    suspend fun deleteModel(modelId: String)
+
+    @Query("SELECT DISTINCT model_id FROM search_embeddings")
+    suspend fun modelIds(): List<String>
+}
+
 @Database(
     entities = [
         ItemRow::class, TrashNoteRow::class, MetaNoteRow::class, MetaRow::class, NoBackupRow::class,
         TrashOutboxRow::class, MetaOutboxRow::class, PhoneFavoriteRow::class, IgnoredAssetRow::class,
+        SearchEmbeddingRow::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
     // 2 → 3: the outboxes and the phone's last-seen favorites (Phase L), new tables only.
     // 3 → 4: Locked Folder flag on items (#129).
     // 4 → 5: photos set aside as unreadable, a new table only (`ignored_assets`).
     // 5 → 6: storage provider + primary object_id columns on items (Phase 2 task 2.6).
     // 6 → 7: Drive notes & outboxes keyed by note_id/library_key + date_ms (Phase 3 stage 2).
+    // 7 → 8: local-only on-device ML embeddings (`search_embeddings`), keyed by (key, model_id).
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
         AutoMigration(from = 2, to = 3),
@@ -279,6 +320,7 @@ interface NotesDao {
 abstract class IndexDatabase : RoomDatabase() {
     abstract fun items(): ItemDao
     abstract fun notes(): NotesDao
+    abstract fun embeddings(): EmbeddingDao
 
     companion object {
         val MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
@@ -365,10 +407,28 @@ abstract class IndexDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8 = object : androidx.room.migration.Migration(7, 8) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `search_embeddings` (
+                        `key` TEXT NOT NULL,
+                        `model_id` TEXT NOT NULL,
+                        `dims` INTEGER NOT NULL,
+                        `stamp` TEXT NOT NULL,
+                        `vector` BLOB NOT NULL,
+                        PRIMARY KEY(`key`, `model_id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_search_embeddings_model_id` ON `search_embeddings` (`model_id`)")
+            }
+        }
+
         fun open(context: Context, name: String = "index.db"): IndexDatabase =
             // No destructive fallback: a schema change needs a migration, written on purpose.
             Room.databaseBuilder(context, IndexDatabase::class.java, name)
-                .addMigrations(MIGRATION_6_7)
+                .addMigrations(MIGRATION_6_7, MIGRATION_7_8)
                 .build()
     }
 }
