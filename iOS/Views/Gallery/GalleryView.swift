@@ -27,7 +27,7 @@ struct GalleryView: View {
     @State private var confirmDelete = false
     @State private var addingToAlbum = false
     /// The album this screen shows, when it's one photos can be taken out of (not a smart album such as Videos).
-    @State private var removableAlbum: String?
+    @State private var removableAlbum: (title: String, localId: String?, cloudKey: String?)?
     @State private var showLegend = false
     @AppStorage("backupCardDismissed") private var backupCardDismissed = false
     @State private var showSaveAll = false
@@ -256,10 +256,12 @@ struct GalleryView: View {
         .sheet(item: $share) { ActivityView(items: $0.urls).presentationDetents([.medium, .large]) }
         .alert(item: $alert) { a in Alert(title: Text(a.title), message: Text(a.message)) }
         .task(id: filter?.title) {
-            guard case .album(let title, _)? = filter else { removableAlbum = nil; return }
+            guard case .album(let title, _, let cloudKey, let albumId)? = filter else { removableAlbum = nil; return }
             let entries = model.entries
-            let ok = await Task.detached(priority: .utility) { GalleryActions.canRemove(fromAlbum: title, entries: entries) }.value
-            removableAlbum = ok ? title : nil
+            let ok = await Task.detached(priority: .utility) {
+                GalleryActions.canRemove(fromAlbum: title, localAlbumId: albumId, cloudKey: cloudKey, entries: entries)
+            }.value
+            removableAlbum = ok ? (title: title, localId: albumId, cloudKey: cloudKey) : nil
         }
         .sheet(isPresented: $addingToAlbum) {
             AddToAlbumView(count: selection.count) { id, title in Task { await addToAlbum(id, title) } }
@@ -327,7 +329,7 @@ struct GalleryView: View {
 
     private var filterSize: Int {
         switch filter {
-        case .album(_, let ids)?: return ids.count
+        case .album(_, let ids, _, _)?: return ids.count
         // A new search with as many results must still refresh the grid.
         case .matching(_, let ids)?: return ids.hashValue
         case nil: return -1
@@ -720,7 +722,8 @@ struct GalleryView: View {
                     if chosen.count == 1, let pick = chosen.first {
                         Button {
                             let coverKey = pick.item?.id ?? pick.id
-                            Prefs.setAlbumCover(coverKey, for: "\(AlbumsView.userAlbumSymbol)|\(album)")
+                            let rowId = "\(AlbumsView.userAlbumSymbol)|\(album.title)\(album.localId.map { "|\($0)" } ?? "")"
+                            Prefs.setAlbumCover(coverKey, for: rowId)
                             NotificationCenter.default.post(name: .albumsChanged, object: nil)
                             Haptics.success()
                             ToastCenter.shared.show(.success, "Album cover updated")
@@ -1061,16 +1064,17 @@ struct GalleryView: View {
         }
     }
 
-    private func removeFromAlbum(_ chosen: [GalleryEntry], _ title: String) async {
+    private func removeFromAlbum(_ chosen: [GalleryEntry], _ album: (title: String, localId: String?, cloudKey: String?)) async {
+        let title = album.title
         busyMessage = "Removing from \(title)…"
         defer { busyMessage = nil }
         do {
-            let removed = try await GalleryActions.removeFromAlbum(chosen, title: title)
+            let removed = try await GalleryActions.removeFromAlbum(chosen, title: title, localAlbumId: album.localId, cloudKey: album.cloudKey)
             Haptics.success()
             endSelecting()
             // Same rule as GalleryActions: on this device, or a library member of the album.
-            let name = MetaLog.albumName(title)
-            takenOut.formUnion(chosen.filter { e in e.asset != nil || name.map { e.item?.albums?.contains($0) == true } == true }.map(\.id))
+            let targetKey = MetaLog.albumName(album.cloudKey ?? title)
+            takenOut.formUnion(chosen.filter { e in e.asset != nil || targetKey.map { e.item?.albums?.contains($0) == true } == true }.map(\.id))
             if removed < chosen.count {
                 alert = GalleryAlert(title: "Removed \(removed.formatted()) from “\(title)”",
                                      message: "The others are still backing up. Remove them once they're in \(StorageWords.current.yourLibrary).")

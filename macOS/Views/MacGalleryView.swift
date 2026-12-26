@@ -218,12 +218,22 @@ struct MacGalleryView: View {
 
     /// The user album this view shows, if any. Smart albums (Videos, Live Photos) have no Remove from Album.
     private var userAlbum: String? {
-        if case .album(let t) = item { return t }
+        if case .album(_, let t) = item { return t }
+        return nil
+    }
+
+    private var userAlbumMeta: (title: String, localId: String?, cloudKey: String?)? {
+        if case .album(let title, _, let cloudKey, let albumId)? = filter, case .album = item {
+            return (title, albumId, cloudKey)
+        }
+        if case .album(let id, let title) = item {
+            return (title, id, nil)
+        }
         return nil
     }
 
     private var filterSize: Int {
-        if case .album(_, let ids)? = filter { return ids.count }
+        if case .album(_, let ids, _, _)? = filter { return ids.count }
         if case .matching(_, let ids)? = filter { return ids.hashValue }
         return -1
     }
@@ -360,7 +370,8 @@ struct MacGalleryView: View {
                     barButton("Remove from Album", "rectangle.stack.badge.minus") {
                         let chosen = selectedEntries
                         endSelecting()
-                        Task { await MacActions.removeFromAlbum(chosen, title: album, toast: toast); await model.reload() }
+                        let meta = userAlbumMeta
+                        Task { await MacActions.removeFromAlbum(chosen, title: meta?.title ?? album, localAlbumId: meta?.localId, cloudKey: meta?.cloudKey, toast: toast); await model.reload() }
                     }
                     .disabled(selection.isEmpty)
                 }
@@ -405,7 +416,8 @@ struct MacGalleryView: View {
         Button("Add to Album…", systemImage: "rectangle.stack.badge.plus") { addingToAlbum = actions.entries }
         if let album = userAlbum {
             Button("Remove from Album", systemImage: "rectangle.stack.badge.minus") {
-                Task { await MacActions.removeFromAlbum(actions.entries, title: album, toast: toast); await model.reload() }
+                let meta = userAlbumMeta
+                Task { await MacActions.removeFromAlbum(actions.entries, title: meta?.title ?? album, localAlbumId: meta?.localId, cloudKey: meta?.cloudKey, toast: toast); await model.reload() }
             }
         }
         let allFavorite = GalleryActions.allFavorite(actions.entries)
@@ -548,7 +560,8 @@ struct MacGalleryView: View {
         items.append(GridMenuItem(title: "Add to Album…", symbol: "rectangle.stack.badge.plus") { addingToAlbum = group })
         if let album = userAlbum {
             items.append(GridMenuItem(title: "Remove from Album", symbol: "rectangle.stack.badge.minus") {
-                Task { await MacActions.removeFromAlbum(group, title: album, toast: toast); await model.reload() }
+                let meta = userAlbumMeta
+                Task { await MacActions.removeFromAlbum(group, title: meta?.title ?? album, localAlbumId: meta?.localId, cloudKey: meta?.cloudKey, toast: toast); await model.reload() }
             })
         }
         let allFavorite = GalleryActions.allFavorite(group)
