@@ -4,6 +4,10 @@ What's new in Lelvo for iPhone, Mac and Android, newest first. Get Lelvo on the
 [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone, or download Mac and Android builds
 from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
+## 1.5.7, 2026-12-26
+
+- **Native macOS Settings redesign:** replaces the broken Settings sidebar with a standard macOS top-tabbed Settings window (**General**, **Backup**, **Libraries**, **Storage**, **Logs**) and a clean, non-overlapping native Mac Logs console with date filtering, Copy, Show in Finder, and Clear controls.
+
 ## 1.5.6, 2026-12-26
 
 - **One-click in-app updates on Mac:** clicking **Update & Relaunch** in the update banner or Settings downloads the signed update inside Lelvo with live progress, verifies its Apple code signature and developer team ID, installs it automatically, and relaunches without opening a browser or dragging a DMG.

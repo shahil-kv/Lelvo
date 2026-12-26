@@ -3,148 +3,342 @@ import LelvoCore
 import ServiceManagement
 import Security
 
-/// Lelvo → Settings… (⌘,): native macOS sidebar-detail settings window.
+/// Lelvo → Settings… (⌘,): native macOS tabbed preferences window (Apple Photos / Safari pattern).
 struct MacSettingsView: View {
     @EnvironmentObject private var app: AppModel
-    @State private var selectedPane: SettingsPane? = .general
+    @State private var selectedTab: SettingsTab = .general
 
-    enum SettingsPane: String, Identifiable, Hashable {
-        case general, backup, libraries, encryption, memories, locked, storage, saveAll, secondCopy, export, logs, about
-        var id: String { rawValue }
-
-        var title: String {
-            switch self {
-            case .general: return "General"
-            case .backup: return "Backup"
-            case .libraries: return "Libraries"
-            case .encryption: return "Encryption"
-            case .memories: return "Memories"
-            case .locked: return "Locked Folder"
-            case .storage: return "Storage"
-            case .saveAll: return "Save All to Photos"
-            case .secondCopy: return "Second Copy"
-            case .export: return "Export"
-            case .logs: return "Logs"
-            case .about: return "About"
-            }
-        }
-
-        var symbol: String {
-            switch self {
-            case .general: return "gearshape"
-            case .backup: return "icloud.and.arrow.up"
-            case .libraries: return "photo.stack"
-            case .encryption: return "lock.shield"
-            case .memories: return "photo.on.rectangle.angled"
-            case .locked: return "lock.fill"
-            case .storage: return "internaldrive"
-            case .saveAll: return "photo.on.rectangle.angled"
-            case .secondCopy: return "externaldrive.badge.checkmark"
-            case .export: return "square.and.arrow.down.on.square"
-            case .logs: return "doc.text.magnifyingglass"
-            case .about: return "info.circle"
-            }
-        }
-
-        var tint: Color {
-            switch self {
-            case .general: return .secondary
-            case .backup, .libraries: return DS.ColorToken.brand
-            case .encryption: return DS.ColorToken.verified
-            case .memories: return .orange
-            case .locked: return .indigo
-            case .storage, .saveAll, .secondCopy, .export: return .blue
-            case .logs, .about: return .secondary
-            }
-        }
+    enum SettingsTab: Hashable {
+        case general, backup, libraries, storage, diagnostics
     }
 
     var body: some View {
-        NavigationSplitView {
-            List(selection: $selectedPane) {
-                Section("Account & Backup") {
-                    paneRow(.general)
-                    paneRow(.backup)
-                    if app.onboardingComplete {
-                        paneRow(.libraries)
-                        if AppEnvironment.shared.library.isEncrypted {
-                            paneRow(.encryption)
+        TabView(selection: $selectedTab) {
+            MacGeneralSettings()
+                .tabItem { Label("General", systemImage: "gearshape") }
+                .tag(SettingsTab.general)
+
+            MacBackupSettingsTab()
+                .tabItem { Label("Backup", systemImage: "icloud.and.arrow.up") }
+                .tag(SettingsTab.backup)
+
+            MacLibrariesSettingsTab()
+                .tabItem { Label("Libraries", systemImage: "photo.stack") }
+                .tag(SettingsTab.libraries)
+
+            MacStorageSettingsTab()
+                .tabItem { Label("Storage", systemImage: "internaldrive") }
+                .tag(SettingsTab.storage)
+
+            MacDiagnosticsSettingsTab()
+                .tabItem { Label("Logs", systemImage: "doc.text.magnifyingglass") }
+                .tag(SettingsTab.diagnostics)
+        }
+        .frame(width: 680, height: 540)
+    }
+}
+
+private struct MacSubTabBar<Tab: Hashable & Identifiable>: View {
+    let tabs: [(tab: Tab, title: String)]
+    @Binding var selection: Tab
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("", selection: $selection) {
+                ForEach(tabs, id: \.tab) { item in
+                    Text(item.title).tag(item.tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(maxWidth: 420)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            Divider()
+        }
+    }
+}
+
+private struct MacBackupSettingsTab: View {
+    private enum SubTab: String, Identifiable, Hashable {
+        case options, secondCopy
+        var id: String { rawValue }
+    }
+    @State private var subTab: SubTab = .options
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if ProStore.offered {
+                MacSubTabBar(tabs: [(.options, "Backup"), (.secondCopy, "Second Copy")], selection: $subTab)
+            }
+            switch subTab {
+            case .options:
+                NavigationStack { BackupOptionsView().formStyle(.grouped) }
+            case .secondCopy:
+                MacSecondCopyView()
+            }
+        }
+    }
+}
+
+private struct MacLibrariesSettingsTab: View {
+    @EnvironmentObject private var app: AppModel
+    private enum SubTab: String, Identifiable, Hashable {
+        case libraries, encryption, memories, locked
+        var id: String { rawValue }
+    }
+    @State private var subTab: SubTab = .libraries
+
+    private var availableTabs: [(tab: SubTab, title: String)] {
+        var list: [(SubTab, String)] = []
+        if app.onboardingComplete {
+            list.append((.libraries, "Libraries"))
+            if AppEnvironment.shared.library.isEncrypted {
+                list.append((.encryption, "Encryption"))
+            }
+        }
+        list.append((.memories, "Memories"))
+        if ProStore.offered {
+            list.append((.locked, "Locked Folder"))
+        }
+        return list
+    }
+
+    var body: some View {
+        let tabs = availableTabs
+        let active = tabs.contains(where: { $0.tab == subTab }) ? subTab : (tabs.first?.tab ?? .memories)
+        VStack(spacing: 0) {
+            if tabs.count > 1 {
+                MacSubTabBar(tabs: tabs, selection: Binding(get: { active }, set: { subTab = $0 }))
+            }
+            switch active {
+            case .libraries:
+                NavigationStack { LibrarySettingsView() }
+            case .encryption:
+                NavigationStack { EncryptionSettingsView().formStyle(.grouped) }
+            case .memories:
+                MemoriesSettingsView()
+            case .locked:
+                LockedFolderSettingsView().formStyle(.grouped)
+            }
+        }
+    }
+}
+
+private struct MacStorageSettingsTab: View {
+    @EnvironmentObject private var app: AppModel
+    private enum SubTab: String, Identifiable, Hashable {
+        case cache, saveAll, export
+        var id: String { rawValue }
+    }
+    @State private var subTab: SubTab = .cache
+
+    private var availableTabs: [(tab: SubTab, title: String)] {
+        var list: [(SubTab, String)] = [(.cache, "Cache")]
+        if app.onboardingComplete {
+            list.append((.saveAll, "Save All to Photos"))
+            list.append((.export, "Export"))
+        }
+        return list
+    }
+
+    var body: some View {
+        let tabs = availableTabs
+        let active = tabs.contains(where: { $0.tab == subTab }) ? subTab : .cache
+        VStack(spacing: 0) {
+            if tabs.count > 1 {
+                MacSubTabBar(tabs: tabs, selection: Binding(get: { active }, set: { subTab = $0 }))
+            }
+            switch active {
+            case .cache:
+                StorageSettingsView().formStyle(.grouped)
+            case .saveAll:
+                NavigationStack { SaveAllToPhotosView().formStyle(.grouped) }
+            case .export:
+                ExportLibraryView().formStyle(.grouped)
+            }
+        }
+    }
+}
+
+private struct MacDiagnosticsSettingsTab: View {
+    private enum SubTab: String, Identifiable, Hashable {
+        case logs, about
+        var id: String { rawValue }
+    }
+    @State private var subTab: SubTab = .logs
+
+    var body: some View {
+        VStack(spacing: 0) {
+            MacSubTabBar(tabs: [(.logs, "Logs"), (.about, "About")], selection: $subTab)
+            switch subTab {
+            case .logs:
+                MacLogsView()
+            case .about:
+                NavigationStack { AboutView() }
+            }
+        }
+    }
+}
+
+/// Native macOS diagnostics log viewer with a fixed top control bar (no overlapping floating pills)
+/// and a selectable SF Mono console view.
+private struct MacLogsView: View {
+    @State private var days: [AppLog.LogDay] = []
+    @State private var selectedDay: String? = nil
+    @State private var initialized = false
+    @State private var chunks: [String] = []
+    @State private var copied = false
+
+    private var selectedLabel: String {
+        if let selectedDay, let day = days.first(where: { $0.dateString == selectedDay }) {
+            return "\(day.dateString) · \(Format.bytes(day.bytes))"
+        }
+        let totalBytes = days.reduce(Int64(0)) { $0 + $1.bytes }
+        return "All (\(days.count) \(days.count == 1 ? "day" : "days")) · \(Format.bytes(totalBytes))"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                if !days.isEmpty {
+                    Menu {
+                        ForEach(days) { day in
+                            Button {
+                                selectedDay = day.dateString
+                            } label: {
+                                if selectedDay == day.dateString {
+                                    Label("\(day.dateString) (\(Format.bytes(day.bytes)))", systemImage: "checkmark")
+                                } else {
+                                    Text("\(day.dateString) (\(Format.bytes(day.bytes)))")
+                                }
+                            }
+                        }
+                        if days.count > 1 {
+                            Divider()
+                            Button {
+                                selectedDay = nil
+                            } label: {
+                                if selectedDay == nil {
+                                    Label("All (\(days.count) days)", systemImage: "checkmark")
+                                } else {
+                                    Text("All (\(days.count) days)")
+                                }
+                            }
+                        }
+                    } label: {
+                        Label(selectedLabel, systemImage: "calendar")
+                    }
+                    .controlSize(.small)
+                } else {
+                    Text("No logs yet")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                Button {
+                    let text = chunks.joined(separator: "\n")
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                    copied = true
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        copied = false
+                    }
+                } label: {
+                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                }
+                .controlSize(.small)
+                .disabled(chunks.isEmpty)
+
+                Button {
+                    Task {
+                        let url = await Task.detached(priority: .userInitiated) {
+                            AppLog.shared.exportFile(day: nil)
+                        }.value
+                        if let url {
+                            NSWorkspace.shared.activateFileViewerSelecting([url])
                         }
                     }
+                } label: {
+                    Label("Show in Finder", systemImage: "folder")
                 }
-                Section("Library & Data") {
-                    paneRow(.memories)
-                    if ProStore.offered {
-                        paneRow(.locked)
-                    }
-                    paneRow(.storage)
-                    if app.onboardingComplete {
-                        paneRow(.saveAll)
-                    }
-                    if ProStore.offered {
-                        paneRow(.secondCopy)
-                    }
-                    if app.onboardingComplete {
-                        paneRow(.export)
-                    }
+                .controlSize(.small)
+                .disabled(days.isEmpty && chunks.isEmpty)
+
+                Button(role: .destructive) {
+                    AppLog.shared.clear()
+                    days = []
+                    selectedDay = nil
+                    chunks = []
+                } label: {
+                    Image(systemName: "trash")
                 }
-                Section("Diagnostics") {
-                    paneRow(.logs)
-                    paneRow(.about)
+                .controlSize(.small)
+                .disabled(days.isEmpty && chunks.isEmpty)
+                .help("Clear logs")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(.bar)
+
+            Divider()
+
+            ScrollView {
+                if chunks.isEmpty {
+                    Text("No log entries yet.")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                } else {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(chunks.enumerated()), id: \.offset) { _, block in
+                            Text(block)
+                                .font(.system(size: 11, design: .monospaced))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .padding(14)
                 }
             }
-            .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 185, ideal: 205, max: 235)
-        } detail: {
-            detailView(for: selectedPane ?? .general)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(nsColor: .textBackgroundColor))
         }
-        .frame(width: 780, height: 560)
-        .onChange(of: app.onboardingComplete) { _, connected in
-            if !connected, [.libraries, .encryption, .saveAll, .export].contains(selectedPane) {
-                selectedPane = .general
+        .task {
+            let loadedDays = await Task.detached(priority: .userInitiated) { AppLog.shared.availableDays() }.value
+            days = loadedDays
+            if !initialized {
+                selectedDay = loadedDays.first?.dateString
+                initialized = true
             }
+            await reloadSelected()
+        }
+        .onChange(of: selectedDay) { _, _ in
+            Task { await reloadSelected() }
         }
     }
 
-    private func paneRow(_ pane: SettingsPane) -> some View {
-        Label {
-            Text(pane.title)
-        } icon: {
-            Image(systemName: pane.symbol)
-                .foregroundStyle(pane.tint)
-        }
-        .tag(pane)
-    }
-
-    @ViewBuilder
-    private func detailView(for pane: SettingsPane) -> some View {
-        switch pane {
-        case .general:
-            MacGeneralSettings()
-        case .backup:
-            NavigationStack { BackupOptionsView().formStyle(.grouped) }
-        case .libraries:
-            NavigationStack { LibrarySettingsView() }
-        case .encryption:
-            NavigationStack { EncryptionSettingsView().formStyle(.grouped) }
-        case .memories:
-            MemoriesSettingsView()
-        case .locked:
-            LockedFolderSettingsView().formStyle(.grouped)
-        case .storage:
-            StorageSettingsView().formStyle(.grouped)
-        case .saveAll:
-            NavigationStack { SaveAllToPhotosView().formStyle(.grouped) }
-        case .secondCopy:
-            MacSecondCopyView()
-        case .export:
-            ExportLibraryView().formStyle(.grouped)
-        case .logs:
-            NavigationStack { LogsView() }
-        case .about:
-            NavigationStack { AboutView() }
-        }
+    private func reloadSelected() async {
+        let day = selectedDay
+        let blocks = await Task.detached(priority: .userInitiated) {
+            let text = AppLog.shared.contents(day: day)
+            guard !text.isEmpty else { return [String]() }
+            let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+            let strideSize = 80
+            var out: [String] = []
+            out.reserveCapacity((lines.count + strideSize - 1) / strideSize)
+            var i = 0
+            while i < lines.count {
+                let end = min(i + strideSize, lines.count)
+                out.append(lines[i..<end].joined(separator: "\n"))
+                i = end
+            }
+            return out
+        }.value
+        chunks = blocks
     }
 }
 
