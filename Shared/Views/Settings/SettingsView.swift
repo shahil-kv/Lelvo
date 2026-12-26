@@ -1326,6 +1326,7 @@ struct StorageSettingsView: View {
     @AppStorage(Prefs.Key.cacheCapMB) private var cacheCapMB = 1000
     @AppStorage(Prefs.Key.thumbnailCacheMB) private var thumbnailCacheMB = 300
     @State private var usage: CloudMediaService.CacheUsage?
+    @State private var aiModelBytes: Int64 = 0
     @State private var mediaBreakdown: MediaBreakdown?
     @State private var clearing = false
     private var env: AppEnvironment { AppEnvironment.shared }
@@ -1405,6 +1406,9 @@ struct StorageSettingsView: View {
                 if let staging = usage?.staging, staging > 0 {
                     LabeledContent("Temporary upload files", value: Format.bytes(staging))
                 }
+                if aiModelBytes > 0 {
+                    LabeledContent("On-device AI models", value: Format.bytes(aiModelBytes))
+                }
                 Button(clearing ? "Clearing…" : "Clear", role: .destructive) {
                     clearing = true
                     Task {
@@ -1439,6 +1443,7 @@ struct StorageSettingsView: View {
     private func refresh() {
         Task.detached {
             let u = AppEnvironment.shared.media.cacheUsage
+            let modelBytes = await MainActor.run { SemanticModelManager.shared.installedBytes() }
             let items = (try? AppEnvironment.shared.store.items(status: .backedUp)) ?? []
             var pBytes: Int64 = 0, vBytes: Int64 = 0, lBytes: Int64 = 0
             var pCount = 0, vCount = 0, lCount = 0
@@ -1458,6 +1463,7 @@ struct StorageSettingsView: View {
             )
             await MainActor.run {
                 usage = u
+                aiModelBytes = modelBytes
                 mediaBreakdown = breakdown
             }
         }

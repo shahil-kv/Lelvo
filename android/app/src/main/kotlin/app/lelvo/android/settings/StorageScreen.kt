@@ -30,6 +30,7 @@ internal fun StorageScreen(app: LelvoApp, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var usage by remember { mutableStateOf<CloudMedia.Usage?>(null) }
+    var aiModelBytes by remember { mutableStateOf(0L) }
     var mediaBreakdown by remember { mutableStateOf<Triple<Pair<Int, Long>, Pair<Int, Long>, Pair<Int, Long>>?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     var mediaMB by remember { mutableIntStateOf(app.prefs.cacheCapMB) }
@@ -38,6 +39,7 @@ internal fun StorageScreen(app: LelvoApp, onBack: () -> Unit) {
     var clearing by remember { mutableStateOf(false) }
     LaunchedEffect(refresh) {
         usage = withContext(Dispatchers.IO) { app.media.usage() }
+        aiModelBytes = withContext(Dispatchers.IO) { app.semanticSearch.models.installedBytes() }
         mediaBreakdown = withContext(Dispatchers.IO) {
             val items = app.store.items(ItemStatus.BackedUp)
             var vCount = 0; var vBytes = 0L
@@ -75,6 +77,9 @@ internal fun StorageScreen(app: LelvoApp, onBack: () -> Unit) {
         SettingRow("Thumbnails", size { it.thumbnails })
         SettingRow("Viewed photos", size { it.originals })
         SettingRow(app.library.words.cachedFilesLabel, size { it.telegram })
+        if (aiModelBytes > 0L) {
+            SettingRow("On-device AI models", bytesText(context, aiModelBytes))
+        }
         SettingRow("Clear", if (clearing) "Clearing…" else null, destructive = true, enabled = !clearing) {
             clearing = true
             scope.launch {

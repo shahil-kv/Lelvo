@@ -196,16 +196,20 @@ final class SearchModel: ObservableObject {
             let (freeHits, fullHits) = await Task.detached(priority: .userInitiated) {
                 isPlus ? ([], full.search(text)) : (free.search(text), full.search(text))
             }.value
+            let semanticHits = SemanticSearchService.shared.isReady
+                ? await SemanticSearchService.shared.search(query: text)
+                : []
             guard !Task.isCancelled, text == query else { return }
-            if isPlus {
-                let set = Set(fullHits)
-                if set != results { results = set }
-                needsPlusForQuery = false
-            } else {
-                let set = Set(freeHits)
-                if set != results { results = set }
-                needsPlusForQuery = PlusStore.offered && freeHits.isEmpty && !fullHits.isEmpty
-            }
+            let ranked = HybridSearchRanker.rank(
+                freeHits: freeHits,
+                plusLayer1Hits: fullHits,
+                semanticHits: semanticHits,
+                isPlus: isPlus,
+                plusOffered: PlusStore.offered
+            )
+            let set = Set(ranked.orderedKeys)
+            if set != results { results = set }
+            needsPlusForQuery = ranked.needsPlusForQuery
             isPending = false
         }
     }

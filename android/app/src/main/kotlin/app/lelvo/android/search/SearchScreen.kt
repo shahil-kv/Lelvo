@@ -75,6 +75,7 @@ import app.lelvo.core.index.GalleryEntry
 import app.lelvo.core.index.GalleryFilter
 import app.lelvo.core.search.SearchCorpus
 import app.lelvo.core.search.SearchIndex
+import app.lelvo.core.search.HybridSearchRanker
 import app.lelvo.core.search.SearchMatcher
 import app.lelvo.core.support.AppLog
 import kotlinx.coroutines.Dispatchers
@@ -172,8 +173,15 @@ fun SearchScreen(
         value = withContext(Dispatchers.Default) {
             val freeHits = d.free.search(text)
             val fullHits = d.full.search(text)
-            if (isPlus) Found(text, fullHits.toHashSet())
-            else Found(text, freeHits.toHashSet(), needsPlus = PlusStore.OFFERED && freeHits.isEmpty() && fullHits.isNotEmpty())
+            val semanticHits = if (app.semanticSearch.isReady) app.semanticSearch.search(text) else emptyList()
+            val ranked = HybridSearchRanker.rank(
+                freeHits = freeHits,
+                plusLayer1Hits = fullHits,
+                semanticHits = semanticHits,
+                isPlus = isPlus,
+                plusOffered = PlusStore.OFFERED,
+            )
+            Found(text, ranked.orderedKeys.toHashSet(), needsPlus = ranked.needsPlusForQuery)
         }
     }
     val focus = LocalFocusManager.current

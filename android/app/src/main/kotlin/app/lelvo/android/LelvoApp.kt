@@ -44,6 +44,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
     lateinit var prefs: Prefs private set
     lateinit var plus: app.lelvo.data.PlusStore private set
     lateinit var multiCopy: app.lelvo.data.MultiCopyService private set
+    lateinit var semanticSearch: app.lelvo.data.SemanticSearchService private set
     lateinit var lockedFolder: app.lelvo.data.LockedFolderStore private set
     lateinit var files: TdFiles private set
     lateinit var scanner: LibraryScanner private set
@@ -143,6 +144,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             hadItems = { kotlinx.coroutines.runBlocking { runCatching { store.hasBackedUpOrTrashed() }.getOrDefault(true) } },
         )
         multiCopy = app.lelvo.data.MultiCopyService(this, library, store, plus, drive) { storage.current() }
+        semanticSearch = app.lelvo.data.SemanticSearchService(this, store, plus)
         scanner = LibraryScanner(files, library, store, telegram, storage).also { scanner ->
             scanner.onMetaApplied = {
                 kotlinx.coroutines.MainScope().launch(Dispatchers.IO) {
