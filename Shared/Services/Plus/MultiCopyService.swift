@@ -62,13 +62,28 @@ final class MultiCopyService: ObservableObject {
         return MultiCopyPlan.effectiveState(for: secondary, isPlus: PlusStore.shared.isPlus) != .pausedByExpiration
     }
 
+    /// Loads confirmed secondary part counts once for a Free Up Space pass (AGENTS.md Rule 1).
+    /// Returns `nil` when no active second copy is configured (so Free Up Space is not gated).
+    nonisolated static func activeSecondaryPartCounts(primaryKey: String, isPlus: Bool) -> [String: Int]? {
+        guard isPlus else { return nil }
+        guard let data = Prefs.defaults.data(forKey: destPrefix + primaryKey),
+              let dest = try? JSONDecoder().decode(CopyDestination.self, from: data),
+              MultiCopyPlan.effectiveState(for: dest, isPlus: isPlus) != .pausedByExpiration else {
+            return nil
+        }
+        let map = loadLedger(for: primaryKey)
+        var counts: [String: Int] = [:]
+        counts.reserveCapacity(map.count)
+        for (itemId, parts) in map where !parts.isEmpty {
+            counts[itemId] = Set(parts.map(\.partIndex)).count
+        }
+        return counts
+    }
+
     /// Free Up Space safety gate (AGENTS.md Rule 1): when an active second copy is configured,
-    /// an item is eligible for local removal only after both destinations have confirmed it.
-    nonisolated func isProtectedForFreeUpSpace(itemId: String, primaryKey: String, isPlus: Bool) -> Bool {
-        guard isPlus else { return true }
-        guard Prefs.defaults.data(forKey: Self.destPrefix + primaryKey) != nil else { return true }
-        let map = Self.loadLedger(for: primaryKey)
-        return !(map[itemId]?.isEmpty ?? true)
+    /// an item is eligible for local removal only after both destinations have confirmed every part.
+    nonisolated static func expectedPartCount(for item: MediaItem) -> Int {
+        max(primaryParts(of: item).count, 1)
     }
 
     func reloadForCurrentLibrary() {

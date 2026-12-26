@@ -10,6 +10,7 @@ import app.lelvo.core.storage.StorageProvider
 import app.lelvo.core.support.AppLog
 import app.lelvo.core.support.StorageWords
 import app.lelvo.data.LibraryScanner
+import app.lelvo.data.MultiCopyService
 import app.lelvo.data.index.LibraryStore
 import app.lelvo.data.storage.ActiveStorage
 import kotlinx.coroutines.Dispatchers
@@ -24,12 +25,16 @@ class FreeUpSpaceService(
     private val scanner: LibraryScanner,
     private val storage: ActiveStorage,
     private val phone: PhoneFiles,
+    private val multiCopy: MultiCopyService? = null,
 ) {
     /** Backed-up items still on the phone and unchanged since their backup. */
     suspend fun candidates(): List<LibraryItem> = withContext(Dispatchers.IO) {
         val items = store.items(ItemStatus.BackedUp).filter(FreeUpSpace::isFreeUpOffer)
         val files = phone.files(items.mapNotNull { it.localId })
-        items.filter { item -> files[item.localId]?.let { !FreeUpSpace.mayHaveChanged(item, it.size, it.modifiedAt) } ?: false }
+        items.filter { item ->
+            val multiCopyOk = multiCopy?.isProtectedForFreeUpSpace(item) ?: true
+            multiCopyOk && (files[item.localId]?.let { !FreeUpSpace.mayHaveChanged(item, it.size, it.modifiedAt) } ?: false)
+        }
     }
 
     /** Checks in storage that every required part is still there with its recorded size; stamps `verifiedAt` if so. */
@@ -77,6 +82,7 @@ class FreeUpSpaceService(
         }
         current.filter { item ->
             FreeUpSpace.isCandidate(item) && FreeUpSpace.isFreshlyVerified(item, now) &&
+                (multiCopy?.isProtectedForFreeUpSpace(item) ?: true) &&
                 files[item.localId]?.let { !FreeUpSpace.mayHaveChanged(item, it.size, it.modifiedAt) } == true &&
                 // Checked in storage again right now: a check from earlier today isn't enough to delete on.
                 verify(item, known)

@@ -125,7 +125,6 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         // A run that never wrote its record was ended with the process (Android's kill, a force stop): count it.
         prefs.recordKilledRuns().takeIf { it > 0 }?.let { AppLog.info("Backup runs ended with the last process: $it") }
         plus = app.lelvo.data.PlusStore(this, isDebugBuild = BuildConfig.DEBUG)
-        multiCopy = app.lelvo.data.MultiCopyService(this, library, store, plus)
         lockedFolder = app.lelvo.data.LockedFolderStore(this).also { it.reloadForLibrary(library.location?.key) }
         files = TdFiles(telegram)
         uploads = app.lelvo.telegram.TdUploads(telegram, files)
@@ -143,6 +142,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             // Bug #9: one COUNT query; if the index can't say, assume it had items so an empty listing never wipes it.
             hadItems = { kotlinx.coroutines.runBlocking { runCatching { store.hasBackedUpOrTrashed() }.getOrDefault(true) } },
         )
+        multiCopy = app.lelvo.data.MultiCopyService(this, library, store, plus, drive) { storage.current() }
         scanner = LibraryScanner(files, library, store, telegram, storage).also { scanner ->
             scanner.onMetaApplied = {
                 kotlinx.coroutines.MainScope().launch(Dispatchers.IO) {
@@ -166,7 +166,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         search = app.lelvo.data.search.SearchService(this, store, photos)
         backup = app.lelvo.data.backup.BackupEngine(this, store, library, scanner, uploads, storage, photos, linker, prefs, reader)
         search.isBackupRunning = { backup.isRunning }
-        freeUpSpace = app.lelvo.data.backup.FreeUpSpaceService(store, scanner, storage, backup.phone)
+        freeUpSpace = app.lelvo.data.backup.FreeUpSpaceService(store, scanner, storage, backup.phone, multiCopy)
         duplicates = app.lelvo.data.backup.Duplicates(store, scanner, storage, backup.phone)
         similar = app.lelvo.data.backup.SimilarPhotosService(this, store, photos, media)
         smartCleanup = app.lelvo.data.backup.SmartCleanupService(this)

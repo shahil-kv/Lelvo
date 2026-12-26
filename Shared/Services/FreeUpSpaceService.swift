@@ -29,11 +29,12 @@ final class FreeUpSpaceService: @unchecked Sendable {
         }
         let assets = env.photos.assets(localIdentifiers: items.compactMap(\.localIdentifier))
         let primaryKey = env.library.location?.key ?? "default"
-        let isPlusActive = PlusStore.isPlusSnapshot
+        let secondaryCounts = MultiCopyService.activeSecondaryPartCounts(primaryKey: primaryKey, isPlus: PlusStore.isPlusSnapshot)
         return items.filter { item in
             guard let id = item.localIdentifier, let asset = assets[id] else { return false }
-            guard MultiCopyService.shared.isProtectedForFreeUpSpace(itemId: item.id, primaryKey: primaryKey, isPlus: isPlusActive) else {
-                return false
+            if let secondaryCounts {
+                let confirmed = secondaryCounts[item.id] ?? 0
+                guard confirmed >= MultiCopyService.expectedPartCount(for: item) else { return false }
             }
             return !hasUnbackedChanges(item, asset: asset)
         }

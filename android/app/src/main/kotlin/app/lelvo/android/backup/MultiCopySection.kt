@@ -1,5 +1,8 @@
 package app.lelvo.android.backup
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -52,6 +55,7 @@ import app.lelvo.core.backup.CopyDestinationState
 import app.lelvo.core.backup.MultiCopyPlan
 import app.lelvo.core.onboarding.StorageKind
 import app.lelvo.data.PlusFeature
+import app.lelvo.data.storage.DriveSignInStep
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
@@ -298,12 +302,19 @@ private fun DestinationRow(
 private fun AddSecondCopySheet(app: LelvoApp, onDismiss: () -> Unit) {
     val state by app.multiCopy.state.collectAsState()
     val palette = Lelvo.colors
-    val candidateKind = if (state.primary?.location?.kind == StorageKind.OwnCloud) StorageKind.Telegram else StorageKind.OwnCloud
-    val candidateTitle = if (candidateKind == StorageKind.OwnCloud) "Google Drive" else "Telegram Library"
-    val candidateSubtitle = if (candidateKind == StorageKind.OwnCloud) {
-        "Uses drive.file — Lelvo only sees its own encrypted folder."
-    } else {
-        "Mirrors encrypted parts to a private channel in your Telegram account."
+    val scope = rememberCoroutineScope()
+    val primaryIsTelegram = state.primary?.location?.kind == StorageKind.Telegram
+
+    val consentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        scope.launch {
+            if (app.drive.handleConsentResult(result.data)) {
+                if (app.multiCopy.finishConnectGoogleDriveSecondCopy()) {
+                    onDismiss()
+                }
+            }
+        }
     }
 
     ModalBottomSheet(
@@ -319,20 +330,35 @@ private fun AddSecondCopySheet(app: LelvoApp, onDismiss: () -> Unit) {
         ) {
             Text("Add Second Copy", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
 
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = palette.surfaceContainer,
-                border = BorderStroke(0.75.dp, palette.hairline),
-            ) {
-                DestinationRow(
-                    icon = if (candidateKind == StorageKind.OwnCloud) R.drawable.ic_folder else R.drawable.ic_cloud_done,
-                    iconTint = palette.accent,
-                    iconBg = palette.accentSoft,
-                    title = candidateTitle,
-                    subtitle = candidateSubtitle,
-                    badgeText = "Ready",
-                    badgeTint = palette.green,
-                )
+            if (primaryIsTelegram) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = palette.surfaceContainer,
+                    border = BorderStroke(0.75.dp, palette.hairline),
+                ) {
+                    DestinationRow(
+                        icon = R.drawable.ic_folder,
+                        iconTint = palette.accent,
+                        iconBg = palette.accentSoft,
+                        title = "Google Drive",
+                        subtitle = "Uses drive.file — Lelvo only sees its own encrypted folder.",
+                        badgeText = if (app.drive.isAvailable) "Ready" else "Unavailable",
+                        badgeTint = if (app.drive.isAvailable) palette.green else palette.secondary,
+                    )
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = palette.surfaceContainer,
+                    border = BorderStroke(0.75.dp, palette.hairline),
+                ) {
+                    Text(
+                        "Second-copy mirroring to Google Drive is available when your primary library is on Telegram.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp),
+                    )
+                }
             }
 
             Surface(
@@ -352,17 +378,27 @@ private fun AddSecondCopySheet(app: LelvoApp, onDismiss: () -> Unit) {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = palette.red)
             }
 
-            Button(
-                onClick = {
-                    app.multiCopy.attachSecondary(candidateKind)
-                    onDismiss()
-                },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-            ) {
-                Text("Connect $candidateTitle & Start Mirroring")
+            if (primaryIsTelegram) {
+                Button(
+                    onClick = {
+                        scope.launch {
+                            when (val step = app.multiCopy.beginConnectGoogleDriveSecondCopy()) {
+                                DriveSignInStep.SignedIn -> onDismiss()
+                                is DriveSignInStep.NeedsConsent -> {
+                                    consentLauncher.launch(IntentSenderRequest.Builder(step.intentSender).build())
+                                }
+                                null -> Unit
+                            }
+                        }
+                    },
+                    enabled = !state.isConnecting && app.drive.isAvailable,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                ) {
+                    Text(if (state.isConnecting) "Connecting Google Drive…" else "Connect Google Drive & Start Mirroring")
+                }
             }
         }
     }
@@ -375,6 +411,17 @@ private fun IntegrityAuditSheet(app: LelvoApp, onDismiss: () -> Unit) {
     val palette = Lelvo.colors
     val scope = rememberCoroutineScope()
     var confirmDisconnect by remember { mutableStateOf(false) }
+
+    val reconnectLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        scope.launch {
+            if (app.drive.handleConsentResult(result.data)) {
+                app.multiCopy.markSecondaryReconnected()
+                app.multiCopy.runIntegrityAudit()
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (state.lastAuditReport == null) {
@@ -395,6 +442,28 @@ private fun IntegrityAuditSheet(app: LelvoApp, onDismiss: () -> Unit) {
         ) {
             Text("Integrity Check", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
 
+            if (state.secondary?.state == CopyDestinationState.NEEDS_RECONNECT) {
+                Button(
+                    onClick = {
+                        scope.launch {
+                            when (val step = app.drive.authorizeInteractive()) {
+                                DriveSignInStep.SignedIn -> {
+                                    app.multiCopy.markSecondaryReconnected()
+                                    app.multiCopy.runIntegrityAudit()
+                                }
+                                is DriveSignInStep.NeedsConsent -> {
+                                    reconnectLauncher.launch(IntentSenderRequest.Builder(step.intentSender).build())
+                                }
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Reconnect Google Drive")
+                }
+            }
+
             val report = state.lastAuditReport
             if (report != null) {
                 Surface(
@@ -414,14 +483,23 @@ private fun IntegrityAuditSheet(app: LelvoApp, onDismiss: () -> Unit) {
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        if (report.repairActions.isNotEmpty()) {
+                        val progress = state.mirrorProgress
+                        if (state.isRepairing && progress != null) {
+                            OutlinedButton(
+                                onClick = { app.multiCopy.stopMirroring() },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Pause mirroring (${progress.first} / ${progress.second})")
+                            }
+                        } else if (report.repairActions.isNotEmpty()) {
                             Button(
                                 onClick = { scope.launch { app.multiCopy.repairMissingParts() } },
                                 enabled = !state.isRepairing,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(if (state.isRepairing) "Repairing…" else "Repair ${"%,d".format(report.repairActions.size)} items from healthy copy")
+                                Text("Repair ${"%,d".format(report.repairActions.size)} items from healthy copy")
                             }
                         }
                     }
