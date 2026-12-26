@@ -230,8 +230,11 @@ struct ViewerView: View {
                                 transferTask = Task { await shareCurrent(stripLocation: true) }
                             }
                         }
-                        Button("Create Encrypted Link", systemImage: "link.badge.plus") {
-                            showCreateShareLink = true
+                        if StorageCapabilities.forKind(AppEnvironment.shared.library.location?.kind ?? .telegram).supportsPublicShareLinks
+                            || GoogleSignIn.isSignedIn {
+                            Button("Create Encrypted Link", systemImage: "link.badge.plus") {
+                                showCreateShareLink = true
+                            }
                         }
                         Button("Copy", systemImage: "doc.on.clipboard") {
                             transferTask = Task { await copyCurrent() }

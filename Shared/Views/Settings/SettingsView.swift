@@ -133,8 +133,14 @@ struct SettingsView: View {
                     }
                     if app.onboardingComplete {
                         if PlusStore.offered {
-                            NavigationLink { ShareLinksView() } label: {
-                                ToolLabel("Share links", symbol: "link", tint: DS.ColorToken.brand)
+                            let caps = StorageCapabilities.forKind(AppEnvironment.shared.library.location?.kind ?? .telegram)
+                            if caps.supportsPublicShareLinks || GoogleSignIn.isSignedIn || !ShareLinkService.shared.activeLinks.isEmpty {
+                                NavigationLink { ShareLinksView() } label: {
+                                    ToolLabel("Share links", symbol: "link", tint: DS.ColorToken.brand)
+                                }
+                            }
+                            NavigationLink { PeopleView() } label: {
+                                ToolLabel("People & Pets", symbol: "person.2", tint: .indigo)
                             }
                         }
                         NavigationLink { ExportLibraryView() } label: {

@@ -77,6 +77,8 @@ import app.lelvo.core.index.ItemKind
 import app.lelvo.core.video.hasFastVersion
 import app.lelvo.core.index.ItemStatus
 import app.lelvo.core.index.PhoneAsset
+import app.lelvo.core.onboarding.StorageKind
+import app.lelvo.core.storage.StorageCapabilities
 import app.lelvo.core.support.AppLog
 import app.lelvo.data.DemoMode
 import app.lelvo.data.media.MediaException
@@ -245,6 +247,7 @@ fun ViewerScreen(items: List<GalleryEntry>, start: Int, onClose: () -> Unit) {
         AnimatedVisibility(chrome && !draggingDown && current != null, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter)) {
             val entry = current ?: return@AnimatedVisibility
             val locked = app.lockedFolder.hidesFromTimeline(entry)
+            val caps = StorageCapabilities.forKind(app.library.location?.kind ?: StorageKind.Telegram)
             TopBar(
                 entry, favorite = favorites[entry.id] ?: entry.isFavorite, locked = locked, onClose = onClose,
                 onFavorite = { actions.favorite(listOf(entry), !(favorites[entry.id] ?: entry.isFavorite)) },
@@ -252,7 +255,7 @@ fun ViewerScreen(items: List<GalleryEntry>, start: Int, onClose: () -> Unit) {
                 onCopy = { copy(entry) },
                 onShareOriginal = if (!locked && canShareOriginal(entry)) ({ share(entry, original = true) }) else null,
                 onSafeShare = if (!locked && !entry.isVideo) ({ safeShare(entry) }) else null,
-                onCreateLink = if (!locked) ({ showCreateLink = true }) else null,
+                onCreateLink = if (!locked && caps.supportsPublicShareLinks) ({ showCreateLink = true }) else null,
                 quality = video?.takeIf { it.first == entry.id && (it.second.hasFast || it.second.canMakeFast) }?.second,
             )
         }

@@ -216,6 +216,10 @@ Status: `[x]` shipped & verified · `[~]` partial code exists · `[ ]` not start
 
 ## 7. Session Log
 
+- **2026-12-26 (3-Tier Collaborative Album Crypto + Provider-Aware Capabilities):**
+  - Added cross-platform `StorageCapabilities` (Telegram vs Drive/S3 feature matrix: `supportsPublicShareLinks`, `supportsCollaborativeAlbums`, `supportsSystemBackgroundUploads`, `supportsMultiCopy`) and Ente-style 3-tier `SharedAlbumCrypto` (`masterKey` → `albumKey` wrapped for owner + **X25519 ECDH + HKDF-SHA256 + AES-256-GCM** partner key exchange → per-item HKDF keys; strictly rejects Telegram) in Swift (`Packages/LelvoCore`) & Kotlin (`android/core`) with unit tests.
+  - Made `Create Encrypted Link` & `Share links` provider-aware in iOS `ViewerView.swift`, `SettingsView.swift`, and Android `ViewerScreen.kt`, and added `People & Pets` navigation link in `SettingsView.swift`.
+  - Verified: Swift Core (755/755), iOS & macOS **BUILD SUCCEEDED**, Android `:core:test` (430/430) + `:data:testDebugUnitTest` + `:app:assembleDebug` **BUILD SUCCESSFUL**.
 - **2026-12-26 (Full Plus UI Wiring — Background Uploads, Safe Share, Create Link, Selective Rules, People, EXIF Editor & S3 Transport):**
   - Wired `BackgroundDriveTransport` & `BackgroundS3Transport` (`URLSessionConfiguration.background` / `nsurlsessiond` with live send progress) into `GoogleSignIn.transport`, `S3Provider.put` (`sendFile`), and `AppEnvironment.s3Provider()`.
   - Wired **Safe Share (No Metadata)** (`SafeShareService`) and **Create Encrypted Link** (`CreateShareLinkSheet` / `CreateEncryptedLinkDialog`) into iOS `ViewerView` and Android `ViewerScreen` + `ItemActions.kt`.
