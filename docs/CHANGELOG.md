@@ -4,6 +4,11 @@ What's new in Lelvo for iPhone, Mac and Android, newest first. Get Lelvo on the
 [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone, or download Mac and Android builds
 from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
+## 1.5.4, 2026-12-26
+
+- **Faster cloud video playback & no more quality fallback loops (iPhone, iPad, Mac & Android):** stops grid video preloading from restarting while a viewer is open so tapped videos don't wait behind off-screen preloads, prevents a failed fast version from bouncing back and stalling playback on iOS, macOS, and Android, and raises Google Drive HTTP connection concurrency from 6 to 16.
+- **Instant cloud thumbnails after relaunch (iPhone, iPad & Mac):** checks the local disk thumbnail cache on the fast path during relaunch and scrolling instead of RAM only, and raises parallel cloud thumbnail loading from 8 to 12.
+
 ## 1.5.3, 2026-12-26
 
 - **Nested Apple Photos folders & cross-device folder sync (iPhone, iPad & Mac):** preserves your Apple Photos folder hierarchy (`2017 → chicago`, `2017 → Europe → Italy`) as expandable folders in the macOS sidebar and nested folder cards in iPhone Collections, and syncs folder paths in Format 1 cloud metadata so your folder structure survives Free Up Space and restores cleanly on your other devices without album name collisions.

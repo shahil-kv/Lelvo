@@ -736,6 +736,8 @@ public final class URLSessionDriveTransport: DriveTransport, @unchecked Sendable
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.waitsForConnectivity = false
+        // Default 6 connections per host bottlenecks Drive grids when thumbnails, library reads, and video streaming overlap.
+        configuration.httpMaximumConnectionsPerHost = 16
         session = URLSession(configuration: configuration)
     }
 
