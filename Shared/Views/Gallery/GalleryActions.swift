@@ -104,7 +104,8 @@ enum GalleryActions {
         let env = AppEnvironment.shared
         let onDevice = entries.compactMap { $0.asset?.localIdentifier }
         try await env.photos.add(onDevice, toAlbum: albumId)
-        if let name = MetaLog.albumName(title) {
+        let cloudKey = env.photos.albumPath(forAlbumId: albumId, fallbackTitle: title) ?? title
+        if let name = MetaLog.albumName(cloudKey) {
             try MetaSync.shared.change(entries.compactMap(\.item), key: .album(name), value: true)
         }
         await MainActor.run { NotificationCenter.default.post(name: .albumsChanged, object: nil) }

@@ -569,12 +569,14 @@ final class PhotoLibraryService: @unchecked Sendable {
         }
     }
 
-    private func albumPath(for collection: PHAssetCollection) -> String? {
+    /// Returns the folder-qualified cloud path (e.g. `"2017 › chicago"`) for a PhotoKit album identifier, or
+    /// `fallbackTitle` if the album isn't in the folder tree.
+    func albumPath(forAlbumId albumId: String, fallbackTitle: String? = nil) -> String? {
         installAlbumPathObserversIfNeeded()
         let now = Date()
         let cached: String? = albumPathLock.withLock {
             guard now.timeIntervalSince(cachedAlbumPathsAt) < 30 else { return nil }
-            return cachedAlbumPaths[collection.localIdentifier]
+            return cachedAlbumPaths[albumId]
         }
         if let cached { return cached }
         // Cache missed or expired (e.g. newly created/moved album): refetch the folder tree now.
@@ -583,7 +585,11 @@ final class PhotoLibraryService: @unchecked Sendable {
             cachedAlbumPaths = fresh
             cachedAlbumPathsAt = now
         }
-        return fresh[collection.localIdentifier] ?? collection.localizedTitle
+        return fresh[albumId] ?? fallbackTitle
+    }
+
+    private func albumPath(for collection: PHAssetCollection) -> String? {
+        albumPath(forAlbumId: collection.localIdentifier, fallbackTitle: collection.localizedTitle)
     }
 
     /// Names (or folder-qualified paths like `"2017 › chicago"`) of the user albums containing `asset`, stored in the
