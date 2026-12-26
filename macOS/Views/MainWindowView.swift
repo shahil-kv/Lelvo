@@ -136,7 +136,7 @@ final class MacLibraryIndex: ObservableObject {
         case .notBackedUp: return .notBackedUp
         case .cloudOnly: return .cloudOnly
         case .smart(let t): return .album(title: t, localIds: smartTypes.first { $0.title == t }?.ids ?? [])
-        case .album(let id, let t): return .album(title: t, localIds: albumIdsByNodeId[id] ?? [], cloudKey: albumPathByNodeId[id])
+        case .album(let id, let t): return .album(title: t, localIds: albumIdsByNodeId[id] ?? [], cloudKey: albumPathByNodeId[id], albumId: id)
         }
     }
 

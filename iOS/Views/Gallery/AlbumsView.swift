@@ -146,7 +146,10 @@ final class CollectionsModel: ObservableObject {
         var albumCounts = Array(repeating: 0, count: all.count)
         var albumCovers = Array<GalleryEntry?>(repeating: nil, count: all.count)
         var customAlbumCovers = Array<GalleryEntry?>(repeating: nil, count: all.count)
-        let wantedAlbumCovers: [String?] = all.map { savedCovers["\(AlbumsView.userAlbumSymbol)|\($0.title)"] }
+        let wantedAlbumCovers: [String?] = all.map {
+            savedCovers["\(AlbumsView.userAlbumSymbol)|\($0.title)|\($0.id)"]
+                ?? savedCovers["\(AlbumsView.userAlbumSymbol)|\($0.title)"]
+        }
         var smartCounts = Array(repeating: 0, count: smartTypes.count)
         var smartCovers = Array<GalleryEntry?>(repeating: nil, count: smartTypes.count)
         var customSmartCovers = Array<GalleryEntry?>(repeating: nil, count: smartTypes.count)
@@ -262,10 +265,10 @@ final class CollectionsModel: ObservableObject {
         var coverByAlbumId: [String: GalleryEntry] = [:]
         albumRowById.reserveCapacity(all.count)
         for (i, album) in all.enumerated() {
-            let filter = GalleryFilter.album(title: album.title, localIds: album.localIds, cloudKey: album.path)
+            let filter = GalleryFilter.album(title: album.title, localIds: album.localIds, cloudKey: album.path, albumId: album.id)
             let cover = customAlbumCovers[i] ?? albumCovers[i]
             if let cover { coverByAlbumId[album.id] = cover }
-            albumRowById[album.id] = .init(filter: filter, symbol: AlbumsView.userAlbumSymbol, count: albumCounts[i], cover: cover, nodeId: album.id)
+            albumRowById[album.id] = .init(filter: filter, symbol: AlbumsView.userAlbumSymbol, count: albumCounts[i], cover: cover, nodeId: album.id, cloudKey: album.path)
         }
 
         func buildRows(from nodes: [AlbumTreeNode]) -> [AlbumsView.Content.Row] {
@@ -358,11 +361,13 @@ struct AlbumsView: View {
             let count: Int
             let cover: GalleryEntry?
             var nodeId: String? = nil
+            var cloudKey: String? = nil
             /// Non-nil for Apple Photos folders containing nested folders/albums.
             var folderChildren: [Row]? = nil
             /// Kind and title (plus PhotoKit id for folders/albums when titles collide across folders).
             var id: String { "\(symbol)|\(filter.title)\(nodeId.map { "|\($0)" } ?? "")" }
-            var coverKey: String { "\(symbol)|\(filter.title)" }
+            /// Legacy cover key (`symbol|title`) kept as a read fallback for covers saved before 1.5.3.
+            var legacyCoverKey: String { "\(symbol)|\(filter.title)" }
             var isFolder: Bool { folderChildren != nil }
         }
         var cloud: [Row] = []
@@ -801,9 +806,10 @@ private struct AlbumGrid: View {
                     if !row.isFolder && row.count > 0 {
                         Button { pickingCoverFor = row } label: { Label("Change Cover", systemImage: "photo.artframe") }
                     }
-                    if !row.isFolder && Prefs.albumCover(for: row.coverKey) != nil {
+                    if !row.isFolder && (Prefs.albumCover(for: row.id) != nil || Prefs.albumCover(for: row.legacyCoverKey) != nil) {
                         Button {
-                            Prefs.setAlbumCover(nil, for: row.coverKey)
+                            Prefs.setAlbumCover(nil, for: row.id)
+                            Prefs.setAlbumCover(nil, for: row.legacyCoverKey)
                             NotificationCenter.default.post(name: .albumsChanged, object: nil)
                             Haptics.selection()
                         } label: {
@@ -850,10 +856,12 @@ private struct AlbumGrid: View {
 
     private func delete(_ row: AlbumsView.Content.Row) async {
         do {
-            try await Task.detached { try await GalleryActions.deleteAlbum(row.filter.title) }.value
+            try await Task.detached {
+                try await GalleryActions.deleteAlbum(row.filter.title, localAlbumId: row.nodeId, cloudKey: row.cloudKey)
+            }.value
             Haptics.success()
             deleted.insert(row.id)
-            Prefs.setAlbumCover(nil, for: row.coverKey)
+            Prefs.setAlbumCover(nil, for: row.id)
             if !Prefs.albumOrder.isEmpty {
                 Prefs.albumOrder = Prefs.albumOrder.filter { $0 != row.id }
             }
@@ -965,7 +973,7 @@ private struct AlbumCoverPickerSheet: View {
     @State private var entries: [GalleryEntry] = []
     private let columns = [GridItem(.flexible(), spacing: 2), GridItem(.flexible(), spacing: 2), GridItem(.flexible(), spacing: 2)]
 
-    private var currentCoverKey: String? { Prefs.albumCover(for: row.coverKey) }
+    private var currentCoverKey: String? { Prefs.albumCover(for: row.id) ?? Prefs.albumCover(for: row.legacyCoverKey) }
 
     var body: some View {
         NavigationStack {
@@ -974,7 +982,7 @@ private struct AlbumCoverPickerSheet: View {
                     ForEach(entries) { entry in
                         let selected = currentCoverKey.map { entry.id == $0 || entry.item?.id == $0 || entry.asset?.localIdentifier == $0 } ?? false
                         Button {
-                            Prefs.setAlbumCover(entry.item?.id ?? entry.id, for: row.coverKey)
+                            Prefs.setAlbumCover(entry.item?.id ?? entry.id, for: row.id)
                             NotificationCenter.default.post(name: .albumsChanged, object: nil)
                             Haptics.success()
                             dismiss()
@@ -1000,7 +1008,8 @@ private struct AlbumCoverPickerSheet: View {
                 if currentCoverKey != nil {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("Reset") {
-                            Prefs.setAlbumCover(nil, for: row.coverKey)
+                            Prefs.setAlbumCover(nil, for: row.id)
+                            Prefs.setAlbumCover(nil, for: row.legacyCoverKey)
                             NotificationCenter.default.post(name: .albumsChanged, object: nil)
                             Haptics.selection()
                             dismiss()

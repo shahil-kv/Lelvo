@@ -340,6 +340,21 @@ final class PhotoLibraryService: @unchecked Sendable {
         return topLevel
     }
 
+    /// Deletes a single user album by PhotoKit `localIdentifier` (so deleting `2017 › Trip` never touches `2018 › Trip`).
+    func deleteAlbum(localIdentifier: String) async throws -> Int {
+        guard let album = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [localIdentifier], options: nil).firstObject else {
+            return 0
+        }
+        guard album.assetCollectionSubtype == .albumRegular && album.canPerform(.delete) else {
+            throw PhotoLibraryError.albumNotDeletable
+        }
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetCollectionChangeRequest.deleteAssetCollections([album] as NSArray)
+        }
+        invalidateAlbumPathCache()
+        return 1
+    }
+
     /// Deletes the user's albums with this title, like Delete Album in Photos: the photos stay in the library. Photos
     /// asks the user to confirm; cancelling throws. Returns how many albums went (0 when Photos has none by that name).
     /// Throws `albumNotDeletable` when Photos has the album but won't let an app delete it (shared, synced from a
@@ -380,6 +395,26 @@ final class PhotoLibraryService: @unchecked Sendable {
         try await PHPhotoLibrary.shared().performChanges {
             PHAssetCollectionChangeRequest(for: album)?.addAssets(assets)
         }
+    }
+
+    /// Takes the assets out of a single user album identified by PhotoKit `localIdentifier`.
+    func remove(_ identifiers: [String], fromAlbumId albumId: String) async throws {
+        guard !identifiers.isEmpty else { return }
+        guard let album = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [albumId], options: nil).firstObject,
+              album.assetCollectionSubtype == .albumRegular && album.canPerform(.removeContent) else { return }
+        let assets = PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil)
+        guard assets.count > 0 else { return }
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetCollectionChangeRequest(for: album)?.removeAssets(assets)
+        }
+    }
+
+    /// Whether the user has an editable album with this PhotoKit `localIdentifier`.
+    func hasEditableAlbum(localIdentifier: String) -> Bool {
+        guard let album = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [localIdentifier], options: nil).firstObject else {
+            return false
+        }
+        return album.assetCollectionSubtype == .albumRegular && album.canPerform(.removeContent)
     }
 
     /// Whether the user has an album with this title that Lelvo can take photos out of. Smart albums (Videos, Live
@@ -511,27 +546,47 @@ final class PhotoLibraryService: @unchecked Sendable {
     private let albumPathLock = NSLock()
     private var cachedAlbumPaths: [String: String] = [:]
     private var cachedAlbumPathsAt: Date = .distantPast
+    private var albumPathObserversInstalled = false
 
-    private func albumPath(for collection: PHAssetCollection) -> String? {
-        let now = Date()
-        let cached: [String: String]? = albumPathLock.withLock {
-            now.timeIntervalSince(cachedAlbumPathsAt) < 30 ? cachedAlbumPaths : nil
+    func invalidateAlbumPathCache() {
+        albumPathLock.withLock {
+            cachedAlbumPathsAt = .distantPast
+            cachedAlbumPaths = [:]
         }
-        let map: [String: String]
-        if let cached {
-            map = cached
-        } else {
-            let fresh = AlbumFolderTree.pathByAlbumId(in: Self.fetchAlbumTree())
-            albumPathLock.withLock {
-                cachedAlbumPaths = fresh
-                cachedAlbumPathsAt = now
-            }
-            map = fresh
-        }
-        return map[collection.localIdentifier] ?? collection.localizedTitle
     }
 
-    /// Names (or folder-qualified paths like `"2017/chicago"`) of the user albums containing `asset`, stored in the
+    private func installAlbumPathObserversIfNeeded() {
+        let shouldInstall = albumPathLock.withLock { () -> Bool in
+            guard !albumPathObserversInstalled else { return false }
+            albumPathObserversInstalled = true
+            return true
+        }
+        guard shouldInstall else { return }
+        for name in [Notification.Name.photoLibraryChanged, .albumsChanged] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                self?.invalidateAlbumPathCache()
+            }
+        }
+    }
+
+    private func albumPath(for collection: PHAssetCollection) -> String? {
+        installAlbumPathObserversIfNeeded()
+        let now = Date()
+        let cached: String? = albumPathLock.withLock {
+            guard now.timeIntervalSince(cachedAlbumPathsAt) < 30 else { return nil }
+            return cachedAlbumPaths[collection.localIdentifier]
+        }
+        if let cached { return cached }
+        // Cache missed or expired (e.g. newly created/moved album): refetch the folder tree now.
+        let fresh = AlbumFolderTree.pathByAlbumId(in: Self.fetchAlbumTree())
+        albumPathLock.withLock {
+            cachedAlbumPaths = fresh
+            cachedAlbumPathsAt = now
+        }
+        return fresh[collection.localIdentifier] ?? collection.localizedTitle
+    }
+
+    /// Names (or folder-qualified paths like `"2017 › chicago"`) of the user albums containing `asset`, stored in the
     /// caption so both albums and their Apple Photos folders survive Free Up Space and cross-device restores.
     func albumNames(for asset: PHAsset) -> [String]? {
         var names: [String] = []

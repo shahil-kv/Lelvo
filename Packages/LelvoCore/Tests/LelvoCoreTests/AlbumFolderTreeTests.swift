@@ -2,6 +2,8 @@ import Testing
 @testable import LelvoCore
 
 @Suite struct AlbumFolderTreeTests {
+    private let sep = AlbumFolderTree.pathSeparator
+
     @Test func preservesNestedFoldersAndDuplicateAlbumNamesAcrossFolders() {
         let tree: [AlbumTreeNode] = [
             .folder(id: "f-2016", title: "2016", children: [
@@ -18,7 +20,7 @@ import Testing
 
         let leaves = AlbumFolderTree.allAlbums(in: tree)
         #expect(leaves.map(\.id) == ["a-2016-trip", "a-2017-trip", "a-italy", "a-wa"])
-        #expect(leaves.map(\.path) == ["2016/Trip", "2017/Trip", "2017/Europe/Italy", "WhatsApp"])
+        #expect(leaves.map(\.path) == ["2016\(sep)Trip", "2017\(sep)Trip", "2017\(sep)Europe\(sep)Italy", "WhatsApp"])
         #expect(AlbumFolderTree.albumCount(in: tree) == 4)
         if case .folder(_, _, let children) = tree[1] {
             #expect(AlbumFolderTree.albumCount(in: children) == 2)
@@ -27,32 +29,50 @@ import Testing
         }
     }
 
-    @Test func mergesOnlyUnseenCloudAlbumsAtTopLevelAndIntoExistingFolders() {
+    @Test func mergesIntoExistingFoldersAndKeepsLegacyFlatMembershipsAccessible() {
         let tree: [AlbumTreeNode] = [
             .folder(id: "f-2017", title: "2017", children: [
                 .album(id: "a-chi", title: "chicago", localIds: ["p1"])
             ])
         ]
-        let merged = AlbumFolderTree.mergingCloudAlbums(["chicago ", "2017/chicago", "2017/NewYork", "Goa", "Berlin"], into: tree)
-        #expect(merged.count == 3)
-        #expect(merged[0].title == "2017")
+        // "2017 › chicago" deduplicates against local nested album; legacy flat "chicago " remains accessible.
+        let merged = AlbumFolderTree.mergingCloudAlbums(
+            ["chicago ", "2017\(sep)chicago", "2017\(sep)NewYork", "Goa", "Berlin"],
+            into: tree
+        )
+        #expect(merged.map(\.title) == ["2017", "Berlin", "chicago", "Goa"])
         if case .folder(_, _, let children) = merged[0] {
             #expect(children.map(\.title) == ["chicago", "NewYork"])
         } else {
             Issue.record("Expected 2017 folder")
         }
-        #expect(merged[1].title == "Berlin")
-        #expect(merged[2].title == "Goa")
+    }
+
+    @Test func preservesLiteralSlashesInTopLevelAlbumNames() {
+        let top = AlbumFolderTree.encodedPath(folders: [], album: "Work/Trips")
+        #expect(top == "Work/Trips")
+        #expect(!AlbumFolderTree.isNestedPath(top))
+        let split = AlbumFolderTree.splitPath(top)
+        #expect(split.folders.isEmpty)
+        #expect(split.album == "Work/Trips")
+
+        let merged = AlbumFolderTree.mergingCloudAlbums(["Work/Trips", "2017\(sep)Summer 24/25"], into: [])
+        #expect(merged.map(\.title) == ["2017", "Work/Trips"])
+        if case .folder(_, _, let children) = merged[0] {
+            #expect(children.map(\.title) == ["Summer 24/25"])
+        } else {
+            Issue.record("Expected 2017 folder")
+        }
     }
 
     @Test func reconstructsCloudOnlyFolderHierarchyAfterFreeUpSpace() {
         let merged = AlbumFolderTree.mergingCloudAlbums(
-            ["2016/Trip", "2017/Trip", "2017/Europe/Italy", "WhatsApp"],
+            ["2016\(sep)Trip", "2017\(sep)Trip", "2017\(sep)Europe\(sep)Italy", "WhatsApp"],
             into: []
         )
         #expect(merged.map(\.title) == ["2016", "2017", "WhatsApp"])
         let leaves = AlbumFolderTree.allAlbums(in: merged)
-        #expect(leaves.map(\.path) == ["2016/Trip", "2017/Europe/Italy", "2017/Trip", "WhatsApp"])
+        #expect(leaves.map(\.path) == ["2016\(sep)Trip", "2017\(sep)Europe\(sep)Italy", "2017\(sep)Trip", "WhatsApp"])
     }
 
     @Test func prunesEmptyFoldersAndEmptyAlbumsWhenRequested() {

@@ -29,10 +29,14 @@ public enum AlbumTreeNode: Identifiable, Hashable, Sendable {
 /// Pure operations on `AlbumTreeNode` trees so iOS Collections and the macOS sidebar share the exact same
 /// hierarchy rules, cloud-album merging, and pruning.
 public enum AlbumFolderTree {
+    /// Breadcrumb separator used for nested cloud album paths (`"2017 › chicago"`). Unambiguous against literal `/`
+    /// in top-level album names (such as `"Work/Trips"` or `"Summer 24/25"`) and human-readable on older versions.
+    public static let pathSeparator = " \u{203A} "
+
     public struct AlbumLeaf: Equatable, Sendable {
         public let id: String
         public let title: String
-        /// Folder-qualified path stored in cloud metadata (`"2017/chicago"` when nested, `"WhatsApp"` at top level).
+        /// Folder-qualified path stored in cloud metadata (`"2017 › chicago"` when nested, `"WhatsApp"` at top level).
         public let path: String
         public let localIds: Set<String>
 
@@ -44,28 +48,36 @@ public enum AlbumFolderTree {
         }
     }
 
-    /// Escapes a literal `/` inside a single folder or album name when joining into a nested cloud path.
+    /// Escapes a literal separator inside a single folder or album name when joining into a nested cloud path.
     private static func sanitizeSegment(_ raw: String) -> String {
         let trimmed = MetaLog.albumName(raw) ?? raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.replacingOccurrences(of: "/", with: "\u{2044}")
+        return trimmed.replacingOccurrences(of: pathSeparator, with: " > ")
     }
 
-    /// Encodes a folder chain + album title into a backward-compatible Format 1 album string (`"2017/chicago"`).
-    /// Top-level albums stay unchanged (`"WhatsApp"`).
+    /// Encodes a folder chain + album title into a backward-compatible Format 1 album string (`"2017 › chicago"`).
+    /// Top-level albums stay completely unchanged (including literal `/` such as `"Work/Trips"`).
     public static func encodedPath(folders: [String], album: String) -> String {
         let cleanAlbum = MetaLog.albumName(album) ?? album.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !folders.isEmpty else { return cleanAlbum }
         let parts = folders.map(sanitizeSegment).filter { !$0.isEmpty } + [sanitizeSegment(cleanAlbum)]
-        return parts.joined(separator: "/")
+        return parts.joined(separator: pathSeparator)
     }
 
-    /// Splits a cloud album string into `(folders, album)`. Top-level strings without `/` have empty `folders`.
+    /// Splits a cloud album string into `(folders, album)`. Top-level strings (including `"Work/Trips"`) have empty
+    /// `folders` and preserve their exact literal name.
     public static func splitPath(_ raw: String) -> (folders: [String], album: String) {
         let clean = MetaLog.albumName(raw) ?? raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard clean.contains("/") else { return ([], clean) }
-        let parts = clean.split(separator: "/").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard clean.contains(pathSeparator) else { return ([], clean) }
+        let parts = clean.components(separatedBy: pathSeparator)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
         guard let last = parts.last else { return ([], clean) }
         return (Array(parts.dropLast()), last)
+    }
+
+    /// True when `raw` represents a nested folder path rather than a top-level album name.
+    public static func isNestedPath(_ raw: String) -> Bool {
+        raw.contains(pathSeparator)
     }
 
     /// Flattens every album leaf in depth-first order with its full folder path so callers can count all albums in
@@ -87,7 +99,7 @@ public enum AlbumFolderTree {
         return out
     }
 
-    /// Maps each PhotoKit album local identifier to its folder-qualified cloud path (`"2017/chicago"` or `"WhatsApp"`).
+    /// Maps each PhotoKit album local identifier to its folder-qualified cloud path (`"2017 › chicago"` or `"WhatsApp"`).
     public static func pathByAlbumId(in nodes: [AlbumTreeNode]) -> [String: String] {
         var out: [String: String] = [:]
         for leaf in allAlbums(in: nodes) {
@@ -97,13 +109,11 @@ public enum AlbumFolderTree {
     }
 
     /// Appends cloud-only album names (from `MediaItem.albums`) into `nodes`, reconstructing nested folders for
-    /// slash-delimited paths (`"2017/chicago"`) so folders survive Free Up Space and cross-device restores.
+    /// encoded folder paths (`"2017 › chicago"`) while keeping legacy flat cloud names accessible if no exact
+    /// top-level match exists.
     public static func mergingCloudAlbums(_ cloudNames: Set<String>, into nodes: [AlbumTreeNode]) -> [AlbumTreeNode] {
         let existingLeaves = allAlbums(in: nodes)
         var existingPaths = Set(existingLeaves.map { MetaLog.albumName($0.path) ?? $0.path })
-        // Also avoid duplicating a flat legacy cloud name (e.g. `"chicago"`) when a local album with that leaf title
-        // already exists in the tree.
-        let existingLeafTitles = Set(existingLeaves.map { MetaLog.albumName($0.title) ?? $0.title })
 
         let candidates = Set(cloudNames.compactMap { MetaLog.albumName($0) })
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
@@ -113,7 +123,6 @@ public enum AlbumFolderTree {
             let (folders, albumTitle) = splitPath(raw)
             let canonicalPath = encodedPath(folders: folders, album: albumTitle)
             if existingPaths.contains(canonicalPath) { continue }
-            if folders.isEmpty, existingLeafTitles.contains(albumTitle) { continue }
             existingPaths.insert(canonicalPath)
             let leaf = AlbumTreeNode.album(id: "cloud-album|\(canonicalPath)", title: albumTitle, localIds: [])
             if folders.isEmpty {
@@ -139,7 +148,7 @@ public enum AlbumFolderTree {
             updated[idx] = .folder(id: id, title: title, children: insert(leaf, into: children, folders: rest, prefix: nextPrefix))
             return updated
         }
-        let folderId = "cloud-folder|\(nextPrefix.joined(separator: "/"))"
+        let folderId = "cloud-folder|\(nextPrefix.joined(separator: pathSeparator))"
         let newFolder = AlbumTreeNode.folder(id: folderId, title: head, children: insert(leaf, into: [], folders: rest, prefix: nextPrefix))
         updated.append(newFolder)
         return updated
