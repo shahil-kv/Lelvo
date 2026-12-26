@@ -218,7 +218,19 @@ final class ThumbnailPipeline: @unchecked Sendable {
         #if os(iOS)
         return await image.byPreparingForDisplay() ?? image
         #else
-        return image
+        // Force bitmap decompression off the main thread on macOS (NSImage is lazy and would otherwise decode
+        // JPEG/PNG bytes synchronously on the main thread inside `cgImage(forProposedRect:)` while scrolling).
+        var rect = CGRect(origin: .zero, size: image.size)
+        guard let cg = image.cgImage(forProposedRect: &rect, context: nil, hints: nil) else { return image }
+        let w = cg.width, h = cg.height
+        guard w > 0, h > 0 else { return image }
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: colorSpace, bitmapInfo: bitmapInfo) else { return image }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let ready = ctx.makeImage() else { return image }
+        return NSImage(cgImage: ready, size: image.size)
         #endif
     }
 

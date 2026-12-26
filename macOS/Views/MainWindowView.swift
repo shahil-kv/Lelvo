@@ -299,8 +299,10 @@ struct MainWindowView: View {
             let busy = activity.isRunning || activity.isStarting
             let selection = navigation.selection
             let refreshIndex = !busy || selection != .backup
-            let refreshSearch = gallery.loaded && (!busy || selection != .backup)
-            let refreshMemories = gallery.loaded && (!busy || selection == .library)
+            // Only build Search's inverted index on Search, and Memories on Memories (matching iOS RootView)
+            // so scrolling the main Library never competes with background index/memory rebuilds.
+            let refreshSearch = gallery.loaded && selection == .search
+            let refreshMemories = gallery.loaded && selection == .memories
             if refreshSearch { search.update(entries: entries) }
             async let idx: Void = refreshIndex ? index.refresh(entries: entries, revision: rev) : ()
             async let mem: Void = refreshMemories ? memories.refresh(entries: entries, revision: rev) : ()
