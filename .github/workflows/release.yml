@@ -236,10 +236,11 @@ jobs:
           google-ios-client-id: ${{ secrets.GOOGLE_IOS_CLIENT_ID }}
           google-mac-client-id: ${{ secrets.GOOGLE_MAC_CLIENT_ID }}
           cache-scope: macos-release
-      - name: Build (Release, Apple silicon and Intel)
+      - name: Build (Release, Apple silicon)
         run: |
           xcodebuild build -project Lelvo.xcodeproj -scheme LelvoMac -configuration Release \
             -destination "generic/platform=macOS" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
             -derivedDataPath build/DerivedData -clonedSourcePackagesDirPath build/SourcePackages \
             MARKETING_VERSION="${{ needs.plan.outputs.base }}" CURRENT_PROJECT_VERSION="${{ needs.plan.outputs.build }}" \
             > build/mac.log 2>&1 || { grep -E "error:" build/mac.log | head -50; tail -60 build/mac.log; exit 1; }

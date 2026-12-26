@@ -165,7 +165,8 @@ final class CloudVideoSession: ObservableObject {
             appLog(String(format: "Video closed before it played: %@ after %.1f s", item.filename, Date().timeIntervalSince(opened)))
         }
         if let speed = StreamingThroughput.shared.bytesPerSecond, stream != nil {
-            appLog("Video speed: Telegram delivered about \(Format.bytes(Int64(speed)))/s while \(item.filename) played")
+            let provider = AppEnvironment.shared.usesTelegram ? "Telegram" : "Google Drive"
+            appLog("Video speed: \(provider) delivered about \(Format.bytes(Int64(speed)))/s while \(item.filename) played")
         }
         held = true
         stallTask?.cancel()
@@ -589,6 +590,14 @@ final class VisibleVideoPreloader {
         if open { cancel() }
     }
 
+    /// Keep preloading modest (2 on iPhone for RAM/cellular headroom, 3 on Mac) so grid warm-ups never starve
+    /// a photo or video the user taps right after scrolling stops.
+    #if os(iOS)
+    private static let maxVideos = 2
+    #else
+    private static let maxVideos = 3
+    #endif
+
     func gridSettled(on entries: [GalleryEntry]) {
         guard !viewerOpen else { return }
         let ids = entries.map(\.id)
@@ -602,21 +611,21 @@ final class VisibleVideoPreloader {
             guard e.isCloudOnly, let item = e.item, item.kind == .video, item.isViewableFromCloud else { return nil }
             let role = item.hasStreamingCopy ? "sp" : VideoPlayback.role(.original, for: item)
             return (item, role)
-        }.prefix(6)
+        }.prefix(Self.maxVideos)
         guard !items.isEmpty, !NetworkStatus.shared.isExpensive, !DemoMode.isActive else { return }
-        task = Task {
+        task = Task(priority: .utility) {
             // Brief settle pause so a fast fling never wastes bandwidth, while a real stop warms up right away.
             try? await Task.sleep(nanoseconds: 250_000_000)
             // Right after launch the grid settles a second or two before Telegram is ready, and every read failed.
             // Wait for it here; the grid and thumbnails never wait for this.
-            guard (try? await AppEnvironment.shared.waitForStorage(timeout: 15)) != nil, !Task.isCancelled else {
+            guard (try? await AppEnvironment.shared.waitForStorage(timeout: 15)) != nil, !Task.isCancelled, !viewerOpen else {
                 if !Task.isCancelled { lastIds = [] }
                 return
             }
             let started = Date()
             var done = 0
             for (item, role) in items {
-                if Task.isCancelled { break }
+                if Task.isCancelled || viewerOpen { break }
                 if await AppEnvironment.shared.reader.prefetch(item, role: role, bytes: Self.bytes) { done += 1 }
             }
             // Nothing fetched (offline, a read failed): let the next time the grid settles try again instead of

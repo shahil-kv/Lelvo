@@ -25,7 +25,10 @@ final class TrashSync: @unchecked Sendable {
     /// Minimum gap between lightweight delta catch-ups on foreground/focus.
     private static let foregroundSyncGap: TimeInterval = 15
     /// Foreground-only Drive poll interval (Drive has no push socket; Telegram uses TDLib live updates).
-    private static let drivePollInterval: TimeInterval = 45
+    /// Foreground Drive poll base interval; backs off when consecutive polls find no changes so an idle app
+    /// doesn't re-list hundreds of Drive objects every minute.
+    private static let drivePollInterval: TimeInterval = 60
+    private static let drivePollMaxInterval: TimeInterval = 180
 
     private var env: AppEnvironment { AppEnvironment.shared }
 
@@ -136,8 +139,9 @@ final class TrashSync: @unchecked Sendable {
         lock.withLock {
             guard drivePollTask == nil else { return }
             drivePollTask = Task.detached(priority: .utility) { [self] in
+                var currentInterval = Self.drivePollInterval
                 while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: UInt64(Self.drivePollInterval * 1_000_000_000))
+                    try? await Task.sleep(nanoseconds: UInt64(currentInterval * 1_000_000_000))
                     guard !Task.isCancelled else { break }
                     guard !DemoMode.isActive, env.isConfigured, env.library.isUnlocked, !env.usesTelegram else { continue }
                     let due = lock.withLock {
@@ -148,8 +152,15 @@ final class TrashSync: @unchecked Sendable {
                     defer { Task { await openGate.release() } }
                     guard !Task.isCancelled, !DemoMode.isActive, env.isConfigured, env.library.isUnlocked, !env.usesTelegram else { continue }
                     do {
+                        let before = try? env.store.counts()
                         _ = try await env.library.scan(full: false)
-                        _ = env.engine.relinkRestoredItems()
+                        let after = try? env.store.counts()
+                        if before != after {
+                            _ = env.engine.relinkRestoredItems()
+                            currentInterval = Self.drivePollInterval
+                        } else {
+                            currentInterval = min(currentInterval * 2, Self.drivePollMaxInterval)
+                        }
                         lock.withLock { lastSyncCheck = Date() }
                     } catch {
                         // Offline or transient Drive error: silently skip this tick and retry next interval.

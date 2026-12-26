@@ -98,7 +98,7 @@ struct LelvoApp: App {
                 // on launch; AutoStart starts search indexing if nothing needs backing up, and BackupEngine starts it
                 // once a backup run finishes.
                 let willAutoBackup = model.onboardingComplete && Prefs.autoBackup && !Prefs.backupPaused && !env.library.hasPendingRestore
-                if PhotoLibraryService.hasAccess, !willAutoBackup { env.search.indexInForeground() }
+                if PhotoLibraryService.hasAccess, !willAutoBackup { env.search.indexInForeground(delay: 4) }
                 Task.detached(priority: .utility) { HandOffFiles.shared.clearLeftoversOnce() }
                 guard model.onboardingComplete else { return }
                 if env.usesTelegram { env.td.start() }
@@ -133,8 +133,6 @@ struct LelvoApp: App {
                     // Automatic backup: start on open so new photos go up without a tap.
                     if Prefs.autoBackup, !Prefs.backupPaused { AutoStart.onOpen() }
                 }
-                // Cheap no-op unless restored items are still unlinked (e.g. right after a reinstall).
-                Task.detached(priority: .userInitiated) { env.engine.relinkRestoredItems() }
             case .inactive:
                 // Don't lock here: Control Center and the app switcher fire `.inactive` and would
                 // force Face ID on every peek (Ente/Google wait for real background + grace).

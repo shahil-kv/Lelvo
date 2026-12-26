@@ -459,11 +459,13 @@ class DriveHttp(
                             }
                             DownloadOutcome.Success
                         } else {
-                            val errBody = readStream(conn.errorStream)
+                            val errBody = readStream(conn.errorStream, conn.contentLengthLong)
                             DownloadOutcome.HttpFailure(code, errBody, conn.getHeaderField("Retry-After"))
                         }
-                    } finally {
+                    } catch (t: Throwable) {
+                        // Only tear down the socket on abort/error; clean EOF returns the TLS socket to the keep-alive pool.
                         conn.disconnect()
+                        throw t
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -936,7 +938,10 @@ class DriveHttp(
             }
             val code = conn.responseCode
             val stream = if (code in 200..399) conn.inputStream else conn.errorStream
-            val bytes = if (code == 200 && keeping != null) readWindow(stream, keeping) else readStream(stream)
+            val earlyStop = code == 200 && keeping != null
+            val bytes = if (code == 200 && keeping != null) readWindow(stream, keeping) else readStream(stream, conn.contentLengthLong)
+            // Keep the TLS socket alive in the pool after a clean EOF; only disconnect when we stopped reading early.
+            if (earlyStop) conn.disconnect()
             HttpResult(
                 code = code,
                 body = bytes,
@@ -945,8 +950,9 @@ class DriveHttp(
                 rangeHeader = conn.getHeaderField("Range"),
                 retryAfterHeader = conn.getHeaderField("Retry-After"),
             )
-        } finally {
+        } catch (t: Throwable) {
             conn.disconnect()
+            throw t
         }
     }
 
@@ -976,8 +982,9 @@ class DriveHttp(
     internal fun readWindow(stream: java.io.InputStream?, range: LongRange): ByteArray {
         if (stream == null) return ByteArray(0)
         return stream.use { input ->
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(8192)
+            val expected = (range.last - range.first + 1L).coerceIn(4096L, 8L * 1024 * 1024).toInt()
+            val out = ByteArrayOutputStream(expected)
+            val buf = ByteArray(64 * 1024)
             var offset = 0L
             while (offset <= range.last) {
                 val n = input.read(buf)
@@ -991,11 +998,12 @@ class DriveHttp(
         }
     }
 
-    private fun readStream(stream: java.io.InputStream?): ByteArray {
+    private fun readStream(stream: java.io.InputStream?, contentLength: Long = -1L): ByteArray {
         if (stream == null) return ByteArray(0)
         return stream.use { input ->
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(8192)
+            val initial = if (contentLength > 0L) contentLength.coerceIn(4096L, 8L * 1024 * 1024).toInt() else 8192
+            val out = ByteArrayOutputStream(initial)
+            val buf = ByteArray(64 * 1024)
             while (true) {
                 val n = input.read(buf)
                 if (n < 0) break
