@@ -131,7 +131,8 @@ struct LelvoMacApp: App {
         case .active:
             LockedFolderStore.shared.noteBecameActive()
             // On-device search, places, documents, and memory scoring work offline even without backup connected.
-            if PhotoLibraryService.hasAccess { env.search.indexInForeground() }
+            // Brief delay keeps cold-launch PhotoKit and cooperative threads clear for the initial timeline render.
+            if PhotoLibraryService.hasAccess { env.search.indexInForeground(delay: 4) }
             // Files from a Copy before Lelvo last quit stay while they're on the clipboard: a paste still needs them.
             let onClipboard = Set((NSPasteboard.general.readObjects(forClasses: [NSURL.self]) as? [URL]) ?? [])
             Task.detached(priority: .utility) { HandOffFiles.shared.clearLeftoversOnce(keeping: onClipboard) }
@@ -151,7 +152,6 @@ struct LelvoMacApp: App {
                 guard env.library.needsRepairScan, (try? await env.waitForStorage(timeout: 30)) != nil else { return }
                 _ = try? await env.library.scan(full: true)
             }
-            Task.detached(priority: .userInitiated) { env.engine.relinkRestoredItems() }
         case .inactive:
             // Don't lock on inactive — only real background + grace (Ente).
             TrashSync.shared.stopForegroundPolling()

@@ -239,7 +239,7 @@ final class SearchService: @unchecked Sendable {
     /// While the app is open, as Ente and Immich read photos for search: at low priority, a short pause between photos
     /// when not charging, and not at all in Low Power Mode, when the device is hot, or while a backup run is actively
     /// uploading (avoids stacking Neural Engine ML on top of encryption + video transcoding + radio heat).
-    func indexInForeground() {
+    func indexInForeground(delay: TimeInterval = 0) {
         guard !ProcessInfo.processInfo.isLowPowerModeEnabled, !Self.isTooHot, !Self.isBackupBusy else { return }
         lock.withLock {
             // A pass is already running (e.g. phone photos before sign-in): run one more pass after it ends so newly
@@ -248,6 +248,13 @@ final class SearchService: @unchecked Sendable {
             let token = UUID()
             foregroundToken = token
             foreground = Task.detached(priority: .utility) { [self] in
+                if delay > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                    guard !Task.isCancelled else {
+                        lock.withLock { if foregroundToken == token { foreground = nil } }
+                        return
+                    }
+                }
                 await index(isCancelled: { ProcessInfo.processInfo.isLowPowerModeEnabled || Self.isTooHot || Self.isBackupBusy })
                 let again: Bool = lock.withLock {
                     if foregroundToken == token { foreground = nil }
