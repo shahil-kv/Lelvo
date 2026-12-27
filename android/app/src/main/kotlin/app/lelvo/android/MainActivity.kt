@@ -60,6 +60,7 @@ import app.lelvo.android.collections.CollectionsScreen
 import app.lelvo.android.backup.DuplicatesScreen
 import app.lelvo.android.collections.MapPreview
 import app.lelvo.core.support.AppLog
+import app.lelvo.core.support.LockedFolderPolicy
 import app.lelvo.android.collections.PhotoMapScreen
 import app.lelvo.android.collections.MemoriesScreen
 import app.lelvo.android.collections.MemoriesSettingsScreen
@@ -116,16 +117,6 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         (application as LelvoApp).plus.refresh()
     }
-
-    override fun onStop() {
-        super.onStop()
-        val app = application as LelvoApp
-        if (app.prefs.appLockEnabled) {
-            appLockUnlocked.value = false
-        }
-    }
-
-    private val appLockUnlocked = mutableStateOf(false)
 
     /** The launcher shortcuts and the backup notification (iOS's Shortcuts actions open the app the same way). */
     private fun handleAction(intent: android.content.Intent?) {
@@ -269,28 +260,36 @@ class MainActivity : ComponentActivity() {
                 val appLockEnabled by produceState(app.prefs.appLockEnabled) {
                     app.prefs.changes().collect { value = app.prefs.appLockEnabled }
                 }
-                androidx.compose.runtime.DisposableEffect(appLockEnabled) {
-                    if (appLockEnabled) {
+                val appLockUnlocked by app.lockedFolder.appLockUnlocked.collectAsState()
+                val lockedFolderUnlocked by app.lockedFolder.unlockedThisSession.collectAsState()
+                androidx.compose.runtime.DisposableEffect(appLockEnabled, lockedFolderUnlocked) {
+                    if (LockedFolderPolicy.shouldKeepWindowSecure(appLockEnabled, lockedFolderUnlocked)) {
                         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
                     } else {
                         window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-                        appLockUnlocked.value = true
                     }
                     onDispose { }
                 }
                 val km = remember { getSystemService(android.app.KeyguardManager::class.java) }
-                val needsAppLock = appLockEnabled && !appLockUnlocked.value && (km?.isDeviceSecure == true)
+                val needsAppLock = appLockEnabled && !appLockUnlocked && (km?.isDeviceSecure == true)
+                var didAutoPromptAppLock by remember { mutableStateOf(false) }
                 val appUnlockLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
                     androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
                 ) { res ->
                     if (res.resultCode == RESULT_OK) {
-                        appLockUnlocked.value = true
+                        app.lockedFolder.markAppUnlocked()
                     }
                 }
                 LaunchedEffect(needsAppLock) {
-                    if (needsAppLock) {
+                    if (!needsAppLock) {
+                        didAutoPromptAppLock = false
+                    } else if (!didAutoPromptAppLock) {
+                        didAutoPromptAppLock = true
                         confirmLockIntent(this@MainActivity, "Unlock Lelvo")
-                            ?.let { appUnlockLauncher.launch(it) }
+                            ?.let {
+                                app.lockedFolder.suppressNextBackgroundLock()
+                                appUnlockLauncher.launch(it)
+                            }
                     }
                 }
                 if (needsAppLock) {
@@ -304,7 +303,10 @@ class MainActivity : ComponentActivity() {
                             Text("Lelvo is locked", style = MaterialTheme.typography.titleLarge)
                             androidx.compose.material3.Button(onClick = {
                                 confirmLockIntent(this@MainActivity, "Unlock Lelvo")
-                                    ?.let { appUnlockLauncher.launch(it) }
+                                    ?.let {
+                                        app.lockedFolder.suppressNextBackgroundLock()
+                                        appUnlockLauncher.launch(it)
+                                    }
                             }) {
                                 Text("Unlock")
                             }

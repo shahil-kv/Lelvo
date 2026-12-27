@@ -16,7 +16,7 @@ struct LockedFolderGate<Content: View>: View {
     /// Expiration Promise: if the user already has a Locked Folder or locked items, they can ALWAYS
     /// unlock, view, unhide, and export them even if Plus expires. Plus only gates first-time setup and locking new items.
     private var canAccessExistingVault: Bool {
-        plus.isPlus || locked.isSetUp || locked.count > 0
+        LockedFolderPolicy.canAccessVault(isPlus: plus.isPlus, isSetUp: locked.isSetUp, lockedItemCount: locked.count)
     }
 
     var body: some View {
@@ -35,7 +35,7 @@ struct LockedFolderGate<Content: View>: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if !plus.isPlus {
+            if !canAccessExistingVault {
                 ToolbarItem(placement: .topBarTrailing) { PlusBadge() }
             }
         }
@@ -98,6 +98,13 @@ struct LockedFolderGate<Content: View>: View {
             } else if let authError {
                 Text(authError).font(.footnote).foregroundStyle(.red)
             }
+            if !plus.isPlus && locked.count > 0 {
+                Text("Your locked photos stay accessible anytime. Renew Lelvo Plus to lock new photos.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 4)
+            }
         }
     }
 
@@ -125,6 +132,13 @@ struct LockedFolderGate<Content: View>: View {
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
             } else if let authError {
                 Text(authError).font(.footnote).foregroundStyle(.red)
+            }
+            if !plus.isPlus && locked.count > 0 {
+                Text("Your locked photos stay accessible anytime. Renew Lelvo Plus to lock new photos.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 4)
             }
         }
     }
@@ -177,7 +191,9 @@ struct LockedFolderView: View {
 
 /// Ente-style auto-lock grace for Locked folder (device auth still required to open and to move items in).
 struct LockedFolderSettingsView: View {
-    @AppStorage(Prefs.Key.lockedFolderAutoLockMs) private var autoLockMs = 5_000
+    /// Optional Mac callback to bring the main window forward and jump straight to Locked Folder (even when hidden from Sidebar).
+    var onOpenLockedFolder: (() -> Void)? = nil
+    @AppStorage(Prefs.Key.lockedFolderAutoLockMs) private var autoLockMs = LockedFolderPolicy.defaultAutoLockMs
     @AppStorage(Prefs.Key.appLockEnabled) private var appLockEnabled = false
     @AppStorage(Prefs.Key.hideLockedFolderEntry) private var hideLockedFolderEntry = false
     @ObservedObject private var locked = LockedFolderStore.shared
@@ -185,12 +201,20 @@ struct LockedFolderSettingsView: View {
     @State private var showPaywall = false
     @State private var appLockError: String?
 
+    private var hideLocationTitle: String {
+        #if os(macOS)
+        "Hide Locked Folder in Sidebar"
+        #else
+        "Hide Locked Folder in Collections"
+        #endif
+    }
+
     var body: some View {
         Form {
             Section {
                 Picker("Auto-lock", selection: $autoLockMs) {
-                    ForEach(LockedFolderStore.autoLockOptionsMs, id: \.self) { ms in
-                        Text(Self.label(ms)).tag(ms)
+                    ForEach(LockedFolderPolicy.autoLockOptionsMs, id: \.self) { ms in
+                        Text(LockedFolderPolicy.autoLockLabel(ms: ms)).tag(ms)
                     }
                 }
             } footer: {
@@ -198,7 +222,7 @@ struct LockedFolderSettingsView: View {
             }
 
             Section {
-                Toggle("Lock Lelvo with \(BiometricGate.biometryTitle)", isOn: Binding(
+                Toggle(isOn: Binding(
                     get: { appLockEnabled },
                     set: { enabled in
                         appLockError = nil
@@ -211,24 +235,31 @@ struct LockedFolderSettingsView: View {
                                 do {
                                     try await BiometricGate.unlock(reason: "Turn on App Lock")
                                     appLockEnabled = true
+                                    Haptics.success()
                                 } catch BiometricGate.Failure.cancelled {
                                     // Keep toggle off when cancelled.
                                 } catch {
                                     appLockError = (error as? LocalizedError)?.errorDescription ?? "Set a passcode in Settings first."
+                                    Haptics.error()
                                 }
                             }
                         } else {
                             appLockEnabled = false
                         }
                     }
-                ))
+                )) {
+                    HStack(spacing: 8) {
+                        Text("Lock Lelvo with \(BiometricGate.biometryTitle)")
+                        if !plus.isPlus { PlusBadge() }
+                    }
+                }
                 .disabled(!BiometricGate.canEvaluate && !appLockEnabled)
                 if let appLockError {
                     Text(appLockError)
                         .font(.footnote)
                         .foregroundStyle(DS.ColorToken.destructive)
                 }
-                Toggle("Hide Locked Folder in Collections", isOn: Binding(
+                Toggle(isOn: Binding(
                     get: { hideLockedFolderEntry },
                     set: { enabled in
                         if enabled && !plus.isPlus {
@@ -237,7 +268,12 @@ struct LockedFolderSettingsView: View {
                             hideLockedFolderEntry = enabled
                         }
                     }
-                ))
+                )) {
+                    HStack(spacing: 8) {
+                        Text(hideLocationTitle)
+                        if !plus.isPlus { PlusBadge() }
+                    }
+                }
             } header: {
                 Text("Privacy")
             } footer: {
@@ -250,6 +286,12 @@ struct LockedFolderSettingsView: View {
                     LockedFolderView()
                 } label: {
                     Label("Open Locked Folder", systemImage: "lock.fill")
+                }
+                #else
+                if let onOpenLockedFolder {
+                    Button(action: onOpenLockedFolder) {
+                        Label("Open Locked Folder", systemImage: "lock.fill")
+                    }
                 }
                 #endif
                 LabeledContent("Unlock with", value: BiometricGate.biometryTitle)
@@ -269,17 +311,5 @@ struct LockedFolderSettingsView: View {
         }
         #endif
         .sheet(isPresented: $showPaywall) { PlusPaywallView(context: .lockedFolder) }
-    }
-
-    private static func label(_ ms: Int) -> String {
-        switch ms {
-        case 0: return "Immediately"
-        case 5_000: return "After 5 seconds"
-        case 15_000: return "After 15 seconds"
-        case 60_000: return "After 1 minute"
-        case 300_000: return "After 5 minutes"
-        case 1_800_000: return "After 30 minutes"
-        default: return "After \(ms / 1000) seconds"
-        }
     }
 }

@@ -74,6 +74,19 @@ internal class PhotoLabels(context: Context, private val photos: PhotoAccess, di
 
     fun clear() { cache = null; file.delete() }
 
+    /** Removes cached labels for [localIds] (e.g. when moved into Locked Folder). */
+    fun remove(localIds: Set<String>) {
+        if (localIds.isEmpty()) return
+        synchronized(this) {
+            val known = HashMap(load())
+            var removed = false
+            for (id in localIds) {
+                if (known.remove(id) != null) removed = true
+            }
+            if (removed) save(known)
+        }
+    }
+
     private suspend fun label(labeler: com.google.mlkit.vision.label.ImageLabeler, bitmap: android.graphics.Bitmap): List<String> =
         suspendCancellableCoroutine { cont ->
             labeler.process(InputImage.fromBitmap(bitmap, 0))

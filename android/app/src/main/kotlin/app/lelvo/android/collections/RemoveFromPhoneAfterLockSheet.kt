@@ -6,10 +6,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -62,7 +62,7 @@ fun RemoveFromPhoneAfterLockSheet(
     val lead = if (n == 1) "This photo is" else "These ${"%,d".format(n)} photos are"
     ModalBottomSheet(onDismissRequest = onKeep, sheetState = sheet) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp),
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
@@ -78,12 +78,12 @@ fun RemoveFromPhoneAfterLockSheet(
                 modifier = Modifier.padding(top = 8.dp),
             )
             PreviewRow(app, entries, Modifier.padding(vertical = 18.dp))
-            Button(onClick = onKeep, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+            Button(onClick = onKeep, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                 Text("Keep in Photos", fontWeight = FontWeight.SemiBold)
             }
             OutlinedButton(
                 onClick = onDeleteFromPhotos,
-                modifier = Modifier.fillMaxWidth().height(48.dp).padding(top = 10.dp),
+                modifier = Modifier.padding(top = 10.dp).fillMaxWidth().heightIn(min = 48.dp),
             ) {
                 Text("Delete from Photos app only", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
             }

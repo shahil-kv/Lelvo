@@ -128,7 +128,10 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         // A run that never wrote its record was ended with the process (Android's kill, a force stop): count it.
         prefs.recordKilledRuns().takeIf { it > 0 }?.let { AppLog.info("Backup runs ended with the last process: $it") }
         plus = app.lelvo.data.PlusStore(this, isDebugBuild = BuildConfig.DEBUG)
-        lockedFolder = app.lelvo.data.LockedFolderStore(this).also { it.reloadForLibrary(library.location?.key) }
+        lockedFolder = app.lelvo.data.LockedFolderStore(this).also {
+            it.reloadForLibrary(library.location?.key)
+            it.initAppLock(prefs.appLockEnabled)
+        }
         files = TdFiles(telegram)
         uploads = app.lelvo.telegram.TdUploads(telegram, files)
         val pacer = app.lelvo.data.storage.TelegramUploadPacer(
@@ -174,6 +177,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         backup = app.lelvo.data.backup.BackupEngine(this, store, library, scanner, uploads, storage, photos, linker, prefs, reader)
         backup.onUploaded = { multiCopy.triggerAutoMirrorIfNeeded() }
         search.isBackupRunning = { backup.isRunning }
+        search.pendingLockedIds = { lockedFolder.pendingLocalIds.value }
         freeUpSpace = app.lelvo.data.backup.FreeUpSpaceService(store, scanner, storage, backup.phone, multiCopy)
         duplicates = app.lelvo.data.backup.Duplicates(store, scanner, storage, backup.phone)
         similar = app.lelvo.data.backup.SimilarPhotosService(this, store, photos, media)
@@ -194,7 +198,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             override fun onActivityStarted(activity: android.app.Activity) {
                 // Lelvo comes to the front (iOS scene `.active`): follow the other devices, send what's waiting.
                 if (startedActivities++ == 0) {
-                    lockedFolder.noteBecameActive()
+                    lockedFolder.noteBecameActive(appLockEnabled = prefs.appLockEnabled)
                     if (library.setupFinished) {
                         sync.onOpen { linker.relink() }
                         sync.startForegroundPolling { linker.relink() }
@@ -205,9 +209,10 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             override fun onActivityStopped(activity: android.app.Activity) {
                 startedActivities = maxOf(0, startedActivities - 1)
                 // To the background (iOS `.background`): Ente-style grace; changes go now, not after the pacing.
-                if (startedActivities == 0) {
+                // Rotating the device recreates the Activity without leaving the app — never re-lock mid-rotation.
+                if (startedActivities == 0 && !activity.isChangingConfigurations) {
                     sync.stopForegroundPolling()
-                    lockedFolder.noteEnteredBackground()
+                    lockedFolder.noteEnteredBackground(appLockEnabled = prefs.appLockEnabled)
                     sync.onBackground()
                     // No handler on this scope: a throw from the index would end the process, so it is caught here.
                     if (library.setupFinished) io.launch {
@@ -299,6 +304,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             listOf("Share", "Copy", "backup", "Downloading").forEach { java.io.File(cacheDir, it).deleteRecursively() }
             getSharedPreferences("locked_folder", MODE_PRIVATE).edit().clear().apply()
             lockedFolder.reloadForLibrary(null as String?)
+            lockedFolder.initAppLock(false)
             multiCopy.resetAllLocalData()
             java.io.File(noBackupFilesDir, "drive-upload-sessions.json").delete()
         }

@@ -89,6 +89,7 @@ private struct MacBackupSettingsTab: View {
 
 private struct MacLibrariesSettingsTab: View {
     @EnvironmentObject private var app: AppModel
+    @Environment(\.openWindow) private var openWindow
     private enum SubTab: String, Identifiable, Hashable {
         case libraries, encryption, memories, locked
         var id: String { rawValue }
@@ -125,7 +126,11 @@ private struct MacLibrariesSettingsTab: View {
             case .memories:
                 MemoriesSettingsView()
             case .locked:
-                LockedFolderSettingsView().formStyle(.grouped)
+                LockedFolderSettingsView(onOpenLockedFolder: {
+                    MacNavigation.shared.selection = .locked
+                    openWindow(id: MacNavigation.mainWindowId)
+                    NSApp.activate(ignoringOtherApps: true)
+                }).formStyle(.grouped)
             }
         }
     }

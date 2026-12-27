@@ -203,10 +203,20 @@ internal fun SelectionActions(
         androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == android.app.Activity.RESULT_OK) {
+            app.lockedFolder.markAppUnlocked()
             scope.launch {
-                app.lockedFolder.lockEntries(chosen, app.store, app.sync) { ids ->
-                    scope.launch { app.backup.enqueue(ids) }
-                }
+                app.lockedFolder.lockEntries(
+                    entries = chosen,
+                    store = app.store,
+                    sync = app.sync,
+                    enqueueBackup = { ids -> scope.launch { app.backup.enqueue(ids) } },
+                    onEvictLocalCaches = { itemIds, localIds ->
+                        app.media.evict(itemIds)
+                        app.search.evict(localIds)
+                        app.semanticSearch.trimMemory()
+                        coil3.SingletonImageLoader.get(app).memoryCache?.clear()
+                    },
+                )
                 Messages.show(Messages.Style.Success, "Moved to Locked Folder")
                 val removable = removableAfterLock(chosen)
                 if (removable.isNotEmpty()) confirmRemoveFromPhone = removable else onDone()
@@ -301,9 +311,10 @@ internal fun SelectionActions(
         scope.launch { if (AlbumActions.add(app, chosen, name)) onDone() }
     }
     if (confirmMoveToLocked) {
+        val countLabel = if (chosen.size == 1) "1 item" else "${chosen.size} items"
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { confirmMoveToLocked = false },
-            title = { Text("Move ${chosen.size} to Locked Folder?") },
+            title = { Text("Move $countLabel to Locked Folder?") },
             text = {
                 Text("They’ll leave your library, search and memories on every Lelvo device. Unlock Locked Folder with your phone lock to see them again. Files stay in ${app.library.words.yourLibrary}.")
             },
@@ -314,6 +325,7 @@ internal fun SelectionActions(
                         Messages.show(Messages.Style.Failure, "Set a screen lock in Android Settings to use Locked folder.")
                         confirmMoveToLocked = false
                     } else {
+                        app.lockedFolder.suppressNextBackgroundLock()
                         moveAuth.launch(intent)
                     }
                 }) { Text("Move") }
@@ -332,7 +344,8 @@ internal fun SelectionActions(
                 scope.launch {
                     try {
                         val items = mediaItemsAfterLock(removableEntries)
-                        val safe = app.freeUpSpace.safeToRemove(items)
+                        // Live verification runs inside `safeToRemove`; don't reject items just because Free Up Space wasn't run in the last 24h.
+                        val safe = app.freeUpSpace.safeToRemove(items, requireFreshVerification = false)
                         if (safe.isEmpty()) {
                             Messages.show(Messages.Style.Info, "Nothing deleted from Photos", "Couldn’t confirm every file in ${app.library.words.name}. Try Free Up Space later.")
                             confirmRemoveFromPhone = null
@@ -354,6 +367,7 @@ internal fun SelectionActions(
                             onDone()
                             return@launch
                         }
+                        app.lockedFolder.suppressNextBackgroundLock()
                         trash.launch(
                             androidx.activity.result.IntentSenderRequest.Builder(
                                 android.provider.MediaStore.createTrashRequest(context.contentResolver, uris, true).intentSender

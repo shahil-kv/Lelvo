@@ -4,6 +4,7 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -40,6 +41,7 @@ import app.lelvo.android.settings.PlusPaywallSheet
 import app.lelvo.android.timeline.TimelineScreen
 import app.lelvo.core.index.GalleryEntry
 import app.lelvo.core.index.GalleryFilter
+import app.lelvo.core.support.LockedFolderPolicy
 import app.lelvo.data.PlusFeature
 
 /**
@@ -68,6 +70,7 @@ fun LockedFolderScreen(
         if (result.resultCode == android.app.Activity.RESULT_OK) {
             app.lockedFolder.markSetUp()
             app.lockedFolder.markSessionUnlocked()
+            app.lockedFolder.markAppUnlocked()
             error = null
         }
     }
@@ -78,7 +81,11 @@ fun LockedFolderScreen(
     }
 
     // Expiration Promise: existing Locked Folder items stay viewable, unlockable and exportable even if Plus ends.
-    val canAccessExistingVault = isPlus || setUp || hiddenCount > 0
+    val canAccessExistingVault = LockedFolderPolicy.canAccessVault(
+        isPlus = isPlus,
+        isSetUp = setUp,
+        lockedItemCount = hiddenCount,
+    )
 
     // Second device: pull MetaLog lock notes so iPhone/Mac membership shows here.
     LaunchedEffect(canAccessExistingVault) {
@@ -91,11 +98,15 @@ fun LockedFolderScreen(
     LaunchedEffect(canAccessExistingVault, setUp, hiddenCount, unlocked) {
         if (canAccessExistingVault && (setUp || hiddenCount > 0) && !unlocked && !didAutoPrompt) {
             didAutoPrompt = true
-            confirmLockIntent(context, "Unlock Locked Folder")?.let { unlock.launch(it) }
+            confirmLockIntent(context, "Unlock Locked Folder")?.let {
+                app.lockedFolder.suppressNextBackgroundLock()
+                unlock.launch(it)
+            }
         }
     }
 
     // Block screenshots and blank the app-switcher thumbnail while unlocked.
+    // Never clear FLAG_SECURE on exit when full App Lock is still active!
     val view = LocalView.current
     DisposableEffect(unlocked) {
         val window = view.context.findActivityWindow()
@@ -103,12 +114,14 @@ fun LockedFolderScreen(
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
         onDispose {
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            if (!LockedFolderPolicy.shouldKeepWindowSecure(appLockEnabled = app.prefs.appLockEnabled, lockedFolderUnlocked = false)) {
+                window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
         }
     }
 
     if (!canAccessExistingVault) {
-        GateScaffold(showBadge = !isPlus, onBack = onBack) {
+        GateScaffold(showBadge = true, onBack = onBack) {
             Text("Locked Folder", style = MaterialTheme.typography.titleLarge)
             Text(
                 "Hide private photos behind your screen lock. Included with Lelvo Plus.",
@@ -129,7 +142,7 @@ fun LockedFolderScreen(
     }
 
     if (!setUp && hiddenCount == 0) {
-        GateScaffold(showBadge = !isPlus, onBack = onBack) {
+        GateScaffold(showBadge = false, onBack = onBack) {
             Text("Locked Folder", style = MaterialTheme.typography.titleLarge)
             Text(
                 "Photos you move here stay hidden in Lelvo on every device signed into this library. Unlock with your screen lock. ${app.library.words.YourLibrary} still holds the files.",
@@ -143,6 +156,7 @@ fun LockedFolderScreen(
                 if (intent == null) {
                     error = "Set a screen lock in Android Settings to use Locked Folder."
                 } else {
+                    app.lockedFolder.suppressNextBackgroundLock()
                     unlock.launch(intent)
                 }
             }) { Text("Set up Locked Folder") }
@@ -154,7 +168,7 @@ fun LockedFolderScreen(
     }
 
     if (!unlocked) {
-        GateScaffold(showBadge = !isPlus, onBack = onBack) {
+        GateScaffold(showBadge = false, onBack = onBack) {
             Text("Locked Folder", style = MaterialTheme.typography.titleLarge)
             Text(
                 if (hiddenCount == 0) "Nothing here yet. Unlock to add photos, or select photos in your library and move them here."
@@ -169,11 +183,21 @@ fun LockedFolderScreen(
                 if (intent == null) {
                     error = "Set a screen lock in Android Settings to use Locked Folder."
                 } else {
+                    app.lockedFolder.suppressNextBackgroundLock()
                     unlock.launch(intent)
                 }
             }) { Text("Unlock") }
             error?.let {
                 Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp))
+            }
+            if (!isPlus && hiddenCount > 0) {
+                Text(
+                    "Your locked photos stay accessible anytime. Renew Lelvo Plus to lock new photos.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
             }
         }
         return
@@ -190,6 +214,7 @@ fun LockedFolderScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun GateScaffold(showBadge: Boolean, onBack: () -> Unit, content: @Composable () -> Unit) {
+    BackHandler(onBack = onBack)
     Scaffold(topBar = {
         TopAppBar(
             title = {

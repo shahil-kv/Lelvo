@@ -32,6 +32,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        LockedFolderStore.shared.noteBecameActive()
         if PlusStore.offered { PlusStore.shared.refreshEntitlement() }
         // Switching back to Lelvo from another app doesn't always change SwiftUI's scenePhase on macOS:
         // trigger the throttled delta catch-up and resume Drive foreground polling here too.
@@ -44,6 +45,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidResignActive(_ notification: Notification) {
+        LockedFolderStore.shared.noteEnteredBackground()
         TrashSync.shared.stopForegroundPolling()
     }
 

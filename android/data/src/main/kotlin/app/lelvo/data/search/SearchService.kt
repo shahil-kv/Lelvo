@@ -74,6 +74,24 @@ class SearchService(context: Context, private val store: LibraryStore, private v
     /** Set by the app so ML Kit photo labelling pauses while a backup run is actively uploading (prevents thermal stacking). */
     @Volatile var isBackupRunning: () -> Boolean = { false }
 
+    /** Set by the app so phone-only Locked Folder items are never indexed for places or labels. */
+    @Volatile var pendingLockedIds: () -> Set<String> = { emptySet() }
+
+    /** Removes cached locations and labels for [localIds] (used when items move into Locked Folder). */
+    fun evict(localIds: Set<String>) {
+        if (localIds.isEmpty()) return
+        synchronized(this) {
+            val known = HashMap(loadLocations())
+            var removed = false
+            for (id in localIds) {
+                if (known.remove(id) != null) removed = true
+            }
+            if (removed) save(known)
+        }
+        labels.remove(localIds)
+        _revision.value++
+    }
+
     /**
      * The user touched the screen. Reading photos waits until they've stopped for [IDLE_MS] and no backup run is active:
      * decoding files and running the labeller compete with scrolling and active uploads for CPU, memory, and heat.
@@ -97,7 +115,7 @@ class SearchService(context: Context, private val store: LibraryStore, private v
      */
     suspend fun preview(): SearchCorpus.Suggestions = withContext(Dispatchers.IO) {
         val names = loadPlaces()
-        val lockedIds = runCatching { store.lockedLocalIds() }.getOrDefault(emptySet())
+        val lockedIds = runCatching { store.lockedLocalIds() }.getOrDefault(emptySet()) + pendingLockedIds()
         val counts = HashMap<String, Int>()
         val covers = HashMap<String, String>()
         for ((id, loc) in loadLocations()) {
@@ -153,10 +171,12 @@ class SearchService(context: Context, private val store: LibraryStore, private v
     /** After the places: they are quick and name the photos first. Not on battery saver, like the places. */
     private suspend fun readThings() {
         if (powerSaving()) return
+        val lockedIds = runCatching { store.lockedLocalIds() }.getOrDefault(emptySet()) + pendingLockedIds()
+        val eligible = photos.assets().filter { it.localId !in lockedIds }
         var last = System.currentTimeMillis()
         // Labelling is the heaviest work Search does (a model run per photo): on battery it leaves the phone room
         // between photos so scrolling stays smooth in a big library.
-        val read = labels.read(photos.assets(), pause = { delay(if (charging()) 5 else 40); waitForIdle() }) { _, _ ->
+        val read = labels.read(eligible, pause = { delay(if (charging()) 5 else 40); waitForIdle() }) { _, _ ->
             // New words show while a long first pass runs, not only at its end.
             if (System.currentTimeMillis() - last > REBUILD_EVERY_MS) { last = System.currentTimeMillis(); _revision.value++ }
         }
@@ -166,7 +186,8 @@ class SearchService(context: Context, private val store: LibraryStore, private v
     private suspend fun readPlaces() {
         if (powerSaving()) return
         val started = System.currentTimeMillis()
-        val assets = photos.assets()
+        val lockedIds = runCatching { store.lockedLocalIds() }.getOrDefault(emptySet()) + pendingLockedIds()
+        val assets = photos.assets().filter { it.localId !in lockedIds }
         val known = HashMap(loadLocations())
         // Photos that left the phone leave the cache.
         val present = assets.mapTo(HashSet()) { it.localId }

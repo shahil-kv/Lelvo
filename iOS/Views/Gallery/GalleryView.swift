@@ -269,7 +269,10 @@ struct GalleryView: View {
             AddToAlbumView(count: selection.count) { id, title in Task { await addToAlbum(id, title) } }
         }
         .confirmationDialog(
-            "Move \(pendingMoveToLocked?.count.formatted() ?? "") to Locked Folder?",
+            {
+                let count = pendingMoveToLocked?.count ?? 0
+                return count == 1 ? "Move 1 item to Locked Folder?" : "Move \(count.formatted()) items to Locked Folder?"
+            }(),
             isPresented: Binding(
                 get: { pendingMoveToLocked != nil },
                 set: { if !$0 { pendingMoveToLocked = nil } }
@@ -751,7 +754,13 @@ struct GalleryView: View {
                         Label(allFavorite ? "Unfavorite" : "Favorite", systemImage: allFavorite ? "heart.slash" : "heart")
                     }
                     if PlusStore.offered {
-                        Button { pendingMoveToLocked = chosen } label: {
+                        Button {
+                            if !PlusStore.shared.isPlus {
+                                showPlusPaywall = true
+                            } else {
+                                pendingMoveToLocked = chosen
+                            }
+                        } label: {
                             Label("Move to Locked Folder", systemImage: "lock.fill")
                         }
                     }

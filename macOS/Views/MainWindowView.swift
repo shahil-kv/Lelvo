@@ -380,8 +380,11 @@ struct MainWindowView: View {
 
 struct MacSidebar: View {
     @EnvironmentObject private var navigation: MacNavigation
+    @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var index: MacLibraryIndex
     @EnvironmentObject private var activity: BackupActivity
+    @ObservedObject private var plus = PlusStore.shared
+    @AppStorage(Prefs.Key.hideLockedFolderEntry) private var hideLockedFolderEntry = false
     @State private var albumsExpanded = true
     @State private var typesExpanded = true
 
@@ -400,7 +403,7 @@ struct MacSidebar: View {
                 row(.notBackedUp)
                 row(.cloudOnly)
                 row(.backup)
-                if PlusStore.offered { row(.locked) }
+                if PlusStore.offered && model.onboardingComplete && !hideLockedFolderEntry { row(.locked) }
                 row(.recentlyDeleted)
             }
             if !index.smartTypes.isEmpty {
@@ -428,7 +431,7 @@ struct MacSidebar: View {
         Label {
             HStack(spacing: 6) {
                 Text(item.title).lineLimit(1)
-                if item == .locked { PlusBadge() }
+                if item == .locked && !plus.isPlus { PlusBadge() }
             }
         } icon: {
             Image(systemName: item.symbol).foregroundStyle(item.tint)

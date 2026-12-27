@@ -123,6 +123,16 @@ class CloudMedia(context: Context, private val reader: MediaReader, private val 
         reader.forgetCaches()
     }
 
+    /** Removes plaintext cached thumbnails and viewed originals for [itemIds] (used when locking items). */
+    fun evict(itemIds: Collection<String>) {
+        if (itemIds.isEmpty()) return
+        for (id in itemIds) {
+            thumbnails.removeByPrefix("t_$id.")
+            originals.removeByPrefix("o_${id}_")
+        }
+        reader.forgetCaches()
+    }
+
     /** Settings → Storage → Clear: the caches here and every file TDLib downloaded. Photos and the backup stay. */
     suspend fun clearAll() {
         clear()

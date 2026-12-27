@@ -6,6 +6,7 @@ import app.lelvo.core.format.MetaLog
 import app.lelvo.core.index.GalleryEntry
 import app.lelvo.core.index.ItemStatus
 import app.lelvo.core.index.LibraryItem
+import app.lelvo.core.support.LockedFolderPolicy
 import app.lelvo.data.index.LibraryStore
 import app.lelvo.data.LibraryScanner
 import app.lelvo.data.sync.NoteSync
@@ -15,8 +16,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 /**
- * Locked Folder session + phone-only pending. Synced membership is [LibraryItem.locked] via MetaLog (#129).
- * Media messages in Telegram are never moved or deleted.
+ * Locked Folder session, full App Lock session, and phone-only pending membership.
+ * Synced membership is [LibraryItem.locked] via MetaLog (#129). Media files in storage are never moved or deleted.
  */
 class LockedFolderStore(context: Context) {
     private val p: SharedPreferences =
@@ -34,11 +35,42 @@ class LockedFolderStore(context: Context) {
     private val _setUp = MutableStateFlow(false)
     val isSetUp: StateFlow<Boolean> = _setUp.asStateFlow()
 
+    /** Process-scoped full App Lock unlock state so Activity rotation never re-locks the app. */
+    private val _appLockUnlocked = MutableStateFlow(true)
+    val appLockUnlocked: StateFlow<Boolean> = _appLockUnlocked.asStateFlow()
+
     private var chatKey: String = "none"
     private var backgroundedAtMs: Long? = null
+    private var appBackgroundedAtMs: Long? = null
+    /** One-shot flag set right before launching an internal system prompt (e.g. ConfirmDeviceCredential / Trash). */
+    @Volatile private var suppressNextBackgroundLock = false
 
     /** Legacy API used by older UI; prefer [syncedLockedIds] + [pendingLocalIds]. */
     val ids: StateFlow<Set<String>> get() = syncedLockedIds
+
+    /** Initializes App Lock state before the first Activity frame draws (Ente v1.3.70 / PRIOR_ART P7). */
+    fun initAppLock(appLockEnabled: Boolean) {
+        _appLockUnlocked.value = !appLockEnabled
+        appBackgroundedAtMs = null
+    }
+
+    fun markAppUnlocked() {
+        _appLockUnlocked.value = true
+        appBackgroundedAtMs = null
+        suppressNextBackgroundLock = false
+    }
+
+    fun setAppLockEnabled(enabled: Boolean) {
+        appBackgroundedAtMs = null
+        suppressNextBackgroundLock = false
+        // User just toggled App Lock inside the already-unlocked app (and confirmed credentials to enable).
+        _appLockUnlocked.value = true
+    }
+
+    /** Prevents internal system prompts (screen-lock confirmation, MediaStore trash/favorite) from tripping App Lock. */
+    fun suppressNextBackgroundLock() {
+        suppressNextBackgroundLock = true
+    }
 
     fun reloadForLibrary(chatId: Long?) = reloadForLibrary(chatId?.toString())
 
@@ -69,7 +101,7 @@ class LockedFolderStore(context: Context) {
     }
 
     /**
-     * Pull Locked membership from Telegram (iOS `LockedFolderStore.syncFromChannel`).
+     * Pull Locked membership from storage (iOS `LockedFolderStore.syncFromChannel`).
      * Same as Recently Deleted / favorites: catch-up for new messages only (weekly full when due); notes are
      * selected by caption prefix — not a forced full library rebuild when Locked is empty.
      */
@@ -92,13 +124,19 @@ class LockedFolderStore(context: Context) {
         store: LibraryStore,
         sync: NoteSync,
         enqueueBackup: (List<String>) -> Unit,
+        onEvictLocalCaches: (itemIds: Set<String>, localIds: Set<String>) -> Unit = { _, _ -> },
     ): Int {
         val cloud = ArrayList<LibraryItem>()
         val pending = ArrayList<String>()
         val toBackUp = ArrayList<String>()
+        val localIdsToEvict = HashSet<String>()
+        val itemIdsToEvict = HashSet<String>()
         for (entry in entries) {
             val item = entry.item
             val asset = entry.asset
+            asset?.localId?.let(localIdsToEvict::add)
+            item?.localId?.let(localIdsToEvict::add)
+            item?.id?.let(itemIdsToEvict::add)
             when {
                 item != null && (item.status == ItemStatus.BackedUp || item.status == ItemStatus.Trashed) -> cloud += item
                 asset != null -> {
@@ -122,6 +160,10 @@ class LockedFolderStore(context: Context) {
             }
         }
         if (toBackUp.isNotEmpty()) enqueueBackup(toBackUp)
+        // Evict embeddings and local plaintext caches (thumbnails, originals, search labels/places) matching Apple.
+        val embeddingKeys = localIdsToEvict + itemIdsToEvict.map { "cloud-$it" }
+        if (embeddingKeys.isNotEmpty()) runCatching { store.deleteEmbeddings(embeddingKeys) }
+        onEvictLocalCaches(itemIdsToEvict, localIdsToEvict)
         if (!_setUp.value) markSetUp()
         return changed
     }
@@ -170,18 +212,34 @@ class LockedFolderStore(context: Context) {
         p.edit().putBoolean(setupKey(chatKey), true).apply()
     }
 
-    fun noteEnteredBackground() {
+    fun noteEnteredBackground(appLockEnabled: Boolean = false) {
+        if (suppressNextBackgroundLock) {
+            suppressNextBackgroundLock = false
+            return
+        }
         // Time since boot: setting the clock back can't stretch the auto-lock grace (iOS uses `systemUptime`).
-        backgroundedAtMs = android.os.SystemClock.elapsedRealtime()
+        val now = android.os.SystemClock.elapsedRealtime()
+        backgroundedAtMs = now
         if (autoLockMs() == 0) lockSession()
+        if (appLockEnabled) {
+            appBackgroundedAtMs = now
+            if (autoLockMs() == 0) _appLockUnlocked.value = false
+        }
     }
 
-    fun noteBecameActive() {
+    fun noteBecameActive(appLockEnabled: Boolean = false) {
+        suppressNextBackgroundLock = false
+        val now = android.os.SystemClock.elapsedRealtime()
         val at = backgroundedAtMs
         backgroundedAtMs = null
-        if (!_unlocked.value || at == null) return
-        val elapsed = android.os.SystemClock.elapsedRealtime() - at
-        if (elapsed >= autoLockMs() || elapsed < 0) lockSession()
+        if (_unlocked.value && at != null) {
+            if (LockedFolderPolicy.shouldAutoLock(now - at, autoLockMs())) lockSession()
+        }
+        val appAt = appBackgroundedAtMs
+        appBackgroundedAtMs = null
+        if (appLockEnabled && _appLockUnlocked.value && appAt != null) {
+            if (LockedFolderPolicy.shouldAutoLock(now - appAt, autoLockMs())) _appLockUnlocked.value = false
+        }
     }
 
     fun autoLockMs(): Int = p.getInt(AUTO_LOCK_MS, DEFAULT_AUTO_LOCK_MS).coerceAtLeast(0)
@@ -199,7 +257,7 @@ class LockedFolderStore(context: Context) {
 
     companion object {
         const val AUTO_LOCK_MS = "auto_lock_ms"
-        const val DEFAULT_AUTO_LOCK_MS = 5_000
-        val AUTO_LOCK_OPTIONS_MS = listOf(0, 5_000, 15_000, 60_000, 300_000, 1_800_000)
+        const val DEFAULT_AUTO_LOCK_MS = LockedFolderPolicy.DEFAULT_AUTO_LOCK_MS
+        val AUTO_LOCK_OPTIONS_MS = LockedFolderPolicy.AUTO_LOCK_OPTIONS_MS
     }
 }

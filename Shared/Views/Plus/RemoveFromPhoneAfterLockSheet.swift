@@ -12,15 +12,10 @@ struct RemoveFromPhoneAfterLockSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Capsule()
-                .fill(Color.secondary.opacity(0.35))
-                .frame(width: 36, height: 5)
-                .padding(.top, 10)
-                .padding(.bottom, 14)
-
             Text("Free space on this \(Device.name)?")
                 .font(.title3.weight(.semibold))
                 .multilineTextAlignment(.center)
+                .padding(.top, 24)
                 .padding(.horizontal, 20)
 
             Text(explanation)
@@ -53,7 +48,7 @@ struct RemoveFromPhoneAfterLockSheet: View {
             .padding(.horizontal, 20)
             .padding(.bottom, 8)
 
-            Text("Your Locked Folder and \(StorageWords.current.name) library are untouched.")
+            Text("Your Locked Folder and \(StorageWords.current.yourLibrary) are untouched.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -63,6 +58,8 @@ struct RemoveFromPhoneAfterLockSheet: View {
         #if os(iOS)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+        #else
+        .macSheetSize(width: 420, height: 340)
         #endif
     }
 

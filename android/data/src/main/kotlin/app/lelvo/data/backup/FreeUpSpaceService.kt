@@ -65,8 +65,15 @@ class FreeUpSpaceService(
      * What may go now: the library is read again first (it may have been deleted from the backup on another device),
      * each item's current state decides, not the state when it was listed, and each is checked in storage once more.
      * Throws when storage can't be reached.
+     *
+     * [requireFreshVerification] is `false` for one-shot flows like "Delete from Photos app only" right after locking,
+     * where every item is verified live via [verify] and [MultiCopyService.verifySecondaryItemsLive] right here without
+     * requiring a prior Free Up Space scan in the last 24 hours (mirrors iOS `FreeUpSpaceService.delete`).
      */
-    suspend fun safeToRemove(items: List<LibraryItem>): List<LibraryItem> = withContext(Dispatchers.IO) {
+    suspend fun safeToRemove(
+        items: List<LibraryItem>,
+        requireFreshVerification: Boolean = true,
+    ): List<LibraryItem> = withContext(Dispatchers.IO) {
         val words = StorageWords(storage.current()?.kind)
         try { scanner.catchUp() } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
@@ -83,7 +90,7 @@ class FreeUpSpaceService(
         // Live verification against the secondary cloud right before deletion (AGENTS.md Rule 1).
         val secondaryVerifiedIds = multiCopy?.verifySecondaryItemsLive(current)
         current.filter { item ->
-            FreeUpSpace.isCandidate(item) && FreeUpSpace.isFreshlyVerified(item, now) &&
+            FreeUpSpace.isCandidate(item) && (!requireFreshVerification || FreeUpSpace.isFreshlyVerified(item, now)) &&
                 (secondaryVerifiedIds == null || item.id in secondaryVerifiedIds) &&
                 files[item.localId]?.let { !FreeUpSpace.mayHaveChanged(item, it.size, it.modifiedAt) } == true &&
                 // Checked in storage again right now: a check from earlier today isn't enough to delete on.

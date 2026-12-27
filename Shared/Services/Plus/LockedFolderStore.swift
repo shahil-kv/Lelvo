@@ -9,7 +9,7 @@ final class LockedFolderStore: ObservableObject {
     static let didChange = Notification.Name("LockedFolderDidChange")
 
     /// Ente-compatible auto-lock choices (milliseconds). `0` = lock as soon as the app backgrounds.
-    static let autoLockOptionsMs: [Int] = [0, 5_000, 15_000, 60_000, 300_000, 1_800_000]
+    static var autoLockOptionsMs: [Int] { LockedFolderPolicy.autoLockOptionsMs }
 
     /// Phone-only assets not yet backed up: hidden here until a `lock` note can use their cloud id.
     @Published private(set) var pendingLocalIds: Set<String> = []
@@ -87,9 +87,12 @@ final class LockedFolderStore: ObservableObject {
         if !toBackUp.isEmpty {
             _ = AppEnvironment.shared.engine.enqueue(localIdentifiers: toBackUp)
         }
-        // Evict any plaintext cached thumbnails/originals and search index rows for newly locked entries.
+        // Evict any plaintext cached thumbnails/originals, search rows, and in-memory semantic embeddings.
         let searchKeys = entries.compactMap { $0.asset?.localIdentifier } + cloud.map { "cloud-\($0.id)" }
-        if !searchKeys.isEmpty { try? AppEnvironment.shared.store.deleteSearch(keys: searchKeys) }
+        if !searchKeys.isEmpty {
+            try? AppEnvironment.shared.store.deleteSearch(keys: searchKeys)
+            SemanticSearchService.shared.trimMemory()
+        }
         for item in cloud {
             AppEnvironment.shared.thumbnailCache.remove(CloudMediaService.thumbnailKey(item))
             for role in ["o", "d", "e", "pv", "sp"] {
@@ -165,9 +168,8 @@ final class LockedFolderStore: ObservableObject {
     func noteBecameActive() {
         defer { backgroundedAt = nil }
         guard unlockedThisSession, let at = backgroundedAt else { return }
-        let graceMs = Prefs.lockedFolderAutoLockMs
-        let elapsedMs = (ProcessInfo.processInfo.systemUptime - at) * 1000
-        if elapsedMs >= Double(graceMs) || elapsedMs < 0 {
+        let elapsedMs = Int64((ProcessInfo.processInfo.systemUptime - at) * 1000)
+        if LockedFolderPolicy.shouldAutoLock(elapsedMs: elapsedMs, graceMs: Prefs.lockedFolderAutoLockMs) {
             lockSession()
         }
     }

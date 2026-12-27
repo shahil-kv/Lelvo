@@ -339,6 +339,7 @@ final class CollectionsModel: ObservableObject {
 /// drawing; albums are read from Photos once, then again only when its library changes.
 struct AlbumsView: View {
     @AppStorage(Prefs.Key.hideLockedFolderEntry) private var hideLockedFolderEntry = false
+    @ObservedObject private var plus = PlusStore.shared
     nonisolated static let userAlbumSymbol = "photo.on.rectangle"
     nonisolated static let folderSymbol = "folder"
     @EnvironmentObject private var app: AppModel
@@ -399,7 +400,7 @@ struct AlbumsView: View {
                     if showLocked || content.documents != nil || content.notInAlbum != nil || app.onboardingComplete {
                         groupedSection("Utilities") {
                             if showLocked {
-                                linkRow("Locked Folder", symbol: "lock.fill", plus: true) {
+                                linkRow("Locked Folder", symbol: "lock.fill", plus: !plus.isPlus) {
                                     LockedFolderView()
                                 }
                             }
