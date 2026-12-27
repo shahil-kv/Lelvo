@@ -80,9 +80,11 @@ class FreeUpSpaceService(
             if (e is kotlinx.coroutines.CancellationException) throw e
             throw IllegalStateException("Lelvo couldn't reach ${words.name} just now. Try again when you're online.")
         }
+        // Live verification against the secondary cloud right before deletion (AGENTS.md Rule 1).
+        val secondaryVerifiedIds = multiCopy?.verifySecondaryItemsLive(current)
         current.filter { item ->
             FreeUpSpace.isCandidate(item) && FreeUpSpace.isFreshlyVerified(item, now) &&
-                (multiCopy?.isProtectedForFreeUpSpace(item) ?: true) &&
+                (secondaryVerifiedIds == null || item.id in secondaryVerifiedIds) &&
                 files[item.localId]?.let { !FreeUpSpace.mayHaveChanged(item, it.size, it.modifiedAt) } == true &&
                 // Checked in storage again right now: a check from earlier today isn't enough to delete on.
                 verify(item, known)

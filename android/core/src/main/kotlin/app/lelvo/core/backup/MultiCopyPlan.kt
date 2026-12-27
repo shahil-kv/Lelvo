@@ -206,6 +206,22 @@ object MultiCopyPlan {
         primaryKind == StorageKind.Telegram
 
     /**
+     * Enforces D-010 (end-to-end encryption on every non-Telegram provider) and prevents mirroring
+     * items that have no recorded cloud parts. Never allows plaintext bytes or captions onto Drive/S3.
+     */
+    fun canMirrorItem(
+        item: LibraryItem,
+        libraryEncrypted: Boolean,
+        destinationKind: StorageKind,
+    ): Boolean {
+        if (item.status != app.lelvo.core.index.ItemStatus.BackedUp) return false
+        if (destinationKind != StorageKind.Telegram) {
+            if (!libraryEncrypted || !item.encrypted) return false
+        }
+        return mirrorParts(item).isNotEmpty()
+    }
+
+    /**
      * Strict part-level verification (AGENTS.md Rule 1): every expected index `0 until expectedSizes.size`
      * must be confirmed with the exact expected byte size. Partial uploads or edited-size mismatches fail.
      */

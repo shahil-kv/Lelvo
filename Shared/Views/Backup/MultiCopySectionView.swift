@@ -1,7 +1,7 @@
 import SwiftUI
 import LelvoCore
 
-/// Destinations & Second Cloud Copy section embedded inside `BackupDashboardView` (iOS & macOS).
+/// Destinations & Second Cloud Copy section embedded inside `BackupDashboardView` (iOS).
 struct MultiCopySectionView: View {
     let backedUpCount: Int
 
@@ -14,20 +14,12 @@ struct MultiCopySectionView: View {
     var body: some View {
         Section {
             if let primary = multiCopy.primaryDestination {
-                HStack(spacing: DS.Spacing.sm) {
-                    Image(systemName: icon(for: primary.location))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(DS.ColorToken.brand)
-                        .frame(width: 28, height: 28)
-                        .background(DS.ColorToken.brandSoft, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(primary.displayName)
-                            .font(.subheadline.weight(.semibold))
-                        Text("Primary · \(backedUpCount.formatted()) backed up")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 0)
+                MultiCopyDestinationRow(
+                    location: primary.location,
+                    title: primary.displayName,
+                    subtitle: "Primary · \(backedUpCount.formatted()) backed up",
+                    dimmed: false
+                ) {
                     StatusPill(text: "Active", symbol: "checkmark.circle.fill", tint: DS.ColorToken.verified)
                 }
             }
@@ -38,39 +30,25 @@ struct MultiCopySectionView: View {
                 let remaining = max(backedUpCount - confirmed, 0)
 
                 VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-                    HStack(spacing: DS.Spacing.sm) {
-                        Image(systemName: icon(for: secondary.location))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(state == .pausedByExpiration ? .secondary : DS.ColorToken.brand)
-                            .frame(width: 28, height: 28)
-                            .background(
-                                (state == .pausedByExpiration ? Color.secondary.opacity(0.12) : DS.ColorToken.brandSoft),
-                                in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                            )
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(secondary.displayName)
-                                .font(.subheadline.weight(.semibold))
-                            Text("Second copy · \(confirmed.formatted()) / \(backedUpCount.formatted())")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                    Button {
+                        showAuditSheet = true
+                    } label: {
+                        MultiCopyDestinationRow(
+                            location: secondary.location,
+                            title: secondary.displayName,
+                            subtitle: "Second copy · \(confirmed.formatted()) / \(backedUpCount.formatted())",
+                            dimmed: state == .pausedByExpiration
+                        ) {
+                            MultiCopySecondaryPill(state: state, isRepairing: multiCopy.isRepairing, remaining: remaining)
                         }
-                        Spacer(minLength: 0)
-                        secondaryPill(state: state, remaining: remaining)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
 
                     if let progress = multiCopy.mirrorProgress, progress.total > 0 {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ProgressView(value: Double(progress.done), total: Double(progress.total))
-                            HStack {
-                                Text("Copying \(progress.done.formatted()) of \(progress.total.formatted())…")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Button("Pause") { multiCopy.stopMirroring() }
-                                    .font(.caption.weight(.semibold))
-                            }
+                        MultiCopyProgressStrip(done: progress.done, total: progress.total) {
+                            multiCopy.stopMirroring()
                         }
-                        .padding(.top, 2)
                     }
                 }
 
@@ -92,78 +70,30 @@ struct MultiCopySectionView: View {
                 Button {
                     showAuditSheet = true
                 } label: {
-                    HStack(spacing: DS.Spacing.sm) {
-                        let needsRepair = (multiCopy.lastAuditReport?.repairActions.isEmpty == false)
-                        Image(systemName: needsRepair ? "exclamationmark.triangle.fill" : "checkmark.shield.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(needsRepair ? DS.ColorToken.attention : DS.ColorToken.verified)
-                            .frame(width: 28, height: 28)
-                            .background(
-                                (needsRepair ? DS.ColorToken.attention : DS.ColorToken.verified).opacity(0.12),
-                                in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                            )
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Verify copies")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                            Text(auditSubtitle)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                        if multiCopy.isAuditing || multiCopy.isRepairing {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
+                    MultiCopyVerifyRow(
+                        needsRepair: multiCopy.lastAuditReport?.repairActions.isEmpty == false || state == .needsReconnect || state == .quotaFull,
+                        subtitle: MultiCopyCopy.auditSubtitle(multiCopy: multiCopy),
+                        busy: multiCopy.isAuditing || multiCopy.isRepairing
+                    )
                 }
                 .buttonStyle(.plain)
             } else if multiCopy.canAddSecondCopy {
                 Button {
+                    Haptics.selection()
                     if plus.isPlus {
                         showAddSecondCopy = true
                     } else {
                         showPaywall = true
                     }
                 } label: {
-                    HStack(spacing: DS.Spacing.sm) {
-                        Image(systemName: "checkmark.shield.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(DS.ColorToken.brand)
-                            .frame(width: 28, height: 28)
-                            .background(DS.ColorToken.brandSoft, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text("Add second copy")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                if !plus.isPlus { PlusBadge() }
-                            }
-                            Text("Keep a second encrypted copy in Google Drive")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                    }
+                    MultiCopyAddRow(showBadge: !plus.isPlus)
                 }
                 .buttonStyle(.plain)
             }
         } header: {
             Text("Destinations")
         } footer: {
-            if multiCopy.hasActiveSecondCopy {
-                Text("Free Up Space waits until both destinations verify every part.")
-            } else if multiCopy.canAddSecondCopy {
-                Text("Your primary library stays free. Add a second cloud copy for extra protection.")
-            } else {
-                Text("Automatic second-copy mirroring currently supports Telegram libraries to Google Drive.")
-            }
+            Text(MultiCopyCopy.footer(multiCopy: multiCopy))
         }
         .sheet(isPresented: $showPaywall) {
             PlusPaywallView(context: .multiCopy)
@@ -175,18 +105,151 @@ struct MultiCopySectionView: View {
             IntegrityAuditSheet()
         }
     }
+}
 
-    private func icon(for location: LibraryLocation) -> String {
-        switch location {
-        case .telegram: return "paperplane.fill"
-        case .drive: return "externaldrive.fill.badge.icloud"
-        case .s3: return "server.rack"
+/// Desktop-native Destinations card for `MacBackupView` (matches `MacBackupView`'s `SectionHeading` + `SurfaceCard`).
+struct MultiCopyDestinationsCard: View {
+    let backedUpCount: Int
+
+    @ObservedObject private var multiCopy = MultiCopyService.shared
+    @ObservedObject private var plus = PlusStore.shared
+    @State private var showPaywall = false
+    @State private var showAddSecondCopy = false
+    @State private var showAuditSheet = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+            SectionHeading(title: "Destinations")
+            SurfaceCard(padding: 0, radius: DS.Radius.lg) {
+                VStack(spacing: 0) {
+                    if let primary = multiCopy.primaryDestination {
+                        MultiCopyDestinationRow(
+                            location: primary.location,
+                            title: primary.displayName,
+                            subtitle: "Primary · \(backedUpCount.formatted()) backed up",
+                            dimmed: false
+                        ) {
+                            StatusPill(text: "Active", symbol: "checkmark.circle.fill", tint: DS.ColorToken.verified)
+                        }
+                        .padding(.horizontal, DS.Spacing.md)
+                        .padding(.vertical, DS.Spacing.sm)
+                    }
+
+                    if let secondary = multiCopy.secondaryDestination {
+                        let state = MultiCopyPlan.effectiveState(for: secondary, isPlus: plus.isPlus)
+                        let confirmed = min(multiCopy.verifiedSecondaryItemCount, backedUpCount)
+                        let remaining = max(backedUpCount - confirmed, 0)
+
+                        Divider().padding(.leading, 56)
+
+                        VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                            Button {
+                                showAuditSheet = true
+                            } label: {
+                                MultiCopyDestinationRow(
+                                    location: secondary.location,
+                                    title: secondary.displayName,
+                                    subtitle: "Second copy · \(confirmed.formatted()) / \(backedUpCount.formatted())",
+                                    dimmed: state == .pausedByExpiration
+                                ) {
+                                    MultiCopySecondaryPill(state: state, isRepairing: multiCopy.isRepairing, remaining: remaining)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            if let progress = multiCopy.mirrorProgress, progress.total > 0 {
+                                MultiCopyProgressStrip(done: progress.done, total: progress.total) {
+                                    multiCopy.stopMirroring()
+                                }
+                            }
+                        }
+                        .padding(.horizontal, DS.Spacing.md)
+                        .padding(.vertical, DS.Spacing.sm)
+
+                        if state == .pausedByExpiration {
+                            Divider().padding(.leading, 56)
+                            Button {
+                                showPaywall = true
+                            } label: {
+                                HStack(spacing: DS.Spacing.xs) {
+                                    Image(systemName: "info.circle.fill")
+                                        .foregroundStyle(DS.ColorToken.attention)
+                                    Text("Your second copy stays viewable and exportable. Renew Plus to resume mirroring.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, DS.Spacing.md)
+                                .padding(.vertical, 10)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Divider().padding(.leading, 56)
+
+                        Button {
+                            showAuditSheet = true
+                        } label: {
+                            MultiCopyVerifyRow(
+                                needsRepair: multiCopy.lastAuditReport?.repairActions.isEmpty == false || state == .needsReconnect || state == .quotaFull,
+                                subtitle: MultiCopyCopy.auditSubtitle(multiCopy: multiCopy),
+                                busy: multiCopy.isAuditing || multiCopy.isRepairing
+                            )
+                            .padding(.horizontal, DS.Spacing.md)
+                            .padding(.vertical, DS.Spacing.sm)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    } else if multiCopy.canAddSecondCopy {
+                        Divider().padding(.leading, 56)
+                        Button {
+                            if plus.isPlus {
+                                showAddSecondCopy = true
+                            } else {
+                                showPaywall = true
+                            }
+                        } label: {
+                            MultiCopyAddRow(showBadge: !plus.isPlus)
+                                .padding(.horizontal, DS.Spacing.md)
+                                .padding(.vertical, DS.Spacing.sm)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            Text(MultiCopyCopy.footer(multiCopy: multiCopy))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, DS.Spacing.xxs)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .sheet(isPresented: $showPaywall) {
+            PlusPaywallView(context: .multiCopy)
+        }
+        .sheet(isPresented: $showAddSecondCopy) {
+            AddSecondCopySheet()
+        }
+        .sheet(isPresented: $showAuditSheet) {
+            IntegrityAuditSheet()
         }
     }
+}
 
-    private var auditSubtitle: String {
+// MARK: - Shared Rows & Helpers
+
+private enum MultiCopyCopy {
+    @MainActor static func auditSubtitle(multiCopy: MultiCopyService) -> String {
         if multiCopy.isRepairing, let p = multiCopy.mirrorProgress, p.total > 0 {
             return "Copying \(p.done.formatted()) of \(p.total.formatted())…"
+        }
+        if multiCopy.secondaryDestination?.state == .needsReconnect {
+            return "Google Drive needs reconnecting"
+        }
+        if multiCopy.secondaryDestination?.state == .quotaFull {
+            return "Google Drive storage is full"
         }
         if let report = multiCopy.lastAuditReport {
             if report.isHealthy {
@@ -201,8 +264,68 @@ struct MultiCopySectionView: View {
         return "Check both copies and repair missing files"
     }
 
-    @ViewBuilder
-    private func secondaryPill(state: CopyDestinationState, remaining: Int) -> some View {
+    @MainActor static func footer(multiCopy: MultiCopyService) -> String {
+        if multiCopy.hasActiveSecondCopy {
+            return "Free Up Space verifies both destinations before offering local removal."
+        }
+        if multiCopy.canAddSecondCopy {
+            return "Your primary library stays free. Add a second cloud copy for extra protection."
+        }
+        return "Automatic second-copy mirroring currently supports Telegram libraries to Google Drive."
+    }
+
+    static func icon(for location: LibraryLocation) -> String {
+        switch location {
+        case .telegram: return "paperplane.fill"
+        case .drive: return "externaldrive.fill.badge.icloud"
+        case .s3: return "server.rack"
+        }
+    }
+
+    static func ctaFillColor(for scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(red: 0.43, green: 0.24, blue: 1.0) : DS.ColorToken.brand
+    }
+}
+
+private struct MultiCopyDestinationRow<Trailing: View>: View {
+    let location: LibraryLocation
+    let title: String
+    let subtitle: String
+    let dimmed: Bool
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+        HStack(spacing: DS.Spacing.sm) {
+            Image(systemName: MultiCopyCopy.icon(for: location))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(dimmed ? .secondary : DS.ColorToken.brand)
+                .frame(width: 28, height: 28)
+                .background(
+                    dimmed ? Color.secondary.opacity(0.12) : DS.ColorToken.brandSoft,
+                    in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                )
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text(subtitle)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .contentTransition(.numericText())
+            }
+            Spacer(minLength: 0)
+            trailing()
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct MultiCopySecondaryPill: View {
+    let state: CopyDestinationState
+    let isRepairing: Bool
+    let remaining: Int
+
+    var body: some View {
         switch state {
         case .pausedByExpiration:
             StatusPill(text: "Paused", symbol: "pause.circle.fill", tint: .secondary)
@@ -213,7 +336,7 @@ struct MultiCopySectionView: View {
         case .rateLimited:
             StatusPill(text: "Slowing", symbol: "clock.fill", tint: DS.ColorToken.attention)
         case .active, .syncing:
-            if multiCopy.isRepairing {
+            if isRepairing {
                 StatusPill(text: "Copying", symbol: "arrow.triangle.2.circlepath", tint: DS.ColorToken.brand)
             } else if remaining == 0 {
                 StatusPill(text: "Synced", symbol: "checkmark.circle.fill", tint: DS.ColorToken.verified)
@@ -224,10 +347,105 @@ struct MultiCopySectionView: View {
     }
 }
 
+private struct MultiCopyProgressStrip: View {
+    let done: Int
+    let total: Int
+    let onPause: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ProgressView(value: Double(done), total: Double(max(total, 1)))
+                .tint(DS.ColorToken.brand)
+            HStack {
+                Text("Copying \(done.formatted()) of \(total.formatted())…")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .contentTransition(.numericText())
+                Spacer()
+                Button("Pause", action: onPause)
+                    .font(.caption.weight(.semibold))
+            }
+        }
+        .padding(.top, 2)
+    }
+}
+
+private struct MultiCopyVerifyRow: View {
+    let needsRepair: Bool
+    let subtitle: String
+    let busy: Bool
+
+    var body: some View {
+        HStack(spacing: DS.Spacing.sm) {
+            Image(systemName: needsRepair ? "exclamationmark.triangle.fill" : "checkmark.shield.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(needsRepair ? DS.ColorToken.attention : DS.ColorToken.verified)
+                .frame(width: 28, height: 28)
+                .background(
+                    (needsRepair ? DS.ColorToken.attention : DS.ColorToken.verified).opacity(0.12),
+                    in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                )
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Verify copies")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            if busy {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct MultiCopyAddRow: View {
+    let showBadge: Bool
+
+    var body: some View {
+        HStack(spacing: DS.Spacing.sm) {
+            Image(systemName: "checkmark.shield.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(DS.ColorToken.brand)
+                .frame(width: 28, height: 28)
+                .background(DS.ColorToken.brandSoft, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text("Add second copy")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    if showBadge { PlusBadge() }
+                }
+                Text("Keep a second encrypted copy in Google Drive")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// Setup sheet to attach Google Drive as a second encrypted cloud destination.
 struct AddSecondCopySheet: View {
     @ObservedObject private var multiCopy = MultiCopyService.shared
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var libraryIsEncrypted: Bool { AppEnvironment.shared.library.isEncrypted }
+    private var canConnect: Bool {
+        libraryIsEncrypted && GoogleSignIn.oauth != nil && !multiCopy.isConnecting
+    }
 
     var body: some View {
         NavigationStack {
@@ -255,6 +473,19 @@ struct AddSecondCopySheet: View {
                         }
                     }
 
+                    if !libraryIsEncrypted {
+                        SurfaceCard {
+                            HStack(alignment: .top, spacing: DS.Spacing.sm) {
+                                Image(systemName: "lock.trianglebadge.exclamationmark")
+                                    .foregroundStyle(DS.ColorToken.attention)
+                                Text("Google Drive copies are always end-to-end encrypted. Switch to an encrypted library to add a second copy.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+
                     SectionHeading(title: "How two-copy backup works")
 
                     SurfaceCard(padding: 0) {
@@ -275,10 +506,12 @@ struct AddSecondCopySheet: View {
                         Task {
                             await multiCopy.connectGoogleDriveSecondCopy(startMirroring: true)
                             if multiCopy.secondaryDestination != nil {
+                                Haptics.success()
                                 dismiss()
                             }
                         }
                     } label: {
+                        let fill = MultiCopyCopy.ctaFillColor(for: colorScheme)
                         HStack(spacing: DS.Spacing.xs) {
                             if multiCopy.isConnecting {
                                 ProgressView()
@@ -292,12 +525,12 @@ struct AddSecondCopySheet: View {
                         .frame(minHeight: 48)
                         .foregroundStyle(.white)
                         .background(
-                            multiCopy.isConnecting ? DS.ColorToken.brand.opacity(0.6) : DS.ColorToken.brand,
+                            canConnect ? fill : fill.opacity(0.5),
                             in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                         )
                     }
                     .buttonStyle(.plain)
-                    .disabled(multiCopy.isConnecting || GoogleSignIn.oauth == nil)
+                    .disabled(!canConnect)
                 }
                 .padding(DS.Spacing.lg)
             }
@@ -309,9 +542,12 @@ struct AddSecondCopySheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", role: .cancel) { dismiss() }
+                        .disabled(multiCopy.isConnecting)
                 }
             }
         }
+        .interactiveDismissDisabled(multiCopy.isConnecting)
+        .macSheetSize(width: 460, height: 520)
     }
 
     private func infoRow(_ symbol: String, _ title: String, _ subtitle: String) -> some View {
@@ -323,12 +559,16 @@ struct AddSecondCopySheet: View {
                 .background(DS.ColorToken.brandSoft, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.subheadline.weight(.semibold))
-                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, DS.Spacing.md)
         .padding(.vertical, DS.Spacing.sm)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -336,10 +576,14 @@ struct AddSecondCopySheet: View {
 struct IntegrityAuditSheet: View {
     @ObservedObject private var multiCopy = MultiCopyService.shared
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var confirmDisconnect = false
 
+    private var needsReconnect: Bool { multiCopy.secondaryDestination?.state == .needsReconnect }
+    private var quotaFull: Bool { multiCopy.secondaryDestination?.state == .quotaFull }
+
     private var hasPrimaryAction: Bool {
-        if multiCopy.secondaryDestination?.state == .needsReconnect { return true }
+        if needsReconnect { return true }
         if let report = multiCopy.lastAuditReport, !report.repairActions.isEmpty { return true }
         return false
     }
@@ -348,6 +592,52 @@ struct IntegrityAuditSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: DS.Spacing.lg) {
+                    let fill = MultiCopyCopy.ctaFillColor(for: colorScheme)
+
+                    if needsReconnect {
+                        SurfaceCard {
+                            VStack(alignment: .leading, spacing: DS.Spacing.sm) {
+                                HStack(spacing: DS.Spacing.sm) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .font(.title2)
+                                        .foregroundStyle(DS.ColorToken.attention)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Reconnect Google Drive").font(.headline)
+                                        Text("Sign in again so Lelvo can verify and copy files to your second cloud.")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                Button {
+                                    Task { await multiCopy.reconnectSecondary() }
+                                } label: {
+                                    Text("Reconnect Google Drive")
+                                        .font(.subheadline.weight(.semibold))
+                                        .frame(maxWidth: .infinity)
+                                        .frame(minHeight: 44)
+                                        .foregroundStyle(.white)
+                                        .background(fill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    } else if quotaFull {
+                        SurfaceCard {
+                            HStack(alignment: .top, spacing: DS.Spacing.sm) {
+                                Image(systemName: "externaldrive.badge.exclamationmark")
+                                    .font(.title3)
+                                    .foregroundStyle(DS.ColorToken.destructive)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Google Drive is full").font(.headline)
+                                    Text("Free up space in Google Drive, then verify again to resume copying.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+
                     if let report = multiCopy.lastAuditReport {
                         SurfaceCard {
                             VStack(alignment: .leading, spacing: DS.Spacing.sm) {
@@ -360,37 +650,17 @@ struct IntegrityAuditSheet: View {
                                         Text(report.isHealthy ? "Both copies verified" : "\(n.formatted()) \(n == 1 ? "item needs" : "items need") copying")
                                             .font(.headline)
                                         Text("\(report.healthyItemCount.formatted()) of \(report.checkedItemCount.formatted()) items confirmed on both clouds.")
-                                            .font(.caption)
+                                            .font(.caption.monospacedDigit())
                                             .foregroundStyle(.secondary)
                                     }
                                     Spacer(minLength: 0)
                                 }
 
                                 if let progress = multiCopy.mirrorProgress, progress.total > 0 {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        ProgressView(value: Double(progress.done), total: Double(progress.total))
-                                        HStack {
-                                            Text("Copying \(progress.done.formatted()) of \(progress.total.formatted())…")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                            Spacer()
-                                            Button("Pause") { multiCopy.stopMirroring() }
-                                                .font(.caption.weight(.semibold))
-                                        }
+                                    MultiCopyProgressStrip(done: progress.done, total: progress.total) {
+                                        multiCopy.stopMirroring()
                                     }
-                                } else if multiCopy.secondaryDestination?.state == .needsReconnect {
-                                    Button {
-                                        Task { await multiCopy.reconnectSecondary() }
-                                    } label: {
-                                        Text("Reconnect Google Drive")
-                                            .font(.subheadline.weight(.semibold))
-                                            .frame(maxWidth: .infinity)
-                                            .frame(minHeight: 44)
-                                            .foregroundStyle(.white)
-                                            .background(DS.ColorToken.brand, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                                    }
-                                    .buttonStyle(.plain)
-                                } else if !report.repairActions.isEmpty {
+                                } else if !needsReconnect && !report.repairActions.isEmpty {
                                     Button {
                                         Task { await multiCopy.repairMissingParts() }
                                     } label: {
@@ -403,11 +673,20 @@ struct IntegrityAuditSheet: View {
                                         .frame(maxWidth: .infinity)
                                         .frame(minHeight: 44)
                                         .foregroundStyle(.white)
-                                        .background(DS.ColorToken.brand, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                                        .background(fill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                                     }
                                     .buttonStyle(.plain)
                                     .disabled(multiCopy.isRepairing)
                                 }
+                            }
+                        }
+                    } else if multiCopy.isAuditing {
+                        SurfaceCard {
+                            HStack(spacing: DS.Spacing.sm) {
+                                ProgressView()
+                                Text("Checking both copies…")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -438,7 +717,7 @@ struct IntegrityAuditSheet: View {
                             .frame(maxWidth: .infinity)
                             .frame(minHeight: 44)
                             .foregroundStyle(.white)
-                            .background(DS.ColorToken.brand, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                            .background(fill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .disabled(multiCopy.isAuditing || multiCopy.isRepairing)
@@ -476,7 +755,7 @@ struct IntegrityAuditSheet: View {
                 }
             }
             .task {
-                if multiCopy.lastAuditReport == nil {
+                if multiCopy.lastAuditReport == nil && !multiCopy.isRepairing {
                     await multiCopy.runIntegrityAudit()
                 }
             }
@@ -490,5 +769,6 @@ struct IntegrityAuditSheet: View {
                 Text("Files already stored in both clouds stay untouched. New backups will only upload to your primary destination.")
             }
         }
+        .macSheetSize(width: 460, height: 540)
     }
 }

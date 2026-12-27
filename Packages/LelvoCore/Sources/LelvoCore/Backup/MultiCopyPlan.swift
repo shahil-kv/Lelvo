@@ -199,7 +199,7 @@ public enum MultiCopyPlan {
                     name: roleName,
                     size: roleSize
                 )
-                meta.m = role == .thumbnail ? "image/jpeg" : nil
+                meta.m = role == .original ? item.mimeType : (role == .thumbnail ? "image/jpeg" : nil)
                 meta.t = item.creationDate.map { Int64($0.timeIntervalSince1970) }
                 meta.tz = item.tzOffsetMinutes
                 if let lat = item.latitude, let lon = item.longitude {
@@ -209,9 +209,9 @@ public enum MultiCopyPlan {
                 meta.d = role == .thumbnail ? nil : item.duration
                 meta.c = item.codec
                 meta.hdr = item.hdr
-                meta.a = item.albums
+                meta.a = item.albums?.isEmpty == false ? item.albums : nil
                 meta.fav = item.favorite == true ? 1 : nil
-                meta.l = item.localIdentifier
+                meta.l = item.sourceLocalIdentifier ?? item.localIdentifier
                 meta.ed = (role == .original && item.hasEdit == true) ? 1 : nil
                 meta.hid = item.hidden == true ? 1 : nil
                 meta.th = role == .original ? item.thumbHash : nil
@@ -271,6 +271,20 @@ public enum MultiCopyPlan {
     /// Currently Telegram primary libraries can mirror to Google Drive.
     public static func supportsAutomaticSecondCopy(from primaryKind: StorageKind) -> Bool {
         primaryKind == .telegram
+    }
+
+    /// Enforces D-010 (end-to-end encryption on every non-Telegram provider) and prevents mirroring
+    /// items that have no recorded cloud parts. Never allows plaintext bytes or captions onto Drive/S3.
+    public static func canMirrorItem(
+        _ item: MediaItem,
+        libraryEncrypted: Bool,
+        destinationKind: StorageKind
+    ) -> Bool {
+        guard item.status == .backedUp else { return false }
+        if destinationKind != .telegram {
+            guard libraryEncrypted && item.encrypted else { return false }
+        }
+        return !mirrorParts(for: item).isEmpty
     }
 
     /// Strict part-level verification (AGENTS.md Rule 1): every expected index `0..<expectedSizes.count`

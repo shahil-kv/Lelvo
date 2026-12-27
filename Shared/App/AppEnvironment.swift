@@ -190,6 +190,14 @@ final class AppEnvironment: @unchecked Sendable {
             let date = (try? url.resourceValues(forKeys: Set(keys)))?.contentModificationDate
             if let date, Date().timeIntervalSince(date) > age { try? fm.removeItem(at: url) }
         }
+        // Reap orphaned multi-copy transfer files left behind if the app was killed mid-mirror.
+        let mcIdleAge: TimeInterval = MultiCopyService.isMirroringSnapshot ? age : 0
+        for url in (try? fm.contentsOfDirectory(at: staging, includingPropertiesForKeys: keys)) ?? [] where url.lastPathComponent.hasPrefix("mc-") {
+            let date = (try? url.resourceValues(forKeys: Set(keys)))?.contentModificationDate
+            if mcIdleAge == 0 || (date.map { Date().timeIntervalSince($0) > mcIdleAge } ?? true) {
+                try? fm.removeItem(at: url)
+            }
+        }
         KeptPart.prune(in: staging)
     }
 
@@ -359,6 +367,7 @@ final class AppEnvironment: @unchecked Sendable {
         for _ in 0..<20 where engine.isRunning { try? await Task.sleep(nanoseconds: 250_000_000) }
         // The second copy's folder isn't touched; only the setting goes, with the others below.
         secondCopy.cancelRun()
+        await MainActor.run { MultiCopyService.shared.resetAllLocalData() }
         search.reset()
         await TrashSync.shared.sendBeforeLeaving()
         await MetaSync.shared.sendBeforeLeaving()

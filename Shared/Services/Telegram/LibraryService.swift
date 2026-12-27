@@ -189,10 +189,6 @@ final class LibraryService: @unchecked Sendable {
         }
         store.setMeta(Self.restoreCursorKey, nil)
         store.setMeta(Self.restoreCountKey, nil)
-        Task { @MainActor in
-            RestoreActivity.shared.reset()
-            MultiCopyService.shared.reloadForCurrentLibrary()
-        }
         UserDefaults.standard.removeObject(forKey: Self.locationKey)
         UserDefaults.standard.removeObject(forKey: Self.keysLocationKey)
         UserDefaults.standard.removeObject(forKey: Self.chatIdKey)
@@ -202,6 +198,10 @@ final class LibraryService: @unchecked Sendable {
         UserDefaults.standard.removeObject(forKey: Self.keysChatKey)
         KeychainStore.set(nil as Data?, for: .e2eMasterKey)
         lock.withLock { cachedKeys = nil }
+        Task { @MainActor in
+            RestoreActivity.shared.reset()
+            MultiCopyService.shared.reloadForCurrentLibrary()
+        }
     }
 
     // MARK: - Choosing / creating

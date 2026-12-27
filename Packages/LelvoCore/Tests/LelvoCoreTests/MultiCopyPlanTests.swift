@@ -145,6 +145,8 @@ final class MultiCopyPlanTests: XCTestCase {
         item.expectedParts = ["o": 2, "pv": 1, "t": 1]
         item.albums = ["Trips"]
         item.favorite = true
+        item.mimeType = "image/heic"
+        item.sourceLocalIdentifier = "orig-device-asset-42"
 
         let plans = MultiCopyPlan.mirrorParts(for: item)
         XCTAssertEqual(plans.count, 4)
@@ -171,11 +173,39 @@ final class MultiCopyPlanTests: XCTestCase {
         XCTAssertEqual(restored.id, itemId)
         XCTAssertEqual(restored.status, .backedUp)
         XCTAssertEqual(restored.filename, "IMG_1001.HEIC")
+        XCTAssertEqual(restored.mimeType, "image/heic")
+        XCTAssertEqual(restored.sourceLocalIdentifier, "orig-device-asset-42")
         XCTAssertEqual(restored.kind, .livePhoto)
         XCTAssertEqual(restored.parts("o").count, 2)
         XCTAssertEqual(restored.parts("pv").count, 1)
         XCTAssertEqual(restored.parts("t").count, 1)
         XCTAssertEqual(restored.albums, ["Trips"])
         XCTAssertEqual(restored.favorite, true)
+    }
+
+    func testCanMirrorItemEnforcesE2EOnDriveAndRequiresCloudParts() {
+        var encryptedItem = MediaItem(
+            id: UUID().uuidString.lowercased(),
+            localIdentifier: "local-1",
+            sha256: String(repeating: "a", count: 64),
+            filename: "IMG_1.HEIC",
+            kind: .photo,
+            creationDate: nil,
+            fileSize: 1000,
+            encrypted: true,
+            status: .backedUp
+        )
+        // Missing cloud parts -> cannot mirror
+        XCTAssertFalse(MultiCopyPlan.canMirrorItem(encryptedItem, libraryEncrypted: true, destinationKind: .drive))
+
+        encryptedItem.original = RemoteFile(messageId: 1, fileId: "f1", fileUniqueId: "u1", size: 1060)
+        XCTAssertTrue(MultiCopyPlan.canMirrorItem(encryptedItem, libraryEncrypted: true, destinationKind: .drive))
+        // Unencrypted library -> refused for Drive (D-010)
+        XCTAssertFalse(MultiCopyPlan.canMirrorItem(encryptedItem, libraryEncrypted: false, destinationKind: .drive))
+
+        var plainItem = encryptedItem
+        plainItem.encrypted = false
+        // Plain item in mixed library -> refused for Drive (D-010)
+        XCTAssertFalse(MultiCopyPlan.canMirrorItem(plainItem, libraryEncrypted: true, destinationKind: .drive))
     }
 }

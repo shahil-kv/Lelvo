@@ -93,6 +93,8 @@ class LibraryService(
 
     val isConfigured: Boolean get() = location != null && header != null
 
+    val isEncrypted: Boolean get() = header?.encrypted == true
+
     /** The keys, only when they were stored for this very library (`location.key`). */
     val keys: E2EKeys?
         get() {

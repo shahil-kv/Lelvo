@@ -29,6 +29,10 @@ struct MacBackupView: View {
 
                 librarySection
 
+                if PlusStore.offered {
+                    MultiCopyDestinationsCard(backedUpCount: stats.backedUp)
+                }
+
                 HStack(alignment: .top, spacing: DS.Spacing.lg) {
                     rulesColumn
                         .frame(maxWidth: .infinity, alignment: .topLeading)

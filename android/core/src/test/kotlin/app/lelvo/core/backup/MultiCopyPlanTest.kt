@@ -193,4 +193,32 @@ class MultiCopyPlanTest {
         assertEquals(listOf("Trips"), restored.albums)
         assertTrue(restored.favorite)
     }
+
+    @Test
+    fun canMirrorItemEnforcesE2EOnDriveAndRequiresCloudParts() {
+        val noParts = LibraryItem(
+            id = "123e4567-e89b-12d3-a456-426614174001",
+            localId = "local-1",
+            sha256 = "a".repeat(64),
+            filename = "IMG_1.HEIC",
+            kind = ItemKind.Photo,
+            createdAt = null,
+            fileSize = 1000L,
+            status = ItemStatus.BackedUp,
+            encrypted = true,
+        )
+        assertFalse(MultiCopyPlan.canMirrorItem(noParts, libraryEncrypted = true, destinationKind = StorageKind.OwnCloud))
+
+        val encryptedWithParts = noParts.copy(
+            parts = mapOf("o" to listOf(RemoteFile(1L, "f1", "u1", 1060L))),
+            expectedParts = mapOf("o" to 1),
+        )
+        assertTrue(MultiCopyPlan.canMirrorItem(encryptedWithParts, libraryEncrypted = true, destinationKind = StorageKind.OwnCloud))
+        // Unencrypted library -> refused for Drive (D-010)
+        assertFalse(MultiCopyPlan.canMirrorItem(encryptedWithParts, libraryEncrypted = false, destinationKind = StorageKind.OwnCloud))
+
+        val plainItem = encryptedWithParts.copy(encrypted = false)
+        // Legacy plain item in a mixed library -> refused for Drive (D-010)
+        assertFalse(MultiCopyPlan.canMirrorItem(plainItem, libraryEncrypted = true, destinationKind = StorageKind.OwnCloud))
+    }
 }

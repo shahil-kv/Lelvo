@@ -144,12 +144,19 @@ final class FreeUpSpaceService: @unchecked Sendable {
         // Single batch PhotoKit lookup instead of fetching each asset one by one.
         let assetsById = env.photos.assets(localIdentifiers: current.compactMap(\.localIdentifier))
         let primaryKey = env.library.location?.key ?? "default"
-        let secondarySizes = MultiCopyService.activeSecondaryPartSizes(primaryKey: primaryKey, isPlus: PlusStore.isPlusSnapshot)
+        // Live verification against the secondary cloud right before deletion (AGENTS.md Rule 1).
+        let secondaryVerifiedIds = try await MultiCopyService.verifySecondaryItemsLive(
+            current,
+            primaryKey: primaryKey,
+            isPlus: PlusStore.isPlusSnapshot,
+            env: env
+        )
         var safe: [MediaItem] = []
         var confirmedCount = 0
         for item in current {
             guard (!requireFreshVerification || isFreshlyVerified(item)), item.sizeClass == .normal, item.status == .backedUp else { continue }
-            if let secondarySizes, !MultiCopyService.isItemProtectedOnSecondary(item, secondarySizesByItem: secondarySizes) {
+            if let secondaryVerifiedIds, !secondaryVerifiedIds.contains(item.id) {
+                AppLog.shared.warn("Free up space: kept \(item.filename), it couldn't be confirmed in the second copy just now")
                 continue
             }
             guard let id = item.localIdentifier, let asset = assetsById[id],
