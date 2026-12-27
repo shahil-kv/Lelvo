@@ -78,7 +78,7 @@ internal fun StorageScreen(app: LelvoApp, onBack: () -> Unit) {
         SettingRow("Viewed photos", size { it.originals })
         SettingRow(app.library.words.cachedFilesLabel, size { it.telegram })
         if (aiModelBytes > 0L) {
-            SettingRow("On-device AI models", bytesText(context, aiModelBytes))
+            SettingRow("On-device search models", bytesText(context, aiModelBytes))
         }
         SettingRow("Clear", if (clearing) "Clearing…" else null, destructive = true, enabled = !clearing) {
             clearing = true

@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import LelvoCore
 
@@ -23,6 +24,7 @@ final class SearchModel: ObservableObject {
     @Published private(set) var status = ""
     private var task: Task<Void, Never>?
     private var observer: NSObjectProtocol?
+    private var plusCancellable: AnyCancellable?
     private var freeIndex = SearchIndex.empty
     private var fullIndex = SearchIndex.empty
     private var entries: [GalleryEntry] = []
@@ -37,6 +39,16 @@ final class SearchModel: ObservableObject {
                 self?.rebuild(force: true)
             }
         }
+        // Re-run active queries and update status immediately when Plus unlocks or changes.
+        plusCancellable = PlusStore.shared.$isPlus
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    self?.refreshStatus()
+                    self?.rebuild(force: true)
+                }
+            }
     }
 
     /// The timeline changed: rebuild the word list (off the main thread) only when searchable fields changed.

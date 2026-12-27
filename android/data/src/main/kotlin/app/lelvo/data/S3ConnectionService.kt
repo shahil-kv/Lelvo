@@ -30,6 +30,7 @@ data class S3UiState(
 class S3ConnectionService(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences("s3_config", Context.MODE_PRIVATE)
+    private val secrets = SecretStore(context.applicationContext)
 
     private val _state = MutableStateFlow(S3UiState(savedConfig = loadConfig()))
     val state: StateFlow<S3UiState> = _state.asStateFlow()
@@ -37,10 +38,28 @@ class S3ConnectionService(context: Context) {
     val isConfigured: Boolean
         get() = _state.value.savedConfig != null && loadCredentials()?.isValid == true
 
+    fun clearMessages() {
+        _state.value = _state.value.copy(statusMessage = null, errorMessage = null)
+    }
+
     fun loadCredentials(): S3Credentials? {
-        val ak = prefs.getString(KEY_ACCESS, null)?.takeIf { it.isNotBlank() } ?: return null
-        val sk = prefs.getString(KEY_SECRET, null)?.takeIf { it.isNotBlank() } ?: return null
+        val ak = readSecret(SECRET_ACCESS) ?: migrateLegacyPlaintext(KEY_ACCESS, SECRET_ACCESS)
+        val sk = readSecret(SECRET_SECRET) ?: migrateLegacyPlaintext(KEY_SECRET, SECRET_SECRET)
+        if (ak.isNullOrBlank() || sk.isNullOrBlank()) return null
         return S3Credentials(ak, sk)
+    }
+
+    private fun readSecret(name: String): String? = when (val r = secrets.read(name)) {
+        is SecretStore.Read.Found -> r.value.toString(Charsets.UTF_8).takeIf { it.isNotBlank() }
+        else -> null
+    }
+
+    /** Migrates any pre-hardening plaintext S3 credentials into Android Keystore and wipes SharedPreferences. */
+    private fun migrateLegacyPlaintext(prefKey: String, secretName: String): String? {
+        val legacy = prefs.getString(prefKey, null)?.takeIf { it.isNotBlank() } ?: return null
+        runCatching { secrets.write(secretName, legacy.toByteArray(Charsets.UTF_8)) }
+            .onSuccess { prefs.edit().remove(prefKey).apply() }
+        return legacy
     }
 
     suspend fun testConnection(config: S3Config, credentials: S3Credentials): Boolean = withContext(Dispatchers.IO) {
@@ -134,6 +153,8 @@ class S3ConnectionService(context: Context) {
     }
 
     fun save(config: S3Config, credentials: S3Credentials) {
+        secrets.write(SECRET_ACCESS, credentials.accessKeyId.trim().toByteArray(Charsets.UTF_8))
+        secrets.write(SECRET_SECRET, credentials.secretAccessKey.trim().toByteArray(Charsets.UTF_8))
         prefs.edit()
             .putString(KEY_PRESET, config.preset.name)
             .putString(KEY_ENDPOINT, config.cleanEndpoint)
@@ -141,8 +162,8 @@ class S3ConnectionService(context: Context) {
             .putString(KEY_BUCKET, config.cleanBucket)
             .putString(KEY_PREFIX, config.cleanPrefix)
             .putBoolean(KEY_PATH_STYLE, config.usePathStyle)
-            .putString(KEY_ACCESS, credentials.accessKeyId.trim())
-            .putString(KEY_SECRET, credentials.secretAccessKey.trim())
+            .remove(KEY_ACCESS)
+            .remove(KEY_SECRET)
             .apply()
         _state.value = _state.value.copy(
             savedConfig = config,
@@ -152,6 +173,8 @@ class S3ConnectionService(context: Context) {
     }
 
     fun clear() {
+        secrets.delete(SECRET_ACCESS)
+        secrets.delete(SECRET_SECRET)
         prefs.edit().clear().apply()
         _state.value = S3UiState(statusMessage = "S3 configuration removed from this phone.")
     }
@@ -176,5 +199,7 @@ class S3ConnectionService(context: Context) {
         private const val KEY_PATH_STYLE = "pathStyle"
         private const val KEY_ACCESS = "accessKeyId"
         private const val KEY_SECRET = "secretAccessKey"
+        private const val SECRET_ACCESS = "s3-access-key"
+        private const val SECRET_SECRET = "s3-secret-key"
     }
 }

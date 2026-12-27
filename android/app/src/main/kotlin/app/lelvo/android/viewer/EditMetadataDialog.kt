@@ -22,8 +22,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import app.lelvo.android.LelvoApp
+import app.lelvo.android.settings.PlusPaywallSheet
 import app.lelvo.core.index.GalleryEntry
 import app.lelvo.android.shell.Messages
+import app.lelvo.data.PlusFeature
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -49,6 +51,7 @@ internal fun EditMetadataDialog(
     var latText by remember { mutableStateOf(initialLat?.let { String.format(Locale.ROOT, "%.6f", it) } ?: "") }
     var lonText by remember { mutableStateOf(initialLon?.let { String.format(Locale.ROOT, "%.6f", it) } ?: "") }
     var error by remember { mutableStateOf<String?>(null) }
+    var showPaywall by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -87,7 +90,7 @@ internal fun EditMetadataDialog(
         confirmButton = {
             TextButton(onClick = {
                 if (!isPlus) {
-                    error = "Lelvo Plus is required to edit photo metadata."
+                    showPaywall = true
                     return@TextButton
                 }
                 val lat: Double?
@@ -107,14 +110,14 @@ internal fun EditMetadataDialog(
                 }
                 val item = entry.item
                 if (item == null) {
-                    error = "Back up this photo first to edit its library metadata."
+                    error = "Back up this photo first to edit its library info."
                     return@TextButton
                 }
                 scope.launch {
                     withContext(Dispatchers.IO) {
                         app.store.upsert(listOf(item.copy(latitude = lat, longitude = lon)))
                     }
-                    Messages.show(Messages.Style.Success, "Metadata updated")
+                    Messages.show(Messages.Style.Success, "Photo info updated")
                     onDismiss()
                 }
             }) {
@@ -125,4 +128,7 @@ internal fun EditMetadataDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         },
     )
+    if (showPaywall) {
+        PlusPaywallSheet(app = app, feature = PlusFeature.MetadataEditor, onDismiss = { showPaywall = false })
+    }
 }

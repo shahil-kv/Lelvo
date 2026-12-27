@@ -63,7 +63,7 @@ struct CreateShareLinkSheet: View {
         } header: {
             Text("Link options")
         } footer: {
-            Text("Photos are encrypted on this device with a fresh key that stays in the link fragment and never reaches any server. Stored on your Google Drive, never Telegram.")
+            Text("Photos are encrypted on this \(Device.name) with a unique key that stays inside the link and never reaches any server. Stored in your Google Drive, never Telegram.")
         }
 
         if let err = service.errorMessage {
@@ -154,7 +154,7 @@ struct CreateShareLinkSheet: View {
             do {
                 let url = try await GalleryActions.shareableFile(for: entry)
                 defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-                let data = try Data(contentsOf: url)
+                let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
                 let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "image/jpeg"
                 inputs.append(ShareLinkService.ShareInput(
                     id: entry.id,

@@ -2,6 +2,7 @@ package app.lelvo.data
 
 import android.content.Context
 import android.os.BatteryManager
+import android.os.Build
 import android.os.PowerManager
 import app.lelvo.core.search.SemanticIndexingPolicy
 import app.lelvo.core.search.SemanticMatch
@@ -87,12 +88,14 @@ class SemanticSearchService(
         val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val bm = appContext.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
         val isBatterySaver = pm?.isPowerSaveMode == true
+        val isThermalThrottled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            (pm?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE) >= PowerManager.THERMAL_STATUS_MODERATE
         val isCharging = bm?.isCharging == true
         return SemanticIndexingPolicy.shouldRun(
             isPlus = plus.isPlus.value,
             modelReady = isReady,
             isUploading = isUploading,
-            isThermalThrottled = false,
+            isThermalThrottled = isThermalThrottled,
             isBatterySaver = isBatterySaver,
             chargingOnly = chargingOnly,
             isCharging = isCharging,

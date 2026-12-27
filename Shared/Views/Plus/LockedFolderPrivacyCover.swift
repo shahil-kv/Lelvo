@@ -18,7 +18,8 @@ struct LockedFolderPrivacyCover: ViewModifier {
     }
 
     private var needsAppUnlock: Bool {
-        appLockEnabled && !appUnlocked
+        // Never trap the user if device passcode/biometrics were later disabled in system Settings (AGENTS.md Rule 1).
+        appLockEnabled && !appUnlocked && BiometricGate.canEvaluate
     }
 
     private var showSwitcherBlur: Bool {

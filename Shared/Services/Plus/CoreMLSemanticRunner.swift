@@ -26,9 +26,9 @@ final class CoreMLSemanticRunner: SemanticEmbeddingRunner, @unchecked Sendable {
 
         var errorDescription: String? {
             switch self {
-            case .invalidModelLayout: return "The downloaded AI model doesn't match the expected format."
-            case .pixelBufferCreationFailed: return "Couldn't prepare the photo for on-device indexing."
-            case .unexpectedOutput: return "The AI model returned an unexpected embedding."
+            case .invalidModelLayout: return "The search model couldn't be opened. Try downloading it again."
+            case .pixelBufferCreationFailed: return "Couldn't prepare this photo for on-device search."
+            case .unexpectedOutput: return "Couldn't read the search model output. Try downloading it again."
             }
         }
     }

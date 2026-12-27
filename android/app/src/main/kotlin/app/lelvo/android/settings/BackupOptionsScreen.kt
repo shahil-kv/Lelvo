@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -35,6 +36,9 @@ import androidx.core.content.ContextCompat
 import app.lelvo.android.LelvoApp
 import app.lelvo.android.background.BackupScheduler
 import app.lelvo.android.shell.Messages
+import app.lelvo.android.ui.PlusBadge
+import app.lelvo.data.PlusFeature
+import app.lelvo.data.PlusStore
 import app.lelvo.data.Prefs
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Dispatchers
@@ -59,7 +63,10 @@ internal fun backupSummary(prefs: Prefs): String = buildList {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun BackupOptionsScreen(prefs: Prefs, onAlbums: () -> Unit, onRulesChanged: (rules: Boolean) -> Unit, onBack: () -> Unit) {
+internal fun BackupOptionsScreen(app: LelvoApp, onAlbums: () -> Unit, onRulesChanged: (rules: Boolean) -> Unit, onBack: () -> Unit) {
+    val prefs = app.prefs
+    val isPlus by app.plus.isPlus.collectAsState()
+    var showPlusPaywall by remember { mutableStateOf(false) }
     var media by remember { mutableStateOf(prefs.mediaFilter) }
     var screenshots by remember { mutableStateOf(prefs.includeScreenshots) }
     var skipScreenRec by remember { mutableStateOf(prefs.skipScreenRecordings) }
@@ -103,15 +110,34 @@ internal fun BackupOptionsScreen(prefs: Prefs, onAlbums: () -> Unit, onRulesChan
         BackupNotificationsSwitch(prefs)
 
         SectionDivider()
-        SectionHeader("Selective rules & quiet hours")
-        ToggleRow("Skip screen recordings", "Skip screen recording videos automatically.", skipScreenRec) {
-            skipScreenRec = it; prefs.skipScreenRecordings = it; onRulesChanged(false)
+        Row(
+            modifier = Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text("Selective rules & quiet hours", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+            if (PlusStore.OFFERED && !isPlus) PlusBadge()
         }
-        ToggleRow("Skip messaging folders", "Skip WhatsApp, Telegram, Instagram, Messenger, and Snapchat folders.", skipMessaging) {
-            skipMessaging = it; prefs.skipMessagingFolders = it; onRulesChanged(false)
+        ToggleRow("Skip screen recordings", "Skip screen recording videos automatically.", skipScreenRec) { on ->
+            if (on && PlusStore.OFFERED && !isPlus) {
+                showPlusPaywall = true
+            } else {
+                skipScreenRec = on; prefs.skipScreenRecordings = on; onRulesChanged(false)
+            }
         }
-        ToggleRow("Quiet hours (23:00–07:00)", "Pause background uploads during quiet hours.", quietHours) {
-            quietHours = it; prefs.quietHoursEnabled = it; onRulesChanged(true)
+        ToggleRow("Skip messaging folders", "Skip WhatsApp, Telegram, Instagram, Messenger, and Snapchat folders.", skipMessaging) { on ->
+            if (on && PlusStore.OFFERED && !isPlus) {
+                showPlusPaywall = true
+            } else {
+                skipMessaging = on; prefs.skipMessagingFolders = on; onRulesChanged(false)
+            }
+        }
+        ToggleRow("Quiet hours (23:00–07:00)", "Pause background uploads during quiet hours.", quietHours) { on ->
+            if (on && PlusStore.OFFERED && !isPlus) {
+                showPlusPaywall = true
+            } else {
+                quietHours = on; prefs.quietHoursEnabled = on; onRulesChanged(true)
+            }
         }
 
         SectionDivider()
@@ -158,6 +184,10 @@ internal fun BackupOptionsScreen(prefs: Prefs, onAlbums: () -> Unit, onRulesChan
                 dismissButton = { TextButton(onClick = { picking = null }) { Text("Cancel") } },
             ) { DatePicker(state) }
         }
+    }
+
+    if (showPlusPaywall) {
+        PlusPaywallSheet(app = app, feature = PlusFeature.SelectiveBackup, onDismiss = { showPlusPaywall = false })
     }
 }
 

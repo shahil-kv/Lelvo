@@ -533,7 +533,9 @@ private fun Library(
                         CollectionPage.Duplicates -> DuplicatesScreen(app, onBack = closePage)
                         CollectionPage.SaveAll -> SaveAllScreen(app, closePage)
                         CollectionPage.Locked -> LockedFolderScreen(
-                            app, onBack = closePage,
+                            app,
+                            onOpen = { list, index -> open = list to index },
+                            onBack = closePage,
                             onOpenPlus = { settings = true; pages = emptyList() },
                         )
                         is CollectionPage.Story -> MemoryStoryScreen(

@@ -119,11 +119,18 @@ struct EditMetadataSheet: View {
                 }
             }
             if let item = entry.item {
-                try AppEnvironment.shared.store.update(id: item.id) {
-                    $0.creationDate = date
-                    $0.latitude = newLat
-                    $0.longitude = newLon
-                }
+                let targetDate = date
+                let targetLat = newLat
+                let targetLon = newLon
+                let itemId = item.id
+                let store = AppEnvironment.shared.store
+                try await Task.detached(priority: .userInitiated) {
+                    _ = try store.update(id: itemId) {
+                        $0.creationDate = targetDate
+                        $0.latitude = targetLat
+                        $0.longitude = targetLon
+                    }
+                }.value
             }
             dismiss()
         } catch {

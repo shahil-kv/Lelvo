@@ -185,8 +185,19 @@ class ShareLinkService(
     }
 
     suspend fun revoke(link: ActiveShareLink) = withContext(Dispatchers.IO) {
+        if (!drive.isAvailable) {
+            _state.value = _state.value.copy(errorMessage = "Reconnect Google Drive to revoke this link.")
+            return@withContext
+        }
         _state.value = _state.value.copy(isWorking = true, errorMessage = null)
-        drive.deleteFiles(link.allRemoteFileIds)
+        val deleted = runCatching { drive.deleteFiles(link.allRemoteFileIds) }.isSuccess
+        if (!deleted) {
+            _state.value = _state.value.copy(
+                isWorking = false,
+                errorMessage = "Couldn't delete shared files from Google Drive. Check your connection and try again.",
+            )
+            return@withContext
+        }
         val updated = _state.value.activeLinks.filterNot { it.id == link.id }
         saveLinks(updated)
         _state.value = _state.value.copy(activeLinks = updated, isWorking = false)

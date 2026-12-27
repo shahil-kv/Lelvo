@@ -99,7 +99,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Smart cleanup (iOS `DuplicatesView`): exact duplicates free; similar / screenshots / large videos need Pro.
+ * Smart cleanup (iOS `DuplicatesView`): exact duplicates free; similar / screenshots / large videos need Plus.
  * Nothing is removed without a tap; one copy of everything always stays.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -233,7 +233,7 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
                 )
                 Note(
                     if (isPlus) "Exact copies are free. Similar shots, screenshots and large videos are included with Lelvo Plus."
-                    else "Exact copies are free. The estimate includes similar bursts, screenshots and large videos — unlock with Lelvo Plus.",
+                    else "Exact copies are free. The estimate includes similar bursts, screenshots and large videos. Unlock with Lelvo Plus to review and delete.",
                 )
             }
             if (!isPlus) item("plusSimilar") {
@@ -260,9 +260,21 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
                     headlineContent = { Text("Review with Plus") },
                     modifier = Modifier.clickable { openPlus = true },
                 ) else {
-                    smart.screenshots.take(40).forEach { item ->
+                    val shownScreenshots = smart.screenshots.take(40)
+                    shownScreenshots.forEach { item ->
                         val on = item.localId in selectedSmart
                         ListItem(
+                            leadingContent = {
+                                AsyncImage(
+                                    PhoneThumbnail(item.uri),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                )
+                            },
                             headlineContent = { Text(item.subtitle) },
                             trailingContent = {
                                 Icon(
@@ -275,10 +287,23 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
                             },
                         )
                     }
-                    TextButton(onClick = {
-                        confirmSmart = smart.screenshots.filter { it.localId in selectedSmart }
-                    }, enabled = selectedSmart.any { id -> smart.screenshots.any { it.localId == id } }) {
-                        Text("Delete selected screenshots", color = MaterialTheme.colorScheme.error)
+                    if (smart.screenshots.size > 40) {
+                        Note("Showing 40 of ${smart.screenshots.size}. Delete some, then reopen to see more.")
+                    }
+                    val chosenScreenshots = shownScreenshots.filter { it.localId in selectedSmart }
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(onClick = { selectedSmart = selectedSmart + shownScreenshots.map { it.localId } }) {
+                            Text(if (smart.screenshots.size > 40) "Select ${shownScreenshots.size} shown" else "Select all")
+                        }
+                        TextButton(
+                            onClick = { confirmSmart = chosenScreenshots },
+                            enabled = chosenScreenshots.isNotEmpty(),
+                        ) {
+                            Text(
+                                "Delete ${chosenScreenshots.size}",
+                                color = if (chosenScreenshots.isEmpty()) Color.Unspecified else MaterialTheme.colorScheme.error,
+                            )
+                        }
                     }
                 }
             }
@@ -293,7 +318,8 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
                     headlineContent = { Text("Review with Plus") },
                     modifier = Modifier.clickable { openPlus = true },
                 ) else {
-                    smart.largeVideos.take(40).forEach { item ->
+                    val shownVideos = smart.largeVideos.take(40)
+                    shownVideos.forEach { item ->
                         val on = item.localId in selectedSmart
                         ListItem(
                             leadingContent = {
@@ -342,10 +368,23 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
                             },
                         )
                     }
-                    TextButton(onClick = {
-                        confirmSmart = smart.largeVideos.filter { it.localId in selectedSmart }
-                    }, enabled = selectedSmart.any { id -> smart.largeVideos.any { it.localId == id } }) {
-                        Text("Delete selected videos", color = MaterialTheme.colorScheme.error)
+                    if (smart.largeVideos.size > 40) {
+                        Note("Showing 40 of ${smart.largeVideos.size}. Delete some, then reopen to see more.")
+                    }
+                    val chosenVideos = shownVideos.filter { it.localId in selectedSmart }
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(onClick = { selectedSmart = selectedSmart + shownVideos.map { it.localId } }) {
+                            Text(if (smart.largeVideos.size > 40) "Select ${shownVideos.size} shown" else "Select all")
+                        }
+                        TextButton(
+                            onClick = { confirmSmart = chosenVideos },
+                            enabled = chosenVideos.isNotEmpty(),
+                        ) {
+                            Text(
+                                "Delete ${chosenVideos.size}",
+                                color = if (chosenVideos.isEmpty()) Color.Unspecified else MaterialTheme.colorScheme.error,
+                            )
+                        }
                     }
                 }
             }

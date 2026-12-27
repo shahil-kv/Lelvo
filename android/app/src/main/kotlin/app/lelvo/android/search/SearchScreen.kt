@@ -199,7 +199,7 @@ fun SearchScreen(
         topBar = {
             Column {
                 LelvoTopBar("Search", app.demo, onSettings)
-                SearchField(query, onChange = { query = it }, onSubmit = {
+                SearchField(query, isPlus = isPlus, onChange = { query = it }, onSubmit = {
                     focus.clearFocus()
                     // Kept only when it finds something, like iOS.
                     if (found?.query == query && found?.ids?.isNotEmpty() == true) remember(query)
@@ -245,10 +245,16 @@ fun SearchScreen(
 }
 
 @Composable
-private fun SearchField(query: String, onChange: (String) -> Unit, onSubmit: () -> Unit) {
+private fun SearchField(query: String, isPlus: Boolean, onChange: (String) -> Unit, onSubmit: () -> Unit) {
     TextField(
         value = query, onValueChange = onChange, singleLine = true,
-        placeholder = { Text("Places, dates, albums, names", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        placeholder = {
+            Text(
+                if (isPlus) "Places, dates, text, objects" else "Places, dates, albums, names",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
         leadingIcon = { Icon(painterResource(R.drawable.ic_search), contentDescription = null) },
         trailingIcon = {
             if (query.isNotEmpty()) IconButton(onClick = { onChange("") }) { Icon(painterResource(R.drawable.ic_close), "Clear search") }

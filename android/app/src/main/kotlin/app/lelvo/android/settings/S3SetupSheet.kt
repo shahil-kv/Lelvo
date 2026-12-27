@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,6 +23,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +64,8 @@ fun S3SetupSheet(app: LelvoApp, onDismiss: () -> Unit) {
     var secretAccessKey by remember { mutableStateOf(initialCreds?.secretAccessKey ?: "") }
     var verified by remember { mutableStateOf(false) }
 
+    LaunchedEffect(Unit) { app.s3.clearMessages() }
+
     val currentConfig = S3Config(preset, endpoint, region, bucket, prefix, usePathStyle)
 
     ModalBottomSheet(
@@ -71,9 +75,10 @@ fun S3SetupSheet(app: LelvoApp, onDismiss: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("S3-Compatible Cloud", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -184,6 +189,19 @@ fun S3SetupSheet(app: LelvoApp, onDismiss: () -> Unit) {
                 modifier = Modifier.fillMaxWidth().height(48.dp),
             ) {
                 Text("Save S3 Storage")
+            }
+
+            if (initialCfg != null) {
+                OutlinedButton(
+                    onClick = {
+                        app.s3.clear()
+                        onDismiss()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) {
+                    Text("Remove saved S3 configuration", color = palette.red)
+                }
             }
         }
     }

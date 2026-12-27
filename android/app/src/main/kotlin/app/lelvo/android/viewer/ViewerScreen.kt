@@ -376,7 +376,7 @@ private fun TopBar(
             IconButton(onClick = { menu = true }) { Icon(painterResource(R.drawable.ic_more_vert), "More options", tint = Color.White) }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 if (!locked) DropdownMenuItem(text = { Text("Copy") }, onClick = { menu = false; onCopy() })
-                onSafeShare?.let { DropdownMenuItem(text = { Text("Safe share (no metadata)") }, onClick = { menu = false; it() }) }
+                onSafeShare?.let { DropdownMenuItem(text = { Text("Share without location & info") }, onClick = { menu = false; it() }) }
                 onCreateLink?.let { DropdownMenuItem(text = { Text("Create encrypted link") }, onClick = { menu = false; it() }) }
                 DropdownMenuItem(text = { Text("Details") }, onClick = { menu = false; onInfo() })
                 onShareOriginal?.let { DropdownMenuItem(text = { Text("Share original") }, onClick = { menu = false; it() }) }

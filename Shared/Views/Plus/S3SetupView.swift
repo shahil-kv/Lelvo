@@ -58,7 +58,7 @@ struct S3SetupView: View {
                 } header: {
                     Text("Bucket")
                 } footer: {
-                    Text("Every file is end-to-end encrypted on your device before upload. Your bucket only stores ciphertext.")
+                    Text("Every file is end-to-end encrypted on this \(Device.name) before upload. Your bucket only stores encrypted files.")
                 }
 
                 Section {
@@ -131,7 +131,18 @@ struct S3SetupView: View {
                     Button("Cancel") { dismiss() }
                 }
             }
-            .onAppear { loadExisting() }
+            .onChange(of: endpoint) { _, _ in verified = false }
+            .onChange(of: bucket) { _, _ in verified = false }
+            .onChange(of: region) { _, _ in verified = false }
+            .onChange(of: prefix) { _, _ in verified = false }
+            .onChange(of: usePathStyle) { _, _ in verified = false }
+            .onChange(of: accessKeyId) { _, _ in verified = false }
+            .onChange(of: secretAccessKey) { _, _ in verified = false }
+            .onAppear {
+                service.statusMessage = nil
+                service.errorMessage = nil
+                loadExisting()
+            }
         }
         #if os(macOS)
         .frame(minWidth: 460, minHeight: 540)

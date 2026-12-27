@@ -35,7 +35,9 @@ struct LockedFolderGate<Content: View>: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { PlusBadge() }
+            if !plus.isPlus {
+                ToolbarItem(placement: .topBarTrailing) { PlusBadge() }
+            }
         }
         #endif
         .sheet(isPresented: $showPaywall) { PlusPaywallView(context: .lockedFolder) }
@@ -63,7 +65,7 @@ struct LockedFolderGate<Content: View>: View {
 
     private var lockedOutPlus: some View {
         ContentUnavailableView {
-            Label("Locked folder", systemImage: "lock.fill")
+            Label("Locked Folder", systemImage: "lock.fill")
         } description: {
             Text("Hide photos behind \(BiometricGate.biometryTitle). Included with Lelvo Plus.")
         } actions: {
@@ -75,7 +77,7 @@ struct LockedFolderGate<Content: View>: View {
     /// First visit: authenticate once to create the folder (Google Photos "Set up Locked Folder").
     private var setupGate: some View {
         ContentUnavailableView {
-            Label("Locked folder", systemImage: "lock.fill")
+            Label("Locked Folder", systemImage: "lock.fill")
         } description: {
             Text("Photos you move here stay hidden in Lelvo on every device signed into this library. Unlock with \(BiometricGate.biometryTitle). \(StorageWords.current.YourLibrary) still holds the files.")
         } actions: {
@@ -101,7 +103,7 @@ struct LockedFolderGate<Content: View>: View {
 
     private var unlockGate: some View {
         ContentUnavailableView {
-            Label("Locked folder", systemImage: "lock.fill")
+            Label("Locked Folder", systemImage: "lock.fill")
         } description: {
             Text(locked.count == 0
                  ? "Nothing here yet. Unlock to add photos, or select photos in your library and move them here."
@@ -181,6 +183,7 @@ struct LockedFolderSettingsView: View {
     @ObservedObject private var locked = LockedFolderStore.shared
     @ObservedObject private var plus = PlusStore.shared
     @State private var showPaywall = false
+    @State private var appLockError: String?
 
     var body: some View {
         Form {
@@ -198,13 +201,33 @@ struct LockedFolderSettingsView: View {
                 Toggle("Lock Lelvo with \(BiometricGate.biometryTitle)", isOn: Binding(
                     get: { appLockEnabled },
                     set: { enabled in
+                        appLockError = nil
                         if enabled && !plus.isPlus {
                             showPaywall = true
+                            return
+                        }
+                        if enabled {
+                            Task {
+                                do {
+                                    try await BiometricGate.unlock(reason: "Turn on App Lock")
+                                    appLockEnabled = true
+                                } catch BiometricGate.Failure.cancelled {
+                                    // Keep toggle off when cancelled.
+                                } catch {
+                                    appLockError = (error as? LocalizedError)?.errorDescription ?? "Set a passcode in Settings first."
+                                }
+                            }
                         } else {
-                            appLockEnabled = enabled
+                            appLockEnabled = false
                         }
                     }
                 ))
+                .disabled(!BiometricGate.canEvaluate && !appLockEnabled)
+                if let appLockError {
+                    Text(appLockError)
+                        .font(.footnote)
+                        .foregroundStyle(DS.ColorToken.destructive)
+                }
                 Toggle("Hide Locked Folder in Collections", isOn: Binding(
                     get: { hideLockedFolderEntry },
                     set: { enabled in
@@ -240,7 +263,9 @@ struct LockedFolderSettingsView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { PlusBadge() }
+            if !plus.isPlus {
+                ToolbarItem(placement: .topBarTrailing) { PlusBadge() }
+            }
         }
         #endif
         .sheet(isPresented: $showPaywall) { PlusPaywallView(context: .lockedFolder) }

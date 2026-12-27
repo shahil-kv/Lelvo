@@ -46,7 +46,7 @@ internal fun ShareLinksScreen(app: LelvoApp, onBack: () -> Unit) {
     SettingsPage("Share Links", onBack) {
         if (state.activeLinks.isEmpty()) {
             SectionHeader("Active links")
-            Footnote("No active share links yet. Select photos in your library to create a zero-knowledge link stored on your Google Drive.")
+            Footnote("No active share links yet. Open a photo and choose Create encrypted link to share privately through your Google Drive.")
         } else {
             SectionHeader("Active links")
             for (link in state.activeLinks) {
@@ -108,7 +108,7 @@ internal fun ShareLinksScreen(app: LelvoApp, onBack: () -> Unit) {
 
         SectionDivider()
         Footnote(
-            "Encrypted share links live in your own Google Drive folder — never Telegram. Each link uses its own 256-bit key in the URL fragment, so neither Google nor Lelvo can open your photos.",
+            "Encrypted share links are stored in your Google Drive, never Telegram. Each link keeps its decryption key in the link itself, so neither Google nor Lelvo can view your photos.",
         )
     }
 

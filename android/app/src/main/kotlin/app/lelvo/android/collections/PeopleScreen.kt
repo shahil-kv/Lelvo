@@ -87,7 +87,7 @@ fun PeopleScreen(
                 ) {
                     Text("No people grouped yet", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Face grouping runs privately on photos stored on this phone. Cloud photos are never downloaded for AI.",
+                        "Face grouping runs privately on photos stored on this phone. Cloud photos are never downloaded for grouping.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,

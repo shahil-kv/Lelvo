@@ -39,7 +39,7 @@ struct ShareLinksView: View {
                             .foregroundStyle(.secondary)
                         Text("No active share links")
                             .font(.subheadline.weight(.semibold))
-                        Text("Select photos in your library to create a zero-knowledge link stored on your Google Drive.")
+                        Text("Open a photo and choose Create Encrypted Link to share privately through your Google Drive.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -100,7 +100,7 @@ struct ShareLinksView: View {
             }
 
             Section {
-                Text("Encrypted share links live in your own Google Drive folder — never Telegram. Each link uses its own 256-bit key in the URL fragment, so neither Google nor Lelvo can open your photos.")
+                Text("Encrypted share links are stored in your Google Drive, never Telegram. Each link keeps its decryption key in the link itself, so neither Google nor Lelvo can view your photos.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

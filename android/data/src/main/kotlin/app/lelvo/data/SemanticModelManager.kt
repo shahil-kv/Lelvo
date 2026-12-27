@@ -83,7 +83,7 @@ class SemanticModelManager(context: Context) {
                 }
                 try {
                     if (conn.responseCode !in 200..299) {
-                        throw IllegalStateException("Couldn't download the AI model right now. Try again later.")
+                        throw IllegalStateException("Couldn't download the search model right now. Try again later.")
                     }
                     val expected = maxOf(spec.expectedBytes, conn.contentLengthLong, 1L)
                     val digest = MessageDigest.getInstance("SHA-256")
@@ -129,7 +129,7 @@ class SemanticModelManager(context: Context) {
                 setState(spec.id, ModelDownloadState.NotInstalled)
             } catch (e: Exception) {
                 tmp.delete()
-                val msg = e.message ?: "Couldn't download the AI model. Try again."
+                val msg = e.message ?: "Couldn't download the search model. Try again."
                 setState(spec.id, ModelDownloadState.Failed(msg))
                 AppLog.warn("SemanticModelManager: failed ${spec.id} ($msg)")
             } finally {

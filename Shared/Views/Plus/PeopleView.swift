@@ -48,7 +48,7 @@ struct PeopleView: View {
                     .padding(.horizontal)
                 }
 
-                Text("Face grouping runs privately on photos stored on this device. Cloud photos are never downloaded for AI.")
+                Text("Face grouping runs privately on photos stored on this \(Device.name). Cloud photos are never downloaded for grouping.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal)
@@ -117,14 +117,10 @@ struct PeopleView: View {
 
     private func personTile(_ cluster: PersonCluster) -> some View {
         VStack(spacing: 6) {
-            ZStack {
-                Circle()
-                    .fill(Color.secondary.opacity(0.16))
-                    .frame(width: 84, height: 84)
-                Image(systemName: cluster.isHidden ? "eye.slash" : "person.crop.circle.fill")
-                    .font(.system(size: 38))
-                    .foregroundStyle(cluster.isHidden ? .secondary : .primary)
-            }
+            PersonAvatarView(
+                photoKey: cluster.photoKeys.first,
+                isHidden: cluster.isHidden
+            )
             Text(cluster.name ?? "Add name")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(cluster.name == nil ? .secondary : .primary)
@@ -150,7 +146,7 @@ struct PeopleView: View {
                 .foregroundStyle(.secondary)
             Text("No people grouped yet")
                 .font(.headline)
-            Text("People & Pets groups faces privately on your device once on-device face embeddings are enabled.")
+            Text("Scan photos on this \(Device.name) to group people privately. Nothing leaves your \(Device.name).")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -172,5 +168,37 @@ struct PeopleView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 48)
+    }
+}
+
+private struct PersonAvatarView: View {
+    let photoKey: String?
+    let isHidden: Bool
+    @State private var image: PlatformImage?
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(Color.secondary.opacity(0.16))
+                .frame(width: 84, height: 84)
+            if let image, !isHidden {
+                Image(platformImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 84, height: 84)
+                    .clipShape(Circle())
+            } else {
+                Image(systemName: isHidden ? "eye.slash" : "person.crop.circle.fill")
+                    .font(.system(size: 38))
+                    .foregroundStyle(isHidden ? .secondary : .primary)
+            }
+        }
+        .task(id: photoKey) {
+            guard let photoKey, !isHidden else { return }
+            image = await Task.detached(priority: .userInitiated) {
+                guard let asset = AppEnvironment.shared.photos.asset(localIdentifier: photoKey) else { return nil }
+                return await AppEnvironment.shared.photos.image(for: asset, targetSize: CGSize(width: 240, height: 240))
+            }.value
+        }
     }
 }

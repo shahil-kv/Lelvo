@@ -92,7 +92,7 @@ fun SettingsScreen(
         key(i, page) {
             Surface(Modifier.fillMaxSize()) {
                 when (page) {
-                    Page.BackupOptions -> BackupOptionsScreen(app.prefs, onAlbums = { open(Page.Albums) }, onRulesChanged = onBackupRulesChanged, onBack = back)
+                    Page.BackupOptions -> BackupOptionsScreen(app, onAlbums = { open(Page.Albums) }, onRulesChanged = onBackupRulesChanged, onBack = back)
                     Page.Background -> BackgroundBackupScreen(app, onBack = back)
                     Page.Albums -> AlbumPickerScreen(app, onChanged = { onBackupRulesChanged(false) }, onBack = back)
                     Page.Memories -> MemoriesSettingsScreen(app, onBack = back)

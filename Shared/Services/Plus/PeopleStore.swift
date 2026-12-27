@@ -47,7 +47,11 @@ final class PeopleStore: ObservableObject {
             scanProgress = nil
         }
 
+        let pendingLocked = LockedFolderStore.shared.pendingLocalIds
+        let store = AppEnvironment.shared.store
         let assets: [PHAsset] = await Task.detached(priority: .utility) {
+            // Never scan or expose Locked Folder photos in People & Pets (privacy guardrail).
+            let lockedIds = pendingLocked.union(((try? store.lockedItems()) ?? []).compactMap(\.localIdentifier))
             let opts = PHFetchOptions()
             opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
             opts.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
@@ -55,7 +59,11 @@ final class PeopleStore: ObservableObject {
             let result = PHAsset.fetchAssets(with: opts)
             var list: [PHAsset] = []
             list.reserveCapacity(result.count)
-            result.enumerateObjects { a, _, _ in list.append(a) }
+            result.enumerateObjects { a, _, _ in
+                if !lockedIds.contains(a.localIdentifier) {
+                    list.append(a)
+                }
+            }
             return list
         }.value
 
@@ -171,8 +179,12 @@ final class PeopleStore: ObservableObject {
     }
 
     private func saveAndRecluster() {
-        if let data = try? JSONEncoder().encode(overrides) {
-            try? data.write(to: fileURL, options: .atomic)
+        let snapshot = overrides
+        let url = fileURL
+        Task.detached(priority: .utility) {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: url, options: .atomic)
+            }
         }
         recluster()
     }

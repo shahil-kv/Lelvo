@@ -11,7 +11,7 @@ final class BackgroundUploadSession: NSObject, URLSessionDataDelegate, URLSessio
     static let sessionIdentifier = "app.lelvo.background-upload"
 
     private let lock = OSAllocatedUnfairLock()
-    private var completionHandlers: [String: @Sendable () -> Void] = [:]
+    private var completionHandlers: [String: () -> Void] = [:]
     private var taskContinuations: [Int: CheckedContinuation<(Data, HTTPURLResponse), Error>] = [:]
     private var taskBuffers: [Int: Data] = [:]
     private var taskProgress: [Int: @Sendable (Int64) -> Void] = [:]
@@ -29,26 +29,31 @@ final class BackgroundUploadSession: NSObject, URLSessionDataDelegate, URLSessio
     }
 
     /// Hands an encrypted file on disk to iOS's `nsurlsessiond` daemon so the upload continues even if the app suspends.
+    /// Supports structured task cancellation so pausing backup cancels the underlying upload task cleanly.
     func upload(
         fileURL: URL,
         request: URLRequest,
         onSendProgress: (@Sendable (Int64) -> Void)? = nil
     ) async throws -> (Data, HTTPURLResponse) {
-        try await withCheckedThrowingContinuation { cont in
-            let task = session.uploadTask(with: request, fromFile: fileURL)
-            lock.withLock {
-                taskContinuations[task.taskIdentifier] = cont
-                taskBuffers[task.taskIdentifier] = Data()
-                if let onSendProgress {
-                    taskProgress[task.taskIdentifier] = onSendProgress
+        let task = session.uploadTask(with: request, fromFile: fileURL)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                lock.withLock {
+                    taskContinuations[task.taskIdentifier] = cont
+                    taskBuffers[task.taskIdentifier] = Data()
+                    if let onSendProgress {
+                        taskProgress[task.taskIdentifier] = onSendProgress
+                    }
                 }
+                task.resume()
             }
-            task.resume()
+        } onCancel: {
+            task.cancel()
         }
     }
 
     /// Called by `AppDelegate.application(_:handleEventsForBackgroundURLSession:completionHandler:)`.
-    func registerSystemCompletionHandler(identifier: String, handler: @escaping @Sendable () -> Void) {
+    func registerSystemCompletionHandler(identifier: String, handler: @escaping () -> Void) {
         lock.withLock { completionHandlers[identifier] = handler }
     }
 

@@ -48,10 +48,10 @@ struct RecoveryKeyDrillView: View {
                 Section {
                     switch outcome {
                     case .verifiedPassphrase:
-                        Label("Verified — this passphrase unlocks your library.", systemImage: "checkmark.seal.fill")
+                        Label("Verified. This passphrase unlocks your library.", systemImage: "checkmark.seal.fill")
                             .foregroundStyle(DS.ColorToken.verified)
                     case .verifiedRecoveryKey:
-                        Label("Verified — this recovery key unlocks your library.", systemImage: "checkmark.seal.fill")
+                        Label("Verified. This recovery key unlocks your library.", systemImage: "checkmark.seal.fill")
                             .foregroundStyle(DS.ColorToken.verified)
                     case .mismatch:
                         Label("Doesn't match this library. Double-check spelling or try your recovery key.", systemImage: "xmark.octagon.fill")
@@ -67,6 +67,7 @@ struct RecoveryKeyDrillView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .onDisappear { input = "" }
     }
 
     private func runDrill() {

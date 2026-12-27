@@ -3,7 +3,7 @@ import Foundation
 import LelvoCore
 
 /// Protocol for any on-device semantic search model runner (MobileCLIP2 today; swappable to any future
-/// 2027+ CoreML model without touching the vector store, ranker, or UI).
+/// CoreML model without touching the vector store, ranker, or UI).
 protocol SemanticEmbeddingRunner: Sendable {
     var modelId: String { get }
     var dimensions: Int { get }
@@ -12,7 +12,7 @@ protocol SemanticEmbeddingRunner: Sendable {
 }
 
 /// Manages on-demand download, SHA-256 verification, storage, and clean deletion of local ML models
-/// hosted on GitHub Releases (`models-v1`). Shared by Step 6 (Semantic Search) and Step 10 (People & Pets).
+/// hosted on GitHub Releases (`models-v1`). Shared by Semantic Search and People & Pets.
 @MainActor
 final class SemanticModelManager: ObservableObject {
     static let shared = SemanticModelManager()
@@ -57,10 +57,11 @@ final class SemanticModelManager: ObservableObject {
         return Self.isInstalled(spec) ? .ready : .notInstalled
     }
 
-    func installedBytes() -> Int64 {
+    /// Disk usage of installed models. Safe to call off the main actor.
+    nonisolated static func installedBytes() -> Int64 {
         let fm = FileManager.default
         guard let enumerator = fm.enumerator(
-            at: Self.modelsDirectory,
+            at: modelsDirectory,
             includingPropertiesForKeys: [.fileSizeKey],
             options: [.skipsHiddenFiles]
         ) else { return 0 }
@@ -73,7 +74,7 @@ final class SemanticModelManager: ObservableObject {
         return total
     }
 
-    /// Downloads `spec` on-demand (Wi-Fi by default), verifies exact byte size + SHA-256, and moves into place atomically.
+    /// Downloads `spec` on-demand (Wi-Fi by default), verifies exact byte size + SHA-256 off-main, and installs atomically.
     func download(_ spec: SemanticModelSpec, allowCellular: Bool = false) {
         guard activeTasks[spec.id] == nil else { return }
         if Self.isInstalled(spec) {
@@ -82,8 +83,9 @@ final class SemanticModelManager: ObservableObject {
         }
         states[spec.id] = .downloading(progress: 0)
 
-        let task = Task { [weak self] in
-            defer { Task { @MainActor in self?.activeTasks[spec.id] = nil } }
+        let task = Task.detached(priority: .utility) { [weak self] in
+            let owner = self
+            defer { Task { @MainActor in owner?.activeTasks[spec.id] = nil } }
             do {
                 let config = URLSessionConfiguration.ephemeral
                 config.allowsExpensiveNetworkAccess = allowCellular
@@ -91,69 +93,39 @@ final class SemanticModelManager: ObservableObject {
                 let session = URLSession(configuration: config)
                 defer { session.finishTasksAndInvalidate() }
 
-                let (bytes, response) = try await session.bytes(from: spec.downloadURL)
+                // Stream straight to disk via URLSession download (avoids per-byte AsyncBytes overhead).
+                let (downloadedTempURL, response) = try await session.download(from: spec.downloadURL)
+                defer { try? FileManager.default.removeItem(at: downloadedTempURL) }
+
                 guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                     throw NSError(domain: "SemanticModelManager", code: 1, userInfo: [
-                        NSLocalizedDescriptionKey: "Couldn't download the AI model right now. Try again later."
+                        NSLocalizedDescriptionKey: "Couldn't download the search model right now. Try again later."
+                    ])
+                }
+                try Task.checkCancellation()
+
+                await MainActor.run { owner?.states[spec.id] = .verifying }
+                let (written, shaHex) = try Self.sizeAndSHA256(at: downloadedTempURL)
+                guard spec.verifies(size: written, sha256: shaHex) else {
+                    throw NSError(domain: "SemanticModelManager", code: 2, userInfo: [
+                        NSLocalizedDescriptionKey: "Model check failed. Try downloading again on Wi-Fi."
                     ])
                 }
 
                 let dest = Self.localURL(for: spec)
                 let parent = dest.deletingLastPathComponent()
                 try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-                let tmp = parent.appendingPathComponent(".\(spec.filename).download")
-                FileManager.default.createFile(atPath: tmp.path, contents: nil)
-                defer { try? FileManager.default.removeItem(at: tmp) }
-
-                let handle = try FileHandle(forWritingTo: tmp)
-                var hasher = SHA256()
-                var written: Int64 = 0
-                var buffer = Data()
-                buffer.reserveCapacity(256 * 1024)
-                let expected = max(spec.expectedBytes, http.expectedContentLength, 1)
-                var lastReport = Date.distantPast
-
-                for try await byte in bytes {
-                    try Task.checkCancellation()
-                    buffer.append(byte)
-                    if buffer.count >= 256 * 1024 {
-                        try handle.write(contentsOf: buffer)
-                        hasher.update(data: buffer)
-                        written += Int64(buffer.count)
-                        buffer.removeAll(keepingCapacity: true)
-                        if Date().timeIntervalSince(lastReport) >= 0.15 {
-                            lastReport = Date()
-                            let p = min(0.99, Double(written) / Double(expected))
-                            await MainActor.run { self?.states[spec.id] = .downloading(progress: p) }
-                        }
-                    }
-                }
-                if !buffer.isEmpty {
-                    try handle.write(contentsOf: buffer)
-                    hasher.update(data: buffer)
-                    written += Int64(buffer.count)
-                }
-                try handle.close()
-
-                await MainActor.run { self?.states[spec.id] = .verifying }
-                let shaHex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
-                guard spec.verifies(size: written, sha256: shaHex) else {
-                    throw NSError(domain: "SemanticModelManager", code: 2, userInfo: [
-                        NSLocalizedDescriptionKey: "Model verification failed. Try downloading again on Wi-Fi."
-                    ])
-                }
-
                 if FileManager.default.fileExists(atPath: dest.path) {
                     try FileManager.default.removeItem(at: dest)
                 }
-                try FileManager.default.moveItem(at: tmp, to: dest)
-                await MainActor.run { self?.states[spec.id] = .ready }
+                try FileManager.default.moveItem(at: downloadedTempURL, to: dest)
+                await MainActor.run { owner?.states[spec.id] = .ready }
                 AppLog.shared.log("SemanticModelManager: installed \(spec.id) (\(written) bytes)")
             } catch is CancellationError {
-                await MainActor.run { self?.states[spec.id] = .notInstalled }
+                await MainActor.run { owner?.states[spec.id] = .notInstalled }
             } catch {
                 await MainActor.run {
-                    self?.states[spec.id] = .failed(error.localizedDescription)
+                    owner?.states[spec.id] = .failed(error.localizedDescription)
                 }
                 AppLog.shared.warn("SemanticModelManager: failed \(spec.id) (\(error.localizedDescription))")
             }
@@ -170,7 +142,25 @@ final class SemanticModelManager: ObservableObject {
     func deleteModel(_ spec: SemanticModelSpec) {
         cancelDownload(spec)
         let folder = Self.localURL(for: spec).deletingLastPathComponent()
-        try? FileManager.default.removeItem(at: folder)
+        Task.detached(priority: .utility) {
+            try? FileManager.default.removeItem(at: folder)
+        }
         states[spec.id] = .notInstalled
+    }
+
+    nonisolated private static func sizeAndSHA256(at url: URL) throws -> (Int64, String) {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        var total: Int64 = 0
+        while true {
+            try Task.checkCancellation()
+            let chunk = try handle.read(upToCount: 256 * 1024) ?? Data()
+            if chunk.isEmpty { break }
+            total += Int64(chunk.count)
+            hasher.update(data: chunk)
+        }
+        let hex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return (total, hex)
     }
 }

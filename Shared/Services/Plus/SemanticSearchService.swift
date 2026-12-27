@@ -116,9 +116,11 @@ final class SemanticSearchService: @unchecked Sendable {
             work.append((asset.localIdentifier, stamp, asset))
         }
 
+        let totalCount = work.count
         let existing = (try? store.embeddingStamps(modelId: active.modelId)) ?? [:]
         let todo = work.filter { existing[$0.key] != $0.stamp }
-        lock.withLock { status = (work.count - todo.count, work.count) }
+        let initialIndexed = totalCount - todo.count
+        lock.withLock { status = (initialIndexed, totalCount) }
         guard !todo.isEmpty else { return }
 
         var done = 0
@@ -147,7 +149,8 @@ final class SemanticSearchService: @unchecked Sendable {
                 vector: encoded
             )
             done += 1
-            lock.withLock { status = (work.count - todo.count + done, work.count) }
+            let currentIndexed = initialIndexed + done
+            lock.withLock { status = (currentIndexed, totalCount) }
 
             if Date().timeIntervalSince(lastNotice) > 20 {
                 lastNotice = Date()
@@ -184,11 +187,15 @@ final class SemanticSearchService: @unchecked Sendable {
                 contentMode: .aspectFill,
                 options: options
             ) { img, info in
+                let cancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
+                let hasError = info?[PHImageErrorKey] != nil
+                let inCloud = (info?[PHImageResultIsInCloudKey] as? Bool) ?? false
                 let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
-                if degraded { return }
+                // Avoid hanging the continuation when an iCloud-only photo returns a single degraded/inCloud callback.
+                if degraded && !cancelled && !hasError && !inCloud { return }
                 guard !resumed else { return }
                 resumed = true
-                cont.resume(returning: img)
+                cont.resume(returning: (cancelled || hasError || inCloud) ? nil : img)
             }
         }
     }

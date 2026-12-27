@@ -95,14 +95,18 @@ final class ShareLinkService: ObservableObject {
             entries.reserveCapacity(items.count)
 
             for (idx, item) in items.enumerated() {
-                let encrypted = try ShareLink.encryptBlob(item.data, key: shareKey, itemId: item.id)
-                let tmp = staging.appendingPathComponent("share-\(UUID().uuidString).lvb")
-                try encrypted.write(to: tmp, options: .atomic)
+                // Encrypt & write ciphertext off the main actor (AGENTS.md Rule 5).
+                let (tmp, encryptedSize) = try await Task.detached(priority: .userInitiated) { () -> (URL, Int64) in
+                    let encrypted = try ShareLink.encryptBlob(item.data, key: shareKey, itemId: item.id)
+                    let url = staging.appendingPathComponent("share-\(UUID().uuidString).lvb")
+                    try encrypted.write(to: url, options: .atomic)
+                    return (url, Int64(encrypted.count))
+                }.value
                 defer { try? FileManager.default.removeItem(at: tmp) }
 
                 let uploaded = try await client.upload(
                     file: tmp,
-                    size: Int64(encrypted.count),
+                    size: encryptedSize,
                     name: "\(shareId)_\(idx).lvb",
                     description: nil,
                     parent: folderId,
@@ -134,14 +138,17 @@ final class ShareLinkService: ObservableObject {
                 allowDownload: allowDownload,
                 items: entries
             )
-            let sealedManifest = try ShareLink.encryptManifest(manifest, key: shareKey)
-            let manifestTmp = staging.appendingPathComponent("share-\(UUID().uuidString).lvs")
-            try sealedManifest.write(to: manifestTmp, options: .atomic)
+            let (manifestTmp, manifestSize) = try await Task.detached(priority: .userInitiated) { () -> (URL, Int64) in
+                let sealed = try ShareLink.encryptManifest(manifest, key: shareKey)
+                let url = staging.appendingPathComponent("share-\(UUID().uuidString).lvs")
+                try sealed.write(to: url, options: .atomic)
+                return (url, Int64(sealed.count))
+            }.value
             defer { try? FileManager.default.removeItem(at: manifestTmp) }
 
             let manifestFile = try await client.upload(
                 file: manifestTmp,
-                size: Int64(sealedManifest.count),
+                size: manifestSize,
                 name: "\(shareId).lvs",
                 description: nil,
                 parent: folderId,
@@ -164,7 +171,8 @@ final class ShareLinkService: ObservableObject {
                 allowDownload: allowDownload
             )
             activeLinks.insert(record, at: 0)
-            Self.saveLinks(activeLinks)
+            let snapshot = activeLinks
+            Task.detached(priority: .utility) { Self.saveLinks(snapshot) }
             AppLog.shared.log("ShareLink: created encrypted Drive link (\(entries.count) items)")
             return record
         } catch {
@@ -177,6 +185,7 @@ final class ShareLinkService: ObservableObject {
     }
 
     /// Immediately revokes a share link by deleting its encrypted manifest and all shared blobs on Drive.
+    /// Keeps the link listed if remote deletion fails so the user never thinks an active link was revoked.
     func revoke(_ link: ActiveShareLink) async {
         errorMessage = nil
         guard let client = AppEnvironment.shared.driveClient() else {
@@ -185,11 +194,24 @@ final class ShareLinkService: ObservableObject {
         }
         isWorking = true
         defer { isWorking = false }
+        var failedCount = 0
         for fileId in link.allRemoteFileIds {
-            try? await client.delete(fileId)
+            do {
+                try await client.delete(fileId)
+            } catch StorageError.notFound {
+                // Already deleted on Drive.
+            } catch {
+                failedCount += 1
+                AppLog.shared.warn("ShareLink: revoke delete failed (\(error.localizedDescription))")
+            }
+        }
+        if failedCount > 0 {
+            errorMessage = "Couldn't delete all shared files from Google Drive. Check your connection and try again."
+            return
         }
         activeLinks.removeAll { $0.id == link.id }
-        Self.saveLinks(activeLinks)
+        let snapshot = activeLinks
+        Task.detached(priority: .utility) { Self.saveLinks(snapshot) }
         AppLog.shared.log("ShareLink: revoked encrypted Drive link (\(link.allRemoteFileIds.count) files deleted)")
     }
 

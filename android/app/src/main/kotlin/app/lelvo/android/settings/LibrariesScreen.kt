@@ -94,9 +94,14 @@ fun LibrariesScreen(app: LelvoApp, onClose: () -> Unit) {
     val isPlus by app.plus.isPlus.collectAsState()
     val currentLocation = app.library.location
     val words = app.library.words
-    val isDrive = !app.library.usesTelegram
+    val isDrive = currentLocation is app.lelvo.core.storage.LibraryLocation.Drive
+    val isS3 = currentLocation is app.lelvo.core.storage.LibraryLocation.S3
 
     LaunchedEffect(reload) {
+        if (isS3) {
+            channels = emptyList()
+            return@LaunchedEffect
+        }
         channels = runCatching {
             if (isDrive) app.library.driveChoices() else app.library.candidateChannels()
         }.getOrElse {
@@ -141,29 +146,39 @@ fun LibrariesScreen(app: LelvoApp, onClose: () -> Unit) {
                 CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                 Text("Looking for your libraries…", Modifier.padding(start = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            libraries?.forEach { c ->
-                val isCurrent = isCurrentChoice(c)
+            if (currentLocation is app.lelvo.core.storage.LibraryLocation.S3) {
+                val bucketLabel = if (currentLocation.prefix.isBlank()) currentLocation.bucket else "${currentLocation.bucket}/${currentLocation.prefix}"
                 ListItem(
-                    leadingContent = { LibraryTile(c.encrypted) },
-                    headlineContent = { Text(c.title) },
-                    supportingContent = {
-                        Text(
-                            when {
-                                isCurrent -> "In use · end-to-end encrypted"
-                                c.encrypted -> "End-to-end encrypted"
-                                else -> "Standard. Open it in Lelvo on iPhone or Mac."
-                            },
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    },
-                    trailingContent = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (isCurrent) Icon(painterResource(R.drawable.ic_check_circle), "In use", tint = Lelvo.colors.accent)
-                            IconButton(onClick = { renaming = c }, enabled = busy == null) { Icon(painterResource(R.drawable.ic_edit), "Rename ${c.title}") }
-                        }
-                    },
-                    modifier = Modifier.clickable(enabled = busy == null && !isCurrent && c.encrypted) { switching = c },
+                    leadingContent = { LibraryTile(encrypted = true) },
+                    headlineContent = { Text(bucketLabel) },
+                    supportingContent = { Text("In use · S3 storage · end-to-end encrypted", color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                    trailingContent = { Icon(painterResource(R.drawable.ic_check_circle), "In use", tint = Lelvo.colors.accent) },
                 )
+            } else {
+                libraries?.forEach { c ->
+                    val isCurrent = isCurrentChoice(c)
+                    ListItem(
+                        leadingContent = { LibraryTile(c.encrypted) },
+                        headlineContent = { Text(c.title) },
+                        supportingContent = {
+                            Text(
+                                when {
+                                    isCurrent -> "In use · end-to-end encrypted"
+                                    c.encrypted -> "End-to-end encrypted"
+                                    else -> "Standard. Open it in Lelvo on iPhone or Mac."
+                                },
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
+                        trailingContent = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (isCurrent) Icon(painterResource(R.drawable.ic_check_circle), "In use", tint = Lelvo.colors.accent)
+                                IconButton(onClick = { renaming = c }, enabled = busy == null) { Icon(painterResource(R.drawable.ic_edit), "Rename ${c.title}") }
+                            }
+                        },
+                        modifier = Modifier.clickable(enabled = busy == null && !isCurrent && c.encrypted) { switching = c },
+                    )
+                }
             }
             HorizontalDivider(Modifier.padding(top = 8.dp), color = Lelvo.colors.separator)
             ListItem(
@@ -188,33 +203,36 @@ fun LibrariesScreen(app: LelvoApp, onClose: () -> Unit) {
                     }
                 },
             )
-            val needsPlusToCreate = PlusStore.OFFERED &&
-                !MultiCopyPlan.canCreateAdditionalLibrary(libraries?.size ?: 0, isPlus)
-            ListItem(
-                leadingContent = { Icon(painterResource(R.drawable.ic_add_circle), null) },
-                headlineContent = {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("New library")
-                        if (needsPlusToCreate) PlusBadge()
-                    }
-                },
-                supportingContent = { Text("Empty and end-to-end encrypted. Your current library stays as it is.", color = MaterialTheme.colorScheme.onSurfaceVariant) },
-                modifier = Modifier.clickable(enabled = busy == null) {
-                    if (needsPlusToCreate) {
-                        showPlusPaywall = true
-                    } else {
-                        creating = LibrarySetup(
-                            library = app.library,
-                            scope = scope,
-                            beforeCreate = {
-                                app.model.prepareForLibraryChange()
-                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { app.store.deleteAll() }
-                            },
-                            staging = java.io.File(app.noBackupFilesDir, "staging"),
-                        ).also { it.forDrive = isDrive; it.load() }
-                    }
-                },
-            )
+            if (!isS3) {
+                val existingCount = maxOf(libraries?.size ?: 0, if (currentLocation != null) 1 else 0)
+                val needsPlusToCreate = PlusStore.OFFERED &&
+                    !MultiCopyPlan.canCreateAdditionalLibrary(existingCount, isPlus)
+                ListItem(
+                    leadingContent = { Icon(painterResource(R.drawable.ic_add_circle), null) },
+                    headlineContent = {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("New library")
+                            if (needsPlusToCreate) PlusBadge()
+                        }
+                    },
+                    supportingContent = { Text("Empty and end-to-end encrypted. Your current library stays as it is.", color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                    modifier = Modifier.clickable(enabled = busy == null) {
+                        if (needsPlusToCreate) {
+                            showPlusPaywall = true
+                        } else {
+                            creating = LibrarySetup(
+                                library = app.library,
+                                scope = scope,
+                                beforeCreate = {
+                                    app.model.prepareForLibraryChange()
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { app.store.deleteAll() }
+                                },
+                                staging = java.io.File(app.noBackupFilesDir, "staging"),
+                            ).also { it.forDrive = isDrive; it.load() }
+                        }
+                    },
+                )
+            }
         }
     }
 

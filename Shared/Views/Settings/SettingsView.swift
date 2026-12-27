@@ -139,13 +139,15 @@ struct SettingsView: View {
                                     ToolLabel("Share links", symbol: "link", tint: DS.ColorToken.brand)
                                 }
                             }
+                            #if DEBUG
                             if caps.supportsCollaborativeAlbums || GoogleSignIn.isSignedIn {
                                 NavigationLink { SharedAlbumsView() } label: {
-                                    ToolLabel("Shared albums", symbol: "person.2.wave.2", tint: .blue)
+                                    ToolLabel("Shared albums", symbol: "person.2.wave.2", tint: .teal)
                                 }
                             }
+                            #endif
                             NavigationLink { PeopleView() } label: {
-                                ToolLabel("People & Pets", symbol: "person.2", tint: .indigo)
+                                ToolLabel("People & Pets", symbol: "person.2", tint: .purple)
                             }
                         }
                         NavigationLink { ExportLibraryView() } label: {
@@ -739,7 +741,8 @@ struct LibrarySettingsView: View {
                             .font(.subheadline)
                     }
                 }
-                let needsPlusToCreate = PlusStore.offered && !MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount: libraries.count, isPlus: plus.isPlus)
+                let existingCount = max(libraries.count, env.library.location != nil ? 1 : 0)
+                let needsPlusToCreate = PlusStore.offered && !MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount: existingCount, isPlus: plus.isPlus)
                 Button {
                     if needsPlusToCreate {
                         showPlusPaywall = true
@@ -1477,7 +1480,7 @@ struct StorageSettingsView: View {
                     LabeledContent("Temporary upload files", value: Format.bytes(staging))
                 }
                 if aiModelBytes > 0 {
-                    LabeledContent("On-device AI models", value: Format.bytes(aiModelBytes))
+                    LabeledContent("On-device search models", value: Format.bytes(aiModelBytes))
                 }
                 Button(clearing ? "Clearing…" : "Clear", role: .destructive) {
                     clearing = true
@@ -1513,7 +1516,7 @@ struct StorageSettingsView: View {
     private func refresh() {
         Task.detached {
             let u = AppEnvironment.shared.media.cacheUsage
-            let modelBytes = await MainActor.run { SemanticModelManager.shared.installedBytes() }
+            let modelBytes = SemanticModelManager.installedBytes()
             let items = (try? AppEnvironment.shared.store.items(status: .backedUp)) ?? []
             var pBytes: Int64 = 0, vBytes: Int64 = 0, lBytes: Int64 = 0
             var pCount = 0, vCount = 0, lCount = 0

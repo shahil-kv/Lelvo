@@ -26,9 +26,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import app.lelvo.android.LelvoApp
+import app.lelvo.android.settings.PlusPaywallSheet
 import app.lelvo.core.index.GalleryEntry
 import app.lelvo.core.storage.ShareExpiry
 import app.lelvo.data.ActiveShareLink
+import app.lelvo.data.PlusFeature
 import app.lelvo.data.ShareLinkService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -50,6 +52,7 @@ internal fun CreateEncryptedLinkDialog(
     var allowDownload by remember { mutableStateOf(true) }
     var created by remember { mutableStateOf<ActiveShareLink?>(null) }
     var localError by remember { mutableStateOf<String?>(null) }
+    var showPaywall by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -59,7 +62,7 @@ internal fun CreateEncryptedLinkDialog(
                 if (created != null) {
                     val link = created!!
                     Text(
-                        "Encrypted on this phone with a fresh key that stays in the link fragment. Revoke anytime in Settings → Share links.",
+                        "Encrypted on this phone with a unique key inside the link. Revoke anytime in Settings → Share links.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -135,25 +138,27 @@ internal fun CreateEncryptedLinkDialog(
                     enabled = !state.isWorking,
                     onClick = {
                         if (!isPlus) {
-                            localError = "Lelvo Plus is required to create encrypted share links."
+                            showPaywall = true
                             return@TextButton
                         }
                         localError = null
                         scope.launch {
                             try {
-                                val bytes = withContext(Dispatchers.IO) {
+                                val (bytes, detectedMime) = withContext(Dispatchers.IO) {
                                     val asset = entry.asset
                                     if (asset != null) {
                                         val uri = app.photos.uri(asset)
-                                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                                        val mime = context.contentResolver.getType(uri)
+                                        val data = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                                             ?: error("Couldn't read photo")
+                                        data to mime
                                     } else {
                                         val item = entry.item ?: error("Photo unavailable")
-                                        app.media.displayed(item).readBytes()
+                                        app.media.displayed(item).readBytes() to null
                                     }
                                 }
                                 val name = entry.item?.filename ?: entry.asset?.filename ?: "photo.jpg"
-                                val mime = if (entry.isVideo) "video/mp4" else "image/jpeg"
+                                val mime = detectedMime ?: if (entry.isVideo) "video/mp4" else "image/jpeg"
                                 val input = ShareLinkService.ShareInput(
                                     id = entry.id,
                                     name = name,
@@ -184,4 +189,7 @@ internal fun CreateEncryptedLinkDialog(
             }
         },
     )
+    if (showPaywall) {
+        PlusPaywallSheet(app = app, feature = PlusFeature.EncryptedSharing, onDismiss = { showPaywall = false })
+    }
 }

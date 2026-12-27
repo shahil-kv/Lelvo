@@ -1006,7 +1006,7 @@ struct DuplicatesView: View {
                 } header: { Text("Space you can free") } footer: {
                     Text(plus.isPlus
                          ? "Exact copies are free. Similar shots, screenshots, large videos and low-quality photos are included with Lelvo Plus."
-                         : "Exact copies are free. The estimate above includes similar bursts, screenshots, large videos and low-quality photos — unlock with Lelvo Plus to review and delete.")
+                         : "Exact copies are free. The estimate above includes similar bursts, screenshots, large videos and low-quality photos. Unlock with Lelvo Plus to review and delete.")
                 }
             }
 
@@ -1174,7 +1174,7 @@ struct DuplicatesView: View {
                     Label("Review similar photos with Plus", systemImage: "sparkles")
                 }
             } header: {
-                HStack { Text("Similar Photos"); PlusBadge() }
+                Text("Similar Photos")
             } footer: {
                 Text("Bursts and near-duplicates, with a Best pick to keep. Exact copies above stay free.")
             }
@@ -1209,7 +1209,7 @@ struct DuplicatesView: View {
                 }
                 .buttonStyle(.borderless)
             } header: {
-                HStack { Text("Similar Photos"); PlusBadge() }
+                Text("Similar Photos")
             } footer: {
                 Text("Photos taken moments apart that look almost the same. The suggested one to keep is marked Best. Photos on this \(Device.name) go to Recently Deleted in Photos; photos only in \(StorageWords.current.yourLibrary) go to Recently Deleted in Lelvo.")
             }
@@ -1257,6 +1257,8 @@ struct DuplicatesView: View {
                                 .accessibilityLabel("Preview video")
                                 .accessibilityHint("Tap to play or hold for a quick preview")
                                 .accessibilityAddTraits(.isButton)
+                        } else {
+                            SmartPhotoThumb(asset: item.asset)
                         }
                         Button {
                             if selected { selectedSmart.remove(item.id) } else { selectedSmart.insert(item.id) }
@@ -1294,7 +1296,7 @@ struct DuplicatesView: View {
                 }
                 .buttonStyle(.borderless)
             } header: {
-                HStack { Label(header(for: bucket), systemImage: symbol); PlusBadge() }
+                Label(header(for: bucket), systemImage: symbol)
             } footer: {
                 Text(footer(for: bucket))
             }
@@ -1480,6 +1482,24 @@ private struct DuplicateThumb: View {
                     return await env.photos.image(for: asset, targetSize: CGSize(width: pixels, height: pixels))
                 }.value
                 if let local { image = local } else { image = try? await env.media.thumbnail(for: item) }
+            }
+    }
+}
+
+private struct SmartPhotoThumb: View {
+    let asset: PHAsset
+    @State private var image: PlatformImage?
+
+    var body: some View {
+        Color.tileBackground
+            .frame(width: 48, height: 48)
+            .overlay { if let image { Image(platformImage: image).resizable().scaledToFill() } }
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .task(id: asset.localIdentifier) {
+                let target = CGSize(width: 144, height: 144)
+                image = await Task.detached(priority: .userInitiated) {
+                    await AppEnvironment.shared.photos.image(for: asset, targetSize: target)
+                }.value
             }
     }
 }
