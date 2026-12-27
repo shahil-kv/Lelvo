@@ -106,7 +106,7 @@ struct ShareLinksView: View {
             }
         }
         .navigationTitle("Share Links")
-        .sheet(isPresented: $showPaywall) { PlusPaywallView(context: .multiCopy) }
+        .sheet(isPresented: $showPaywall) { PlusPaywallView(context: .encryptedSharing) }
         .confirmationDialog(
             "Revoke share link?",
             isPresented: Binding(get: { linkToRevoke != nil }, set: { if !$0 { linkToRevoke = nil } }),

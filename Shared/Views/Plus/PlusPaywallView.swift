@@ -1,8 +1,7 @@
 import SwiftUI
 import StoreKit
 
-/// Calm, high-trust Lelvo Plus paywall designed with Apple HIG whitespace, Electric Violet brand identity
-/// (`DS`, `Brand`, `LelvoMark`), value-first hierarchy, and everyday price anchors.
+/// Lelvo Plus paywall and active-subscription screen for iOS and macOS.
 struct PlusPaywallView: View {
     var context: PlusFeature? = nil
     var isModal: Bool = true
@@ -12,6 +11,7 @@ struct PlusPaywallView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var selectedPlanId: String = PlusStore.yearlyId
     @State private var showRedeem = false
+    @State private var showManageSubscriptions = false
 
     var body: some View {
         Group {
@@ -32,8 +32,13 @@ struct PlusPaywallView: View {
                 if plus.isPlus && isModal { dismiss() }
             }
         }
+        .manageSubscriptionsSheet(isPresented: $showManageSubscriptions)
         #endif
-        .task { await plus.loadProducts() }
+        .task {
+            plus.clearMessages()
+            await plus.loadProducts()
+            await plus.updateEntitlement()
+        }
     }
 
     private var paywallScaffold: some View {
@@ -42,10 +47,10 @@ struct PlusPaywallView: View {
                 heroSection
 
                 if plus.isPlus {
-                    activePlanBanner
+                    activePlanCard
                 }
 
-                benefitsList
+                benefitsSection
 
                 if !plus.isPlus {
                     plansList
@@ -55,6 +60,12 @@ struct PlusPaywallView: View {
                     statusBanner(err, symbol: "exclamationmark.triangle.fill", tint: DS.ColorToken.destructive)
                 } else if let status = plus.statusMessage {
                     statusBanner(status, symbol: "checkmark.circle.fill", tint: DS.ColorToken.verified)
+                } else if !plus.isPlus && plus.productsLoadFailed {
+                    statusBanner(
+                        "Couldn't load prices from the App Store. Check your connection and try again.",
+                        symbol: "wifi.exclamationmark",
+                        tint: DS.ColorToken.attention
+                    )
                 }
 
                 quietFooter
@@ -92,7 +103,7 @@ struct PlusPaywallView: View {
         }
     }
 
-    // MARK: - Hero (Calm, Centered, Zero Boxes)
+    // MARK: - Hero
 
     private var heroSection: some View {
         VStack(spacing: DS.Spacing.sm) {
@@ -148,32 +159,89 @@ struct PlusPaywallView: View {
     }
 
     private var heroTitle: String {
-        context?.headline ?? "Your photos, twice as safe."
+        if plus.isPlus { return "You have Lelvo Plus" }
+        return context?.headline ?? "Extra safety and tools for your library"
     }
 
     private var heroSubtitle: String {
-        context?.subtitle ?? "Every extra tool — on top of free backup, restore and encryption."
+        if plus.isPlus {
+            return "All Plus tools are active on this \(Device.name)."
+        }
+        return context?.subtitle ?? "Backup, restore and encryption are always free. Plus adds extra copies, privacy tools and smarter search."
     }
 
-    private var activePlanBanner: some View {
+    // MARK: - Active Subscription Card
+
+    private var activePlanCard: some View {
         SurfaceCard(padding: DS.Spacing.md, radius: DS.Radius.lg) {
-            HStack(spacing: DS.Spacing.sm) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.title2)
-                    .foregroundStyle(DS.ColorToken.verified)
-                VStack(alignment: .leading, spacing: 2) {
-                    let label = plus.activePlanLabel.map { "Lelvo Plus is active · \($0)" } ?? "Lelvo Plus is active"
-                    Text(label).font(.headline)
-                    Text("All Plus tools are unlocked on this \(Device.name).")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: DS.Spacing.sm) {
+                HStack(spacing: DS.Spacing.sm) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(DS.ColorToken.verified)
+                    VStack(alignment: .leading, spacing: 2) {
+                        let label = plus.activePlanLabel.map { "Lelvo Plus · \($0)" } ?? "Lelvo Plus"
+                        Text(label).font(.headline)
+                        Text(activePlanDetail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
+
+                if plus.activeProductId != nil {
+                    Divider()
+                    #if os(iOS)
+                    Button {
+                        showManageSubscriptions = true
+                    } label: {
+                        HStack {
+                            Text("Manage subscription")
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(DS.ColorToken.brand)
+                    #else
+                    Link(destination: PlusStore.manageSubscriptionsURL) {
+                        HStack {
+                            Text("Manage subscription")
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .foregroundStyle(DS.ColorToken.brand)
+                    #endif
+                }
             }
         }
     }
 
-    // MARK: - Value First (4 Airy Rows, No Boxes)
+    private var activePlanDetail: String {
+        guard let exp = plus.expirationDate else {
+            #if DEBUG
+            if plus.debugUnlocked { return "Unlocked locally for testing." }
+            #endif
+            return "Active on this Apple Account."
+        }
+        let dateText = exp.formatted(date: .abbreviated, time: .omitted)
+        switch plus.willAutoRenew {
+        case true: return "Renews \(dateText)"
+        case false: return "Ends \(dateText)"
+        case nil: return "Active through \(dateText)"
+        }
+    }
+
+    // MARK: - Included Benefits
 
     private struct BenefitItem: Identifiable {
         let id: String
@@ -185,10 +253,34 @@ struct PlusPaywallView: View {
 
     private var orderedBenefits: [BenefitItem] {
         let all: [BenefitItem] = [
-            BenefitItem(id: "multiCopy", symbol: "checkmark.shield.fill", title: "Two-cloud backup & repair", detail: "Telegram + Google Drive with 1-tap repair", feature: .multiCopy),
-            BenefitItem(id: "locked", symbol: "lock.fill", title: "Locked folder & App Lock", detail: "Hide private photos behind Face ID, synced encrypted", feature: .lockedFolder),
-            BenefitItem(id: "search", symbol: "sparkle.magnifyingglass", title: "Smart search & OCR", detail: "Find receipts, text and scenes on your device", feature: .smartSearch),
-            BenefitItem(id: "cleanup", symbol: "wand.and.stars", title: "Smart cleanup & libraries", detail: "Bursts, large videos and separate Personal/Work vaults", feature: .smartCleanup),
+            BenefitItem(
+                id: "multiCopy",
+                symbol: "checkmark.shield.fill",
+                title: "Second cloud copy",
+                detail: "Back up to two providers and repair missing files",
+                feature: .multiCopy
+            ),
+            BenefitItem(
+                id: "locked",
+                symbol: "lock.fill",
+                title: "Locked Folder & App Lock",
+                detail: "Keep private photos behind \(BiometricGate.biometryTitle) or your passcode",
+                feature: .lockedFolder
+            ),
+            BenefitItem(
+                id: "search",
+                symbol: "sparkle.magnifyingglass",
+                title: "Search text & scenes",
+                detail: "Find receipts, documents and objects on this \(Device.name)",
+                feature: .smartSearch
+            ),
+            BenefitItem(
+                id: "cleanup",
+                symbol: "square.stack.3d.up.fill",
+                title: "Cleanup & separate libraries",
+                detail: "Clear similar shots and keep separate libraries",
+                feature: .smartCleanup
+            ),
         ]
         guard let ctx = context, let idx = all.firstIndex(where: { $0.feature == ctx }) else {
             return all
@@ -199,10 +291,15 @@ struct PlusPaywallView: View {
         return reordered
     }
 
-    private var benefitsList: some View {
+    private var benefitsSection: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if plus.isPlus {
+                Text("Included in your plan")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
             ForEach(orderedBenefits) { item in
-                let isContext = context == item.feature
+                let isContext = !plus.isPlus && context == item.feature
                 HStack(alignment: .center, spacing: 14) {
                     Image(systemName: item.symbol)
                         .font(.system(size: 16, weight: .semibold))
@@ -221,13 +318,19 @@ struct PlusPaywallView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
+                    if plus.isPlus {
+                        Image(systemName: "checkmark")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(DS.ColorToken.verified)
+                            .accessibilityHidden(true)
+                    }
                 }
             }
         }
         .padding(.horizontal, 4)
     }
 
-    // MARK: - Clean 2-Row Plan Selector (Yearly + Monthly)
+    // MARK: - Plan Selector (Yearly + Monthly)
 
     private var selectedProduct: Product? {
         switch selectedPlanId {
@@ -237,16 +340,20 @@ struct PlusPaywallView: View {
         }
     }
 
-    private var yearlyAnchorSubtitle: String {
-        if let yearly = plus.yearly {
-            let perMonth = (yearly.price / Decimal(12)).formatted(yearly.priceFormatStyle)
-            return "Less than a meal a year · \(perMonth)/mo"
+    private var yearlySubtitle: String {
+        let perMonth: String? = plus.yearly.map {
+            ($0.price / Decimal(12)).formatted($0.priceFormatStyle)
         }
-        #if DEBUG
-        return plus.productsLoaded ? "Less than a meal a year · $1.67/mo" : "Less than a meal a year"
-        #else
-        return "Less than a meal a year"
-        #endif
+        if plus.yearlyTrialEligible, let trial = plus.yearlyTrialPeriodText {
+            if let perMonth {
+                return "\(trial) free, then \(perMonth)/mo"
+            }
+            return "\(trial) free trial"
+        }
+        if let perMonth {
+            return "\(perMonth)/mo, billed yearly"
+        }
+        return "Billed yearly"
     }
 
     private var plansList: some View {
@@ -254,8 +361,8 @@ struct PlusPaywallView: View {
             planRow(
                 id: PlusStore.yearlyId,
                 title: "Yearly",
-                badge: "SAVE 44%",
-                subtitle: yearlyAnchorSubtitle,
+                badge: plus.yearlySavingsPercent.map { "Save \($0)%" },
+                subtitle: yearlySubtitle,
                 price: priceText(for: plus.yearly, debugFallback: "$19.99"),
                 unit: "/year"
             )
@@ -263,7 +370,7 @@ struct PlusPaywallView: View {
                 id: PlusStore.monthlyId,
                 title: "Monthly",
                 badge: nil,
-                subtitle: "Less than a coffee a month",
+                subtitle: "Billed monthly",
                 price: priceText(for: plus.monthly, debugFallback: "$2.99"),
                 unit: "/mo"
             )
@@ -296,8 +403,7 @@ struct PlusPaywallView: View {
                             .foregroundStyle(.primary)
                         if let badge {
                             Text(badge)
-                                .font(.caption2.weight(.heavy))
-                                .tracking(0.3)
+                                .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
@@ -345,15 +451,15 @@ struct PlusPaywallView: View {
         #if DEBUG
         return plus.productsLoaded ? debugFallback : "…"
         #else
-        return "…"
+        return plus.productsLoadFailed ? "—" : "…"
         #endif
     }
 
-    // MARK: - Quiet Footer (Below the Fold)
+    // MARK: - Quiet Footer
 
     private var quietFooter: some View {
         VStack(spacing: DS.Spacing.sm) {
-            Text("Independent, private and ad-free. If Plus ends, your photos, extra libraries and Locked folder always stay viewable and exportable.")
+            Text("If Plus ends, your photos, extra libraries and Locked Folder always stay viewable and exportable.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -374,7 +480,7 @@ struct PlusPaywallView: View {
                 Button("Redeem code") { showRedeem = true }
                     .disabled(plus.busy)
                 #else
-                Link("Redeem code", destination: URL(string: "macappstores://buy.itunes.apple.com/WebObjects/MZFinance.woa/wa/freeProductCodeWizard")!)
+                Link("Redeem code", destination: PlusStore.macRedeemCodeURL)
                 #endif
             }
             .font(.caption.weight(.medium))
@@ -393,7 +499,7 @@ struct PlusPaywallView: View {
 
     // MARK: - Sticky Bottom CTA
 
-    /// Crisp high-contrast Electric Violet fill for white CTA text in both light and dark modes.
+    /// High-contrast violet fill for white CTA text in both light and dark modes (WCAG AA).
     private var ctaFillColor: Color {
         colorScheme == .dark ? Color(red: 0.43, green: 0.24, blue: 1.0) : DS.ColorToken.brand
     }
@@ -420,7 +526,7 @@ struct PlusPaywallView: View {
                         .font(.headline.weight(.semibold))
                 }
                 .frame(maxWidth: .infinity)
-                .frame(minHeight: 52)
+                .frame(minHeight: 50)
                 .foregroundStyle(.white)
                 .background(
                     plus.busy ? ctaFillColor.opacity(0.6) : ctaFillColor,
@@ -447,23 +553,36 @@ struct PlusPaywallView: View {
     private var ctaTitle: String {
         if plus.busy { return "Working…" }
         if !plus.productsLoaded && selectedProduct == nil { return "Loading prices…" }
+        if plus.productsLoadFailed && selectedProduct == nil { return "Try again" }
         switch selectedPlanId {
-        case PlusStore.yearlyId: return "Start 7-Day Free Trial"
-        case PlusStore.monthlyId: return "Continue with Monthly"
-        default: return "Continue"
+        case PlusStore.yearlyId:
+            if plus.yearlyTrialEligible, let trial = plus.yearlyTrialPeriodText {
+                return "Start \(trial) free trial"
+            }
+            return "Continue with Yearly"
+        case PlusStore.monthlyId:
+            return "Continue with Monthly"
+        default:
+            return "Continue"
         }
     }
 
     private var ctaFootnote: String {
+        if plus.productsLoadFailed && selectedProduct == nil {
+            return "Prices load from the App Store when you're online."
+        }
         switch selectedPlanId {
         case PlusStore.yearlyId:
             let p = priceText(for: plus.yearly, debugFallback: "$19.99")
-            return "No payment today · Then \(p)/year · Cancel anytime"
+            if plus.yearlyTrialEligible, let trial = plus.yearlyTrialPeriodText {
+                return "\(trial) free, then \(p)/year · Cancel anytime in Settings"
+            }
+            return "\(p)/year · Renews automatically · Cancel anytime"
         case PlusStore.monthlyId:
             let p = priceText(for: plus.monthly, debugFallback: "$2.99")
-            return "\(p)/month · Cancel anytime in Settings"
+            return "\(p)/month · Renews automatically · Cancel anytime"
         default:
-            return "Cancel anytime · Photos stay yours"
+            return "Cancel anytime in Settings"
         }
     }
 

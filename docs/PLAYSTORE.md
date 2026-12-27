@@ -72,7 +72,7 @@ Verified by manual audit + `sunvali/play-store-review-skill` (`scan_android.py`,
 | Reviewer demo mode | ✅ | Built in `DemoMode.kt` (`+15550100199` / `24680`), shares `iOS/DemoLibrary` as assets |
 | Debug tools gating | ✅ | `onCoreCheck`, `onBackgroundLab`, `onScrollLab`, and `debugMessage` intent hooks are gated behind `BuildConfig.DEBUG` |
 | R8 shrinking / obfuscation | ✅ | `isMinifyEnabled = true` in release (satisfies upcoming Feb 2027 code optimization threshold) |
-| Monetization / Plus | ✅ | `PlusStore.OFFERED = true` (`phase2_plus`) — wired to Google Play Billing Library `8.3.0` (`lelvo_plus_monthly`, `lelvo_plus_yearly`, `lelvo_plus_lifetime`), Restore Purchases, and Play Redeem Code; no external payments |
+| Monetization / Plus | ✅ | `PlusStore.OFFERED = true` (`phase2_plus`) — wired to Google Play Billing Library `8.3.0` (`lelvo_plus_monthly`, `lelvo_plus_yearly`), Restore Purchases, and Play Redeem Code; no external payments |
 | Donation page reachable from the app | ✅ | Fixed 28 Nov: the privacy page linked "Support" (card/UPI contributions) 3 times. Play's Payments policy allows donations outside Play Billing only for tax-exempt charities (Apple 3.1.1 likewise). `Scripts/website-pages.py` now builds `privacy.html` bare (`BARE`): no menu, footer links or home link, and it fails if a `support` link survives. ⚠️ The in-app GitHub link still reaches the README's Support badge and the repository's Sponsor button (`.github/FUNDING.yml`): see Phase 4 |
 | Telegram API disclosure in-app | ✅ | Shown prominently in `IntroScreen.kt` and `HelpScreens.kt` (About) |
 | Privacy policy link in-app | ✅ | `AboutScreen` links `https://lelvo.app/privacy`; the page mentions Google Play's Data safety section and the Android Keystore |
@@ -482,7 +482,6 @@ Templates to adapt:
   Optional Lelvo Plus (in-app purchases via Google Play):
   • Monthly subscription ($2.99/month)
   • Yearly subscription ($19.99/year with a 7-day free trial)
-  • Founding Lifetime one-time purchase ($49.00)
   Plus unlocks optional on-device tools (Locked folder, Smart search, Smart cleanup, Memories
   themes and local folder backup). Backup, restore, encryption and Free Up Space stay free,
   and your photos stay viewable and exportable if Plus ends.

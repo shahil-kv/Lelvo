@@ -111,7 +111,7 @@ struct PeopleView: View {
             }
         }
         .sheet(isPresented: $showPaywall) {
-            PlusPaywallView()
+            PlusPaywallView(context: .people)
         }
     }
 

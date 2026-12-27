@@ -99,6 +99,7 @@ struct LelvoApp: App {
             switch phase {
             case .active:
                 LockedFolderStore.shared.noteBecameActive()
+                if PlusStore.offered { PlusStore.shared.refreshEntitlement() }
                 // On-device search, places, documents, and memory scoring work offline even without backup connected.
                 // Skip starting it right away when auto-backup is about to run so we don't scan 20k+ PHAssets twice
                 // on launch; AutoStart starts search indexing if nothing needs backing up, and BackupEngine starts it

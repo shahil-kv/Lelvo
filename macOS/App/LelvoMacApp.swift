@@ -32,6 +32,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        if PlusStore.offered { PlusStore.shared.refreshEntitlement() }
         // Switching back to Lelvo from another app doesn't always change SwiftUI's scenePhase on macOS:
         // trigger the throttled delta catch-up and resume Drive foreground polling here too.
         guard AppModel.shared.onboardingComplete else { return }

@@ -4,21 +4,7 @@
 
   ],
   "products" : [
-    {
-      "displayPrice" : "49.00",
-      "familyShareable" : false,
-      "internalID" : "lifetime001",
-      "localizations" : [
-        {
-          "description" : "Lelvo Plus forever for founding members.",
-          "displayName" : "Lelvo Plus Lifetime",
-          "locale" : "en_US"
-        }
-      ],
-      "productID" : "lelvo_plus_lifetime",
-      "referenceName" : "Plus Lifetime",
-      "type" : "NonConsumable"
-    }
+
   ],
   "settings" : {
     "_applicationInternalID" : "0",

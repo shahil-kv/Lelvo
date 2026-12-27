@@ -1341,7 +1341,7 @@ struct BackupOptionsView: View {
             }
         }
         .sheet(isPresented: $showPlusPaywall) {
-            PlusPaywallView()
+            PlusPaywallView(context: .selectiveBackup)
         }
         .navigationTitle("Backup options")
     }

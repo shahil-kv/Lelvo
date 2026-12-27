@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -83,7 +84,7 @@ fun PlusSettingsScreen(app: LelvoApp, onBack: () -> Unit) {
         },
         bottomBar = {
             if (!isPlus) {
-                StickyPlusCtaBar(app = app, selectedPlanId = selectedPlanId)
+                StickyPlusCtaBar(app = app, selectedPlanId = selectedPlanId, applyNavBarPadding = true)
             }
         },
     ) { pad ->
@@ -93,7 +94,6 @@ fun PlusSettingsScreen(app: LelvoApp, onBack: () -> Unit) {
             selectedPlanId = selectedPlanId,
             onSelectPlan = { selectedPlanId = it },
             onUnlocked = {},
-            includeInlineCta = false,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(pad)
@@ -103,7 +103,7 @@ fun PlusSettingsScreen(app: LelvoApp, onBack: () -> Unit) {
     }
 }
 
-/** Calm contextual bottom sheet shown when a Plus action is tapped without an entitlement. */
+/** Contextual bottom sheet shown when a Plus action is tapped without an entitlement. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlusPaywallSheet(
@@ -112,6 +112,7 @@ fun PlusPaywallSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val isPlus by app.plus.isPlus.collectAsState()
     var selectedPlanId by remember { mutableStateOf(PlusStore.YEARLY_ID) }
 
     ModalBottomSheet(
@@ -119,19 +120,24 @@ fun PlusPaywallSheet(
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
-        PlusPaywallBody(
-            app = app,
-            contextFeature = feature,
-            selectedPlanId = selectedPlanId,
-            onSelectPlan = { selectedPlanId = it },
-            onUnlocked = onDismiss,
-            includeInlineCta = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
-        )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            PlusPaywallBody(
+                app = app,
+                contextFeature = feature,
+                selectedPlanId = selectedPlanId,
+                onSelectPlan = { selectedPlanId = it },
+                onUnlocked = onDismiss,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 16.dp),
+            )
+            if (!isPlus) {
+                StickyPlusCtaBar(app = app, selectedPlanId = selectedPlanId, applyNavBarPadding = true)
+            }
+        }
     }
 }
 
@@ -149,11 +155,13 @@ private fun PlusPaywallBody(
     selectedPlanId: String,
     onSelectPlan: (String) -> Unit,
     onUnlocked: () -> Unit,
-    includeInlineCta: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val isPlus by app.plus.isPlus.collectAsState()
+    val activeProductId by app.plus.activeProductId.collectAsState()
     val offers by app.plus.offers.collectAsState()
+    val productsLoaded by app.plus.productsLoaded.collectAsState()
+    val productsLoadFailed by app.plus.productsLoadFailed.collectAsState()
     val busy by app.plus.busy.collectAsState()
     val error by app.plus.errorMessage.collectAsState()
     val status by app.plus.statusMessage.collectAsState()
@@ -171,10 +179,30 @@ private fun PlusPaywallBody(
 
     val benefits = remember(contextFeature) {
         val base = listOf(
-            BenefitRowModel(R.drawable.ic_cloud_done, "Two-cloud backup & repair", "Telegram + Google Drive with 1-tap repair", PlusFeature.MultiCopy),
-            BenefitRowModel(R.drawable.ic_lock, "Locked folder & App Lock", "Hide private photos behind your phone lock, synced encrypted", PlusFeature.LockedFolder),
-            BenefitRowModel(R.drawable.ic_search, "Smart search & OCR", "Find receipts, text and scenes on your phone", PlusFeature.SmartSearch),
-            BenefitRowModel(R.drawable.ic_auto_awesome, "Smart cleanup & libraries", "Bursts, large videos and separate Personal/Work vaults", PlusFeature.SmartCleanup),
+            BenefitRowModel(
+                R.drawable.ic_cloud_done,
+                "Second cloud copy",
+                "Back up to two providers and repair missing files",
+                PlusFeature.MultiCopy,
+            ),
+            BenefitRowModel(
+                R.drawable.ic_lock,
+                "Locked Folder & App Lock",
+                "Keep private photos behind your screen lock",
+                PlusFeature.LockedFolder,
+            ),
+            BenefitRowModel(
+                R.drawable.ic_search,
+                "Search text & scenes",
+                "Find receipts, documents and objects on this phone",
+                PlusFeature.SmartSearch,
+            ),
+            BenefitRowModel(
+                R.drawable.ic_auto_awesome,
+                "Cleanup & separate libraries",
+                "Clear similar shots and keep separate libraries",
+                PlusFeature.SmartCleanup,
+            ),
         )
         if (contextFeature == null) base
         else {
@@ -188,7 +216,7 @@ private fun PlusPaywallBody(
         verticalArrangement = Arrangement.spacedBy(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // Calm centered hero
+        // Hero
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -214,13 +242,21 @@ private fun PlusPaywallBody(
                 PlusBadge()
             }
             Text(
-                contextFeature?.headline ?: "Your photos, twice as safe.",
+                when {
+                    isPlus -> "You have Lelvo Plus"
+                    contextFeature != null -> contextFeature.headline
+                    else -> "Extra safety and tools for your library"
+                },
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center,
             )
             Text(
-                contextFeature?.subtitle ?: "Every extra tool — on top of free backup, restore and encryption.",
+                when {
+                    isPlus -> "All Plus tools are active on this phone."
+                    contextFeature != null -> contextFeature.subtitle
+                    else -> "Backup, restore and encryption are always free. Plus adds extra copies, privacy tools and smarter search."
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -235,40 +271,81 @@ private fun PlusPaywallBody(
                 border = BorderStroke(0.75.dp, palette.hairline),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        painterResource(R.drawable.ic_check_circle),
-                        contentDescription = null,
-                        tint = palette.green,
-                        modifier = Modifier.size(24.dp),
-                    )
-                    Column {
-                        Text(
-                            if (plan != null) "Lelvo Plus is active · $plan" else "Lelvo Plus is active",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.ic_check_circle),
+                            contentDescription = null,
+                            tint = palette.green,
+                            modifier = Modifier.size(24.dp),
                         )
-                        Text(
-                            "All Plus tools are unlocked on this phone.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Column {
+                            Text(
+                                if (plan != null) "Lelvo Plus · $plan" else "Lelvo Plus",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                if (activeProductId != null) {
+                                    "Managed through Google Play."
+                                } else {
+                                    "Unlocked locally for testing."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (activeProductId != null) {
+                        HorizontalDivider(color = palette.hairline)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(app.plus.manageSubscriptionUrl())),
+                                        )
+                                    }
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Manage subscription",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = palette.accent,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                painterResource(R.drawable.ic_chevron_right),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Value first — 4 airy rows, zero extra boxes
+        // Included benefits
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            if (isPlus) {
+                Text(
+                    "Included in your plan",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             benefits.forEach { item ->
-                val isContext = contextFeature == item.feature
+                val isContext = !isPlus && contextFeature == item.feature
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -292,14 +369,33 @@ private fun PlusPaywallBody(
                         Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text(item.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    if (isPlus) {
+                        Icon(
+                            painterResource(R.drawable.ic_check),
+                            contentDescription = null,
+                            tint = palette.green,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
         }
 
-        // Clean 3-row plan selector with everyday psychology anchors
+        // 2-row plan selector (Yearly + Monthly) with localized prices from Google Play
         if (!isPlus) {
             val yearly = offers.firstOrNull { it.productId == PlusStore.YEARLY_ID }
             val monthly = offers.firstOrNull { it.productId == PlusStore.MONTHLY_ID }
+            val savingsPct = when {
+                yearly != null && monthly != null ->
+                    PlusStore.savingsPercent(yearly.priceAmountMicros, monthly.priceAmountMicros)
+                BuildConfig.DEBUG && productsLoaded -> 44
+                else -> null
+            }
+            val yearlyPerMonth = yearly?.let {
+                PlusStore.formatMonthlyEquivalent(it.priceAmountMicros, it.priceCurrencyCode)
+            }
+            val yearlySubtitle = buildYearlySubtitle(yearly, yearlyPerMonth)
+            val fallbackMissing = if (productsLoadFailed) "—" else "…"
 
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -307,9 +403,9 @@ private fun PlusPaywallBody(
             ) {
                 PlanRow(
                     title = "Yearly",
-                    badge = "SAVE 44%",
-                    subtitle = "Less than a meal a year · $1.67/mo",
-                    price = yearly?.formattedPrice ?: if (BuildConfig.DEBUG) "$19.99" else "…",
+                    badge = savingsPct?.let { "Save $it%" },
+                    subtitle = yearlySubtitle,
+                    price = yearly?.formattedPrice ?: if (BuildConfig.DEBUG && productsLoaded) "$19.99" else fallbackMissing,
                     unit = "/year",
                     selected = selectedPlanId == PlusStore.YEARLY_ID,
                     onClick = { onSelectPlan(PlusStore.YEARLY_ID) },
@@ -317,8 +413,8 @@ private fun PlusPaywallBody(
                 PlanRow(
                     title = "Monthly",
                     badge = null,
-                    subtitle = "Less than a coffee a month",
-                    price = monthly?.formattedPrice ?: if (BuildConfig.DEBUG) "$2.99" else "…",
+                    subtitle = "Billed monthly",
+                    price = monthly?.formattedPrice ?: if (BuildConfig.DEBUG && productsLoaded) "$2.99" else fallbackMissing,
                     unit = "/mo",
                     selected = selectedPlanId == PlusStore.MONTHLY_ID,
                     onClick = { onSelectPlan(PlusStore.MONTHLY_ID) },
@@ -330,19 +426,20 @@ private fun PlusPaywallBody(
             StatusBanner(error!!, palette.red)
         } else if (status != null) {
             StatusBanner(status!!, palette.green)
+        } else if (!isPlus && productsLoadFailed) {
+            StatusBanner(
+                "Couldn't load prices from Google Play. Check your connection and try again.",
+                palette.orange,
+            )
         }
 
-        if (includeInlineCta && !isPlus) {
-            StickyPlusCtaBar(app = app, selectedPlanId = selectedPlanId, showTopDivider = false)
-        }
-
-        // Quiet footer below the fold
+        // Quiet footer
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                "Independent, private and ad-free. If Plus ends, your photos, extra libraries and Locked folder always stay viewable and exportable.",
+                "If Plus ends, your photos, extra libraries and Locked Folder always stay viewable and exportable.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -421,6 +518,16 @@ private fun PlusPaywallBody(
     }
 }
 
+private fun buildYearlySubtitle(yearly: PlusOffer?, perMonth: String?): String {
+    if (yearly != null && yearly.hasFreeTrial) {
+        val days = yearly.trialDays ?: 7
+        val trialLabel = if (days == 1) "1 day" else "$days days"
+        return if (perMonth != null) "$trialLabel free, then $perMonth/mo" else "$trialLabel free trial"
+    }
+    if (perMonth != null) return "$perMonth/mo, billed yearly"
+    return "Billed yearly"
+}
+
 @Composable
 private fun PlanRow(
     title: String,
@@ -477,7 +584,7 @@ private fun PlanRow(
                         Text(
                             badge,
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.ExtraBold,
+                            fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier
                                 .background(palette.accent, RoundedCornerShape(999.dp))
@@ -501,8 +608,11 @@ private fun StickyPlusCtaBar(
     app: LelvoApp,
     selectedPlanId: String,
     showTopDivider: Boolean = true,
+    applyNavBarPadding: Boolean = false,
 ) {
     val offers by app.plus.offers.collectAsState()
+    val productsLoaded by app.plus.productsLoaded.collectAsState()
+    val productsLoadFailed by app.plus.productsLoadFailed.collectAsState()
     val busy by app.plus.busy.collectAsState()
     val context = LocalContext.current
     val activity = context.findActivity()
@@ -514,60 +624,91 @@ private fun StickyPlusCtaBar(
         else -> yearly ?: offers.firstOrNull()
     }
 
-    val ctaMain = when (selectedPlanId) {
-        PlusStore.YEARLY_ID -> if (yearly?.hasFreeTrial != false) "Start 7-Day Free Trial" else "Continue with Yearly"
+    val ctaMain = when {
+        busy -> "Working…"
+        !productsLoaded && selectedOffer == null -> "Loading prices…"
+        productsLoadFailed && selectedOffer == null -> "Try again"
+        selectedPlanId == PlusStore.YEARLY_ID && yearly?.hasFreeTrial == true -> {
+            val days = yearly.trialDays ?: 7
+            val trialLabel = if (days == 1) "1-day" else "$days-day"
+            "Start $trialLabel free trial"
+        }
+        selectedPlanId == PlusStore.YEARLY_ID -> "Continue with Yearly"
         else -> "Continue with Monthly"
     }
-    val ctaNote = when (selectedPlanId) {
-        PlusStore.YEARLY_ID -> "No payment today · Then ${yearly?.formattedPrice ?: "$19.99"}/year · Cancel anytime"
-        else -> "${monthly?.formattedPrice ?: "$2.99"}/month · Cancel anytime in Google Play"
+
+    val ctaNote = when {
+        productsLoadFailed && selectedOffer == null -> "Prices load from Google Play when you're online."
+        selectedPlanId == PlusStore.YEARLY_ID -> {
+            val price = yearly?.formattedPrice ?: if (BuildConfig.DEBUG && productsLoaded) "$19.99" else null
+            if (yearly?.hasFreeTrial == true) {
+                val days = yearly.trialDays ?: 7
+                val trialLabel = if (days == 1) "1 day" else "$days days"
+                if (price != null) "$trialLabel free, then $price/year · Cancel anytime in Google Play"
+                else "$trialLabel free · Cancel anytime in Google Play"
+            } else {
+                if (price != null) "$price/year · Renews automatically · Cancel anytime"
+                else "Renews automatically · Cancel anytime in Google Play"
+            }
+        }
+        else -> {
+            val price = monthly?.formattedPrice ?: if (BuildConfig.DEBUG && productsLoaded) "$2.99" else null
+            if (price != null) "$price/month · Renews automatically · Cancel anytime"
+            else "Renews automatically · Cancel anytime in Google Play"
+        }
     }
 
     Surface(color = MaterialTheme.colorScheme.surface) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = if (showTopDivider) 20.dp else 0.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .then(if (applyNavBarPadding) Modifier.navigationBarsPadding() else Modifier),
         ) {
             if (showTopDivider) {
-                HorizontalDivider(color = Lelvo.colors.hairline, modifier = Modifier.padding(bottom = 2.dp))
+                HorizontalDivider(color = Lelvo.colors.hairline)
             }
-            Button(
-                onClick = {
-                    if (activity != null && selectedOffer != null) {
-                        app.plus.launchPurchase(activity, selectedOffer)
-                    } else {
-                        app.plus.startConnection()
-                    }
-                },
-                enabled = !busy,
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ),
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp),
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                if (busy) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
-                } else {
-                    Text(ctaMain, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Button(
+                    onClick = {
+                        if (activity != null && selectedOffer != null) {
+                            app.plus.launchPurchase(activity, selectedOffer)
+                        } else {
+                            app.plus.startConnection()
+                        }
+                    },
+                    enabled = !busy,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                ) {
+                    if (busy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                    } else {
+                        Text(ctaMain, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    }
                 }
+                Text(
+                    ctaNote,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
             }
-            Text(
-                ctaNote,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
         }
     }
 }

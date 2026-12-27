@@ -222,7 +222,7 @@ publish their own code anyway, so the project keeps every contribution publishab
 ### 1.3 Telegram API terms (https://core.telegram.org/api/terms)
 
 - ✅ Own api_id (2.1) · ✅ in-app disclosure (2.2) · ✅ name and logo (2.3, 2.4) · 📝 listing disclosure (Phase 5.4)
-- [x] 📝 **Lelvo Plus monetization disclosure (Telegram API 3.1–3.2):** all paid plans (Monthly, Yearly with 7-day free trial, Founding Lifetime) are listed in the App Store description template below (Phase 5.4), and on-device ML runs only on local device photos (never Telegram downloads, per 1.5).
+- [x] 📝 **Lelvo Plus monetization disclosure (Telegram API 3.1–3.2):** all paid plans (Monthly, Yearly with 7-day free trial) are listed in the App Store description template below (Phase 5.4), and on-device ML runs only on local device photos (never Telegram downloads, per 1.5).
 - [ ] 📝 Optional: ask Telegram whether a backup app is fine, and keep any reply. The API terms list no contact, so try
       https://telegram.org/support and expect that they may not answer. A "no" is better to learn before launch. Text:
       ```
@@ -556,7 +556,6 @@ Templates to adapt:
   Optional Lelvo Plus (in-app purchases via the App Store):
   • Monthly subscription ($2.99/month)
   • Yearly subscription ($19.99/year with a 7-day free trial)
-  • Founding Lifetime one-time purchase ($49.00)
   Plus unlocks optional on-device tools (Locked folder, Smart search, Smart cleanup, Memories
   themes and Mac folder backup). Backup, restore, encryption and Free Up Space stay free, and
   your photos stay viewable and exportable if Plus ends.

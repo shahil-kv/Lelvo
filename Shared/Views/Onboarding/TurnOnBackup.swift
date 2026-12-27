@@ -344,7 +344,7 @@ struct StorageChooserSheet: View {
                 S3SetupView()
             }
             .sheet(isPresented: $showPlusPaywall) {
-                PlusPaywallView(context: .multiCopy)
+                PlusPaywallView(context: .s3Storage)
             }
         }
         .tint(Color.brandAccent)

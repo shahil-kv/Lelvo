@@ -82,7 +82,7 @@ struct EditMetadataSheet: View {
                 }
             }
             .sheet(isPresented: $showPaywall) {
-                PlusPaywallView()
+                PlusPaywallView(context: .metadataEditor)
             }
         }
     }

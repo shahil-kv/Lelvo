@@ -140,7 +140,7 @@ struct SharedAlbumsView: View {
             }
         }
         .sheet(isPresented: $showPaywall) {
-            PlusPaywallView()
+            PlusPaywallView(context: .encryptedSharing)
         }
     }
 }

@@ -110,6 +110,11 @@ class MainActivity : ComponentActivity() {
         if (BuildConfig.DEBUG) debugMessage(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        (application as LelvoApp).plus.refresh()
+    }
+
     /** The launcher shortcuts and the backup notification (iOS's Shortcuts actions open the app the same way). */
     private fun handleAction(intent: android.content.Intent?) {
         val app = application as LelvoApp

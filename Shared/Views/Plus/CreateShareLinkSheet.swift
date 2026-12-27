@@ -44,7 +44,7 @@ struct CreateShareLinkSheet: View {
                 }
             }
             .sheet(isPresented: $showPaywall) {
-                PlusPaywallView()
+                PlusPaywallView(context: .encryptedSharing)
             }
         }
     }

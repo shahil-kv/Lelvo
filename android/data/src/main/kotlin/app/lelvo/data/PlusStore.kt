@@ -3,6 +3,7 @@ package app.lelvo.data
 import android.app.Activity
 import android.content.Context
 import android.content.SharedPreferences
+import app.lelvo.core.support.AppLog
 import com.android.billingclient.api.AcknowledgePurchaseParams
 import com.android.billingclient.api.BillingClient
 import com.android.billingclient.api.BillingClientStateListener
@@ -14,43 +15,67 @@ import com.android.billingclient.api.Purchase
 import com.android.billingclient.api.PurchasesUpdatedListener
 import com.android.billingclient.api.QueryProductDetailsParams
 import com.android.billingclient.api.QueryPurchasesParams
+import java.text.NumberFormat
+import java.util.Currency
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-/** Contextual pain-moment copy for the Lelvo Plus paywall sheet. */
+/** Contextual copy for the Lelvo Plus paywall sheet. */
 enum class PlusFeature(val headline: String, val subtitle: String) {
     MultiCopy(
-        headline = "Keep two independent cloud copies",
-        subtitle = "Back up each photo to two providers, verify every part and repair missing copies automatically.",
+        headline = "Keep a second cloud copy",
+        subtitle = "Back up each photo to two providers, check every part and repair missing copies.",
     ),
     MultipleLibraries(
-        headline = "Keep libraries cleanly separated",
-        subtitle = "Create separate Personal, Work or Family libraries on any supported provider and switch in one tap.",
+        headline = "Keep separate libraries",
+        subtitle = "Keep personal, work or family libraries separate across providers and switch anytime.",
     ),
     LockedFolder(
         headline = "Keep private photos out of sight",
-        subtitle = "Hide sensitive photos behind your phone lock, synced encrypted across your devices.",
+        subtitle = "Lock sensitive photos behind your screen lock, synced encrypted across your devices.",
     ),
     SmartSearch(
-        headline = "Find receipts, text and scenes",
-        subtitle = "Search text inside screenshots, documents and objects — indexed privately on this phone.",
+        headline = "Search text and scenes in photos",
+        subtitle = "Find text inside receipts, documents and screenshots, indexed privately on this phone.",
     ),
     SmartCleanup(
-        headline = "Reclaim space in minutes",
-        subtitle = "Review similar bursts, old screenshots and large videos while your cloud library stays untouched.",
+        headline = "Clean up space safely",
+        subtitle = "Review similar shots, old screenshots and large videos. Your cloud library stays untouched.",
     ),
     MemoriesThemes(
         headline = "Theme memories",
-        subtitle = "Automatic stories for pets, beaches, food and more, built privately on this phone.",
+        subtitle = "Automatic stories for pets, trips, food and more, built on this phone.",
     ),
     FolderBackup(
-        headline = "Keep a local second copy",
-        subtitle = "Mirror your decrypted library into Year/Month folders on a drive you own.",
+        headline = "Keep a local folder copy",
+        subtitle = "Mirror your library into Year/Month folders on storage you own.",
+    ),
+    EncryptedSharing(
+        headline = "Share photos privately",
+        subtitle = "Create encrypted links on your own storage and revoke them anytime.",
+    ),
+    S3Storage(
+        headline = "Back up to your own cloud",
+        subtitle = "Connect your Cloudflare R2, Backblaze B2, AWS S3 or MinIO bucket.",
+    ),
+    SelectiveBackup(
+        headline = "Choose what backs up and when",
+        subtitle = "Skip screen recordings or messaging folders, and set quiet hours for uploads.",
+    ),
+    People(
+        headline = "Group photos by people and pets",
+        subtitle = "Find photos of family, friends and pets privately on this phone.",
+    ),
+    MetadataEditor(
+        headline = "Edit photo dates and places",
+        subtitle = "Fix camera dates and locations, synced encrypted across your devices.",
     ),
 }
 
@@ -58,7 +83,10 @@ enum class PlusFeature(val headline: String, val subtitle: String) {
 data class PlusOffer(
     val productId: String,
     val formattedPrice: String,
+    val priceAmountMicros: Long,
+    val priceCurrencyCode: String,
     val hasFreeTrial: Boolean,
+    val trialDays: Int?,
     val productDetails: ProductDetails,
     val offerToken: String?,
 )
@@ -87,6 +115,12 @@ class PlusStore(
 
     private val _offers = MutableStateFlow<List<PlusOffer>>(emptyList())
     val offers: StateFlow<List<PlusOffer>> = _offers.asStateFlow()
+
+    private val _productsLoaded = MutableStateFlow(false)
+    val productsLoaded: StateFlow<Boolean> = _productsLoaded.asStateFlow()
+
+    private val _productsLoadFailed = MutableStateFlow(false)
+    val productsLoadFailed: StateFlow<Boolean> = _productsLoadFailed.asStateFlow()
 
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
@@ -124,9 +158,11 @@ class PlusStore(
 
     val yearlyOffer: PlusOffer? get() = _offers.value.firstOrNull { it.productId == YEARLY_ID }
     val monthlyOffer: PlusOffer? get() = _offers.value.firstOrNull { it.productId == MONTHLY_ID }
-    val lifetimeOffer: PlusOffer? get() = _offers.value.firstOrNull { it.productId == LIFETIME_ID }
 
     fun activePlanLabel(): String? = planLabel(_activeProductId.value, debugUnlocked)
+
+    fun manageSubscriptionUrl(): String =
+        manageSubscriptionUrl(appContext.packageName, _activeProductId.value)
 
     fun clearMessages() {
         _errorMessage.value = null
@@ -145,6 +181,10 @@ class PlusStore(
                 if (result.responseCode == BillingClient.BillingResponseCode.OK) {
                     queryProducts()
                     queryActivePurchases(userInitiatedRestore = false)
+                } else {
+                    _productsLoaded.value = true
+                    _productsLoadFailed.value = _offers.value.isEmpty()
+                    AppLog.warn("Plus: Play Billing setup failed (code=${result.responseCode})")
                 }
             }
 
@@ -156,7 +196,7 @@ class PlusStore(
 
     fun queryProducts() {
         if (!OFFERED) return
-        val collected = mutableListOf<PlusOffer>()
+        _productsLoadFailed.value = false
         val subsParams = QueryProductDetailsParams.newBuilder()
             .setProductList(
                 listOf(YEARLY_ID, MONTHLY_ID).map { id ->
@@ -170,46 +210,35 @@ class PlusStore(
 
         billingClient.queryProductDetailsAsync(subsParams) { subsResult, subsResponse ->
             if (subsResult.responseCode == BillingClient.BillingResponseCode.OK) {
+                val collected = mutableListOf<PlusOffer>()
                 for (details in subsResponse.productDetailsList) {
-                    val offer = details.subscriptionOfferDetails?.firstOrNull() ?: continue
+                    val allOffers = details.subscriptionOfferDetails.orEmpty()
+                    // Prefer an eligible free-trial offer, then the base plan (offerId == null), then first.
+                    val offer = allOffers.firstOrNull { candidate ->
+                        candidate.pricingPhases.pricingPhaseList.any { it.priceAmountMicros == 0L }
+                    } ?: allOffers.firstOrNull { it.offerId == null } ?: allOffers.firstOrNull() ?: continue
+
                     val phases = offer.pricingPhases.pricingPhaseList
-                    val hasTrial = phases.any { it.priceAmountMicros == 0L }
-                    val recurringPhase = phases.lastOrNull { it.priceAmountMicros > 0L } ?: phases.lastOrNull()
-                    val price = recurringPhase?.formattedPrice ?: continue
+                    val trialPhase = phases.firstOrNull { it.priceAmountMicros == 0L }
+                    val recurringPhase = phases.lastOrNull { it.priceAmountMicros > 0L } ?: phases.lastOrNull() ?: continue
                     collected += PlusOffer(
                         productId = details.productId,
-                        formattedPrice = price,
-                        hasFreeTrial = hasTrial,
+                        formattedPrice = recurringPhase.formattedPrice,
+                        priceAmountMicros = recurringPhase.priceAmountMicros,
+                        priceCurrencyCode = recurringPhase.priceCurrencyCode,
+                        hasFreeTrial = trialPhase != null,
+                        trialDays = trialPhase?.billingPeriod?.let { parseTrialDays(it) },
                         productDetails = details,
                         offerToken = offer.offerToken,
                     )
                 }
-            }
-            val inAppParams = QueryProductDetailsParams.newBuilder()
-                .setProductList(
-                    listOf(
-                        QueryProductDetailsParams.Product.newBuilder()
-                            .setProductId(LIFETIME_ID)
-                            .setProductType(BillingClient.ProductType.INAPP)
-                            .build(),
-                    ),
-                )
-                .build()
-            billingClient.queryProductDetailsAsync(inAppParams) { inAppResult, inAppResponse ->
-                if (inAppResult.responseCode == BillingClient.BillingResponseCode.OK) {
-                    for (details in inAppResponse.productDetailsList) {
-                        val price = details.oneTimePurchaseOfferDetails?.formattedPrice ?: continue
-                        collected += PlusOffer(
-                            productId = details.productId,
-                            formattedPrice = price,
-                            hasFreeTrial = false,
-                            productDetails = details,
-                            offerToken = null,
-                        )
-                    }
-                }
                 _offers.value = collected.sortedBy { offerSortOrder(it.productId) }
+                _productsLoadFailed.value = collected.isEmpty()
+            } else {
+                _productsLoadFailed.value = _offers.value.isEmpty()
+                AppLog.warn("Plus: couldn't query Play products (code=${subsResult.responseCode})")
             }
+            _productsLoaded.value = true
         }
     }
 
@@ -226,6 +255,7 @@ class PlusStore(
         val result = billingClient.launchBillingFlow(activity, flowParams)
         if (result.responseCode != BillingClient.BillingResponseCode.OK) {
             _errorMessage.value = "Couldn't open Google Play billing. Try again."
+            AppLog.warn("Plus: launchBillingFlow failed (code=${result.responseCode})")
         }
     }
 
@@ -255,8 +285,11 @@ class PlusStore(
 
     fun refresh() {
         refreshLocalState()
-        if (OFFERED && billingClient.isReady) {
+        if (!OFFERED) return
+        if (billingClient.isReady) {
             queryActivePurchases(userInitiatedRestore = false)
+        } else {
+            startConnection()
         }
     }
 
@@ -273,34 +306,27 @@ class PlusStore(
             }
             else -> {
                 _errorMessage.value = "Couldn't complete the purchase. Try again."
+                AppLog.warn("Plus: onPurchasesUpdated failed (code=${result.responseCode})")
             }
         }
     }
 
     private fun queryActivePurchases(userInitiatedRestore: Boolean) {
-        val all = mutableListOf<Purchase>()
         val subsParams = QueryPurchasesParams.newBuilder()
             .setProductType(BillingClient.ProductType.SUBS)
             .build()
         billingClient.queryPurchasesAsync(subsParams) { subsResult, subsPurchases ->
             if (subsResult.responseCode == BillingClient.BillingResponseCode.OK) {
-                all += subsPurchases
+                handlePurchases(subsPurchases, notifyActivated = false)
+            } else {
+                AppLog.warn("Plus: queryPurchasesAsync failed (code=${subsResult.responseCode})")
             }
-            val inAppParams = QueryPurchasesParams.newBuilder()
-                .setProductType(BillingClient.ProductType.INAPP)
-                .build()
-            billingClient.queryPurchasesAsync(inAppParams) { inAppResult, inAppPurchases ->
-                if (inAppResult.responseCode == BillingClient.BillingResponseCode.OK) {
-                    all += inAppPurchases
-                }
-                handlePurchases(all, notifyActivated = false)
-                _busy.value = false
-                if (userInitiatedRestore) {
-                    if (_isPlus.value) {
-                        _statusMessage.value = "Purchases restored."
-                    } else {
-                        _errorMessage.value = "No Plus purchase found for this Google account."
-                    }
+            _busy.value = false
+            if (userInitiatedRestore) {
+                if (_isPlus.value) {
+                    _statusMessage.value = "Purchases restored."
+                } else {
+                    _errorMessage.value = "No Plus subscription found for this Google account."
                 }
             }
         }
@@ -335,12 +361,24 @@ class PlusStore(
         }
     }
 
-    private fun acknowledge(purchase: Purchase) {
+    private fun acknowledge(purchase: Purchase, attempt: Int = 1) {
         scope.launch {
             val params = AcknowledgePurchaseParams.newBuilder()
                 .setPurchaseToken(purchase.purchaseToken)
                 .build()
-            billingClient.acknowledgePurchase(params) { }
+            billingClient.acknowledgePurchase(params) { result ->
+                if (result.responseCode == BillingClient.BillingResponseCode.OK) return@acknowledgePurchase
+                AppLog.warn("Plus: acknowledgePurchase failed (code=${result.responseCode}, attempt=$attempt)")
+                val transient = result.responseCode == BillingClient.BillingResponseCode.SERVICE_DISCONNECTED ||
+                    result.responseCode == BillingClient.BillingResponseCode.SERVICE_UNAVAILABLE ||
+                    result.responseCode == BillingClient.BillingResponseCode.NETWORK_ERROR
+                if (transient && attempt < 2) {
+                    scope.launch {
+                        delay(1500)
+                        acknowledge(purchase, attempt = attempt + 1)
+                    }
+                }
+            }
         }
     }
 
@@ -352,13 +390,12 @@ class PlusStore(
     }
 
     companion object {
-        /** Plus is enabled on `phase2_plus` (Wave 1). Free backup, restore and Free Up Space never depend on it. */
+        /** Plus is enabled on `phase2_plus`. Free backup, restore and Free Up Space never depend on it. */
         const val OFFERED = true
 
         const val MONTHLY_ID = "lelvo_plus_monthly"
         const val YEARLY_ID = "lelvo_plus_yearly"
-        const val LIFETIME_ID = "lelvo_plus_lifetime"
-        val PRODUCT_IDS: Set<String> = setOf(YEARLY_ID, MONTHLY_ID, LIFETIME_ID)
+        val PRODUCT_IDS: Set<String> = setOf(YEARLY_ID, MONTHLY_ID)
 
         /** Google Play code redemption URL (supports promo codes such as LELVOFOUNDERS). */
         const val REDEEM_CODE_URL = "https://play.google.com/redeem"
@@ -368,24 +405,61 @@ class PlusStore(
         internal fun offerSortOrder(productId: String): Int = when (productId) {
             YEARLY_ID -> 0
             MONTHLY_ID -> 1
-            LIFETIME_ID -> 2
-            else -> 3
+            else -> 2
         }
 
-        /** Prefer Lifetime > Yearly > Monthly if multiple entitlements are ever present. */
+        /** Prefer Yearly over Monthly if multiple entitlements are ever present. */
         internal fun resolveActiveProduct(productIds: Collection<String>): String? {
             val valid = productIds.filter { it in PRODUCT_IDS }
-            if (LIFETIME_ID in valid) return LIFETIME_ID
             if (YEARLY_ID in valid) return YEARLY_ID
             if (MONTHLY_ID in valid) return MONTHLY_ID
             return null
         }
 
         internal fun planLabel(productId: String?, debugUnlocked: Boolean): String? = when (productId) {
-            LIFETIME_ID -> "Lifetime"
             YEARLY_ID -> "Yearly"
             MONTHLY_ID -> "Monthly"
             else -> if (debugUnlocked) "Debug" else null
         }
+
+        /** Dynamic percentage saved by choosing Yearly over 12 Monthly payments (rounded, only when >= 5%). */
+        fun savingsPercent(yearlyMicros: Long, monthlyMicros: Long): Int? {
+            val annualMonthly = monthlyMicros * 12L
+            if (annualMonthly <= 0L || yearlyMicros <= 0L || yearlyMicros >= annualMonthly) return null
+            val pct = ((1.0 - yearlyMicros.toDouble() / annualMonthly.toDouble()) * 100.0).roundToInt()
+            return if (pct >= 5) pct else null
+        }
+
+        /** Formats yearly price divided by 12 in the offer's real currency (never hardcoded USD). */
+        fun formatMonthlyEquivalent(yearlyMicros: Long, currencyCode: String): String? {
+            if (yearlyMicros <= 0L || currencyCode.isBlank()) return null
+            return runCatching {
+                val fmt = NumberFormat.getCurrencyInstance()
+                fmt.currency = Currency.getInstance(currencyCode)
+                fmt.format(yearlyMicros / 1_000_000.0 / 12.0)
+            }.getOrNull()
+        }
+
+        /** Parses Google Play ISO-8601 billing periods (P7D, P1W, P1M) into approximate day counts. */
+        fun parseTrialDays(isoPeriod: String): Int? {
+            val trimmed = isoPeriod.trim().uppercase()
+            if (!trimmed.startsWith("P") || trimmed.length < 3) return null
+            val unit = trimmed.last()
+            val value = trimmed.substring(1, trimmed.length - 1).toIntOrNull() ?: return null
+            if (value <= 0) return null
+            return when (unit) {
+                'D' -> value
+                'W' -> value * 7
+                'M' -> value * 30
+                else -> null
+            }
+        }
+
+        fun manageSubscriptionUrl(packageName: String, productId: String?): String =
+            if (productId != null) {
+                "https://play.google.com/store/account/subscriptions?sku=$productId&package=$packageName"
+            } else {
+                "https://play.google.com/store/account/subscriptions"
+            }
     }
 }
