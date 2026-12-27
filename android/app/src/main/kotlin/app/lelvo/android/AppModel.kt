@@ -184,6 +184,7 @@ class AppModel(private val app: LelvoApp) {
         app.backup.clearLastSummary()
         app.lockedFolder.reloadForLibrary(opened.location.key)
         app.lockedFolder.refreshSynced(app.store)
+        app.multiCopy.reloadForCurrentLibrary()
     }
 
     /** Reads the whole library again (Settings → Library → Re-scan), then links what it found to this phone's photos. */
@@ -202,6 +203,7 @@ class AppModel(private val app: LelvoApp) {
         app.sync.resetState()
         app.backup.clearLastSummary()
         app.lockedFolder.reloadForLibrary(app.library.location?.key)
+        app.multiCopy.reloadForCurrentLibrary()
         pendingRecoveryKey.value = key
         scope.launch { runCatching { app.scanner.fullScan() } }
     }
@@ -218,6 +220,7 @@ class AppModel(private val app: LelvoApp) {
                 app.store.deleteAll(); app.library.forget()
             }
             librarySetup = newLibrarySetup()
+            app.multiCopy.reloadForCurrentLibrary()
             pendingRecoveryKey.value = null
             _sessionId.value++
         }

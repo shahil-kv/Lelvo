@@ -175,7 +175,10 @@ final class LibraryService: @unchecked Sendable {
             UserDefaults.standard.removeObject(forKey: Self.chatIdKey)
         }
         UserDefaults.standard.set(header.line, forKey: Self.headerKey)
-        if switched, let chatId = location.telegramChatId { Task { await td.openChat(chatId) } }
+        if switched {
+            if let chatId = location.telegramChatId { Task { await td.openChat(chatId) } }
+            Task { @MainActor in MultiCopyService.shared.reloadForCurrentLibrary() }
+        }
     }
 
     func forget() {
@@ -186,7 +189,10 @@ final class LibraryService: @unchecked Sendable {
         }
         store.setMeta(Self.restoreCursorKey, nil)
         store.setMeta(Self.restoreCountKey, nil)
-        Task { @MainActor in RestoreActivity.shared.reset() }
+        Task { @MainActor in
+            RestoreActivity.shared.reset()
+            MultiCopyService.shared.reloadForCurrentLibrary()
+        }
         UserDefaults.standard.removeObject(forKey: Self.locationKey)
         UserDefaults.standard.removeObject(forKey: Self.keysLocationKey)
         UserDefaults.standard.removeObject(forKey: Self.chatIdKey)

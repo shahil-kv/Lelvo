@@ -1,5 +1,6 @@
 package app.lelvo.core.backup
 
+import app.lelvo.core.onboarding.StorageKind
 import app.lelvo.core.storage.LibraryLocation
 
 enum class CopyRole {
@@ -81,6 +82,26 @@ object MultiCopyPlan {
     fun isEligibleSecondCopy(primary: LibraryLocation, candidate: LibraryLocation): Boolean {
         if (primary.isSameLibrary(candidate)) return false
         return primary.kind != candidate.kind
+    }
+
+    /** Whether this build supports setting up automatic second-copy cloud mirroring from [primaryKind]. */
+    fun supportsAutomaticSecondCopy(primaryKind: StorageKind): Boolean =
+        primaryKind == StorageKind.Telegram
+
+    /**
+     * Strict part-level verification (AGENTS.md Rule 1): every expected index `0 until expectedSizes.size`
+     * must be confirmed with the exact expected byte size. Partial uploads or edited-size mismatches fail.
+     */
+    fun arePartsVerified(
+        confirmedSizeByIndex: Map<Int, Long>,
+        expectedSizes: List<Long>,
+    ): Boolean {
+        if (expectedSizes.isEmpty()) return false
+        for (idx in expectedSizes.indices) {
+            val expectedSize = expectedSizes[idx]
+            if (expectedSize <= 0L || confirmedSizeByIndex[idx] != expectedSize) return false
+        }
+        return true
     }
 
     /**

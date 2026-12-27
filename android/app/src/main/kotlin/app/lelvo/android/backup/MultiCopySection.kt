@@ -10,9 +10,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,6 +22,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -61,7 +62,7 @@ import java.text.DateFormat
 import java.util.Date
 
 /**
- * Step 1: Destinations & 3-2-1 Multi-Copy section embedded inside `BackupScreen`.
+ * Destinations & Second Cloud Copy section embedded inside `BackupScreen`.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -72,6 +73,16 @@ fun MultiCopySection(app: LelvoApp, backedUpCount: Int) {
     var showPaywall by remember { mutableStateOf(false) }
     var showAddSheet by remember { mutableStateOf(false) }
     var showAuditSheet by remember { mutableStateOf(false) }
+
+    val activeLocationKey = app.library.location?.key
+    LaunchedEffect(activeLocationKey) {
+        if (state.primary?.id != activeLocationKey) {
+            app.multiCopy.reloadForCurrentLibrary()
+        }
+    }
+
+    val primary = state.primary
+    val canAddSecondCopy = primary != null && MultiCopyPlan.supportsAutomaticSecondCopy(primary.location.kind)
 
     Column(
         modifier = Modifier
@@ -93,10 +104,9 @@ fun MultiCopySection(app: LelvoApp, backedUpCount: Int) {
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column {
-                val primary = state.primary
                 if (primary != null) {
                     DestinationRow(
-                        icon = if (primary.location.kind == StorageKind.Telegram) R.drawable.ic_cloud_done else R.drawable.ic_folder,
+                        icon = iconForKind(primary.location.kind),
                         iconTint = palette.accent,
                         iconBg = palette.accentSoft,
                         title = primary.displayName,
@@ -104,13 +114,15 @@ fun MultiCopySection(app: LelvoApp, backedUpCount: Int) {
                         badgeText = "Active",
                         badgeTint = palette.green,
                     )
-                    HorizontalDivider(modifier = Modifier.padding(start = 58.dp), thickness = 0.5.dp, color = palette.hairline)
                 }
 
                 val secondary = state.secondary
                 if (secondary != null) {
+                    if (primary != null) {
+                        HorizontalDivider(modifier = Modifier.padding(start = 58.dp), thickness = 0.5.dp, color = palette.hairline)
+                    }
                     val effective = MultiCopyPlan.effectiveState(secondary, isPlus)
-                    val confirmed = minOf(state.confirmedSecondaryIds.size, backedUpCount)
+                    val confirmed = minOf(state.verifiedSecondaryItemCount, backedUpCount)
                     val remaining = (backedUpCount - confirmed).coerceAtLeast(0)
                     val (badgeLabel, badgeTint) = when (effective) {
                         CopyDestinationState.PAUSED_BY_EXPIRATION -> "Paused" to palette.secondary
@@ -118,13 +130,16 @@ fun MultiCopySection(app: LelvoApp, backedUpCount: Int) {
                         CopyDestinationState.QUOTA_FULL -> "Full" to palette.red
                         CopyDestinationState.RATE_LIMITED -> "Slowing" to palette.orange
                         CopyDestinationState.ACTIVE, CopyDestinationState.SYNCING -> {
-                            if (remaining == 0) "Synced" to palette.green
-                            else "${"%,d".format(remaining)} left" to palette.orange
+                            when {
+                                state.isRepairing -> "Copying" to palette.accent
+                                remaining == 0 -> "Synced" to palette.green
+                                else -> "${"%,d".format(remaining)} left" to palette.orange
+                            }
                         }
                     }
 
                     DestinationRow(
-                        icon = if (secondary.location.kind == StorageKind.OwnCloud) R.drawable.ic_folder else R.drawable.ic_cloud_done,
+                        icon = iconForKind(secondary.location.kind),
                         iconTint = if (effective == CopyDestinationState.PAUSED_BY_EXPIRATION) palette.secondary else palette.accent,
                         iconBg = if (effective == CopyDestinationState.PAUSED_BY_EXPIRATION) palette.fill else palette.accentSoft,
                         title = secondary.displayName,
@@ -132,6 +147,39 @@ fun MultiCopySection(app: LelvoApp, backedUpCount: Int) {
                         badgeText = badgeLabel,
                         badgeTint = badgeTint,
                     )
+
+                    val progress = state.mirrorProgress
+                    if (state.isRepairing && progress != null && progress.second > 0) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 58.dp, end = 14.dp, bottom = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            LinearProgressIndicator(
+                                progress = { (progress.first.toFloat() / progress.second.toFloat()).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "Copying ${"%,d".format(progress.first)} of ${"%,d".format(progress.second)}…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    "Pause",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = palette.accent,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.clickable { app.multiCopy.stopMirroring() },
+                                )
+                            }
+                        }
+                    }
 
                     if (effective == CopyDestinationState.PAUSED_BY_EXPIRATION) {
                         Text(
@@ -149,11 +197,16 @@ fun MultiCopySection(app: LelvoApp, backedUpCount: Int) {
                     val report = state.lastAuditReport
                     val needsRepair = report != null && report.repairActions.isNotEmpty()
                     val auditSubtitle = when {
+                        state.isRepairing && progress != null && progress.second > 0 ->
+                            "Copying ${"%,d".format(progress.first)} of ${"%,d".format(progress.second)}…"
                         report != null && report.isHealthy -> "Verified · 0 missing parts"
-                        report != null -> "${"%,d".format(report.repairActions.size)} items need repair"
+                        report != null -> {
+                            val n = report.repairActions.size
+                            "${"%,d".format(n)} ${if (n == 1) "item needs" else "items need"} copying"
+                        }
                         state.lastCheckedAtMs != null ->
                             "Last checked ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(state.lastCheckedAtMs!!))}"
-                        else -> "Verify both copies and repair missing parts"
+                        else -> "Check both copies and repair missing files"
                     }
 
                     Row(
@@ -179,20 +232,15 @@ fun MultiCopySection(app: LelvoApp, backedUpCount: Int) {
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Integrity check", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text("Verify copies", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text(auditSubtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (state.isAuditing || state.isRepairing) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         }
                     }
-                } else {
-                    val primaryKind = state.primary?.location?.kind ?: StorageKind.Telegram
-                    val sub = if (primaryKind == StorageKind.Telegram) {
-                        "Mirror to Google Drive for 3-2-1 safety"
-                    } else {
-                        "Mirror to Telegram for 3-2-1 safety"
-                    }
+                } else if (canAddSecondCopy) {
+                    HorizontalDivider(modifier = Modifier.padding(start = 58.dp), thickness = 0.5.dp, color = palette.hairline)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -223,9 +271,13 @@ fun MultiCopySection(app: LelvoApp, backedUpCount: Int) {
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text("Add second copy", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                PlusBadge()
+                                if (!isPlus) PlusBadge()
                             }
-                            Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                "Keep a second encrypted copy in Google Drive",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 }
@@ -233,10 +285,13 @@ fun MultiCopySection(app: LelvoApp, backedUpCount: Int) {
         }
 
         Text(
-            if (state.secondary != null && isPlus) {
-                "Free Up Space waits until both destinations verify every part."
-            } else {
-                "Your first library on Telegram or Google Drive stays free."
+            when {
+                state.secondary != null && isPlus ->
+                    "Free Up Space waits until both destinations verify every part."
+                canAddSecondCopy ->
+                    "Your primary library stays free. Add a second cloud copy for extra protection."
+                else ->
+                    "Automatic second-copy mirroring currently supports Telegram libraries to Google Drive."
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -253,6 +308,12 @@ fun MultiCopySection(app: LelvoApp, backedUpCount: Int) {
     if (showAuditSheet) {
         IntegrityAuditSheet(app = app, onDismiss = { showAuditSheet = false })
     }
+}
+
+private fun iconForKind(kind: StorageKind): Int = when (kind) {
+    StorageKind.Telegram -> R.drawable.ic_cloud_done
+    StorageKind.OwnCloud -> R.drawable.ic_folder
+    StorageKind.LelvoCloud -> R.drawable.ic_cloud_done
 }
 
 @Composable
@@ -303,14 +364,13 @@ private fun AddSecondCopySheet(app: LelvoApp, onDismiss: () -> Unit) {
     val state by app.multiCopy.state.collectAsState()
     val palette = Lelvo.colors
     val scope = rememberCoroutineScope()
-    val primaryIsTelegram = state.primary?.location?.kind == StorageKind.Telegram
 
     val consentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
         scope.launch {
             if (app.drive.handleConsentResult(result.data)) {
-                if (app.multiCopy.finishConnectGoogleDriveSecondCopy()) {
+                if (app.multiCopy.finishConnectGoogleDriveSecondCopy(startMirroring = true)) {
                     onDismiss()
                 }
             }
@@ -324,41 +384,27 @@ private fun AddSecondCopySheet(app: LelvoApp, onDismiss: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text("Add Second Copy", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
 
-            if (primaryIsTelegram) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = palette.surfaceContainer,
-                    border = BorderStroke(0.75.dp, palette.hairline),
-                ) {
-                    DestinationRow(
-                        icon = R.drawable.ic_folder,
-                        iconTint = palette.accent,
-                        iconBg = palette.accentSoft,
-                        title = "Google Drive",
-                        subtitle = "Uses drive.file — Lelvo only sees its own encrypted folder.",
-                        badgeText = if (app.drive.isAvailable) "Ready" else "Unavailable",
-                        badgeTint = if (app.drive.isAvailable) palette.green else palette.secondary,
-                    )
-                }
-            } else {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = palette.surfaceContainer,
-                    border = BorderStroke(0.75.dp, palette.hairline),
-                ) {
-                    Text(
-                        "Second-copy mirroring to Google Drive is available when your primary library is on Telegram.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(14.dp),
-                    )
-                }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = palette.surfaceContainer,
+                border = BorderStroke(0.75.dp, palette.hairline),
+            ) {
+                DestinationRow(
+                    icon = R.drawable.ic_folder,
+                    iconTint = palette.accent,
+                    iconBg = palette.accentSoft,
+                    title = "Google Drive",
+                    subtitle = "Lelvo only accesses the encrypted folder it creates in your Google Drive.",
+                    badgeText = if (app.drive.isAvailable) "Ready" else "Unavailable",
+                    badgeTint = if (app.drive.isAvailable) palette.green else palette.secondary,
+                )
             }
 
             Surface(
@@ -367,10 +413,10 @@ private fun AddSecondCopySheet(app: LelvoApp, onDismiss: () -> Unit) {
                 border = BorderStroke(0.75.dp, palette.hairline),
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("How 2-copy protection works", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Text("• Same encryption key: one recovery key unlocks either cloud.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("• Protected means both confirmed: Free Up Space waits for both.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("• Independent recovery: if one account is lost, restore from the other.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("How two-copy backup works", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text("• Same encryption key: encrypted on this phone before upload. One recovery key unlocks either cloud.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("• Free Up Space waits for both: photos are only offered for removal after both clouds confirm every part.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("• Independent recovery: if one account becomes unavailable, restore your library from the other.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
@@ -378,27 +424,25 @@ private fun AddSecondCopySheet(app: LelvoApp, onDismiss: () -> Unit) {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = palette.red)
             }
 
-            if (primaryIsTelegram) {
-                Button(
-                    onClick = {
-                        scope.launch {
-                            when (val step = app.multiCopy.beginConnectGoogleDriveSecondCopy()) {
-                                DriveSignInStep.SignedIn -> onDismiss()
-                                is DriveSignInStep.NeedsConsent -> {
-                                    consentLauncher.launch(IntentSenderRequest.Builder(step.intentSender).build())
-                                }
-                                null -> Unit
+            Button(
+                onClick = {
+                    scope.launch {
+                        when (val step = app.multiCopy.beginConnectGoogleDriveSecondCopy()) {
+                            DriveSignInStep.SignedIn -> onDismiss()
+                            is DriveSignInStep.NeedsConsent -> {
+                                consentLauncher.launch(IntentSenderRequest.Builder(step.intentSender).build())
                             }
+                            null -> Unit
                         }
-                    },
-                    enabled = !state.isConnecting && app.drive.isAvailable,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                ) {
-                    Text(if (state.isConnecting) "Connecting Google Drive…" else "Connect Google Drive & Start Mirroring")
-                }
+                    }
+                },
+                enabled = !state.isConnecting && app.drive.isAvailable,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            ) {
+                Text(if (state.isConnecting) "Connecting Google Drive…" else "Connect Google Drive & Start Copying")
             }
         }
     }
@@ -429,6 +473,10 @@ private fun IntegrityAuditSheet(app: LelvoApp, onDismiss: () -> Unit) {
         }
     }
 
+    val report = state.lastAuditReport
+    val hasPrimaryAction = state.secondary?.state == CopyDestinationState.NEEDS_RECONNECT ||
+        (report != null && report.repairActions.isNotEmpty())
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -436,11 +484,12 @@ private fun IntegrityAuditSheet(app: LelvoApp, onDismiss: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text("Integrity Check", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text("Verify Copies", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
 
             if (state.secondary?.state == CopyDestinationState.NEEDS_RECONNECT) {
                 Button(
@@ -464,7 +513,6 @@ private fun IntegrityAuditSheet(app: LelvoApp, onDismiss: () -> Unit) {
                 }
             }
 
-            val report = state.lastAuditReport
             if (report != null) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -473,8 +521,10 @@ private fun IntegrityAuditSheet(app: LelvoApp, onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val n = report.repairActions.size
                         Text(
-                            if (report.isHealthy) "Both copies verified" else "${"%,d".format(report.repairActions.size)} items need repair",
+                            if (report.isHealthy) "Both copies verified"
+                            else "${"%,d".format(n)} ${if (n == 1) "item needs" else "items need"} copying",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -484,35 +534,50 @@ private fun IntegrityAuditSheet(app: LelvoApp, onDismiss: () -> Unit) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         val progress = state.mirrorProgress
-                        if (state.isRepairing && progress != null) {
+                        if (state.isRepairing && progress != null && progress.second > 0) {
+                            LinearProgressIndicator(
+                                progress = { (progress.first.toFloat() / progress.second.toFloat()).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                             OutlinedButton(
                                 onClick = { app.multiCopy.stopMirroring() },
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Pause mirroring (${progress.first} / ${progress.second})")
+                                Text("Pause copying (${"%,d".format(progress.first)} / ${"%,d".format(progress.second)})")
                             }
-                        } else if (report.repairActions.isNotEmpty()) {
+                        } else if (report.repairActions.isNotEmpty() && state.secondary?.state != CopyDestinationState.NEEDS_RECONNECT) {
                             Button(
                                 onClick = { scope.launch { app.multiCopy.repairMissingParts() } },
                                 enabled = !state.isRepairing,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Repair ${"%,d".format(report.repairActions.size)} items from healthy copy")
+                                Text("Copy & repair ${"%,d".format(n)} ${if (n == 1) "item" else "items"}")
                             }
                         }
                     }
                 }
             }
 
-            Button(
-                onClick = { scope.launch { app.multiCopy.runIntegrityAudit() } },
-                enabled = !state.isAuditing && !state.isRepairing,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(if (state.isAuditing) "Checking copies…" else "Run integrity check")
+            if (hasPrimaryAction) {
+                OutlinedButton(
+                    onClick = { scope.launch { app.multiCopy.runIntegrityAudit() } },
+                    enabled = !state.isAuditing && !state.isRepairing,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (state.isAuditing) "Checking copies…" else "Check again")
+                }
+            } else {
+                Button(
+                    onClick = { scope.launch { app.multiCopy.runIntegrityAudit() } },
+                    enabled = !state.isAuditing && !state.isRepairing,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (state.isAuditing) "Checking copies…" else "Verify copies")
+                }
             }
 
             state.statusMessage?.let {
@@ -523,7 +588,7 @@ private fun IntegrityAuditSheet(app: LelvoApp, onDismiss: () -> Unit) {
             }
 
             Text(
-                "Repair copies encrypted chunks directly between your clouds — it works even if the original photo is no longer on this phone.",
+                "Repair copies encrypted files directly between your clouds, even if the original photo is no longer on this phone.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

@@ -1,5 +1,6 @@
 package app.lelvo.core.backup
 
+import app.lelvo.core.onboarding.StorageKind
 import app.lelvo.core.storage.LibraryLocation
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -99,5 +100,20 @@ class MultiCopyPlanTest {
         assertFalse(MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount = 1, isPlus = false))
         assertFalse(MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount = 3, isPlus = false))
         assertTrue(MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount = 1, isPlus = true))
+    }
+
+    @Test
+    fun arePartsVerifiedRejectsPartialOrMismatchedSizes() {
+        assertTrue(MultiCopyPlan.arePartsVerified(mapOf(0 to 100L, 1 to 200L), listOf(100L, 200L)))
+        assertFalse(MultiCopyPlan.arePartsVerified(mapOf(0 to 100L, 2 to 200L), listOf(100L, 200L)))
+        assertFalse(MultiCopyPlan.arePartsVerified(mapOf(0 to 100L, 1 to 199L), listOf(100L, 200L)))
+        assertFalse(MultiCopyPlan.arePartsVerified(mapOf(0 to 100L), listOf(100L, 200L)))
+        assertFalse(MultiCopyPlan.arePartsVerified(mapOf(0 to 100L), emptyList()))
+    }
+
+    @Test
+    fun supportsAutomaticSecondCopyMatchesImplementedProviders() {
+        assertTrue(MultiCopyPlan.supportsAutomaticSecondCopy(StorageKind.Telegram))
+        assertFalse(MultiCopyPlan.supportsAutomaticSecondCopy(StorageKind.OwnCloud))
     }
 }

@@ -138,6 +138,25 @@ public enum MultiCopyPlan {
         return primary.kind != candidate.kind
     }
 
+    /// Whether this build can set up automatic second-copy cloud mirroring from `primaryKind`.
+    /// Currently Telegram primary libraries can mirror to Google Drive.
+    public static func supportsAutomaticSecondCopy(from primaryKind: StorageKind) -> Bool {
+        primaryKind == .telegram
+    }
+
+    /// Strict part-level verification (AGENTS.md Rule 1): every expected index `0..<expectedSizes.count`
+    /// must be confirmed with the exact expected byte size. Partial uploads or edited-size mismatches fail.
+    public static func arePartsVerified(
+        confirmedSizeByIndex: [Int: Int64],
+        expectedSizes: [Int64]
+    ) -> Bool {
+        guard !expectedSizes.isEmpty else { return false }
+        for (idx, expectedSize) in expectedSizes.enumerated() {
+            guard expectedSize > 0, confirmedSizeByIndex[idx] == expectedSize else { return false }
+        }
+        return true
+    }
+
     /// Free Up Space / "Protected" rule (AGENTS.md 1): an item counts as fully protected ONLY when
     /// every active required destination has confirmed every expected part.
     public static func isFullyProtected(

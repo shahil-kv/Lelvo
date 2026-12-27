@@ -91,4 +91,21 @@ final class MultiCopyPlanTests: XCTestCase {
         XCTAssertFalse(MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount: 3, isPlus: false))
         XCTAssertTrue(MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount: 1, isPlus: true))
     }
+
+    func testArePartsVerifiedRejectsPartialOrMismatchedSizes() {
+        XCTAssertTrue(MultiCopyPlan.arePartsVerified(confirmedSizeByIndex: [0: 100, 1: 200], expectedSizes: [100, 200]))
+        // Missing part 1 even if count looks right via bogus index 2
+        XCTAssertFalse(MultiCopyPlan.arePartsVerified(confirmedSizeByIndex: [0: 100, 2: 200], expectedSizes: [100, 200]))
+        // Size changed after edit
+        XCTAssertFalse(MultiCopyPlan.arePartsVerified(confirmedSizeByIndex: [0: 100, 1: 199], expectedSizes: [100, 200]))
+        // Partial multi-part video
+        XCTAssertFalse(MultiCopyPlan.arePartsVerified(confirmedSizeByIndex: [0: 100], expectedSizes: [100, 200]))
+        // Empty expectations never pass
+        XCTAssertFalse(MultiCopyPlan.arePartsVerified(confirmedSizeByIndex: [0: 100], expectedSizes: []))
+    }
+
+    func testSupportsAutomaticSecondCopyMatchesImplementedProviders() {
+        XCTAssertTrue(MultiCopyPlan.supportsAutomaticSecondCopy(from: .telegram))
+        XCTAssertFalse(MultiCopyPlan.supportsAutomaticSecondCopy(from: .drive))
+    }
 }

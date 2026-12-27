@@ -49,6 +49,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 /** Persisted confirmation record for one mirrored part on the secondary provider. */
 data class ConfirmedSecondaryPart(
@@ -62,6 +63,8 @@ data class MultiCopyUiState(
     val primary: CopyDestination? = null,
     val secondary: CopyDestination? = null,
     val confirmedPartsByItem: Map<String, List<ConfirmedSecondaryPart>> = emptyMap(),
+    /** Items whose secondary parts match EVERY expected primary part index and byte size. */
+    val verifiedSecondaryItemCount: Int = 0,
     val lastAuditReport: IntegrityAuditReport? = null,
     val lastCheckedAtMs: Long? = null,
     val isConnecting: Boolean = false,
@@ -70,20 +73,17 @@ data class MultiCopyUiState(
     val mirrorProgress: Pair<Int, Int>? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
-) {
-    val confirmedSecondaryIds: Set<String>
-        get() = confirmedPartsByItem.entries.mapNotNull { (k, v) -> if (v.isNotEmpty()) k else null }.toSet()
-}
+)
 
 /**
- * Step 1: Multi-Copy Backup (3-2-1 Safety) + Integrity Audit on Android.
+ * Multi-Copy Backup (second independent cloud copy) + copy verification on Android.
  * Mirrors `Shared/Services/Plus/MultiCopyService.swift` on Apple:
- * - Connects a real secondary `StorageProvider` (Google Drive via `DriveBridge.createLibrary`)
+ * - Connects a secondary `StorageProvider` (Google Drive via `DriveBridge.createLibrary`)
  *   carrying the same `LibraryHeader` so one recovery key unlocks both clouds.
- * - Transfers real encrypted CGFE parts directly between providers and confirms every part via
+ * - Transfers encrypted CGFE parts directly between providers and confirms every part via
  *   `StorageConfirmation.confirms(...)` before recording it (AGENTS.md Rule 1).
  * - Audits secondary health via `StorageProvider.describeAll(...)`, treating `AuthExpired`/`AuthRevoked`
- *   as `NEEDS_RECONNECT` rather than deletion (Duplicati/rclone lesson).
+ *   as `NEEDS_RECONNECT` rather than deletion.
  */
 class MultiCopyService(
     context: Context,
@@ -99,6 +99,7 @@ class MultiCopyService(
     private val ledgerDir: File = File(appContext.noBackupFilesDir, "multicopy").apply { mkdirs() }
     private val stagingDir: File = File(appContext.cacheDir, "multicopy-staging").apply { mkdirs() }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val reloadGeneration = AtomicLong(0L)
 
     private var repairJob: Job? = null
 
@@ -113,36 +114,52 @@ class MultiCopyService(
 
     private fun currentPrimary(): CopyDestination? {
         val loc = library.location ?: return null
-        val name = if (loc.kind == StorageKind.Telegram) "Telegram Library" else "Google Drive"
+        val name = when (loc) {
+            is LibraryLocation.Telegram -> "Telegram Library"
+            is LibraryLocation.Drive -> "Google Drive"
+            is LibraryLocation.S3 -> if (loc.bucket.isBlank()) "S3 Storage" else "S3 · ${loc.bucket}"
+        }
         return CopyDestination(loc, name, CopyRole.PRIMARY, CopyDestinationState.ACTIVE)
     }
 
     fun reloadForCurrentLibrary() {
         repairJob?.cancel()
         repairJob = null
+        val gen = reloadGeneration.incrementAndGet()
         val key = primaryKey()
+        val primary = currentPrimary()
         val secondary = loadSecondary(key)
-        val ledger = loadLedger(key)
         val lastChecked = prefs.getLong(KEY_LAST_AUDIT_PREFIX + key, 0L).takeIf { it > 0L }
         _state.value = MultiCopyUiState(
-            primary = currentPrimary(),
+            primary = primary,
             secondary = secondary,
-            confirmedPartsByItem = ledger,
             lastCheckedAtMs = lastChecked,
         )
+        scope.launch {
+            val ledger = loadLedger(key)
+            val verifiedCount = countVerifiedCompleteItems(ledger)
+            if (reloadGeneration.get() != gen) return@launch
+            _state.value = _state.value.copy(
+                confirmedPartsByItem = ledger,
+                verifiedSecondaryItemCount = verifiedCount,
+            )
+        }
     }
 
     /**
-     * Free Up Space safety gate (AGENTS.md 1): when an active second copy is configured,
-     * an item is eligible for local removal only after both destinations have confirmed every part.
+     * Free Up Space safety gate (AGENTS.md Rule 1): when an active second copy is configured,
+     * an item is eligible for local removal only after every expected primary part index is
+     * confirmed on the secondary destination with the exact same byte size.
      */
     fun isProtectedForFreeUpSpace(item: LibraryItem): Boolean {
         val sec = _state.value.secondary ?: return true
         if (MultiCopyPlan.effectiveState(sec, plus.isPlus.value) == CopyDestinationState.PAUSED_BY_EXPIRATION) {
             return true
         }
-        val confirmedIndices = _state.value.confirmedPartsByItem[item.id]?.map { it.partIndex }?.toSet().orEmpty()
-        return confirmedIndices.size >= expectedPartCount(item)
+        val confirmed = _state.value.confirmedPartsByItem[item.id] ?: return false
+        val byIndex = confirmed.associate { it.partIndex to it.size }
+        val expectedSizes = primaryParts(item).map { it.size }
+        return MultiCopyPlan.arePartsVerified(byIndex, expectedSizes)
     }
 
     /**
@@ -160,8 +177,10 @@ class MultiCopyService(
             _state.value = _state.value.copy(errorMessage = "Set up a primary library before adding a second copy.")
             return null
         }
-        if (primary.kind != StorageKind.Telegram) {
-            _state.value = _state.value.copy(errorMessage = "Your primary library is already on Google Drive.")
+        if (!MultiCopyPlan.supportsAutomaticSecondCopy(primary.kind)) {
+            _state.value = _state.value.copy(
+                errorMessage = "Automatic second-copy mirroring currently supports Telegram libraries to Google Drive.",
+            )
             return null
         }
         if (!drive.isAvailable) {
@@ -178,7 +197,7 @@ class MultiCopyService(
                     step
                 }
                 DriveSignInStep.SignedIn -> {
-                    finishConnectGoogleDriveSecondCopy()
+                    finishConnectGoogleDriveSecondCopy(startMirroring = true)
                     DriveSignInStep.SignedIn
                 }
             }
@@ -197,7 +216,7 @@ class MultiCopyService(
     }
 
     /** Finishes creating and attaching the Google Drive second copy after authorization succeeds. */
-    suspend fun finishConnectGoogleDriveSecondCopy(): Boolean = withContext(Dispatchers.IO) {
+    suspend fun finishConnectGoogleDriveSecondCopy(startMirroring: Boolean = true): Boolean = withContext(Dispatchers.IO) {
         val primary = library.location ?: return@withContext false
         _state.value = _state.value.copy(isConnecting = true, errorMessage = null, statusMessage = null)
         try {
@@ -225,6 +244,16 @@ class MultiCopyService(
                 errorMessage = null,
             )
             AppLog.info("MultiCopy: created and attached Google Drive second copy")
+
+            if (startMirroring) {
+                scope.launch {
+                    runIntegrityAudit()
+                    val report = _state.value.lastAuditReport
+                    if (report != null && report.repairActions.isNotEmpty()) {
+                        repairMissingParts()
+                    }
+                }
+            }
             true
         } catch (e: StorageError) {
             _state.value = _state.value.copy(isConnecting = false, errorMessage = e.userMessage)
@@ -261,13 +290,16 @@ class MultiCopyService(
             .remove(KEY_DEST_KIND_PREFIX + key)
             .remove(KEY_DEST_NAME_PREFIX + key)
             .remove(KEY_DEST_ID_PREFIX + key)
+            .remove(KEY_DEST_STATE_PREFIX + key)
             .remove(KEY_LAST_AUDIT_PREFIX + key)
             .apply()
         ledgerFile(key).delete()
         _state.value = _state.value.copy(
             secondary = null,
             confirmedPartsByItem = emptyMap(),
+            verifiedSecondaryItemCount = 0,
             lastAuditReport = null,
+            lastCheckedAtMs = null,
             isRepairing = false,
             mirrorProgress = null,
             statusMessage = "Second copy disconnected. Existing files in both clouds were not deleted.",
@@ -286,8 +318,9 @@ class MultiCopyService(
     }
 
     /**
-     * Runs a real integrity audit against the secondary `StorageProvider` via `describeAll(...)`.
-     * Never deletes or forgets items on auth/network errors: marks `NEEDS_RECONNECT` instead.
+     * Runs a verification pass against the secondary `StorageProvider` via `describeAll(...)`
+     * (or `title()` when no items have been mirrored yet). Never deletes or forgets items on
+     * auth/network errors: marks `NEEDS_RECONNECT` instead.
      */
     suspend fun runIntegrityAudit() = withContext(Dispatchers.IO) {
         val primary = currentPrimary() ?: return@withContext
@@ -301,8 +334,11 @@ class MultiCopyService(
 
         if (secondaryProvider != null) {
             val allRefs = ledger.values.flatten().map { it.ref }
-            if (allRefs.isNotEmpty()) {
-                try {
+            try {
+                if (allRefs.isEmpty()) {
+                    // Verify the secondary folder is reachable and authorized before reporting ready items.
+                    secondaryProvider.title()
+                } else {
                     val remoteInfo = secondaryProvider.describeAll(allRefs)
                     var changed = false
                     for ((itemId, parts) in ledger.toList()) {
@@ -319,36 +355,51 @@ class MultiCopyService(
                         saveLedger(key, ledger)
                         _state.value = _state.value.copy(confirmedPartsByItem = ledger.toMap())
                     }
-                    updateSecondaryState(CopyDestinationState.ACTIVE)
-                } catch (e: StorageError) {
-                    if (e == StorageError.AuthExpired || e == StorageError.AuthRevoked) {
-                        updateSecondaryState(CopyDestinationState.NEEDS_RECONNECT)
-                        _state.value = _state.value.copy(
-                            isAuditing = false,
-                            errorMessage = "Google Drive access expired. Reconnect to verify your second copy.",
-                        )
-                        return@withContext
-                    }
-                    _state.value = _state.value.copy(isAuditing = false, errorMessage = e.userMessage)
-                    return@withContext
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
+                }
+                updateSecondaryState(CopyDestinationState.ACTIVE)
+            } catch (e: StorageError) {
+                if (e == StorageError.AuthExpired || e == StorageError.AuthRevoked) {
+                    updateSecondaryState(CopyDestinationState.NEEDS_RECONNECT)
                     _state.value = _state.value.copy(
                         isAuditing = false,
-                        errorMessage = "Couldn't reach Google Drive right now. Try again.",
+                        errorMessage = "Google Drive access expired. Reconnect to check your second copy.",
                     )
                     return@withContext
                 }
+                _state.value = _state.value.copy(isAuditing = false, errorMessage = e.userMessage)
+                return@withContext
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                _state.value = _state.value.copy(
+                    isAuditing = false,
+                    errorMessage = "Couldn't reach Google Drive right now. Try again.",
+                )
+                return@withContext
             }
         } else {
             updateSecondaryState(CopyDestinationState.NEEDS_RECONNECT)
+            _state.value = _state.value.copy(
+                isAuditing = false,
+                errorMessage = "Reconnect Google Drive to check your second copy.",
+            )
+            return@withContext
         }
 
         val backedUp = store.items(ItemStatus.BackedUp)
+        var completeCount = 0
         val records = backedUp.map { item ->
-            val expectedCount = expectedPartCount(item)
+            val sourceParts = primaryParts(item)
+            val expectedCount = maxOf(sourceParts.size, 1)
             val primaryIndices = (0 until expectedCount).toSet()
-            val secondaryIndices = ledger[item.id]?.map { it.partIndex }?.toSet().orEmpty()
+            // Only count secondary parts whose byte size matches the current primary part (catches edits).
+            val secondaryIndices = ledger[item.id].orEmpty().mapNotNull { confirmed ->
+                if (confirmed.partIndex in sourceParts.indices && confirmed.size == sourceParts[confirmed.partIndex].size) {
+                    confirmed.partIndex
+                } else null
+            }.toSet()
+            if (sourceParts.isNotEmpty() && secondaryIndices.size == sourceParts.size) {
+                completeCount++
+            }
             val map = mutableMapOf(primary.id to primaryIndices)
             if (secondaryIndices.isNotEmpty()) map[secondary.id] = secondaryIndices
             ItemCopyRecord(itemId = item.id, expectedPartCount = expectedCount, confirmedParts = map)
@@ -357,11 +408,13 @@ class MultiCopyService(
 
         prefs.edit().putLong(KEY_LAST_AUDIT_PREFIX + primary.id, report.checkedAtMs).apply()
         val msg = if (report.isHealthy) {
-            "Integrity check passed · ${"%,d".format(report.healthyItemCount)} items verified on both clouds."
+            "Both copies verified · ${"%,d".format(report.healthyItemCount)} items confirmed."
         } else {
-            "${"%,d".format(report.repairActions.size)} items ready to copy or repair."
+            val n = report.repairActions.size
+            "${"%,d".format(n)} ${if (n == 1) "item" else "items"} ready to copy."
         }
         _state.value = _state.value.copy(
+            verifiedSecondaryItemCount = completeCount,
             lastAuditReport = report,
             lastCheckedAtMs = report.checkedAtMs,
             isAuditing = false,
@@ -370,7 +423,7 @@ class MultiCopyService(
     }
 
     /**
-     * Transfers real encrypted CGFE parts from the healthy primary `StorageProvider` to the secondary
+     * Transfers encrypted CGFE parts from the healthy primary `StorageProvider` to the secondary
      * `StorageProvider`, confirming every part via `StorageConfirmation.confirms(...)` before updating
      * the ledger (AGENTS.md Rule 1).
      */
@@ -391,11 +444,13 @@ class MultiCopyService(
         val secondaryProvider = resolveSecondaryProvider(secondary.location)
         if (secondaryProvider == null) {
             updateSecondaryState(CopyDestinationState.NEEDS_RECONNECT)
-            _state.value = _state.value.copy(errorMessage = "Reconnect Google Drive before repairing.")
+            _state.value = _state.value.copy(errorMessage = "Reconnect Google Drive before copying.")
             return
         }
 
         val actions = report.repairActions.filter { it.targetDestinationKey == secondary.id }
+        if (actions.isEmpty()) return
+
         val total = actions.size
         val key = primaryKey()
         _state.value = _state.value.copy(
@@ -450,6 +505,9 @@ class MultiCopyService(
                                 size = stored.size,
                                 sha256 = stored.sha256 ?: sha256,
                             )
+                            if (_state.value.secondary?.state != CopyDestinationState.ACTIVE) {
+                                updateSecondaryState(CopyDestinationState.ACTIVE)
+                            }
                         } catch (e: StorageError) {
                             when (e) {
                                 StorageError.AuthExpired, StorageError.AuthRevoked -> {
@@ -462,11 +520,14 @@ class MultiCopyService(
                                 StorageError.QuotaExceeded -> {
                                     updateSecondaryState(CopyDestinationState.QUOTA_FULL)
                                     _state.value = _state.value.copy(
-                                        errorMessage = "Google Drive is full. Free up space there, and mirroring continues.",
+                                        errorMessage = "Google Drive is full. Free up space there to continue mirroring.",
                                     )
                                     return@launch
                                 }
                                 else -> {
+                                    if (e is StorageError.RateLimited) {
+                                        updateSecondaryState(CopyDestinationState.RATE_LIMITED)
+                                    }
                                     val wait = StorageRetry.delay(e, attempt = 1, jitter = 0.25)
                                     if (wait != null) {
                                         delay((minOf(wait, 10.0) * 1000).toLong())
@@ -510,6 +571,20 @@ class MultiCopyService(
         }
         repairJob = job
         job.join()
+    }
+
+    private suspend fun countVerifiedCompleteItems(ledger: Map<String, List<ConfirmedSecondaryPart>>): Int {
+        if (ledger.isEmpty()) return 0
+        val backedUp = runCatching { store.items(ItemStatus.BackedUp) }.getOrDefault(emptyList())
+        var count = 0
+        for (item in backedUp) {
+            val confirmed = ledger[item.id] ?: continue
+            if (confirmed.isEmpty()) continue
+            val byIndex = confirmed.associate { it.partIndex to it.size }
+            val expectedSizes = primaryParts(item).map { it.size }
+            if (MultiCopyPlan.arePartsVerified(byIndex, expectedSizes)) count++
+        }
+        return count
     }
 
     private fun resolveSecondaryProvider(location: LibraryLocation): StorageProvider? = when (location) {

@@ -10,19 +10,21 @@ struct ConfirmedSecondaryPart: Codable, Equatable, Sendable {
     var sha256: String?
 }
 
-/// Manages Step 1 Multi-Copy Backup (3-2-1 Safety) and Integrity Audit on iOS and macOS.
-/// - Connects a real secondary `StorageProvider` (Google Drive via `GoogleSignIn` + `DriveProvider.createLibrary`)
+/// Manages Multi-Copy Backup (second independent cloud copy) and copy verification on iOS and macOS.
+/// - Connects a secondary `StorageProvider` (Google Drive via `GoogleSignIn` + `DriveProvider.createLibrary`)
 ///   carrying the same `LibraryHeader` so one recovery key unlocks both clouds.
 /// - Transfers encrypted CGFE parts directly between providers and confirms every part via
 ///   `StorageConfirmation.confirms(...)` before recording it (AGENTS.md Rule 1).
-/// - Audits secondary health via `StorageProvider.describeAll(...)` (restic check pattern), treating
-///   `authExpired`/`authRevoked` as `.needsReconnect` rather than deletion (Duplicati/rclone lesson).
+/// - Audits secondary health via `StorageProvider.describeAll(...)`, treating
+///   `authExpired`/`authRevoked` as `.needsReconnect` rather than deletion.
 @MainActor
 final class MultiCopyService: ObservableObject {
     static let shared = MultiCopyService()
 
     @Published private(set) var secondaryDestination: CopyDestination?
     @Published private(set) var confirmedPartsByItem: [String: [ConfirmedSecondaryPart]] = [:]
+    /// Items whose secondary parts match EVERY expected primary part index and byte size.
+    @Published private(set) var verifiedSecondaryItemCount: Int = 0
     @Published private(set) var lastAuditReport: IntegrityAuditReport?
     @Published private(set) var isConnecting = false
     @Published private(set) var isAuditing = false
@@ -34,6 +36,8 @@ final class MultiCopyService: ObservableObject {
     private nonisolated static let destPrefix = "multiCopy.secondary."
     private nonisolated static let lastAuditPrefix = "multiCopy.lastAuditAt."
     private var repairTask: Task<Void, Never>?
+    private var reloadGeneration: UInt64 = 0
+    private var saveTask: Task<Void, Never>?
 
     private var currentPrimaryKey: String {
         AppEnvironment.shared.library.location?.key ?? "default"
@@ -43,13 +47,14 @@ final class MultiCopyService: ObservableObject {
         reloadForCurrentLibrary()
     }
 
-    var confirmedSecondaryItemIds: Set<String> {
-        Set(confirmedPartsByItem.compactMap { $0.value.isEmpty ? nil : $0.key })
-    }
-
     var primaryDestination: CopyDestination? {
         guard let loc = AppEnvironment.shared.library.location else { return nil }
-        let name = loc.kind == .telegram ? "Telegram Library" : "Google Drive"
+        let name: String
+        switch loc {
+        case .telegram: name = "Telegram Library"
+        case .drive: name = "Google Drive"
+        case .s3(let bucket, _): name = bucket.isEmpty ? "S3 Storage" : "S3 · \(bucket)"
+        }
         return CopyDestination(location: loc, displayName: name, role: .primary, state: .active)
     }
 
@@ -62,9 +67,14 @@ final class MultiCopyService: ObservableObject {
         return MultiCopyPlan.effectiveState(for: secondary, isPlus: PlusStore.shared.isPlus) != .pausedByExpiration
     }
 
-    /// Loads confirmed secondary part counts once for a Free Up Space pass (AGENTS.md Rule 1).
+    var canAddSecondCopy: Bool {
+        guard let primary = primaryDestination else { return false }
+        return MultiCopyPlan.supportsAutomaticSecondCopy(from: primary.location.kind)
+    }
+
+    /// Loads confirmed secondary part sizes by index once for a Free Up Space pass (AGENTS.md Rule 1).
     /// Returns `nil` when no active second copy is configured (so Free Up Space is not gated).
-    nonisolated static func activeSecondaryPartCounts(primaryKey: String, isPlus: Bool) -> [String: Int]? {
+    nonisolated static func activeSecondaryPartSizes(primaryKey: String, isPlus: Bool) -> [String: [Int: Int64]]? {
         guard isPlus else { return nil }
         guard let data = Prefs.defaults.data(forKey: destPrefix + primaryKey),
               let dest = try? JSONDecoder().decode(CopyDestination.self, from: data),
@@ -72,23 +82,34 @@ final class MultiCopyService: ObservableObject {
             return nil
         }
         let map = loadLedger(for: primaryKey)
-        var counts: [String: Int] = [:]
-        counts.reserveCapacity(map.count)
+        var sizesByItem: [String: [Int: Int64]] = [:]
+        sizesByItem.reserveCapacity(map.count)
         for (itemId, parts) in map where !parts.isEmpty {
-            counts[itemId] = Set(parts.map(\.partIndex)).count
+            var byIndex: [Int: Int64] = [:]
+            for part in parts {
+                byIndex[part.partIndex] = part.size
+            }
+            sizesByItem[itemId] = byIndex
         }
-        return counts
+        return sizesByItem
     }
 
-    /// Free Up Space safety gate (AGENTS.md Rule 1): when an active second copy is configured,
-    /// an item is eligible for local removal only after both destinations have confirmed every part.
-    nonisolated static func expectedPartCount(for item: MediaItem) -> Int {
-        max(primaryParts(of: item).count, 1)
+    /// Free Up Space safety gate (AGENTS.md Rule 1): verifies every expected primary part index
+    /// exists on the secondary destination with the exact same byte size.
+    nonisolated static func isItemProtectedOnSecondary(
+        _ item: MediaItem,
+        secondarySizesByItem: [String: [Int: Int64]]
+    ) -> Bool {
+        let expected = primaryParts(of: item).map(\.size)
+        guard let confirmed = secondarySizesByItem[item.id] else { return false }
+        return MultiCopyPlan.arePartsVerified(confirmedSizeByIndex: confirmed, expectedSizes: expected)
     }
 
     func reloadForCurrentLibrary() {
         repairTask?.cancel()
         repairTask = nil
+        reloadGeneration &+= 1
+        let gen = reloadGeneration
         let key = currentPrimaryKey
         if let data = Prefs.defaults.data(forKey: Self.destPrefix + key),
            let decoded = try? JSONDecoder().decode(CopyDestination.self, from: data) {
@@ -96,17 +117,29 @@ final class MultiCopyService: ObservableObject {
         } else {
             secondaryDestination = nil
         }
-        confirmedPartsByItem = Self.loadLedger(for: key)
+        confirmedPartsByItem = [:]
+        verifiedSecondaryItemCount = 0
         lastAuditReport = nil
         mirrorProgress = nil
         statusMessage = nil
         errorMessage = nil
+
+        let store = AppEnvironment.shared.store
+        Task.detached(priority: .utility) {
+            let loaded = Self.loadLedger(for: key)
+            let count = Self.countVerifiedCompleteItems(ledger: loaded, store: store)
+            await MainActor.run {
+                guard self.reloadGeneration == gen else { return }
+                self.confirmedPartsByItem = loaded
+                self.verifiedSecondaryItemCount = count
+            }
+        }
     }
 
-    /// Connects a real secondary cloud destination (Google Drive for a Telegram primary library).
-    /// Runs `GoogleSignIn` if needed, creates a real Drive library folder, and copies the primary library's
-    /// `LibraryHeader` so the same passphrase / recovery key unlocks both clouds.
-    func connectGoogleDriveSecondCopy() async {
+    /// Connects a secondary cloud destination (Google Drive for a Telegram primary library),
+    /// copies the primary `LibraryHeader` so one recovery key unlocks both clouds, and optionally
+    /// starts auditing and mirroring immediately.
+    func connectGoogleDriveSecondCopy(startMirroring: Bool = true) async {
         errorMessage = nil
         statusMessage = nil
         guard PlusStore.shared.isPlus else {
@@ -117,8 +150,8 @@ final class MultiCopyService: ObservableObject {
             errorMessage = "Set up a primary library before adding a second copy."
             return
         }
-        guard primary.kind == .telegram else {
-            errorMessage = "Your primary library is already on Google Drive."
+        guard MultiCopyPlan.supportsAutomaticSecondCopy(from: primary.kind) else {
+            errorMessage = "Automatic second-copy mirroring currently supports Telegram libraries to Google Drive."
             return
         }
         guard GoogleSignIn.oauth != nil else {
@@ -156,6 +189,15 @@ final class MultiCopyService: ObservableObject {
             secondaryDestination = dest
             statusMessage = "Google Drive connected as your second copy."
             AppLog.shared.log("MultiCopy: created and attached Google Drive second copy")
+
+            if startMirroring {
+                Task { @MainActor in
+                    await self.runIntegrityAudit()
+                    if let report = self.lastAuditReport, !report.repairActions.isEmpty {
+                        await self.repairMissingParts()
+                    }
+                }
+            }
         } catch GoogleOAuth.SignInError.cancelled {
             // Quietly cancel without showing an error banner.
         } catch {
@@ -164,7 +206,7 @@ final class MultiCopyService: ObservableObject {
         }
     }
 
-    /// Re-authenticates Google Drive when the secondary destination is in `.needsReconnect` (Duplicati/rclone lesson).
+    /// Re-authenticates Google Drive when the secondary destination is in `.needsReconnect`.
     func reconnectSecondary() async {
         errorMessage = nil
         statusMessage = nil
@@ -176,6 +218,7 @@ final class MultiCopyService: ObservableObject {
                 secondaryDestination = dest
             }
             statusMessage = "Google Drive reconnected."
+            await runIntegrityAudit()
         } catch GoogleOAuth.SignInError.cancelled {
             // Quiet
         } catch {
@@ -187,11 +230,18 @@ final class MultiCopyService: ObservableObject {
     func disconnectSecondary() {
         repairTask?.cancel()
         repairTask = nil
+        saveTask?.cancel()
+        saveTask = nil
         let key = currentPrimaryKey
         Prefs.defaults.removeObject(forKey: Self.destPrefix + key)
-        try? FileManager.default.removeItem(at: Self.ledgerURL(for: key))
+        Prefs.defaults.removeObject(forKey: Self.lastAuditPrefix + key)
+        let url = Self.ledgerURL(for: key)
+        Task.detached(priority: .utility) {
+            try? FileManager.default.removeItem(at: url)
+        }
         secondaryDestination = nil
         confirmedPartsByItem = [:]
+        verifiedSecondaryItemCount = 0
         lastAuditReport = nil
         mirrorProgress = nil
         statusMessage = "Second copy disconnected. Existing files in both clouds were not deleted."
@@ -206,8 +256,9 @@ final class MultiCopyService: ObservableObject {
         statusMessage = "Mirroring paused."
     }
 
-    /// Runs a real integrity audit against the secondary `StorageProvider` via `describeAll(...)`.
-    /// Never deletes or forgets items on auth/network errors (Duplicati/rclone lesson): marks `.needsReconnect` instead.
+    /// Runs a real verification pass against the secondary `StorageProvider` via `describeAll(...)`
+    /// (or `title()` when no items have been mirrored yet). Never deletes or forgets items on
+    /// auth/network errors: marks `.needsReconnect` instead.
     func runIntegrityAudit() async {
         guard let primary = primaryDestination, let secondary = secondaryDestination else { return }
         guard !isAuditing else { return }
@@ -220,11 +271,13 @@ final class MultiCopyService: ObservableObject {
         var ledger = confirmedPartsByItem
         let secondaryProvider = resolveSecondaryProvider(for: secondary.location)
 
-        // Verify recorded secondary refs still exist with the exact expected byte size.
         if let secondaryProvider {
             let allRefs = ledger.values.flatMap { $0.map(\.ref) }
-            if !allRefs.isEmpty {
-                do {
+            do {
+                if allRefs.isEmpty {
+                    // Verify the secondary folder is reachable and authorized before reporting ready items.
+                    _ = try await secondaryProvider.title()
+                } else {
                     let remoteInfo = try await secondaryProvider.describeAll(allRefs)
                     var changed = false
                     for (itemId, parts) in ledger {
@@ -239,50 +292,71 @@ final class MultiCopyService: ObservableObject {
                     }
                     if changed {
                         confirmedPartsByItem = ledger
-                        Self.saveLedger(ledger, for: key)
+                        scheduleSaveLedger(ledger, for: key)
                     }
-                    updateSecondaryState(.active)
-                } catch StorageError.authExpired, StorageError.authRevoked {
-                    updateSecondaryState(.needsReconnect)
-                    errorMessage = "Google Drive access expired. Reconnect to verify your second copy."
-                    return
-                } catch {
-                    errorMessage = (error as? LocalizedError)?.errorDescription ?? "Couldn't reach Google Drive right now. Try again."
-                    return
                 }
+                updateSecondaryState(.active)
+            } catch StorageError.authExpired, StorageError.authRevoked {
+                updateSecondaryState(.needsReconnect)
+                errorMessage = "Google Drive access expired. Reconnect to check your second copy."
+                return
+            } catch {
+                errorMessage = (error as? LocalizedError)?.errorDescription ?? "Couldn't reach Google Drive right now. Try again."
+                return
             }
         } else {
             updateSecondaryState(.needsReconnect)
+            errorMessage = "Reconnect Google Drive to check your second copy."
+            return
         }
 
         let finalLedger = ledger
         let store = AppEnvironment.shared.store
-        let report: IntegrityAuditReport = await Task.detached {
+        let (report, verifiedCount): (IntegrityAuditReport, Int) = await Task.detached(priority: .utility) {
             let backedUp = (try? store.items(status: .backedUp)) ?? []
+            var completeCount = 0
             let records = backedUp.map { item -> ItemCopyRecord in
-                let expectedParts = Self.primaryParts(of: item)
-                let expectedCount = max(expectedParts.count, 1)
+                let sourceParts = Self.primaryParts(of: item)
+                let expectedCount = max(sourceParts.count, 1)
                 let primaryIndices = Set(0..<expectedCount)
-                let secondaryIndices = Set((finalLedger[item.id] ?? []).map(\.partIndex))
+                // Only count secondary parts whose byte size matches the current primary part (catches edits).
+                let secondaryIndices = Set((finalLedger[item.id] ?? []).compactMap { confirmed -> Int? in
+                    guard confirmed.partIndex >= 0, confirmed.partIndex < sourceParts.count else { return nil }
+                    return confirmed.size == sourceParts[confirmed.partIndex].size ? confirmed.partIndex : nil
+                })
+                if !sourceParts.isEmpty && secondaryIndices.count == sourceParts.count {
+                    completeCount += 1
+                }
                 var map: [String: Set<Int>] = [primary.id: primaryIndices]
                 if !secondaryIndices.isEmpty {
                     map[secondary.id] = secondaryIndices
                 }
                 return ItemCopyRecord(itemId: item.id, expectedPartCount: expectedCount, confirmedParts: map)
             }
-            return MultiCopyPlan.audit(items: records, primaryKey: primary.id, secondaryKey: secondary.id)
+            let audit = MultiCopyPlan.audit(items: records, primaryKey: primary.id, secondaryKey: secondary.id)
+            return (audit, completeCount)
         }.value
 
+        verifiedSecondaryItemCount = verifiedCount
         lastAuditReport = report
         Prefs.defaults.set(Date().timeIntervalSince1970, forKey: Self.lastAuditPrefix + primary.id)
         if report.isHealthy {
-            statusMessage = "Integrity check passed · \(report.healthyItemCount.formatted()) items verified on both clouds."
+            statusMessage = "Both copies verified · \(report.healthyItemCount.formatted()) items confirmed."
         } else {
-            statusMessage = "\(report.repairActions.count.formatted()) items ready to copy or repair."
+            let n = report.repairActions.count
+            statusMessage = "\(n.formatted()) \(n == 1 ? "item" : "items") ready to copy."
         }
     }
 
-    /// Transfers real encrypted CGFE parts from the healthy primary `StorageProvider` to the secondary `StorageProvider`,
+    /// Runs an audit if needed and copies any missing encrypted parts to the secondary cloud.
+    func startMirroringNow() async {
+        if lastAuditReport == nil {
+            await runIntegrityAudit()
+        }
+        await repairMissingParts()
+    }
+
+    /// Transfers encrypted CGFE parts from the healthy primary `StorageProvider` to the secondary `StorageProvider`,
     /// confirming every part via `StorageConfirmation.confirms(...)` before updating the ledger (AGENTS.md Rule 1).
     func repairMissingParts() async {
         guard PlusStore.shared.isPlus else {
@@ -299,15 +373,17 @@ final class MultiCopyService: ObservableObject {
         }
         guard let secondaryProvider = resolveSecondaryProvider(for: secondary.location) else {
             updateSecondaryState(.needsReconnect)
-            errorMessage = "Reconnect Google Drive before repairing."
+            errorMessage = "Reconnect Google Drive before copying."
             return
         }
+
+        let actions = report.repairActions.filter { $0.targetDestinationKey == secondary.id }
+        guard !actions.isEmpty else { return }
 
         isRepairing = true
         errorMessage = nil
         statusMessage = nil
 
-        let actions = report.repairActions.filter { $0.targetDestinationKey == secondary.id }
         let total = actions.count
         mirrorProgress = (0, total)
         let primaryKey = currentPrimaryKey
@@ -322,7 +398,7 @@ final class MultiCopyService: ObservableObject {
             var completed = 0
             for action in actions {
                 if Task.isCancelled { break }
-                guard let item = await Task.detached(operation: { try? store.item(id: action.itemId) }).value else {
+                guard let item = await Task.detached(priority: .utility, operation: { try? store.item(id: action.itemId) }).value else {
                     continue
                 }
                 let sourceParts = Self.primaryParts(of: item)
@@ -332,15 +408,15 @@ final class MultiCopyService: ObservableObject {
                 var itemFailed = false
 
                 for idx in action.missingPartIndices {
+                    if Task.isCancelled { break }
                     guard idx < sourceParts.count else { continue }
                     let part = sourceParts[idx]
                     let tempURL = staging.appendingPathComponent("mc-\(UUID().uuidString).cgfe")
                     defer { try? FileManager.default.removeItem(at: tempURL) }
 
                     do {
-                        // Download encrypted ciphertext bytes directly from the healthy primary copy.
                         try await primaryProvider.download(part.ref, to: tempURL) { _ in }
-                        let (byteSize, sha256) = try await Task.detached {
+                        let (byteSize, sha256) = try await Task.detached(priority: .utility) {
                             try Self.fileSizeAndSHA256(at: tempURL)
                         }.value
                         guard byteSize == part.size else {
@@ -365,21 +441,28 @@ final class MultiCopyService: ObservableObject {
                             size: stored.size,
                             sha256: stored.sha256 ?? sha256
                         ))
+                        if self.secondaryDestination?.state != .active {
+                            self.updateSecondaryState(.active)
+                        }
                     } catch StorageError.authExpired, StorageError.authRevoked {
                         self.updateSecondaryState(.needsReconnect)
                         self.errorMessage = "Google Drive access expired. Reconnect to continue mirroring."
                         return
                     } catch StorageError.quotaExceeded {
                         self.updateSecondaryState(.quotaFull)
-                        self.errorMessage = "Google Drive is full. Free up space there, and mirroring continues."
+                        self.errorMessage = "Google Drive is full. Free up space there to continue mirroring."
                         return
                     } catch let err as StorageError where err.isRetryable {
+                        if case .rateLimited = err {
+                            self.updateSecondaryState(.rateLimited)
+                        }
                         if let wait = StorageRetry.delay(for: err, attempt: 1, jitter: 0.25) {
                             try? await Task.sleep(for: .seconds(min(wait, 10)))
                         }
                         itemFailed = true
                         break
                     } catch {
+                        if error is CancellationError { return }
                         AppLog.shared.warn("MultiCopy: part mirror failed (\(error.localizedDescription))")
                         itemFailed = true
                         break
@@ -388,9 +471,9 @@ final class MultiCopyService: ObservableObject {
 
                 if !itemConfirmed.isEmpty {
                     self.confirmedPartsByItem[item.id] = itemConfirmed
-                    Self.saveLedger(self.confirmedPartsByItem, for: primaryKey)
+                    self.scheduleSaveLedger(self.confirmedPartsByItem, for: primaryKey)
                 }
-                if !itemFailed {
+                if !itemFailed && !Task.isCancelled {
                     completed += 1
                     self.mirrorProgress = (completed, total)
                 }
@@ -434,6 +517,34 @@ final class MultiCopyService: ObservableObject {
         if let encoded = try? JSONEncoder().encode(dest) {
             Prefs.defaults.set(encoded, forKey: Self.destPrefix + primaryKey)
         }
+    }
+
+    /// Serializes ledger JSON writes off the main actor (AGENTS.md Rule 5).
+    private func scheduleSaveLedger(_ ledger: [String: [ConfirmedSecondaryPart]], for primaryKey: String) {
+        let snapshot = ledger
+        let previous = saveTask
+        saveTask = Task.detached(priority: .utility) {
+            _ = await previous?.value
+            Self.saveLedger(snapshot, for: primaryKey)
+        }
+    }
+
+    nonisolated private static func countVerifiedCompleteItems(
+        ledger: [String: [ConfirmedSecondaryPart]],
+        store: LibraryStore
+    ) -> Int {
+        guard !ledger.isEmpty, let backedUp = try? store.items(status: .backedUp) else { return 0 }
+        var complete = 0
+        for item in backedUp {
+            guard let confirmed = ledger[item.id], !confirmed.isEmpty else { continue }
+            let expected = primaryParts(of: item).map(\.size)
+            var byIndex: [Int: Int64] = [:]
+            for part in confirmed { byIndex[part.partIndex] = part.size }
+            if MultiCopyPlan.arePartsVerified(confirmedSizeByIndex: byIndex, expectedSizes: expected) {
+                complete += 1
+            }
+        }
+        return complete
     }
 
     nonisolated private static func primaryParts(of item: MediaItem) -> [RemoteFile] {
