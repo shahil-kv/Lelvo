@@ -24,8 +24,11 @@ data class SemanticModelSpec(
     val sha256Hex: String,
     val downloadUrl: String,
 ) {
-    fun verifies(size: Long, sha256: String): Boolean =
-        size == expectedBytes && sha256Hex.isNotEmpty() && sha256.equals(sha256Hex, ignoreCase = true)
+    fun verifies(size: Long, sha256: String): Boolean {
+        if (expectedBytes <= 0L || size != expectedBytes) return false
+        if (sha256Hex.length != 64 || !sha256Hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return false
+        return sha256.equals(sha256Hex, ignoreCase = true)
+    }
 }
 
 /** Pure policy gate encoding thermal, upload, battery and Plus-entitlement rules (PRIOR_ART.md: Ente lessons). */

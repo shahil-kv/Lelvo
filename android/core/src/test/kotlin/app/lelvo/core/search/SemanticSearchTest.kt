@@ -105,4 +105,22 @@ class SemanticSearchTest {
             ),
         )
     }
+
+    @Test
+    fun modelSpecRejectsZeroSizeOrMalformedHashAndMatchesCaseInsensitively() {
+        val validHash = "a1b2c3d4".repeat(8)
+        val url = "https://github.com/shahil-kv/Lelvo/releases/download/models-v1/model.bin"
+        val valid = SemanticModelSpec("m1", "model.bin", 1024L, validHash, url)
+        assertTrue(valid.verifies(1024L, validHash.uppercase()))
+        assertFalse(valid.verifies(1023L, validHash))
+
+        val zeroBytes = SemanticModelSpec("m0", "model.bin", 0L, validHash, url)
+        assertFalse(zeroBytes.verifies(0L, validHash))
+
+        val shortHash = SemanticModelSpec("ms", "model.bin", 1024L, "abcd", url)
+        assertFalse(shortHash.verifies(1024L, "abcd"))
+
+        val nonHex = SemanticModelSpec("mn", "model.bin", 1024L, "z".repeat(64), url)
+        assertFalse(nonHex.verifies(1024L, "z".repeat(64)))
+    }
 }

@@ -74,9 +74,13 @@ final class SemanticModelManager: ObservableObject {
         return total
     }
 
-    /// Downloads `spec` on-demand (Wi-Fi by default), verifies exact byte size + SHA-256 off-main, and installs atomically.
+    /// Downloads `spec` on-demand (Wi-Fi by default), streams live progress, verifies exact byte size + SHA-256 off-main, and installs atomically.
     func download(_ spec: SemanticModelSpec, allowCellular: Bool = false) {
         guard activeTasks[spec.id] == nil else { return }
+        guard spec.expectedBytes > 0, spec.sha256Hex.count == 64 else {
+            states[spec.id] = .failed("This search model isn't available to download yet.")
+            return
+        }
         if Self.isInstalled(spec) {
             states[spec.id] = .ready
             return
@@ -93,8 +97,15 @@ final class SemanticModelManager: ObservableObject {
                 let session = URLSession(configuration: config)
                 defer { session.finishTasksAndInvalidate() }
 
-                // Stream straight to disk via URLSession download (avoids per-byte AsyncBytes overhead).
-                let (downloadedTempURL, response) = try await session.download(from: spec.downloadURL)
+                let progressDelegate = ModelDownloadProgressDelegate(expectedBytes: spec.expectedBytes) { fraction in
+                    Task { @MainActor in
+                        if case .downloading = owner?.states[spec.id] {
+                            owner?.states[spec.id] = .downloading(progress: fraction)
+                        }
+                    }
+                }
+                // Stream straight to disk via URLSession download with live byte progress.
+                let (downloadedTempURL, response) = try await session.download(from: spec.downloadURL, delegate: progressDelegate)
                 defer { try? FileManager.default.removeItem(at: downloadedTempURL) }
 
                 guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
@@ -142,8 +153,11 @@ final class SemanticModelManager: ObservableObject {
     func deleteModel(_ spec: SemanticModelSpec) {
         cancelDownload(spec)
         let folder = Self.localURL(for: spec).deletingLastPathComponent()
+        let modelId = spec.id
         Task.detached(priority: .utility) {
             try? FileManager.default.removeItem(at: folder)
+            try? AppEnvironment.shared.store.deleteEmbeddings(modelId: modelId)
+            SemanticSearchService.shared.trimMemory()
         }
         states[spec.id] = .notInstalled
     }
@@ -162,5 +176,40 @@ final class SemanticModelManager: ObservableObject {
         }
         let hex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
         return (total, hex)
+    }
+}
+
+private final class ModelDownloadProgressDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let expectedBytes: Int64
+    private let onProgress: @Sendable (Double) -> Void
+    private let lock = NSLock()
+    private var lastReport: CFAbsoluteTime = 0
+
+    init(expectedBytes: Int64, onProgress: @escaping @Sendable (Double) -> Void) {
+        self.expectedBytes = max(1, expectedBytes)
+        self.onProgress = onProgress
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        let now = CFAbsoluteTimeGetCurrent()
+        let shouldReport: Bool = lock.withLock {
+            guard now - lastReport >= 0.15 else { return false }
+            lastReport = now
+            return true
+        }
+        guard shouldReport else { return }
+        let denom = max(expectedBytes, totalBytesExpectedToWrite, 1)
+        let fraction = min(0.99, max(0, Double(totalBytesWritten) / Double(denom)))
+        onProgress(fraction)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        // Handled by the async `session.download(from:delegate:)` return value.
     }
 }

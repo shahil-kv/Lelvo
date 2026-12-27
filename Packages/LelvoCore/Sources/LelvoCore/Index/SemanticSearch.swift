@@ -44,7 +44,8 @@ public struct SemanticModelSpec: Equatable, Sendable {
     }
 
     public func verifies(size: Int64, sha256: String) -> Bool {
-        guard size == expectedBytes, !sha256Hex.isEmpty else { return false }
+        guard expectedBytes > 0, size == expectedBytes else { return false }
+        guard sha256Hex.count == 64, sha256Hex.allSatisfy(\.isHexDigit) else { return false }
         return sha256.lowercased() == sha256Hex.lowercased()
     }
 }

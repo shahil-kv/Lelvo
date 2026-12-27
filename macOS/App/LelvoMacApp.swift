@@ -14,6 +14,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
             let before = AppMemory.footprintMB()
             AppEnvironment.shared.media.trimMemory()
             ThumbnailPipeline.shared.clearMemory()
+            SemanticSearchService.shared.trimMemory()
             let after = AppMemory.footprintMB()
             AppLog.shared.warn("Memory pressure: footprint \(before) -> \(after) MB, thermal \(AppMemory.thermalStateName())")
         }
@@ -161,6 +162,7 @@ struct LelvoMacApp: App {
         case .background:
             TrashSync.shared.stopForegroundPolling()
             LockedFolderStore.shared.noteEnteredBackground()
+            SemanticSearchService.shared.stopIndexing()
             Task.detached(priority: .userInitiated) { await TrashSync.shared.send(); await MetaSync.shared.send() }
             env.originalsCache.flush()
             env.thumbnailCache.flush()

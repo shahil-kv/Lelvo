@@ -213,6 +213,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
                 if (startedActivities == 0 && !activity.isChangingConfigurations) {
                     sync.stopForegroundPolling()
                     lockedFolder.noteEnteredBackground(appLockEnabled = prefs.appLockEnabled)
+                    semanticSearch.stopIndexing()
                     sync.onBackground()
                     // No handler on this scope: a throw from the index would end the process, so it is caught here.
                     if (library.setupFinished) io.launch {
@@ -297,6 +298,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             media.clear()
             motion.clear()
             search.clear()
+            semanticSearch.reset()
             app.lelvo.android.search.forgetSearchIndex()
             app.lelvo.android.collections.forgetCollectionsCache()
             positions.clear()
@@ -340,6 +342,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         }
         if (level >= TRIM_MEMORY_BACKGROUND) {
             SingletonImageLoader.get(this).memoryCache?.clear()
+            semanticSearch.trimMemory()
         }
     }
 
@@ -347,6 +350,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         super.onLowMemory()
         app.lelvo.android.timeline.ThumbHashPlaceholder.trim()
         SingletonImageLoader.get(this).memoryCache?.clear()
+        semanticSearch.trimMemory()
     }
 
     /** Signed-in account name as Settings shows it (Google display name for Drive, Telegram name for Telegram). */

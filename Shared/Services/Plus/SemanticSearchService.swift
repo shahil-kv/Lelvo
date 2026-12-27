@@ -99,6 +99,15 @@ final class SemanticSearchService: @unchecked Sendable {
         lock.withLock { cachedIndex = nil }
     }
 
+    /// Stops indexing and clears in-memory state (called on sign-out / reset).
+    func reset() {
+        stopIndexing()
+        lock.withLock {
+            cachedIndex = nil
+            status = (0, 0)
+        }
+    }
+
     private func runIndexPass(chargingOnly: Bool) async {
         guard let active = lock.withLock({ runner }) else { return }
         guard PhotoLibraryService.hasAccess else { return }
@@ -175,28 +184,38 @@ final class SemanticSearchService: @unchecked Sendable {
     }
 
     private static func localThumbnail(for asset: PHAsset) async -> PlatformImage? {
-        await withCheckedContinuation { cont in
-            let options = PHImageRequestOptions()
-            options.deliveryMode = .highQualityFormat
-            options.resizeMode = .fast
-            options.isNetworkAccessAllowed = false // Local device photos only (Telegram 1.5 & zero data burn).
-            var resumed = false
-            PHImageManager.default().requestImage(
-                for: asset,
-                targetSize: CGSize(width: 256, height: 256),
-                contentMode: .aspectFill,
-                options: options
-            ) { img, info in
-                let cancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
-                let hasError = info?[PHImageErrorKey] != nil
-                let inCloud = (info?[PHImageResultIsInCloudKey] as? Bool) ?? false
-                let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
-                // Avoid hanging the continuation when an iCloud-only photo returns a single degraded/inCloud callback.
-                if degraded && !cancelled && !hasError && !inCloud { return }
-                guard !resumed else { return }
-                resumed = true
-                cont.resume(returning: (cancelled || hasError || inCloud) ? nil : img)
+        let requestBox = PhotoRequestBox<PHImageRequestID> { PHImageManager.default().cancelImageRequest($0) }
+        let resumeLock = OSAllocatedUnfairLock(initialState: false)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                let options = PHImageRequestOptions()
+                options.deliveryMode = .highQualityFormat
+                options.resizeMode = .fast
+                options.isNetworkAccessAllowed = false // Local device photos only (Telegram 1.5 & zero data burn).
+                let id = PHImageManager.default().requestImage(
+                    for: asset,
+                    targetSize: CGSize(width: 256, height: 256),
+                    contentMode: .aspectFill,
+                    options: options
+                ) { img, info in
+                    let cancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
+                    let hasError = info?[PHImageErrorKey] != nil
+                    let inCloud = (info?[PHImageResultIsInCloudKey] as? Bool) ?? false
+                    let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+                    // Avoid hanging the continuation when an iCloud-only photo returns a single degraded/inCloud callback.
+                    if degraded && !cancelled && !hasError && !inCloud { return }
+                    let shouldResume = resumeLock.withLock { done -> Bool in
+                        guard !done else { return false }
+                        done = true
+                        return true
+                    }
+                    guard shouldResume else { return }
+                    cont.resume(returning: (cancelled || hasError || inCloud) ? nil : img)
+                }
+                requestBox.set(id)
             }
+        } onCancel: {
+            requestBox.cancel()
         }
     }
 }

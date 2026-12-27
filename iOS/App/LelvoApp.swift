@@ -38,6 +38,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         let before = AppMemory.footprintMB()
         AppEnvironment.shared.media.trimMemory()
         ThumbnailPipeline.shared.clearMemory()
+        SemanticSearchService.shared.trimMemory()
         let after = AppMemory.footprintMB()
         let activity = BackupActivity.shared
         let state = activity.isRunning ? "running (lanes=\(activity.diagnosticLanes), \(activity.done)/\(activity.total))" : "idle"
@@ -152,6 +153,8 @@ struct LelvoApp: App {
                 // Jetsam-killing it; disk cache and PhotoKit refill visible tiles in milliseconds on return.
                 ThumbnailPipeline.shared.clearMemory()
                 env.media.trimMemory()
+                SemanticSearchService.shared.stopIndexing()
+                SemanticSearchService.shared.trimMemory()
                 env.photos.gridImages.stopCachingImagesForAllAssets()
                 appLog("App: entered background (footprint \(beforeTrim) -> \(AppMemory.footprintMB()) MB, thermal \(AppMemory.thermalStateName()))")
                 TrashSync.shared.stopForegroundPolling()

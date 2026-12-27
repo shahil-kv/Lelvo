@@ -110,7 +110,24 @@ final class CoreMLSemanticRunner: SemanticEmbeddingRunner, @unchecked Sendable {
 
     private static func ensureCompiled(_ url: URL) throws -> URL {
         if url.pathExtension == "mlmodelc" { return url }
-        return try MLModel.compileModel(at: url)
+        // Cache the compiled `.mlmodelc` alongside the model bundle so subsequent launches don't recompile
+        // ~50 MB into `/tmp` on every start.
+        let cached = url.deletingPathExtension().appendingPathExtension("mlmodelc")
+        if FileManager.default.fileExists(atPath: cached.path) {
+            return cached
+        }
+        let tempCompiled = try MLModel.compileModel(at: url)
+        do {
+            try FileManager.default.moveItem(at: tempCompiled, to: cached)
+            return cached
+        } catch {
+            // If another thread/run already placed the compiled bundle, reuse it and clean up the duplicate temp folder.
+            if FileManager.default.fileExists(atPath: cached.path) {
+                try? FileManager.default.removeItem(at: tempCompiled)
+                return cached
+            }
+            return tempCompiled
+        }
     }
 
     private static func cgImage(from image: PlatformImage) -> CGImage? {

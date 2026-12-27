@@ -2,6 +2,7 @@ package app.lelvo.data
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
 import app.lelvo.core.search.SemanticModelSpec
 import app.lelvo.core.support.AppLog
 import kotlinx.coroutines.CancellationException
@@ -19,6 +20,7 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Interface for any on-device semantic search model runner (ONNX MobileCLIP2 today; swappable to any future
@@ -44,9 +46,10 @@ sealed interface ModelDownloadState {
  * hosted on GitHub Releases (`models-v1`). Shared by Step 6 (Semantic Search) and Step 10 (People & Pets).
  */
 class SemanticModelManager(context: Context) {
-    private val modelsDir = File(context.applicationContext.noBackupFilesDir, "ml-models").apply { mkdirs() }
+    private val appContext = context.applicationContext
+    private val modelsDir = File(appContext.noBackupFilesDir, "ml-models").apply { mkdirs() }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val activeJobs = HashMap<String, Job>()
+    private val activeJobs = ConcurrentHashMap<String, Job>()
 
     private val _states = MutableStateFlow<Map<String, ModelDownloadState>>(emptyMap())
     val states: StateFlow<Map<String, ModelDownloadState>> = _states.asStateFlow()
@@ -55,7 +58,7 @@ class SemanticModelManager(context: Context) {
 
     fun isInstalled(spec: SemanticModelSpec): Boolean {
         val f = localFile(spec)
-        return f.isFile && f.length() == spec.expectedBytes
+        return spec.expectedBytes > 0L && f.isFile && f.length() == spec.expectedBytes
     }
 
     fun state(spec: SemanticModelSpec): ModelDownloadState =
@@ -63,15 +66,25 @@ class SemanticModelManager(context: Context) {
 
     fun installedBytes(): Long = modelsDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
-    fun download(spec: SemanticModelSpec) {
+    /** Downloads [spec] on-demand (Wi-Fi by default unless [allowCellular] is true) with exact size + SHA-256 checks. */
+    fun download(spec: SemanticModelSpec, allowCellular: Boolean = false) {
         if (activeJobs[spec.id]?.isActive == true) return
+        if (spec.expectedBytes <= 0L || spec.sha256Hex.length != 64) {
+            setState(spec.id, ModelDownloadState.Failed("This search model isn't available to download yet."))
+            return
+        }
         if (isInstalled(spec)) {
             setState(spec.id, ModelDownloadState.Ready)
             return
         }
+        if (!allowCellular && isMetered()) {
+            setState(spec.id, ModelDownloadState.Failed("Connect to Wi-Fi to download the search model."))
+            return
+        }
         setState(spec.id, ModelDownloadState.Downloading(0f))
 
-        activeJobs[spec.id] = scope.launch {
+        lateinit var job: Job
+        job = scope.launch {
             val dest = localFile(spec)
             dest.parentFile?.mkdirs()
             val tmp = File(dest.parentFile, ".${spec.filename}.download")
@@ -86,6 +99,7 @@ class SemanticModelManager(context: Context) {
                         throw IllegalStateException("Couldn't download the search model right now. Try again later.")
                     }
                     val expected = maxOf(spec.expectedBytes, conn.contentLengthLong, 1L)
+                    val maxAllowedBytes = spec.expectedBytes + 1024L * 1024L
                     val digest = MessageDigest.getInstance("SHA-256")
                     val buffer = ByteArray(128 * 1024)
                     var written = 0L
@@ -96,9 +110,12 @@ class SemanticModelManager(context: Context) {
                             while (isActive) {
                                 val read = input.read(buffer)
                                 if (read <= 0) break
+                                written += read
+                                if (written > maxAllowedBytes) {
+                                    throw IllegalStateException("Model download size didn't match. Try downloading again on Wi-Fi.")
+                                }
                                 output.write(buffer, 0, read)
                                 digest.update(buffer, 0, read)
-                                written += read
                                 val now = System.currentTimeMillis()
                                 if (now - lastReport >= 150L) {
                                     lastReport = now
@@ -112,7 +129,7 @@ class SemanticModelManager(context: Context) {
                     setState(spec.id, ModelDownloadState.Verifying)
                     val shaHex = digest.digest().joinToString("") { "%02x".format(it) }
                     if (!spec.verifies(written, shaHex)) {
-                        throw IllegalStateException("Model verification failed. Try downloading again on Wi-Fi.")
+                        throw IllegalStateException("Model check failed. Try downloading again on Wi-Fi.")
                     }
                     if (dest.exists()) dest.delete()
                     if (!tmp.renameTo(dest)) {
@@ -133,9 +150,10 @@ class SemanticModelManager(context: Context) {
                 setState(spec.id, ModelDownloadState.Failed(msg))
                 AppLog.warn("SemanticModelManager: failed ${spec.id} ($msg)")
             } finally {
-                activeJobs.remove(spec.id)
+                activeJobs.remove(spec.id, job)
             }
         }
+        activeJobs[spec.id] = job
     }
 
     fun cancelDownload(spec: SemanticModelSpec) {
@@ -148,6 +166,10 @@ class SemanticModelManager(context: Context) {
         File(modelsDir, spec.id).deleteRecursively()
         setState(spec.id, ModelDownloadState.NotInstalled)
     }
+
+    private fun isMetered(): Boolean =
+        runCatching { appContext.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered == true }
+            .getOrDefault(false)
 
     private fun setState(id: String, state: ModelDownloadState) {
         _states.value = _states.value + (id to state)

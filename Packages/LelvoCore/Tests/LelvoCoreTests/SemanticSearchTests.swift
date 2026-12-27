@@ -137,4 +137,21 @@ struct SemanticSearchTests {
         try store.deleteEmbeddings(keys: ["p1"])
         #expect(try store.embeddings(modelId: "mobileclip3-nano-2027").isEmpty)
     }
+
+    @Test func modelSpecRejectsZeroSizeOrMalformedHashAndMatchesCaseInsensitively() {
+        let validHash = String(repeating: "a1b2c3d4", count: 8)
+        let url = URL(string: "https://github.com/shahil-kv/Lelvo/releases/download/models-v1/model.bin")!
+        let valid = SemanticModelSpec(id: "m1", filename: "model.bin", expectedBytes: 1024, sha256Hex: validHash, downloadURL: url)
+        #expect(valid.verifies(size: 1024, sha256: validHash.uppercased()))
+        #expect(!valid.verifies(size: 1023, sha256: validHash))
+
+        let zeroBytes = SemanticModelSpec(id: "m0", filename: "model.bin", expectedBytes: 0, sha256Hex: validHash, downloadURL: url)
+        #expect(!zeroBytes.verifies(size: 0, sha256: validHash))
+
+        let shortHash = SemanticModelSpec(id: "ms", filename: "model.bin", expectedBytes: 1024, sha256Hex: "abcd", downloadURL: url)
+        #expect(!shortHash.verifies(size: 1024, sha256: "abcd"))
+
+        let nonHex = SemanticModelSpec(id: "mn", filename: "model.bin", expectedBytes: 1024, sha256Hex: String(repeating: "z", count: 64), downloadURL: url)
+        #expect(!nonHex.verifies(size: 1024, sha256: String(repeating: "z", count: 64)))
+    }
 }
