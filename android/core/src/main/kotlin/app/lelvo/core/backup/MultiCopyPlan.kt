@@ -1,5 +1,11 @@
 package app.lelvo.core.backup
 
+import app.lelvo.core.format.CaptionMeta
+import app.lelvo.core.format.Kind
+import app.lelvo.core.format.Role
+import app.lelvo.core.index.ItemKind
+import app.lelvo.core.index.LibraryItem
+import app.lelvo.core.index.RemoteFile
 import app.lelvo.core.onboarding.StorageKind
 import app.lelvo.core.storage.LibraryLocation
 
@@ -71,10 +77,121 @@ data class IntegrityAuditReport(
 }
 
 /**
+ * One concrete cloud part to mirror onto a secondary destination, paired with its standard Format-1 [CaptionMeta]
+ * so the secondary cloud folder is a 100% self-contained, restorable Lelvo library (CLOUD_FORMAT §3, §10).
+ */
+data class MirrorPartPlan(
+    val flatIndex: Int,
+    val role: Role,
+    val partIndexInRole: Int,
+    val partCountInRole: Int,
+    val file: RemoteFile,
+    val meta: CaptionMeta,
+)
+
+/**
  * Pure, cross-platform rules for Multi-Copy Backup (3-2-1 Safety) and Integrity Audit.
  * Mirrors `LelvoCore.MultiCopyPlan` on Apple.
  */
 object MultiCopyPlan {
+    /** Stable role ordering used when enumerating parts to mirror and verify. */
+    val mirrorRoleOrder: List<Role> = listOf(
+        Role.ORIGINAL, Role.PAIRED_VIDEO, Role.EDITED, Role.THUMBNAIL, Role.SCREEN_COPY,
+        Role.SMOOTH_PREVIEW, Role.ADJUSTMENT, Role.ADJUSTMENT_SECONDARY, Role.RAW_ALTERNATE,
+        Role.EDITED_PAIRED_VIDEO, Role.METADATA,
+    )
+
+    /**
+     * Builds the ordered list of parts + standard Format-1 [CaptionMeta] to mirror [item] to a secondary cloud
+     * (e.g. Google Drive Copy 2) so the secondary folder restores identically through `LibraryIndexer`.
+     */
+    fun mirrorParts(item: LibraryItem, src: String = "android"): List<MirrorPartPlan> {
+        val kind = when (item.kind) {
+            ItemKind.LivePhoto -> Kind.LIVE
+            ItemKind.Video -> Kind.VIDEO
+            ItemKind.Photo -> Kind.PHOTO
+        }
+        val out = mutableListOf<MirrorPartPlan>()
+        var flatIndex = 0
+
+        for (role in mirrorRoleOrder) {
+            val roleParts = item.parts[role.wire].orEmpty()
+            if (roleParts.isEmpty()) continue
+
+            val roleHash = normalizedHash(item.roleHashes[role.wire], item.sha256)
+            val roleName = filenameForRole(role, item)
+            val roleSize = plaintextSizeForRole(role, item, roleParts)
+            val isSplit = roleParts.size > 1
+
+            roleParts.forEachIndexed { partIdx, file ->
+                val partList = if (isSplit) {
+                    val nominalPartSize = if (partIdx == 0) file.size else roleParts[0].size
+                    listOf(partIdx.toLong(), roleParts.size.toLong(), nominalPartSize)
+                } else null
+
+                val meta = CaptionMeta(
+                    id = item.id.lowercase(),
+                    r = role,
+                    k = kind,
+                    h = roleHash,
+                    n = roleName,
+                    s = roleSize,
+                    m = when (role) {
+                        Role.ORIGINAL -> item.mimeType
+                        Role.THUMBNAIL -> "image/jpeg"
+                        else -> null
+                    },
+                    t = item.createdAt?.let { it / 1000L },
+                    tz = item.tzOffsetMinutes,
+                    g = item.latitude?.let { lat -> item.longitude?.let { lon -> CaptionMeta.roundedGps(lat, lon) } },
+                    wh = if (item.width > 0) listOf(item.width, item.height) else null,
+                    d = if (role == Role.THUMBNAIL) null else item.duration,
+                    c = item.codec,
+                    hdr = item.hdr,
+                    a = item.albums.takeIf { it.isNotEmpty() },
+                    fav = if (item.favorite) 1 else null,
+                    p = partList,
+                    e = if (item.encrypted) 1 else null,
+                    src = src,
+                    l = item.sourceLocalId ?: item.localId,
+                    ed = if (role == Role.ORIGINAL && item.hasEdit) 1 else null,
+                    hid = if (item.hidden) 1 else null,
+                    th = if (role == Role.ORIGINAL) item.thumbHash else null,
+                )
+                out += MirrorPartPlan(
+                    flatIndex = flatIndex,
+                    role = role,
+                    partIndexInRole = partIdx,
+                    partCountInRole = roleParts.size,
+                    file = file,
+                    meta = meta,
+                )
+                flatIndex++
+            }
+        }
+        return out
+    }
+
+    private fun normalizedHash(candidate: String?, fallback: String): String {
+        if (candidate != null && candidate.length == 64) return candidate
+        if (fallback.length == 64) return fallback
+        return "0".repeat(64)
+    }
+
+    private fun filenameForRole(role: Role, item: LibraryItem): String = when (role) {
+        Role.ORIGINAL -> item.filename
+        Role.PAIRED_VIDEO -> item.pairedVideoName ?: item.filename
+        Role.EDITED -> item.editedName ?: item.filename
+        Role.THUMBNAIL -> "thumb.jpg"
+        else -> item.roleNames[role.wire] ?: item.filename
+    }
+
+    private fun plaintextSizeForRole(role: Role, item: LibraryItem, roleParts: List<RemoteFile>): Long = when (role) {
+        Role.ORIGINAL -> maxOf(item.fileSize, 1L)
+        Role.PAIRED_VIDEO -> maxOf(item.pairedVideoSize ?: roleParts.sumOf { it.size }, 1L)
+        Role.EDITED -> maxOf(item.editedSize ?: roleParts.sumOf { it.size }, 1L)
+        else -> maxOf(roleParts.sumOf { it.size }, 1L)
+    }
     /**
      * A second copy must live on a different storage provider kind (e.g. Telegram <-> Google Drive):
      * never mirror a library onto itself and never spread one library across multiple Telegram accounts.

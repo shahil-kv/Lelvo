@@ -128,9 +128,138 @@ public struct IntegrityAuditReport: Equatable, Sendable {
     }
 }
 
+/// One concrete cloud part to mirror onto a secondary destination, paired with its standard Format-1 `CaptionMeta`
+/// so the secondary cloud folder is a 100% self-contained, restorable Lelvo library (CLOUD_FORMAT §3, §10).
+public struct MirrorPartPlan: Equatable, Sendable {
+    public var flatIndex: Int
+    public var role: CaptionMeta.Role
+    public var partIndexInRole: Int
+    public var partCountInRole: Int
+    public var file: RemoteFile
+    public var meta: CaptionMeta
+
+    public init(
+        flatIndex: Int,
+        role: CaptionMeta.Role,
+        partIndexInRole: Int,
+        partCountInRole: Int,
+        file: RemoteFile,
+        meta: CaptionMeta
+    ) {
+        self.flatIndex = flatIndex
+        self.role = role
+        self.partIndexInRole = partIndexInRole
+        self.partCountInRole = partCountInRole
+        self.file = file
+        self.meta = meta
+    }
+}
+
 /// Pure, cross-platform rules for Multi-Copy Backup (3-2-1 Safety) and Integrity Audit.
 /// Mirrors `app.lelvo.core.backup.MultiCopyPlan` on Android.
 public enum MultiCopyPlan {
+    /// Stable role ordering used when enumerating parts to mirror and verify.
+    public static let mirrorRoleOrder: [CaptionMeta.Role] = [
+        .original, .pairedVideo, .edited, .thumbnail, .screenCopy,
+        .smoothPreview, .adjustment, .adjustmentSecondary, .rawAlternate, .editedPairedVideo, .metadata,
+    ]
+
+    /// Builds the ordered list of parts + standard Format-1 `CaptionMeta` to mirror `item` to a secondary cloud
+    /// (e.g. Google Drive Copy 2) so the secondary folder restores identically through `LibraryIndexer`.
+    public static func mirrorParts(for item: MediaItem, src: String = "ios") -> [MirrorPartPlan] {
+        let kind: CaptionMeta.Kind = item.kind == .livePhoto ? .live : (item.kind == .video ? .video : .photo)
+        var out: [MirrorPartPlan] = []
+        var flatIndex = 0
+
+        for role in mirrorRoleOrder {
+            let roleParts: [RemoteFile]
+            if item.cloudParts != nil {
+                roleParts = item.parts(role.rawValue)
+            } else {
+                switch role {
+                case .original: roleParts = item.original.map { [$0] } ?? []
+                case .pairedVideo: roleParts = item.pairedVideo.map { [$0] } ?? []
+                case .thumbnail: roleParts = item.thumbnail.map { [$0] } ?? []
+                default: roleParts = []
+                }
+            }
+            guard !roleParts.isEmpty else { continue }
+
+            let roleHash = normalizedHash(item.roleHashes?[role.rawValue], fallback: item.sha256)
+            let roleName = filename(for: role, item: item)
+            let roleSize = plaintextSize(for: role, item: item, roleParts: roleParts)
+            let isSplit = roleParts.count > 1
+
+            for (partIdx, file) in roleParts.enumerated() {
+                var meta = CaptionMeta(
+                    id: item.id,
+                    role: role,
+                    kind: kind,
+                    sha256: roleHash,
+                    name: roleName,
+                    size: roleSize
+                )
+                meta.m = role == .thumbnail ? "image/jpeg" : nil
+                meta.t = item.creationDate.map { Int64($0.timeIntervalSince1970) }
+                meta.tz = item.tzOffsetMinutes
+                if let lat = item.latitude, let lon = item.longitude {
+                    meta.g = CaptionMeta.roundedGPS(lat, lon)
+                }
+                if item.pixelWidth > 0 { meta.wh = [item.pixelWidth, item.pixelHeight] }
+                meta.d = role == .thumbnail ? nil : item.duration
+                meta.c = item.codec
+                meta.hdr = item.hdr
+                meta.a = item.albums
+                meta.fav = item.favorite == true ? 1 : nil
+                meta.l = item.localIdentifier
+                meta.ed = (role == .original && item.hasEdit == true) ? 1 : nil
+                meta.hid = item.hidden == true ? 1 : nil
+                meta.th = role == .original ? item.thumbHash : nil
+                meta.e = item.encrypted ? 1 : nil
+                meta.src = src
+                if isSplit {
+                    let nominalPartSize = partIdx == 0 ? file.size : roleParts[0].size
+                    meta.p = [Int64(partIdx), Int64(roleParts.count), nominalPartSize]
+                }
+
+                out.append(MirrorPartPlan(
+                    flatIndex: flatIndex,
+                    role: role,
+                    partIndexInRole: partIdx,
+                    partCountInRole: roleParts.count,
+                    file: file,
+                    meta: meta
+                ))
+                flatIndex += 1
+            }
+        }
+        return out
+    }
+
+    private static func normalizedHash(_ candidate: String?, fallback: String) -> String {
+        if let c = candidate, c.count == 64 { return c }
+        if fallback.count == 64 { return fallback }
+        return String(repeating: "0", count: 64)
+    }
+
+    private static func filename(for role: CaptionMeta.Role, item: MediaItem) -> String {
+        switch role {
+        case .original: return item.filename
+        case .pairedVideo: return item.pairedVideoFilename ?? item.filename
+        case .edited: return item.editedFilename ?? item.filename
+        case .thumbnail: return "thumb.jpg"
+        default: return item.roleNames?[role.rawValue] ?? item.filename
+        }
+    }
+
+    private static func plaintextSize(for role: CaptionMeta.Role, item: MediaItem, roleParts: [RemoteFile]) -> Int64 {
+        switch role {
+        case .original: return max(item.fileSize, 1)
+        case .pairedVideo: return max(item.pairedVideoSize ?? roleParts.reduce(0) { $0 + $1.size }, 1)
+        case .edited: return max(item.editedSize ?? roleParts.reduce(0) { $0 + $1.size }, 1)
+        default: return max(roleParts.reduce(0) { $0 + $1.size }, 1)
+        }
+    }
     /// A second copy must live on a different storage provider kind (e.g. Telegram <-> Google Drive):
     /// never mirror a library onto itself and never spread one library across multiple Telegram accounts.
     public static func isEligibleSecondCopy(primary: LibraryLocation, candidate: LibraryLocation) -> Bool {

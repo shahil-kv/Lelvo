@@ -945,6 +945,8 @@ struct DuplicatesView: View {
     @State private var selectedSmart = Set<String>()
     @State private var confirmSmart: SmartBucket?
     @State private var previewVideo: SmartCleanupService.Item?
+    @State private var previewPhoto: SmartCleanupService.Item?
+    @State private var bucketLimits: [SmartBucket: Int] = [:]
     private var env: AppEnvironment { AppEnvironment.shared }
 
     private enum SmartBucket: String, Identifiable {
@@ -1107,6 +1109,17 @@ struct DuplicatesView: View {
                 )
             )
         }
+        .sheet(item: $previewPhoto) { item in
+            SmartPhotoPreviewSheet(
+                item: item,
+                isSelected: Binding(
+                    get: { selectedSmart.contains(item.id) },
+                    set: { on in
+                        if on { selectedSmart.insert(item.id) } else { selectedSmart.remove(item.id) }
+                    }
+                )
+            )
+        }
         .task { await load() }
         .task(id: plus.isPlus) { if plus.isPlus { await findSimilar() } else { similar = []; similarProgress = nil } }
         .refreshable {
@@ -1231,8 +1244,10 @@ struct DuplicatesView: View {
                 HStack { Label(header(for: bucket), systemImage: symbol); PlusBadge() }
             }
         } else {
+            let limit = bucketLimits[bucket] ?? 40
+            let shown = items.prefix(limit)
             Section {
-                ForEach(items.prefix(40)) { item in
+                ForEach(shown) { item in
                     let selected = selectedSmart.contains(item.id)
                     HStack(spacing: 12) {
                         if bucket == .largeVideos {
@@ -1259,6 +1274,11 @@ struct DuplicatesView: View {
                                 .accessibilityAddTraits(.isButton)
                         } else {
                             SmartPhotoThumb(asset: item.asset)
+                                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .onTapGesture { previewPhoto = item }
+                                .accessibilityLabel("Preview photo")
+                                .accessibilityHint("Tap to inspect full size")
+                                .accessibilityAddTraits(.isButton)
                         }
                         Button {
                             if selected { selectedSmart.remove(item.id) } else { selectedSmart.insert(item.id) }
@@ -1278,14 +1298,15 @@ struct DuplicatesView: View {
                         .buttonStyle(.plain)
                     }
                 }
-                if items.count > 40 {
-                    Text("Showing 40 of \(items.count). Delete some, then pull to refresh.")
-                        .font(.caption).foregroundStyle(.secondary)
+                if items.count > shown.count {
+                    Button("Show more (\(items.count - shown.count) left)") {
+                        bucketLimits[bucket] = limit + 40
+                    }
+                    .font(.subheadline)
                 }
-                let shown = items.prefix(40)
                 let chosenCount = shown.filter { selectedSmart.contains($0.id) }.count
                 HStack {
-                    Button(items.count > 40 ? "Select \(shown.count) shown" : "Select all") {
+                    Button(items.count > shown.count ? "Select \(shown.count) shown" : "Select all") {
                         selectedSmart.formUnion(shown.map(\.id))
                     }
                     Spacer()
@@ -1501,6 +1522,51 @@ private struct SmartPhotoThumb: View {
                     await AppEnvironment.shared.photos.image(for: asset, targetSize: target)
                 }.value
             }
+    }
+}
+
+private struct SmartPhotoPreviewSheet: View {
+    let item: SmartCleanupService.Item
+    @Binding var isSelected: Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var image: PlatformImage?
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if let image {
+                    Image(platformImage: image)
+                        .resizable()
+                        .scaledToFit()
+                } else {
+                    ProgressView().tint(.white)
+                }
+            }
+            .navigationTitle(item.asset.creationDate.map { Format.date($0) } ?? "Photo")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(isSelected ? "Keep" : "Select to delete") {
+                        isSelected.toggle()
+                        dismiss()
+                    }
+                }
+            }
+            .task(id: item.id) {
+                image = await Task.detached(priority: .userInitiated) {
+                    await AppEnvironment.shared.photos.image(for: item.asset, targetSize: CGSize(width: 1600, height: 1600))
+                }.value
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 520, minHeight: 460)
+        #endif
     }
 }
 

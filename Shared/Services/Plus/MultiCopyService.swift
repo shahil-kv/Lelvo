@@ -100,7 +100,7 @@ final class MultiCopyService: ObservableObject {
         _ item: MediaItem,
         secondarySizesByItem: [String: [Int: Int64]]
     ) -> Bool {
-        let expected = primaryParts(of: item).map(\.size)
+        let expected = MultiCopyPlan.mirrorParts(for: item).map(\.file.size)
         guard let confirmed = secondarySizesByItem[item.id] else { return false }
         return MultiCopyPlan.arePartsVerified(confirmedSizeByIndex: confirmed, expectedSizes: expected)
     }
@@ -316,15 +316,15 @@ final class MultiCopyService: ObservableObject {
             let backedUp = (try? store.items(status: .backedUp)) ?? []
             var completeCount = 0
             let records = backedUp.map { item -> ItemCopyRecord in
-                let sourceParts = Self.primaryParts(of: item)
-                let expectedCount = max(sourceParts.count, 1)
+                let mirrorPlans = MultiCopyPlan.mirrorParts(for: item)
+                let expectedCount = max(mirrorPlans.count, 1)
                 let primaryIndices = Set(0..<expectedCount)
                 // Only count secondary parts whose byte size matches the current primary part (catches edits).
                 let secondaryIndices = Set((finalLedger[item.id] ?? []).compactMap { confirmed -> Int? in
-                    guard confirmed.partIndex >= 0, confirmed.partIndex < sourceParts.count else { return nil }
-                    return confirmed.size == sourceParts[confirmed.partIndex].size ? confirmed.partIndex : nil
+                    guard confirmed.partIndex >= 0, confirmed.partIndex < mirrorPlans.count else { return nil }
+                    return confirmed.size == mirrorPlans[confirmed.partIndex].file.size ? confirmed.partIndex : nil
                 })
-                if !sourceParts.isEmpty && secondaryIndices.count == sourceParts.count {
+                if !mirrorPlans.isEmpty && secondaryIndices.count == mirrorPlans.count {
                     completeCount += 1
                 }
                 var map: [String: Set<Int>] = [primary.id: primaryIndices]
@@ -345,6 +345,18 @@ final class MultiCopyService: ObservableObject {
         } else {
             let n = report.repairActions.count
             statusMessage = "\(n.formatted()) \(n == 1 ? "item" : "items") ready to copy."
+        }
+    }
+
+    /// Automatically audits and mirrors newly backed-up items in the background right after a primary backup finishes.
+    func triggerAutoMirrorIfNeeded() {
+        guard hasActiveSecondCopy, !isAuditing, !isRepairing, !isConnecting else { return }
+        guard secondaryDestination?.state == .active || secondaryDestination?.state == .syncing else { return }
+        Task { @MainActor in
+            await self.runIntegrityAudit()
+            if let report = self.lastAuditReport, !report.repairActions.isEmpty {
+                await self.repairMissingParts()
+            }
         }
     }
 
@@ -389,6 +401,7 @@ final class MultiCopyService: ObservableObject {
         let primaryKey = currentPrimaryKey
         let store = AppEnvironment.shared.store
         let staging = AppEnvironment.shared.stagingDirectory
+        let captionKey = AppEnvironment.shared.library.keys?.captionKey
 
         let task = Task { @MainActor in
             defer {
@@ -401,16 +414,17 @@ final class MultiCopyService: ObservableObject {
                 guard let item = await Task.detached(priority: .utility, operation: { try? store.item(id: action.itemId) }).value else {
                     continue
                 }
-                let sourceParts = Self.primaryParts(of: item)
-                guard !sourceParts.isEmpty else { continue }
+                let mirrorPlans = MultiCopyPlan.mirrorParts(for: item, src: "ios")
+                guard !mirrorPlans.isEmpty else { continue }
 
                 var itemConfirmed = self.confirmedPartsByItem[item.id] ?? []
                 var itemFailed = false
 
                 for idx in action.missingPartIndices {
                     if Task.isCancelled { break }
-                    guard idx < sourceParts.count else { continue }
-                    let part = sourceParts[idx]
+                    guard idx < mirrorPlans.count else { continue }
+                    let plan = mirrorPlans[idx]
+                    let part = plan.file
                     let tempURL = staging.appendingPathComponent("mc-\(UUID().uuidString).cgfe")
                     defer { try? FileManager.default.removeItem(at: tempURL) }
 
@@ -422,12 +436,14 @@ final class MultiCopyService: ObservableObject {
                         guard byteSize == part.size else {
                             throw StorageError.integrityMismatch
                         }
-                        let opaqueName = "\(item.id)_\(idx).cgfe"
+                        // Standard Format-1 caption + opaque name so Drive Copy 2 restores natively via LibraryIndexer.
+                        let encodedCaption = try CaptionCodec.encode(plan.meta, captionKey: captionKey)
+                        let opaqueName = KeptPart.opaqueName()
                         let outgoing = OutgoingObject(
                             name: opaqueName,
                             file: tempURL,
                             size: byteSize,
-                            meta: .caption("CG1M:\(item.id):\(idx)"),
+                            meta: .caption(encodedCaption),
                             sha256: sha256
                         )
                         let stored = try await secondaryProvider.put(outgoing) { _ in }
@@ -537,7 +553,7 @@ final class MultiCopyService: ObservableObject {
         var complete = 0
         for item in backedUp {
             guard let confirmed = ledger[item.id], !confirmed.isEmpty else { continue }
-            let expected = primaryParts(of: item).map(\.size)
+            let expected = MultiCopyPlan.mirrorParts(for: item).map(\.file.size)
             var byIndex: [Int: Int64] = [:]
             for part in confirmed { byIndex[part.partIndex] = part.size }
             if MultiCopyPlan.arePartsVerified(confirmedSizeByIndex: byIndex, expectedSizes: expected) {

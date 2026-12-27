@@ -38,6 +38,13 @@ class S3ConnectionService(context: Context) {
     val isConfigured: Boolean
         get() = _state.value.savedConfig != null && loadCredentials()?.isValid == true
 
+    /** Builds a live [app.lelvo.core.storage.S3Provider] from Keystore-sealed credentials, or null if not set up. */
+    fun provider(): app.lelvo.core.storage.S3Provider? {
+        val cfg = _state.value.savedConfig?.takeIf { it.isValid } ?: return null
+        val creds = loadCredentials()?.takeIf { it.isValid } ?: return null
+        return app.lelvo.core.storage.S3Provider(cfg, creds)
+    }
+
     fun clearMessages() {
         _state.value = _state.value.copy(statusMessage = null, errorMessage = null)
     }

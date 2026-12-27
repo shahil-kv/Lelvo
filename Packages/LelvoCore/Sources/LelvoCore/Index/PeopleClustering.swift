@@ -1,7 +1,7 @@
 import Foundation
 
 /// A single detected face occurrence in a local photo (normalized bounding box + L2-normalized embedding).
-public struct DetectedFace: Equatable, Sendable {
+public struct DetectedFace: Codable, Equatable, Sendable {
     public let faceId: String
     public let photoKey: String
     public let embedding: [Float]

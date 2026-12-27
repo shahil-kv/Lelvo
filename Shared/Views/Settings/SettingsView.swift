@@ -149,6 +149,9 @@ struct SettingsView: View {
                             NavigationLink { PeopleView() } label: {
                                 ToolLabel("People & Pets", symbol: "person.2", tint: .purple)
                             }
+                            NavigationLink { LibraryInsightsView() } label: {
+                                ToolLabel("Library Insights", symbol: "chart.bar.xaxis", tint: .teal)
+                            }
                         }
                         NavigationLink { ExportLibraryView() } label: {
                             ToolLabel("Download a copy", symbol: "square.and.arrow.down", tint: .teal)

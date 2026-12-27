@@ -34,7 +34,9 @@ import kotlinx.coroutines.withContext
 import app.lelvo.android.R
 import app.lelvo.android.backup.SaveAllScreen
 import app.lelvo.android.backup.SecondCopyScreen
+import app.lelvo.android.collections.LockedFolderScreen
 import app.lelvo.android.collections.MemoriesSettingsScreen
+import app.lelvo.android.viewer.ViewerScreen
 import app.lelvo.android.shell.Messages
 import app.lelvo.android.ui.theme.Lelvo
 import app.lelvo.core.support.Feedback
@@ -53,10 +55,13 @@ private sealed interface Page {
     data object Memories : Page
     data object Plus : Page
     data object Storage : Page
+    data object Insights : Page
     data object ShareLinks : Page
     data object DownloadCopy : Page
     data object SaveAll : Page
     data object Encryption : Page
+    data object LockedFolderSettings : Page
+    data object LockedFolder : Page
     data object Logs : Page
     data object HelpSupport : Page
     data class Feedback(val kind: app.lelvo.core.support.Feedback.Kind) : Page
@@ -82,6 +87,7 @@ fun SettingsScreen(
 ) {
     var pages by remember { mutableStateOf(emptyList<Page>()) }
     var deleting by remember { mutableStateOf(false) }
+    var lockedViewer by remember { mutableStateOf<Pair<List<app.lelvo.core.index.GalleryEntry>, Int>?>(null) }
     val open = { p: Page -> pages = pages + p }
     val back = { pages = pages.dropLast(1) }
 
@@ -98,10 +104,22 @@ fun SettingsScreen(
                     Page.Memories -> MemoriesSettingsScreen(app, onBack = back)
                     Page.Plus -> PlusSettingsScreen(app, onBack = back)
                     Page.Storage -> StorageScreen(app, onBack = back)
+                    Page.Insights -> LibraryInsightsScreen(app, onBack = back)
                     Page.ShareLinks -> ShareLinksScreen(app, onBack = back)
                     Page.DownloadCopy -> SecondCopyScreen(app, back)
                     Page.SaveAll -> SaveAllScreen(app, back)
                     Page.Encryption -> EncryptionScreen(app, onBack = back)
+                    Page.LockedFolderSettings -> LockedFolderSettingsScreen(
+                        app = app,
+                        onOpenLockedFolder = { open(Page.LockedFolder) },
+                        onBack = back,
+                    )
+                    Page.LockedFolder -> LockedFolderScreen(
+                        app = app,
+                        onOpen = { list, index -> lockedViewer = list to index },
+                        onBack = back,
+                        onOpenPlus = { open(Page.Plus) },
+                    )
                     Page.Logs -> LogsScreen(onBack = back)
                     Page.HelpSupport -> HelpSupportScreen(
                         onFeedback = { open(Page.Feedback(it)) },
@@ -114,6 +132,9 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+    lockedViewer?.let { (list, index) ->
+        ViewerScreen(list, index, onClose = { lockedViewer = null })
     }
     if (deleting) DeleteLibraryScreen(app, onCancel = { deleting = false }, onDeleted = { choose -> deleting = false; onLibraryDeleted(choose) })
 }
@@ -132,6 +153,7 @@ private fun Main(
     var confirmSignOut by remember { mutableStateOf(false) }
     var ttl by remember { mutableStateOf<Int?>(null) }
     var auto by remember { mutableStateOf(app.prefs.autoBackup) }
+    val isPlus by app.plus.isPlus.collectAsState()
     // Read again on coming back, so a change in Backup options shows in the summary.
     val summary = remember(visible) { backupSummary(app.prefs) }
     val storage = if (visible) storageTotal(app) else "…"
@@ -191,12 +213,20 @@ private fun Main(
                     icon = R.drawable.ic_lock,
                     showChevron = true,
                 ) { open(Page.Encryption) }
+                if (PlusStore.OFFERED) {
+                    RowDivider()
+                    SettingRow(
+                        "Locked Folder",
+                        if (app.prefs.appLockEnabled) "App Lock on" else "Privacy & App Lock",
+                        icon = R.drawable.ic_lock,
+                        showChevron = true,
+                    ) { open(Page.LockedFolderSettings) }
+                }
             }
         }
 
         SettingsGroup(title = "Photos") {
             SettingRow("Memories", icon = R.drawable.ic_photo_library, showChevron = true) { open(Page.Memories) }
-            val isPlus by app.plus.isPlus.collectAsState()
             if (PlusStore.OFFERED) {
                 RowDivider()
                 SettingRow("Lelvo Plus", app.plus.activePlanLabel() ?: if (isPlus) "On" else "Off", icon = R.drawable.ic_verified, plus = true, showChevron = true) { open(Page.Plus) }
@@ -211,7 +241,9 @@ private fun Main(
                 SettingRow("Save all to this phone", icon = R.drawable.ic_photo_library, showChevron = true) { open(Page.SaveAll) }
                 if (PlusStore.OFFERED) {
                     RowDivider()
-                    SettingRow("Share links", icon = R.drawable.ic_cloud, plus = true, showChevron = true) { open(Page.ShareLinks) }
+                    SettingRow("Library Insights", "Photos by year, size and offline travel", icon = R.drawable.ic_photo_library, showChevron = true) { open(Page.Insights) }
+                    RowDivider()
+                    SettingRow("Share links", icon = R.drawable.ic_cloud, plus = !isPlus, showChevron = true) { open(Page.ShareLinks) }
                 }
                 RowDivider()
                 SettingRow("Download a copy", icon = R.drawable.ic_download, showChevron = true) { open(Page.DownloadCopy) }

@@ -1,9 +1,10 @@
 import SwiftUI
 import Photos
 import CoreLocation
+import MapKit
 import LelvoCore
 
-/// Step 12 (Plus): Native EXIF Date & Location Editor.
+/// Native EXIF Date & Location Editor with Apple Maps place search (Phase 12, Plus).
 /// Updates local Photos (`PHAssetChangeRequest`) and the local library cache without re-encoding the image.
 struct EditMetadataSheet: View {
     let entry: GalleryEntry
@@ -13,6 +14,10 @@ struct EditMetadataSheet: View {
 
     @State private var date: Date
     @State private var includeLocation: Bool
+    @State private var placeQuery = ""
+    @State private var placeResults: [MKMapItem] = []
+    @State private var isSearchingPlaces = false
+    @State private var selectedPlaceName: String?
     @State private var latitudeText: String
     @State private var longitudeText: String
     @State private var isSaving = false
@@ -39,11 +44,49 @@ struct EditMetadataSheet: View {
                 Section {
                     Toggle("Include location", isOn: $includeLocation)
                     if includeLocation {
-                        TextField("Latitude (e.g. 37.3349)", text: $latitudeText)
+                        HStack {
+                            TextField("Search a city or place", text: $placeQuery)
+                                .onSubmit { Task { await searchPlace() } }
+                            if isSearchingPlaces {
+                                ProgressView().controlSize(.small)
+                            } else if !placeQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+                                Button("Search") { Task { await searchPlace() } }
+                                    .buttonStyle(.borderless)
+                            }
+                        }
+                        if !placeResults.isEmpty {
+                            ForEach(placeResults.prefix(4), id: \.self) { mapItem in
+                                Button {
+                                    let coord = mapItem.placemark.coordinate
+                                    latitudeText = String(format: "%.6f", coord.latitude)
+                                    longitudeText = String(format: "%.6f", coord.longitude)
+                                    selectedPlaceName = [mapItem.name, mapItem.placemark.locality, mapItem.placemark.country]
+                                        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+                                    placeResults = []
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(mapItem.name ?? "Place")
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(.primary)
+                                        if let subtitle = [mapItem.placemark.locality, mapItem.placemark.administrativeArea, mapItem.placemark.country]
+                                            .compactMap({ $0 }).filter({ !$0.isEmpty }).joined(separator: ", ") as String?, !subtitle.isEmpty {
+                                            Text(subtitle)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let selectedPlaceName, !selectedPlaceName.isEmpty {
+                            LabeledContent("Selected place", value: selectedPlaceName)
+                                .font(.caption)
+                        }
+                        TextField("Latitude", text: $latitudeText)
                             #if os(iOS)
                             .keyboardType(.numbersAndPunctuation)
                             #endif
-                        TextField("Longitude (e.g. -122.0090)", text: $longitudeText)
+                        TextField("Longitude", text: $longitudeText)
                             #if os(iOS)
                             .keyboardType(.numbersAndPunctuation)
                             #endif
@@ -51,7 +94,7 @@ struct EditMetadataSheet: View {
                 } header: {
                     Text("Location")
                 } footer: {
-                    Text("Updates the photo's date and GPS coordinates in Photos on this device and in your local index.")
+                    Text("Updates the photo's date and location in Photos on this \(Device.name) and in your local index.")
                 }
 
                 if let err = errorMessage {
@@ -87,6 +130,20 @@ struct EditMetadataSheet: View {
         }
     }
 
+    private func searchPlace() async {
+        let q = placeQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        isSearchingPlaces = true
+        defer { isSearchingPlaces = false }
+        let req = MKLocalSearch.Request()
+        req.naturalLanguageQuery = q
+        if let response = try? await MKLocalSearch(request: req).start() {
+            placeResults = response.mapItems
+        } else {
+            placeResults = []
+        }
+    }
+
     private func save() async {
         errorMessage = nil
         var newLat: Double? = nil
@@ -96,7 +153,7 @@ struct EditMetadataSheet: View {
                   let lon = Double(longitudeText.trimmingCharacters(in: .whitespaces)),
                   (-90.0...90.0).contains(lat),
                   (-180.0...180.0).contains(lon) else {
-                errorMessage = "Enter a valid latitude (-90 to 90) and longitude (-180 to 180)."
+                errorMessage = "Choose a place or enter a valid latitude (-90 to 90) and longitude (-180 to 180)."
                 return
             }
             newLat = lat

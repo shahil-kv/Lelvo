@@ -19,27 +19,43 @@ final class PeopleStore: ObservableObject {
     @Published private(set) var scanProgress: (done: Int, total: Int)?
 
     private let fileURL: URL
+    private let facesFileURL: URL
 
     private init() {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.fileURL = dir.appendingPathComponent("people-overrides.json")
+        self.facesFileURL = dir.appendingPathComponent("people-faces.json")
         if let data = try? Data(contentsOf: fileURL),
            let decoded = try? JSONDecoder().decode(PeopleOverrides.self, from: data) {
             self.overrides = decoded
         } else {
             self.overrides = PeopleOverrides()
         }
+        let facesURL = self.facesFileURL
+        Task.detached(priority: .utility) { [weak self] in
+            guard let data = try? Data(contentsOf: facesURL),
+                  let saved = try? JSONDecoder().decode([DetectedFace].self, from: data),
+                  !saved.isEmpty else { return }
+            let owner = self
+            await MainActor.run {
+                guard let owner, owner.detectedFaces.isEmpty else { return }
+                owner.detectedFaces = saved
+                owner.recluster()
+            }
+        }
     }
 
     func updateFaces(_ faces: [DetectedFace]) {
         self.detectedFaces = faces
+        persistFaces(faces)
         recluster()
     }
 
     /// Scans local Photos library thumbnails on-device off the main thread using Apple Vision (zero network IO).
-    func scanLocalFaces(limit: Int = 200) async {
+    /// Incrementally skips photos already scanned so repeat scans stay fast.
+    func scanLocalFaces(limit: Int = 500) async {
         guard !isScanning else { return }
         isScanning = true
         defer {
@@ -68,16 +84,22 @@ final class PeopleStore: ObservableObject {
         }.value
 
         guard !assets.isEmpty else { return }
-        scanProgress = (0, assets.count)
+        let alreadyScannedPhotos = Set(detectedFaces.map(\.photoKey))
+        let toScan = assets.filter { !alreadyScannedPhotos.contains($0.localIdentifier) }
+        guard !toScan.isEmpty else {
+            recluster()
+            return
+        }
+        scanProgress = (0, toScan.count)
 
-        var found: [DetectedFace] = []
+        var found = detectedFaces
         let manager = PHImageManager.default()
         let reqOpts = PHImageRequestOptions()
         reqOpts.deliveryMode = .fastFormat
         reqOpts.isNetworkAccessAllowed = false // Strictly local on-device thumbnails only.
         reqOpts.isSynchronous = true
 
-        for (index, asset) in assets.enumerated() {
+        for (index, asset) in toScan.enumerated() {
             if Task.isCancelled { break }
             let photoKey = asset.localIdentifier
             let facesInPhoto = await Task.detached(priority: .utility) { () -> [DetectedFace] in
@@ -98,12 +120,13 @@ final class PeopleStore: ObservableObject {
                 return Self.extractFaces(from: image, photoKey: photoKey)
             }.value
             found.append(contentsOf: facesInPhoto)
-            if (index + 1) % 10 == 0 || index + 1 == assets.count {
-                scanProgress = (index + 1, assets.count)
+            if (index + 1) % 10 == 0 || index + 1 == toScan.count {
+                scanProgress = (index + 1, toScan.count)
             }
         }
 
         detectedFaces = found
+        persistFaces(found)
         recluster()
     }
 
@@ -176,6 +199,15 @@ final class PeopleStore: ObservableObject {
             overrides.hiddenClusters.remove(clusterId)
         }
         saveAndRecluster()
+    }
+
+    private func persistFaces(_ faces: [DetectedFace]) {
+        let url = facesFileURL
+        Task.detached(priority: .utility) {
+            if let data = try? JSONEncoder().encode(faces) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
     }
 
     private func saveAndRecluster() {

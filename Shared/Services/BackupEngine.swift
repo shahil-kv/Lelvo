@@ -1194,7 +1194,12 @@ final class BackupEngine: @unchecked Sendable {
         summary.videosWaitingForWiFi = await MainActor.run { BackupActivity.shared.videosWaitingForWiFi }
         await env.enforceCacheLimits()
         await GalleryActions.emptyExpiredTrash()
-        if summary.uploaded > 0 { UserDefaults.standard.set(Date(), forKey: Prefs.Key.lastBackupAt) }
+        if summary.uploaded > 0 {
+            UserDefaults.standard.set(Date(), forKey: Prefs.Key.lastBackupAt)
+            if !shortRun {
+                Task { @MainActor in MultiCopyService.shared.triggerAutoMirrorIfNeeded() }
+            }
+        }
         if isPauseRequested {
             summary.error = summary.uploaded > 0
                 ? "Paused after \(summary.uploaded) \(summary.uploaded == 1 ? "item" : "items"). Tap Resume backup to continue."

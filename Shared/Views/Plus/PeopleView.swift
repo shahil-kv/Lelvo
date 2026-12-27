@@ -28,21 +28,26 @@ struct PeopleView: View {
                 } else {
                     LazyVGrid(columns: columns, spacing: 20) {
                         ForEach(visibleClusters) { cluster in
-                            personTile(cluster)
-                                .contextMenu {
-                                    Button("Name person", systemImage: "pencil") {
-                                        draftName = cluster.name ?? ""
-                                        renamingCluster = cluster
-                                    }
-                                    if visibleClusters.count > 1 {
-                                        Button("Merge with…", systemImage: "person.2") {
-                                            mergingCluster = cluster
-                                        }
-                                    }
-                                    Button(cluster.isHidden ? "Unhide" : "Hide", systemImage: cluster.isHidden ? "eye" : "eye.slash") {
-                                        store.setHidden(clusterId: cluster.id, hidden: !cluster.isHidden)
+                            NavigationLink {
+                                PersonDetailView(clusterId: cluster.id)
+                            } label: {
+                                personTile(cluster)
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button("Name person", systemImage: "pencil") {
+                                    draftName = cluster.name ?? ""
+                                    renamingCluster = cluster
+                                }
+                                if visibleClusters.count > 1 {
+                                    Button("Merge with…", systemImage: "person.2") {
+                                        mergingCluster = cluster
                                     }
                                 }
+                                Button(cluster.isHidden ? "Unhide" : "Hide", systemImage: cluster.isHidden ? "eye" : "eye.slash") {
+                                    store.setHidden(clusterId: cluster.id, hidden: !cluster.isHidden)
+                                }
+                            }
                         }
                     }
                     .padding(.horizontal)
@@ -129,14 +134,6 @@ struct PeopleView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .onTapGesture {
-            if !plus.isPlus {
-                showPaywall = true
-            } else {
-                draftName = cluster.name ?? ""
-                renamingCluster = cluster
-            }
-        }
     }
 
     private var emptyState: some View {
@@ -200,5 +197,128 @@ private struct PersonAvatarView: View {
                 return await AppEnvironment.shared.photos.image(for: asset, targetSize: CGSize(width: 240, height: 240))
             }.value
         }
+    }
+}
+
+/// Photo grid for a single person cluster, with Rename / Hide actions in the toolbar.
+private struct PersonDetailView: View {
+    let clusterId: String
+    @ObservedObject private var store = PeopleStore.shared
+    @State private var showRename = false
+    @State private var draftName = ""
+    @State private var previewKey: String?
+
+    private var cluster: PersonCluster? {
+        store.clusters.first { $0.id == clusterId }
+    }
+
+    private let gridColumns = [
+        GridItem(.flexible(), spacing: 2),
+        GridItem(.flexible(), spacing: 2),
+        GridItem(.flexible(), spacing: 2),
+    ]
+
+    var body: some View {
+        ScrollView {
+            if let cluster {
+                LazyVGrid(columns: gridColumns, spacing: 2) {
+                    ForEach(cluster.photoKeys, id: \.self) { key in
+                        PersonPhotoCell(photoKey: key)
+                            .onTapGesture { previewKey = key }
+                    }
+                }
+            }
+        }
+        .navigationTitle(cluster?.name ?? "Person")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
+            if let cluster {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Button("Rename", systemImage: "pencil") {
+                            draftName = cluster.name ?? ""
+                            showRename = true
+                        }
+                        Button(cluster.isHidden ? "Unhide" : "Hide", systemImage: cluster.isHidden ? "eye" : "eye.slash") {
+                            store.setHidden(clusterId: cluster.id, hidden: !cluster.isHidden)
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                }
+            }
+        }
+        .alert("Name person", isPresented: $showRename) {
+            TextField("Name", text: $draftName)
+            Button("Save") { store.rename(clusterId: clusterId, name: draftName) }
+            Button("Cancel", role: .cancel) {}
+        }
+        .sheet(item: Binding(
+            get: { previewKey.map(IdentifiedPhotoKey.init) },
+            set: { previewKey = $0?.id }
+        )) { item in
+            PersonPhotoLightbox(photoKey: item.id)
+        }
+    }
+}
+
+private struct IdentifiedPhotoKey: Identifiable { let id: String }
+
+private struct PersonPhotoCell: View {
+    let photoKey: String
+    @State private var image: PlatformImage?
+
+    var body: some View {
+        Color.tileBackground
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                if let image {
+                    Image(platformImage: image)
+                        .resizable()
+                        .scaledToFill()
+                }
+            }
+            .clipped()
+            .task(id: photoKey) {
+                image = await Task.detached(priority: .userInitiated) {
+                    guard let asset = AppEnvironment.shared.photos.asset(localIdentifier: photoKey) else { return nil }
+                    return await AppEnvironment.shared.photos.image(for: asset, targetSize: CGSize(width: 360, height: 360))
+                }.value
+            }
+    }
+}
+
+private struct PersonPhotoLightbox: View {
+    let photoKey: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var image: PlatformImage?
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if let image {
+                    Image(platformImage: image).resizable().scaledToFit()
+                } else {
+                    ProgressView().tint(.white)
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .task(id: photoKey) {
+                image = await Task.detached(priority: .userInitiated) {
+                    guard let asset = AppEnvironment.shared.photos.asset(localIdentifier: photoKey) else { return nil }
+                    return await AppEnvironment.shared.photos.image(for: asset, targetSize: CGSize(width: 1800, height: 1800))
+                }.value
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 520, minHeight: 460)
+        #endif
     }
 }

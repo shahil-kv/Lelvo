@@ -207,6 +207,8 @@ class BackupEngine(
 
     private val _activity = MutableStateFlow(BackupActivity())
     val activity: StateFlow<BackupActivity> = _activity
+    /** Optional hook invoked after a backup run uploads new items (triggers Plus Multi-Copy mirroring). */
+    @Volatile var onUploaded: (() -> Unit)? = null
     private val rates = HashMap<String, Pair<String, TransferRate>>()
 
     private val gate = Any()
@@ -604,7 +606,10 @@ class BackupEngine(
                 uploadedVideos = counter.videos, partsSaved = partsThisRun.get(),
                 stoppedByTime = stoppedByTime.get(), blockedByRule = blocked != null || stopped != null,
             )
-            if (summary.uploaded > 0) prefs.lastBackupAt = System.currentTimeMillis()
+            if (summary.uploaded > 0) {
+                prefs.lastBackupAt = System.currentTimeMillis()
+                onUploaded?.invoke()
+            }
             AppLog.info("Backup run finished: ${summary.text}")
             finish(summary, started = true, announce = userStarted)
         } catch (e: CancellationException) {

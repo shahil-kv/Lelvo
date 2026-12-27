@@ -1,5 +1,6 @@
 package app.lelvo.core.storage
 
+import java.io.StringReader
 import java.net.URI
 import java.security.MessageDigest
 import java.time.Instant
@@ -7,6 +8,10 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import javax.xml.XMLConstants
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
+import org.xml.sax.InputSource
 
 /** Presets for popular S3-compatible clouds so users don't have to guess regions or path-style settings. */
 enum class S3Preset(
@@ -178,5 +183,55 @@ object S3Signer {
             if (unreserved) sb.append(u.toChar()) else sb.append("%%%02X".format(u))
         }
         return sb.toString()
+    }
+
+    data class ListedObject(
+        val key: String,
+        val size: Long,
+        val lastModified: String?,
+    )
+
+    data class ListPage(
+        val objects: List<ListedObject>,
+        val isTruncated: Boolean,
+        val nextContinuationToken: String?,
+    )
+
+    /** Parses an S3 `ListObjectsV2` XML response without external dependencies. */
+    fun parseListObjectsV2(xml: String): ListPage {
+        val trimmed = xml.trim()
+        if (trimmed.isEmpty()) return ListPage(emptyList(), false, null)
+        val factory = DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = false
+            isExpandEntityReferences = false
+            runCatching { setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
+            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+        }
+        val doc = factory.newDocumentBuilder().parse(InputSource(StringReader(trimmed)))
+        val root = doc.documentElement ?: return ListPage(emptyList(), false, null)
+
+        fun childText(parent: Element, tag: String): String? {
+            val nodes = parent.childNodes
+            for (i in 0 until nodes.length) {
+                val n = nodes.item(i)
+                if (n is Element && n.tagName == tag) return n.textContent
+            }
+            return null
+        }
+
+        val isTruncated = childText(root, "IsTruncated")?.trim()?.equals("true", ignoreCase = true) == true
+        val nextToken = childText(root, "NextContinuationToken")?.trim()?.takeIf { it.isNotEmpty() }
+        val items = mutableListOf<ListedObject>()
+        val children = root.childNodes
+        for (i in 0 until children.length) {
+            val node = children.item(i)
+            if (node is Element && node.tagName == "Contents") {
+                val key = childText(node, "Key") ?: continue
+                val size = childText(node, "Size")?.trim()?.toLongOrNull() ?: 0L
+                val lastModified = childText(node, "LastModified")?.trim()?.takeIf { it.isNotEmpty() }
+                items += ListedObject(key = key, size = size, lastModified = lastModified)
+            }
+        }
+        return ListPage(objects = items, isTruncated = isTruncated, nextContinuationToken = nextToken)
     }
 }

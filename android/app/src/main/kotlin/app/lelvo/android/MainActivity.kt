@@ -3,6 +3,8 @@ package app.lelvo.android
 import app.lelvo.android.background.BackupScheduler
 import app.lelvo.android.backup.KeepScreenOnHold
 import app.lelvo.android.backup.SaveAllScreen
+import app.lelvo.android.brand.StaticMark
+import app.lelvo.android.collections.confirmLockIntent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -114,6 +116,16 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         (application as LelvoApp).plus.refresh()
     }
+
+    override fun onStop() {
+        super.onStop()
+        val app = application as LelvoApp
+        if (app.prefs.appLockEnabled) {
+            appLockUnlocked.value = false
+        }
+    }
+
+    private val appLockUnlocked = mutableStateOf(false)
 
     /** The launcher shortcuts and the backup notification (iOS's Shortcuts actions open the app the same way). */
     private fun handleAction(intent: android.content.Intent?) {
@@ -254,6 +266,51 @@ class MainActivity : ComponentActivity() {
                 onDispose { KeepScreenOnHold.set(window, "backup", false) }
             }
             LelvoTheme { LaunchHost(play = opening) {
+                val appLockEnabled by produceState(app.prefs.appLockEnabled) {
+                    app.prefs.changes().collect { value = app.prefs.appLockEnabled }
+                }
+                androidx.compose.runtime.DisposableEffect(appLockEnabled) {
+                    if (appLockEnabled) {
+                        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    } else {
+                        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                        appLockUnlocked.value = true
+                    }
+                    onDispose { }
+                }
+                val km = remember { getSystemService(android.app.KeyguardManager::class.java) }
+                val needsAppLock = appLockEnabled && !appLockUnlocked.value && (km?.isDeviceSecure == true)
+                val appUnlockLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+                ) { res ->
+                    if (res.resultCode == RESULT_OK) {
+                        appLockUnlocked.value = true
+                    }
+                }
+                LaunchedEffect(needsAppLock) {
+                    if (needsAppLock) {
+                        confirmLockIntent(this@MainActivity, "Unlock Lelvo")
+                            ?.let { appUnlockLauncher.launch(it) }
+                    }
+                }
+                if (needsAppLock) {
+                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        Column(
+                            Modifier.fillMaxSize().padding(28.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            StaticMark(width = 48.dp)
+                            Text("Lelvo is locked", style = MaterialTheme.typography.titleLarge)
+                            androidx.compose.material3.Button(onClick = {
+                                confirmLockIntent(this@MainActivity, "Unlock Lelvo")
+                                    ?.let { appUnlockLauncher.launch(it) }
+                            }) {
+                                Text("Unlock")
+                            }
+                        }
+                    }
+                } else {
                 val step by app.telegram.auth.collectAsState()
                 val demo by app.demo.active.collectAsState()
                 val resetting by app.model.resetting.collectAsState()
@@ -287,6 +344,7 @@ class MainActivity : ComponentActivity() {
                 if (BuildConfig.DEBUG) introPreview.value?.let { p -> key(p, copy) {
                     IntroScreen(app.photos, p, copy = copy, onPage = {}, onFinish = { introPreview.value = null })
                 } }
+                }
             } }
         }
     }

@@ -8,6 +8,8 @@ import app.lelvo.core.backup.CopyRole
 import app.lelvo.core.backup.IntegrityAuditReport
 import app.lelvo.core.backup.ItemCopyRecord
 import app.lelvo.core.backup.MultiCopyPlan
+import app.lelvo.core.format.CaptionCodec
+import app.lelvo.core.format.DriveFormat
 import app.lelvo.core.format.LibraryHeader
 import app.lelvo.core.format.LibraryNames
 import app.lelvo.core.index.ItemStatus
@@ -158,8 +160,24 @@ class MultiCopyService(
         }
         val confirmed = _state.value.confirmedPartsByItem[item.id] ?: return false
         val byIndex = confirmed.associate { it.partIndex to it.size }
-        val expectedSizes = primaryParts(item).map { it.size }
+        val expectedSizes = MultiCopyPlan.mirrorParts(item).map { it.file.size }
         return MultiCopyPlan.arePartsVerified(byIndex, expectedSizes)
+    }
+
+    /** Automatically audits and mirrors newly backed-up items right after a primary backup finishes. */
+    fun triggerAutoMirrorIfNeeded() {
+        val sec = _state.value.secondary ?: return
+        if (!plus.isPlus.value) return
+        val effective = MultiCopyPlan.effectiveState(sec, plus.isPlus.value)
+        if (effective != CopyDestinationState.ACTIVE && effective != CopyDestinationState.SYNCING) return
+        if (_state.value.isAuditing || _state.value.isRepairing || _state.value.isConnecting) return
+        scope.launch {
+            runIntegrityAudit()
+            val report = _state.value.lastAuditReport
+            if (report != null && report.repairActions.isNotEmpty()) {
+                repairMissingParts()
+            }
+        }
     }
 
     /**
@@ -388,16 +406,16 @@ class MultiCopyService(
         val backedUp = store.items(ItemStatus.BackedUp)
         var completeCount = 0
         val records = backedUp.map { item ->
-            val sourceParts = primaryParts(item)
-            val expectedCount = maxOf(sourceParts.size, 1)
+            val mirrorPlans = MultiCopyPlan.mirrorParts(item)
+            val expectedCount = maxOf(mirrorPlans.size, 1)
             val primaryIndices = (0 until expectedCount).toSet()
             // Only count secondary parts whose byte size matches the current primary part (catches edits).
             val secondaryIndices = ledger[item.id].orEmpty().mapNotNull { confirmed ->
-                if (confirmed.partIndex in sourceParts.indices && confirmed.size == sourceParts[confirmed.partIndex].size) {
+                if (confirmed.partIndex in mirrorPlans.indices && confirmed.size == mirrorPlans[confirmed.partIndex].file.size) {
                     confirmed.partIndex
                 } else null
             }.toSet()
-            if (sourceParts.isNotEmpty() && secondaryIndices.size == sourceParts.size) {
+            if (mirrorPlans.isNotEmpty() && secondaryIndices.size == mirrorPlans.size) {
                 completeCount++
             }
             val map = mutableMapOf(primary.id to primaryIndices)
@@ -451,6 +469,12 @@ class MultiCopyService(
         val actions = report.repairActions.filter { it.targetDestinationKey == secondary.id }
         if (actions.isEmpty()) return
 
+        val captionKey = library.keys?.captionKey
+        if (captionKey == null) {
+            _state.value = _state.value.copy(errorMessage = "Unlock your library before mirroring copies.")
+            return
+        }
+
         val total = actions.size
         val key = primaryKey()
         _state.value = _state.value.copy(
@@ -466,27 +490,30 @@ class MultiCopyService(
                 for (action in actions) {
                     if (!isActive) break
                     val item = store.item(action.itemId) ?: continue
-                    val sourceParts = primaryParts(item)
-                    if (sourceParts.isEmpty()) continue
+                    val mirrorPlans = MultiCopyPlan.mirrorParts(item, src = "android")
+                    if (mirrorPlans.isEmpty()) continue
 
                     val itemConfirmed = _state.value.confirmedPartsByItem[item.id].orEmpty().toMutableList()
                     var itemFailed = false
 
                     for (idx in action.missingPartIndices) {
                         if (!isActive) break
-                        if (idx >= sourceParts.size) continue
-                        val part = sourceParts[idx]
+                        if (idx >= mirrorPlans.size) continue
+                        val plan = mirrorPlans[idx]
+                        val part = plan.file
                         val tempFile = File(stagingDir, "mc-${UUID.randomUUID()}.cgfe")
                         try {
                             primary.download(part.ref, tempFile)
                             val (byteSize, sha256) = fileSizeAndSha256(tempFile)
                             if (byteSize != part.size) throw StorageError.IntegrityMismatch
 
+                            // Standard Format-1 caption + opaque name so Drive Copy 2 restores natively via LibraryIndexer.
+                            val encodedCaption = CaptionCodec.encode(plan.meta, captionKey)
                             val outgoing = OutgoingObject(
-                                name = "${item.id}_$idx.cgfe",
+                                name = DriveFormat.newObjectName(),
                                 file = tempFile,
                                 size = byteSize,
-                                meta = ObjectMeta.Caption("CG1M:${item.id}:$idx"),
+                                meta = ObjectMeta.Caption(encodedCaption),
                                 sha256 = sha256,
                             )
                             val stored = secondaryProvider.put(outgoing)
@@ -581,7 +608,7 @@ class MultiCopyService(
             val confirmed = ledger[item.id] ?: continue
             if (confirmed.isEmpty()) continue
             val byIndex = confirmed.associate { it.partIndex to it.size }
-            val expectedSizes = primaryParts(item).map { it.size }
+            val expectedSizes = MultiCopyPlan.mirrorParts(item).map { it.file.size }
             if (MultiCopyPlan.arePartsVerified(byIndex, expectedSizes)) count++
         }
         return count

@@ -195,6 +195,12 @@ class Prefs(context: Context) {
         recentSearches = listOf(clean) + recentSearches.filterNot { it.equals(clean, ignoreCase = true) }
     }
 
+    /** Full-app lock & stealth Locked Folder settings (iOS `Prefs.Key.appLockEnabled` / `hideLockedFolderEntry`). */
+    var appLockEnabled: Boolean by flag("appLockEnabled", false)
+    var hideLockedFolderEntry: Boolean by flag("hideLockedFolderEntry", false)
+    /** Offline Travel Mode: keep favorite cloud photos cached locally. */
+    var pinFavoritesOffline: Boolean by flag("travel.pinFavorites", false)
+
     /** Sign out: every setting back to its default, like a fresh install. */
     fun reset() = p.edit().clear().apply()
 

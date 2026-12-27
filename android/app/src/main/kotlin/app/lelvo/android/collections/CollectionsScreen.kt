@@ -243,10 +243,16 @@ fun CollectionsScreen(app: LelvoApp, onOpen: (CollectionPage) -> Unit, onSetting
                 }
             }
             if (hasBackup || PlusStore.OFFERED) item("utilities") {
+                val isPlus by app.plus.isPlus.collectAsState()
+                val hideLocked by produceState(app.prefs.hideLockedFolderEntry) {
+                    app.prefs.changes().collect { value = app.prefs.hideLockedFolderEntry }
+                }
                 Section("Utilities") {
                     if (PlusStore.OFFERED) {
-                        if (hasBackup) LinkRow("Locked folder", R.drawable.ic_lock, null, plus = true) { onOpen(CollectionPage.Locked) }
-                        LinkRow("Smart Cleanup", R.drawable.ic_auto_awesome, null, plus = true) { onOpen(CollectionPage.Duplicates) }
+                        if (hasBackup && !hideLocked) {
+                            LinkRow("Locked Folder", R.drawable.ic_lock, null, plus = !isPlus) { onOpen(CollectionPage.Locked) }
+                        }
+                        LinkRow("Smart Cleanup", R.drawable.ic_auto_awesome, null, plus = !isPlus) { onOpen(CollectionPage.Duplicates) }
                     }
                     if (hasBackup) LinkRow("Recently Deleted", R.drawable.ic_delete, trashed) { onOpen(CollectionPage.RecentlyDeleted) }
                 }

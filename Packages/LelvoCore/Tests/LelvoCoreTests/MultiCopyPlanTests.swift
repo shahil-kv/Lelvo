@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import LelvoCore
 
@@ -107,5 +108,74 @@ final class MultiCopyPlanTests: XCTestCase {
     func testSupportsAutomaticSecondCopyMatchesImplementedProviders() {
         XCTAssertTrue(MultiCopyPlan.supportsAutomaticSecondCopy(from: .telegram))
         XCTAssertFalse(MultiCopyPlan.supportsAutomaticSecondCopy(from: .drive))
+    }
+
+    func testMirroredPartsDecodeIntoRestorableLibraryItem() throws {
+        let keys = E2EKeys(master: CryptoKit.SymmetricKey(size: .bits256))
+        let itemId = UUID().uuidString.lowercased()
+        let origHash = String(repeating: "a", count: 64)
+        let pvHash = String(repeating: "b", count: 64)
+        let thumbHash = String(repeating: "c", count: 64)
+        var item = MediaItem(
+            id: itemId,
+            localIdentifier: "local-1",
+            sha256: origHash,
+            filename: "IMG_1001.HEIC",
+            kind: .livePhoto,
+            creationDate: Date(timeIntervalSince1970: 1_700_000_000),
+            latitude: 37.3349,
+            longitude: -122.0090,
+            pixelWidth: 4032,
+            pixelHeight: 3024,
+            fileSize: 3_500_000,
+            encrypted: true,
+            status: .backedUp
+        )
+        item.pairedVideoFilename = "IMG_1001.MOV"
+        item.pairedVideoSize = 1_200_000
+        item.cloudParts = [
+            "o": [
+                RemoteFile(messageId: 10, fileId: "f1", fileUniqueId: "u1", size: 2_000_000),
+                RemoteFile(messageId: 11, fileId: "f2", fileUniqueId: "u2", size: 1_500_512),
+            ],
+            "pv": [RemoteFile(messageId: 12, fileId: "f3", fileUniqueId: "u3", size: 1_200_256)],
+            "t": [RemoteFile(messageId: 13, fileId: "f4", fileUniqueId: "u4", size: 24_576)],
+        ]
+        item.roleHashes = ["o": origHash, "pv": pvHash, "t": thumbHash]
+        item.expectedParts = ["o": 2, "pv": 1, "t": 1]
+        item.albums = ["Trips"]
+        item.favorite = true
+
+        let plans = MultiCopyPlan.mirrorParts(for: item)
+        XCTAssertEqual(plans.count, 4)
+
+        // Simulate writing to Google Drive and scanning the Drive folder back with LibraryIndexer.
+        var scanned: [CloudMessage] = []
+        for (i, plan) in plans.enumerated() {
+            let encoded = try CaptionCodec.encode(plan.meta, captionKey: keys.captionKey)
+            XCTAssertTrue(encoded.hasPrefix(CaptionCodec.encryptedPrefix))
+            let decoded = try CaptionCodec.decode(encoded, captionKey: keys.captionKey)
+            scanned.append(CloudMessage(
+                messageId: Int64(100 + i),
+                meta: decoded,
+                fileId: "drive-file-\(i)",
+                uniqueId: "sha-\(i)",
+                size: plan.file.size,
+                objectRef: ObjectRef(provider: .drive, id: "drive-file-\(i)")
+            ))
+        }
+
+        let rebuilt = LibraryIndexer.build(scanned)
+        XCTAssertEqual(rebuilt.items.count, 1)
+        let restored = try XCTUnwrap(rebuilt.items.first)
+        XCTAssertEqual(restored.id, itemId)
+        XCTAssertEqual(restored.status, .backedUp)
+        XCTAssertEqual(restored.filename, "IMG_1001.HEIC")
+        XCTAssertEqual(restored.kind, .livePhoto)
+        XCTAssertEqual(restored.parts("o").count, 2)
+        XCTAssertEqual(restored.parts("pv").count, 1)
+        XCTAssertEqual(restored.parts("t").count, 1)
+        XCTAssertEqual(restored.albums, ["Trips"])
+        XCTAssertEqual(restored.favorite, true)
     }
 }

@@ -72,6 +72,8 @@ internal fun BackupOptionsScreen(app: LelvoApp, onAlbums: () -> Unit, onRulesCha
     var skipScreenRec by remember { mutableStateOf(prefs.skipScreenRecordings) }
     var skipMessaging by remember { mutableStateOf(prefs.skipMessagingFolders) }
     var quietHours by remember { mutableStateOf(prefs.quietHoursEnabled) }
+    var quietStart by remember { mutableStateOf(prefs.quietHoursStartHour) }
+    var quietEnd by remember { mutableStateOf(prefs.quietHoursEndHour) }
     var dateFrom by remember { mutableStateOf(prefs.dateFrom) }
     var wifi by remember { mutableStateOf(prefs.wifiOnly) }
     var charging by remember { mutableStateOf(prefs.chargingOnly) }
@@ -132,12 +134,16 @@ internal fun BackupOptionsScreen(app: LelvoApp, onAlbums: () -> Unit, onRulesCha
                 skipMessaging = on; prefs.skipMessagingFolders = on; onRulesChanged(false)
             }
         }
-        ToggleRow("Quiet hours (23:00–07:00)", "Pause background uploads during quiet hours.", quietHours) { on ->
+        ToggleRow("Quiet hours", "Pause background uploads during quiet hours.", quietHours) { on ->
             if (on && PlusStore.OFFERED && !isPlus) {
                 showPlusPaywall = true
             } else {
                 quietHours = on; prefs.quietHoursEnabled = on; onRulesChanged(true)
             }
+        }
+        if (quietHours) {
+            SettingRow("Pause from", "%02d:00".format(quietStart)) { picking = "quietStart" }
+            SettingRow("Resume at", "%02d:00".format(quietEnd)) { picking = "quietEnd" }
         }
 
         SectionDivider()
@@ -161,6 +167,12 @@ internal fun BackupOptionsScreen(app: LelvoApp, onAlbums: () -> Unit, onRulesCha
             "Play cloud videos", listOf(Prefs.VideoQuality.Automatic, Prefs.VideoQuality.Original).map { it to it.label },
             quality, { picking = null },
         ) { quality = it; prefs.videoQuality = it }
+        "quietStart" -> ChoiceDialog(
+            "Pause from", (0..23).map { it to "%02d:00".format(it) }, quietStart, { picking = null },
+        ) { quietStart = it; prefs.quietHoursStartHour = it; onRulesChanged(true) }
+        "quietEnd" -> ChoiceDialog(
+            "Resume at", (0..23).map { it to "%02d:00".format(it) }, quietEnd, { picking = null },
+        ) { quietEnd = it; prefs.quietHoursEndHour = it; onRulesChanged(true) }
         "date" -> {
             // The picker works in UTC days; the setting is the start of that day here.
             val state = rememberDatePickerState(

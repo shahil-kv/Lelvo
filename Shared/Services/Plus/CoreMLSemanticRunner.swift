@@ -18,6 +18,8 @@ final class CoreMLSemanticRunner: SemanticEmbeddingRunner, @unchecked Sendable {
     private let textOutputName: String
     private let imageSize: Int
     private let contextLength: Int
+    /// Optional CLIP BPE vocabulary (`token -> id`) loaded from a model bundle's `vocab.json` for real MobileCLIP2 accuracy.
+    private let vocabulary: [String: Int32]
 
     enum RunnerError: LocalizedError {
         case invalidModelLayout
@@ -33,12 +35,13 @@ final class CoreMLSemanticRunner: SemanticEmbeddingRunner, @unchecked Sendable {
         }
     }
 
-    /// Loads a compiled (`.mlmodelc`) or raw (`.mlpackage`) image+text CoreML model pair.
+    /// Loads a compiled (`.mlmodelc`) or raw (`.mlpackage`) image+text CoreML model pair, plus optional CLIP BPE `vocab.json`.
     init(
         modelId: String,
         dimensions: Int = SemanticVector.defaultDimensions,
         imageModelURL: URL,
         textModelURL: URL,
+        vocabularyURL: URL? = nil,
         imageSize: Int = 256,
         contextLength: Int = 77
     ) throws {
@@ -46,6 +49,13 @@ final class CoreMLSemanticRunner: SemanticEmbeddingRunner, @unchecked Sendable {
         self.dimensions = dimensions
         self.imageSize = imageSize
         self.contextLength = contextLength
+        if let vocabularyURL,
+           let data = try? Data(contentsOf: vocabularyURL),
+           let parsed = try? JSONDecoder().decode([String: Int32].self, from: data) {
+            self.vocabulary = parsed
+        } else {
+            self.vocabulary = [:]
+        }
 
         let config = MLModelConfiguration()
         config.computeUnits = .all
@@ -81,7 +91,7 @@ final class CoreMLSemanticRunner: SemanticEmbeddingRunner, @unchecked Sendable {
     }
 
     func encodeText(_ query: String) async throws -> [Float] {
-        let tokens = Self.simpleTokenize(query, contextLength: contextLength)
+        let tokens = tokenize(query, contextLength: contextLength)
         let input = try MLMultiArray(shape: [1, NSNumber(value: contextLength)], dataType: .int32)
         for i in 0..<contextLength {
             input[i] = NSNumber(value: tokens[i])
@@ -170,24 +180,55 @@ final class CoreMLSemanticRunner: SemanticEmbeddingRunner, @unchecked Sendable {
         return out
     }
 
-    /// Deterministic fallback tokenizer when a model bundle doesn't supply a custom BPE vocabulary file.
-    private static func simpleTokenize(_ text: String, contextLength: Int) -> [Int32] {
+    /// Encodes `text` using the model bundle's CLIP vocabulary (`vocab.json`) when present, with deterministic fallback.
+    private func tokenize(_ text: String, contextLength: Int) -> [Int32] {
         var tokens = [Int32](repeating: 0, count: contextLength)
         guard contextLength >= 2 else { return tokens }
-        tokens[0] = 49406 // CLIP <|startoftext|>
+        tokens[0] = vocabulary["<|startoftext|>"] ?? 49406
         let words = text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
         var cursor = 1
         for word in words {
             if cursor >= contextLength - 1 { break }
+            let w = String(word)
+            if let exact = vocabulary["\(w)</w>"] ?? vocabulary[w] {
+                tokens[cursor] = exact
+                cursor += 1
+                continue
+            }
+            if !vocabulary.isEmpty {
+                // Greedy longest-subword split against the CLIP BPE table.
+                var remaining = w
+                var matchedAny = false
+                while !remaining.isEmpty && cursor < contextLength - 1 {
+                    var found: (Int32, Int)? = nil
+                    for len in stride(from: remaining.count, through: 1, by: -1) {
+                        let prefix = String(remaining.prefix(len))
+                        let key = (len == remaining.count) ? "\(prefix)</w>" : prefix
+                        if let id = vocabulary[key] ?? vocabulary[prefix] {
+                            found = (id, len)
+                            break
+                        }
+                    }
+                    if let (id, len) = found {
+                        tokens[cursor] = id
+                        cursor += 1
+                        remaining = String(remaining.dropFirst(len))
+                        matchedAny = true
+                    } else {
+                        remaining = String(remaining.dropFirst())
+                    }
+                }
+                if matchedAny { continue }
+            }
             var hash: UInt32 = 2166136261
-            for b in word.utf8 {
+            for b in w.utf8 {
                 hash ^= UInt32(b)
                 hash = hash &* 16777619
             }
             tokens[cursor] = Int32((hash % 49000) + 256)
             cursor += 1
         }
-        tokens[min(cursor, contextLength - 1)] = 49407 // CLIP <|endoftext|>
+        tokens[min(cursor, contextLength - 1)] = vocabulary["<|endoftext|>"] ?? 49407
         return tokens
     }
 }

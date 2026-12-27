@@ -135,6 +135,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             beforeSend = { backup.waitForFlood() },
             isFreshSession = { library.usesTelegram && telegram.isFreshLoginSession },
         )
+        s3 = app.lelvo.data.S3ConnectionService(this)
         storage = app.lelvo.data.storage.ActiveStorage(
             td = telegram,
             files = files,
@@ -142,13 +143,14 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             library = library,
             pacer = pacer,
             drive = drive,
+            s3Provider = { s3.provider() },
             // Bug #9: one COUNT query; if the index can't say, assume it had items so an empty listing never wipes it.
             hadItems = { kotlinx.coroutines.runBlocking { runCatching { store.hasBackedUpOrTrashed() }.getOrDefault(true) } },
         )
         multiCopy = app.lelvo.data.MultiCopyService(this, library, store, plus, drive) { storage.current() }
+        backup.onUploaded = { multiCopy.triggerAutoMirrorIfNeeded() }
         semanticSearch = app.lelvo.data.SemanticSearchService(this, store, plus)
         shareLinks = app.lelvo.data.ShareLinkService(this, plus, drive)
-        s3 = app.lelvo.data.S3ConnectionService(this)
         scanner = LibraryScanner(files, library, store, telegram, storage).also { scanner ->
             scanner.onMetaApplied = {
                 kotlinx.coroutines.MainScope().launch(Dispatchers.IO) {

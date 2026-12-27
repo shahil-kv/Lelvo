@@ -128,6 +128,9 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
     var confirmSmart by remember { mutableStateOf<List<SmartCleanupService.Item>?>(null) }
     var previewVideo by remember { mutableStateOf<SmartCleanupService.Item?>(null) }
     var peekVideo by remember { mutableStateOf<SmartCleanupService.Item?>(null) }
+    var previewPhoto by remember { mutableStateOf<SmartCleanupService.Item?>(null) }
+    var screenshotLimit by remember { mutableIntStateOf(40) }
+    var videoLimit by remember { mutableIntStateOf(40) }
     val isPlus by app.plus.isPlus.collectAsState()
     var openPlus by remember { mutableStateOf(false) }
 
@@ -260,19 +263,20 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
                     headlineContent = { Text("Review with Plus") },
                     modifier = Modifier.clickable { openPlus = true },
                 ) else {
-                    val shownScreenshots = smart.screenshots.take(40)
+                    val shownScreenshots = smart.screenshots.take(screenshotLimit)
                     shownScreenshots.forEach { item ->
                         val on = item.localId in selectedSmart
                         ListItem(
                             leadingContent = {
                                 AsyncImage(
                                     PhoneThumbnail(item.uri),
-                                    contentDescription = null,
+                                    contentDescription = "Preview screenshot",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .clickable { previewPhoto = item },
                                 )
                             },
                             headlineContent = { Text(item.subtitle) },
@@ -287,8 +291,13 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
                             },
                         )
                     }
-                    if (smart.screenshots.size > 40) {
-                        Note("Showing 40 of ${smart.screenshots.size}. Delete some, then reopen to see more.")
+                    if (smart.screenshots.size > shownScreenshots.size) {
+                        TextButton(
+                            onClick = { screenshotLimit += 40 },
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        ) {
+                            Text("Show more (${smart.screenshots.size - shownScreenshots.size} left)")
+                        }
                     }
                     val chosenScreenshots = shownScreenshots.filter { it.localId in selectedSmart }
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -318,7 +327,7 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
                     headlineContent = { Text("Review with Plus") },
                     modifier = Modifier.clickable { openPlus = true },
                 ) else {
-                    val shownVideos = smart.largeVideos.take(40)
+                    val shownVideos = smart.largeVideos.take(videoLimit)
                     shownVideos.forEach { item ->
                         val on = item.localId in selectedSmart
                         ListItem(
@@ -368,8 +377,13 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
                             },
                         )
                     }
-                    if (smart.largeVideos.size > 40) {
-                        Note("Showing 40 of ${smart.largeVideos.size}. Delete some, then reopen to see more.")
+                    if (smart.largeVideos.size > shownVideos.size) {
+                        TextButton(
+                            onClick = { videoLimit += 40 },
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        ) {
+                            Text("Show more (${smart.largeVideos.size - shownVideos.size} left)")
+                        }
                     }
                     val chosenVideos = shownVideos.filter { it.localId in selectedSmart }
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -477,6 +491,44 @@ fun DuplicatesScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mod
                     }
                     Note("Photos taken moments apart that look almost the same. The suggested one to keep is marked Best. " +
                         "Photos on this phone go to the phone's trash; photos only in ${app.library.words.yourLibrary} go to Recently Deleted in Lelvo.")
+                }
+            }
+        }
+    }
+    previewPhoto?.let { item ->
+        val selectedNow = item.localId in selectedSmart
+        Dialog(
+            onDismissRequest = { previewPhoto = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = Color.Black,
+            ) {
+                Column(Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = { previewPhoto = null }) { Text("Done", color = Color.White) }
+                        TextButton(onClick = {
+                            selectedSmart = if (selectedNow) selectedSmart - item.localId else selectedSmart + item.localId
+                            previewPhoto = null
+                        }) {
+                            Text(if (selectedNow) "Keep" else "Select to delete", color = Color.White)
+                        }
+                    }
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        AsyncImage(
+                            model = item.uri,
+                            contentDescription = item.subtitle,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
             }
         }

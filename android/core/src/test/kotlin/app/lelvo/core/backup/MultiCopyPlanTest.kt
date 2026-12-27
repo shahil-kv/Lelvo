@@ -1,5 +1,13 @@
 package app.lelvo.core.backup
 
+import app.lelvo.core.crypto.E2EKeys
+import app.lelvo.core.format.CaptionCodec
+import app.lelvo.core.format.CloudMessage
+import app.lelvo.core.index.ItemKind
+import app.lelvo.core.index.ItemStatus
+import app.lelvo.core.index.LibraryIndexer
+import app.lelvo.core.index.LibraryItem
+import app.lelvo.core.index.RemoteFile
 import app.lelvo.core.onboarding.StorageKind
 import app.lelvo.core.storage.LibraryLocation
 import kotlin.test.Test
@@ -115,5 +123,74 @@ class MultiCopyPlanTest {
     fun supportsAutomaticSecondCopyMatchesImplementedProviders() {
         assertTrue(MultiCopyPlan.supportsAutomaticSecondCopy(StorageKind.Telegram))
         assertFalse(MultiCopyPlan.supportsAutomaticSecondCopy(StorageKind.OwnCloud))
+    }
+
+    @Test
+    fun mirroredPartsDecodeIntoRestorableLibraryItem() {
+        val keys = E2EKeys(ByteArray(32) { it.toByte() })
+        val itemId = "123e4567-e89b-12d3-a456-426614174000"
+        val origHash = "a".repeat(64)
+        val pvHash = "b".repeat(64)
+        val thumbHash = "c".repeat(64)
+        val item = LibraryItem(
+            id = itemId,
+            localId = "local-1",
+            sha256 = origHash,
+            filename = "IMG_1001.HEIC",
+            kind = ItemKind.LivePhoto,
+            createdAt = 1_700_000_000_000L,
+            latitude = 37.3349,
+            longitude = -122.0090,
+            width = 4032,
+            height = 3024,
+            fileSize = 3_500_000L,
+            status = ItemStatus.BackedUp,
+            favorite = true,
+            albums = listOf("Trips"),
+            parts = mapOf(
+                "o" to listOf(
+                    RemoteFile(10L, "f1", "u1", 2_000_000L),
+                    RemoteFile(11L, "f2", "u2", 1_500_512L),
+                ),
+                "pv" to listOf(RemoteFile(12L, "f3", "u3", 1_200_256L)),
+                "t" to listOf(RemoteFile(13L, "f4", "u4", 24_576L)),
+            ),
+            expectedParts = mapOf("o" to 2, "pv" to 1, "t" to 1),
+            encrypted = true,
+            roleHashes = mapOf("o" to origHash, "pv" to pvHash, "t" to thumbHash),
+            pairedVideoName = "IMG_1001.MOV",
+            pairedVideoSize = 1_200_000L,
+        )
+
+        val plans = MultiCopyPlan.mirrorParts(item)
+        assertEquals(4, plans.size)
+
+        val scanned = plans.mapIndexed { i, plan ->
+            val encoded = CaptionCodec.encode(plan.meta, keys.captionKey)
+            assertTrue(encoded.startsWith(CaptionCodec.ENCRYPTED_PREFIX))
+            val decoded = CaptionCodec.decode(encoded, keys.captionKey)
+            CloudMessage(
+                messageId = 100L + i,
+                meta = decoded,
+                fileId = "drive-file-$i",
+                uniqueId = "sha-$i",
+                size = plan.file.size,
+                provider = StorageKind.OwnCloud,
+                objectId = "drive-file-$i",
+            )
+        }
+
+        val rebuilt = LibraryIndexer.build(scanned)
+        assertEquals(1, rebuilt.items.size)
+        val restored = rebuilt.items.first()
+        assertEquals(itemId, restored.id)
+        assertEquals(ItemStatus.BackedUp, restored.status)
+        assertEquals("IMG_1001.HEIC", restored.filename)
+        assertEquals(ItemKind.LivePhoto, restored.kind)
+        assertEquals(2, restored.parts["o"]?.size)
+        assertEquals(1, restored.parts["pv"]?.size)
+        assertEquals(1, restored.parts["t"]?.size)
+        assertEquals(listOf("Trips"), restored.albums)
+        assertTrue(restored.favorite)
     }
 }

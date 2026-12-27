@@ -93,7 +93,7 @@ Every feature in `phase2_plus` MUST pass these checks before coding and before r
 
 ## 4. Resume Here (Live Development Status)
 
-- **Last updated:** 2026-12-26
+- **Last updated:** 2026-12-27
 - **Current Branch & Worktree:** `phase2_plus` at `/Users/shahil/Dev/Coding/Personal/Startup/Memvo-plus` (synced with `origin/main` @ `v1.5.7` / `a955ef2`).
 - **Active Step:** **Wave 1 (Steps 0–5), Wave 2 (Steps 6–9), and Wave 3 Core & Power Tools (Steps 10–12) Complete** — ready for device QA & shipping Plus (`1.6.0`)!
 - **Completed:**
@@ -130,9 +130,9 @@ Status: `[x]` shipped & verified · `[~]` partial code exists · `[ ]` not start
 | **7** | W2 | **Encrypted Share Links + Web Viewer + Trip Drop-Links** | *"Share original-quality albums privately without Google Photos (Drive/S3 only)."* | [x] | [x] | [x] | [x] | **Done** (`phase-7-sharing.md`) |
 | **8** | W2 | **BYO Power Clouds (S3 / R2 / B2 / Wasabi / MinIO)** | *"Use my Cloudflare R2, Backblaze B2, AWS S3, or MinIO bucket."* *(WebDAV/Dropbox/OneDrive deferred)* | [x] | [x] | [x] | [x] | **Done** (`phase-8-s3-storage.md`) |
 | **9** | W2 | **Mac Watch-Folder Backup + Selective Backup Rules** | *"Auto-backup DSLR RAW folders / SD cards; skip WhatsApp/Screenshots; quiet hours."* | [x] | [x] | [x] | [x] | **Core Rules + Mac Second Copy Done** |
-| **10** | W3 | **On-Device People & Pets (Layer 3 ML)** | *"Show every photo of Mom or my dog — 100% local, zero cloud spying."* | [x] | [x] | [x] | [x] | **Core Clustering + Overrides Done** (reuses `search_embeddings` + `SemanticModelManager`) |
-| **11** | W3 | **Offline Travel Mode (Pin Albums) + Rich Memories, Map Heatmap & Widgets** | *"Access favorite albums on flights; bring library alive with stories, map & widgets."* | [x] | [x] | [x] | [x] | **Core PinPlan & Insights Done** |
-| **12** | W3 | **Power Tools & Family (Safe Share EXIF Stripper, Recovery Key Drill, EXIF Editor, Family Plan)** | *"Strip GPS on share, prove recovery key works, share Plus with 5 family members."* | [x] | [x] | [x] | [x] | **Safe Share + Recovery Key Drill Done** |
+| **10** | W3 | **On-Device People & Pets (Layer 3 ML)** | *"Show every photo of Mom or my dog — 100% local, zero cloud spying."* | [x] | [x] | [x] | [x] | **Done** (persistent Vision face clusters + tap-to-view grid & lightbox) |
+| **11** | W3 | **Offline Travel Mode (Pin Albums) + Rich Memories, Map Heatmap & Widgets** | *"Access favorite albums on flights; bring library alive with stories, map & widgets."* | [x] | [x] | [x] | [x] | **Done** (Library Insights + Offline Travel Mode UI on Apple & Android) |
+| **12** | W3 | **Power Tools & Family (Safe Share EXIF Stripper, Recovery Key Drill, EXIF Editor, Family Plan)** | *"Strip GPS on share, prove recovery key works, share Plus with 5 family members."* | [x] | [x] | [x] | [x] | **Done** (Safe Share, Recovery Drill, Place Search + Date Picker EXIF Editor) |
 
 ---
 
@@ -216,6 +216,17 @@ Status: `[x]` shipped & verified · `[~]` partial code exists · `[ ]` not start
 
 ## 7. Session Log
 
+- **2026-12-27 (Round 2 — Full 10/10 Deep Upgrade Across Phases 1–12):**
+  - **Phase 1 (True Restorable Multi-Copy + Auto-Mirroring):** Added `MirrorPartPlan` + `MultiCopyPlan.mirrorParts(...)` in Swift & Kotlin (`MultiCopyPlan.swift`, `MultiCopyPlan.kt`) with round-trip `CaptionCodec` → `LibraryIndexer.build` restore tests (`MultiCopyPlanTests.swift`, `MultiCopyPlanTest.kt`). Upgraded Apple & Android `MultiCopyService` to write standard Format-1 encrypted captions (`CG1E:`) + opaque names instead of `CG1M:` placeholders, and wired automatic post-backup mirroring (`triggerAutoMirrorIfNeeded`) into `BackupEngine` on both platforms.
+  - **Phase 3 (Android Full App Lock + Hide Locked Folder):** Added `appLockEnabled`, `hideLockedFolderEntry`, and `pinFavoritesOffline` prefs, new `LockedFolderSettingsScreen.kt` (confirm screen lock before enabling, Hide Locked Folder toggle, Open Locked Folder), Settings Privacy entry, Collections stealth hide, and `MainActivity.kt` full-app lock overlay with `FLAG_SECURE`, `onStop()` re-lock, `KeyguardManager` auto-prompt, and safe bypass when no device screen lock is set.
+  - **Phase 4 & 9 (Smart Cleanup Lightbox/Pagination & Android Quiet Hours):** Added tap-to-preview photo lightbox (`SmartPhotoPreviewSheet` on Apple, full-screen `Dialog` on Android) + `"Show more"` pagination for Screenshots/Low Quality/Large Videos, and custom `Pause from` / `Resume at` hour pickers in Android `BackupOptionsScreen.kt`.
+  - **Phase 6 (CLIP BPE Tokenizer):** Added optional `vocab.json` CLIP BPE vocabulary loading with greedy longest-subword tokenization and deterministic fallback in `CoreMLSemanticRunner.swift`.
+  - **Phase 7 (Real Browser Share Link Proxy + Video & Lightbox):** Added stateless zero-knowledge `/s/blob/<driveFileId>` ciphertext byte-proxy and `/s/d/*` rewrite in `website-worker.js`, and upgraded `website/s/index.html` to fetch via `/s/blob/`, play videos inline (`<video controls playsinline>`), show click-to-zoom photo lightbox, and render filenames XSS-safely (`textContent`).
+  - **Phase 8 (Android `S3Provider`):** Implemented full Android `S3Provider.kt` (`put`/`list`/`read`/`download`/`describe`/`describeAll`/`delete`/`readHeader`/`writeHeader`/`removeLibrary` + `S3Signer.parseListObjectsV2`) with `S3ProviderTest.kt`, and wired `s3.provider()` into `S3ConnectionService`, `ActiveStorage`, and `LelvoApp`.
+  - **Phase 10 (People & Pets Persistence + Photo Grid):** Added off-main `people-faces.json` persistence + incremental scan skipping in `PeopleStore.swift` (`DetectedFace: Codable`), and added `PersonDetailView` (3-column photo grid + full-screen `PersonPhotoLightbox` + Rename/Hide menu) in `PeopleView.swift`.
+  - **Phase 11 (Library Insights & Offline Travel Mode UI):** Created `LibraryInsightsView.swift` (Apple) and `LibraryInsightsScreen.kt` (Android) with library totals, year breakdown bars, geotagging stats, and Offline Travel Mode favorite pinning toggle, wired into Settings on both platforms.
+  - **Phase 12 (Place Search & Native Date Picker):** Added `MKLocalSearch` place-name search to Apple `EditMetadataSheet.swift` and native Material 3 `DatePickerDialog` + `Geocoder` place search to Android `EditMetadataDialog.kt`.
+  - **Verified:** `node --check website-worker.js`, Swift Core tests (`Scripts/build.sh test`), macOS (`Scripts/build.sh mac`), iOS (`Scripts/build.sh ios`), and Android (`./gradlew :core:test :data:testDebugUnitTest :app:assembleDebug`) all pass with zero warnings in touched files.
 - **2026-12-27 (Full Phase 0–12 Production Audit & Hardening across Core, iOS, macOS & Android):**
   - **Phase 0 (Plus Billing & Paywall):** Real StoreKit 2 intro-offer eligibility (`isEligibleForIntroOffer`) & trial duration, active member view with renewal info & native Manage Subscription (iOS `.manageSubscriptionsSheet`, macOS App Store link, Android Play SKU link), dynamic localized savings & monthly equivalents (removed all hardcoded USD fallbacks & `"SAVE 44%"`), Play Billing 8.x trial-offer selection + `acknowledgePurchase` retry, foreground entitlement refresh on iOS/macOS/Android, dead Lifetime SKU cleanup, accurate `PlusFeature` paywall contexts across all screens, and plain zero-jargon copy.
   - **Phase 1 (Multi-Copy Backup & Verification):** Strict per-part index + byte-size verification (`MultiCopyPlan.arePartsVerified` + tests), Free Up Space `delete(_:)` double-check on Apple, off-main JSON ledger IO, library-switch reload hooks on Android & Apple, honest provider gating (`supportsAutomaticSecondCopy`) removing broken non-Telegram mirror button, S3 primary display fix, immediate mirroring after Drive connect, empty-ledger reachability check, rate-limit state transitions, live progress bars, and plain copy.

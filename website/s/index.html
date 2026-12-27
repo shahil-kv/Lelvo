@@ -21,7 +21,7 @@
         --border: rgba(0, 0, 0, 0.08);
         --text: #111118;
         --muted: #5d5d6b;
-        --accent: #6d28d9;
+        --accent: #4e01f1;
       }
     }
     * { box-sizing: border-box; }
@@ -40,6 +40,7 @@
       justify-content: space-between;
       align-items: center;
       gap: 12px;
+      flex-wrap: wrap;
     }
     .brand { font-weight: 700; letter-spacing: -0.02em; font-size: 18px; }
     .pill {
@@ -63,8 +64,8 @@
     .meta { color: var(--muted); font-size: 14px; margin-bottom: 20px; }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-      gap: 12px;
+      grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+      gap: 14px;
     }
     .card {
       background: var(--surface);
@@ -74,13 +75,14 @@
       display: flex;
       flex-direction: column;
     }
-    .card img {
+    .card img, .card video {
       width: 100%;
       aspect-ratio: 1 / 1;
       object-fit: cover;
       background: #1c1c26;
       display: block;
     }
+    .card img { cursor: zoom-in; }
     .card-foot {
       padding: 10px 12px;
       display: flex;
@@ -105,6 +107,37 @@
       font-weight: 600;
       cursor: pointer;
       text-decoration: none;
+      flex-shrink: 0;
+    }
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.92);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      z-index: 1000;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img {
+      max-width: 96vw;
+      max-height: 92vh;
+      object-fit: contain;
+      border-radius: 8px;
+    }
+    .lightbox-close {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      background: rgba(255, 255, 255, 0.16);
+      color: #fff;
+      border: none;
+      border-radius: 999px;
+      width: 38px;
+      height: 38px;
+      font-size: 20px;
+      cursor: pointer;
     }
   </style>
 </head>
@@ -116,11 +149,28 @@
   <main id="app">
     <div class="status" id="status">Decrypting share link locally…</div>
   </main>
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true">
+    <button class="lightbox-close" id="lightbox-close" aria-label="Close">×</button>
+    <img id="lightbox-img" alt="" />
+  </div>
 
   <script>
     (async () => {
       const app = document.getElementById("app");
-      const setStatus = (msg) => { app.innerHTML = `<div class="status">${msg}</div>`; };
+      const lightbox = document.getElementById("lightbox");
+      const lightboxImg = document.getElementById("lightbox-img");
+      const closeLightbox = () => { lightbox.classList.remove("open"); lightboxImg.src = ""; };
+      document.getElementById("lightbox-close").addEventListener("click", closeLightbox);
+      lightbox.addEventListener("click", (e) => { if (e.target === lightbox) closeLightbox(); });
+      document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeLightbox(); });
+
+      const setStatus = (msg) => {
+        app.innerHTML = "";
+        const box = document.createElement("div");
+        box.className = "status";
+        box.textContent = msg;
+        app.append(box);
+      };
 
       function base64UrlToBytes(str) {
         const pad = str.length % 4 === 0 ? "" : "=".repeat(4 - (str.length % 4));
@@ -139,14 +189,15 @@
         return crypto.subtle.decrypt({ name: "AES-GCM", iv: nonce, additionalData: aad }, cryptoKey, ciphertext);
       }
 
-      function driveDownloadUrl(fileId) {
-        return `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`;
+      // Same-origin stateless byte-proxy avoids Drive CORS errors while #key stays strictly inside the browser.
+      function blobUrl(fileId) {
+        return `/s/blob/${encodeURIComponent(fileId)}`;
       }
 
       try {
         const fragment = (window.location.hash || "").replace(/^#/, "").trim();
         const parts = window.location.pathname.split("/").filter(Boolean);
-        // Expected: /s/<host>/<manifestObjectId>
+        // Expected: /s/d/<manifestObjectId>#<base64urlKey>
         if (!fragment || parts.length < 3 || parts[0] !== "s" || parts[1] !== "d") {
           setStatus("This share link is incomplete or missing its decryption key.");
           return;
@@ -154,12 +205,12 @@
         const manifestId = parts[2];
         const rawKey = base64UrlToBytes(fragment);
         if (rawKey.length !== 32) {
-          setStatus("Invalid decryption key in link fragment.");
+          setStatus("Invalid decryption key in link.");
           return;
         }
         const cryptoKey = await crypto.subtle.importKey("raw", rawKey, { name: "AES-GCM" }, false, ["decrypt"]);
 
-        const res = await fetch(driveDownloadUrl(manifestId));
+        const res = await fetch(blobUrl(manifestId));
         if (!res.ok) {
           setStatus("This share link was revoked or is no longer available.");
           return;
@@ -178,7 +229,7 @@
         h1.textContent = manifest.title || "Shared Photos";
         const meta = document.createElement("div");
         meta.className = "meta";
-        meta.textContent = `${manifest.items.length} ${manifest.items.length === 1 ? "item" : "items"} · Decrypted privately on this device`;
+        meta.textContent = `${manifest.items.length} ${manifest.items.length === 1 ? "item" : "items"} · Decrypted privately in this browser`;
         const grid = document.createElement("div");
         grid.className = "grid";
         app.append(h1, meta, grid);
@@ -186,39 +237,55 @@
         for (const item of manifest.items) {
           const card = document.createElement("div");
           card.className = "card";
-          const img = document.createElement("img");
-          img.alt = item.name;
+          const isVideo = (item.mime || "").toLowerCase().startsWith("video/");
+          const mediaEl = document.createElement(isVideo ? "video" : "img");
+          if (isVideo) {
+            mediaEl.controls = true;
+            mediaEl.playsInline = true;
+          } else {
+            mediaEl.alt = item.name || "Shared photo";
+          }
           const foot = document.createElement("div");
           foot.className = "card-foot";
           const nameEl = document.createElement("span");
           nameEl.className = "card-name";
-          nameEl.textContent = item.name;
+          nameEl.textContent = item.name || "Photo";
           foot.append(nameEl);
-          card.append(img, foot);
+          card.append(mediaEl, foot);
           grid.append(card);
 
           try {
-            const blobRes = await fetch(driveDownloadUrl(item.objectId));
-            if (!blobRes.ok) continue;
+            const blobRes = await fetch(blobUrl(item.objectId));
+            if (!blobRes.ok) {
+              nameEl.textContent = `${item.name || "Item"} (unavailable)`;
+              continue;
+            }
             const encBuf = new Uint8Array(await blobRes.arrayBuffer());
             const plainBuf = await decryptAesGcm(encBuf, cryptoKey, `lelvo-share-v1:${item.id}`);
             const blob = new Blob([plainBuf], { type: item.mime || "application/octet-stream" });
             const objUrl = URL.createObjectURL(blob);
-            img.src = objUrl;
+            mediaEl.src = objUrl;
+            if (!isVideo) {
+              mediaEl.addEventListener("click", () => {
+                lightboxImg.src = objUrl;
+                lightboxImg.alt = item.name || "Shared photo";
+                lightbox.classList.add("open");
+              });
+            }
             if (manifest.allowDownload) {
               const dl = document.createElement("a");
               dl.className = "btn";
               dl.href = objUrl;
-              dl.download = item.name;
+              dl.download = item.name || "photo";
               dl.textContent = "Download";
               foot.append(dl);
             }
           } catch (_) {
-            nameEl.textContent = `${item.name} (couldn't decrypt)`;
+            nameEl.textContent = `${item.name || "Item"} (couldn't decrypt)`;
           }
         }
       } catch (_) {
-        setStatus("Couldn't decrypt this share link. Check that the full URL including #key was copied.");
+        setStatus("Couldn't decrypt this share link. Check that the full URL including the key was copied.");
       }
     })();
   </script>
