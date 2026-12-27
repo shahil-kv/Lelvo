@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -46,11 +46,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -62,6 +64,7 @@ import app.lelvo.android.R
 import app.lelvo.android.brand.StaticMark
 import app.lelvo.android.ui.PlusBadge
 import app.lelvo.android.ui.theme.Lelvo
+import app.lelvo.android.ui.theme.tabular
 import app.lelvo.data.PlusFeature
 import app.lelvo.data.PlusOffer
 import app.lelvo.data.PlusStore
@@ -71,7 +74,12 @@ import app.lelvo.data.PlusStore
 @Composable
 fun PlusSettingsScreen(app: LelvoApp, onBack: () -> Unit) {
     val isPlus by app.plus.isPlus.collectAsState()
+    val offers by app.plus.offers.collectAsState()
     var selectedPlanId by remember { mutableStateOf(PlusStore.YEARLY_ID) }
+
+    LaunchedEffect(offers) {
+        selectedPlanId = PlusStore.reconciledSelection(selectedPlanId, offers.map { it.productId })
+    }
 
     Scaffold(
         topBar = {
@@ -93,7 +101,9 @@ fun PlusSettingsScreen(app: LelvoApp, onBack: () -> Unit) {
             contextFeature = null,
             selectedPlanId = selectedPlanId,
             onSelectPlan = { selectedPlanId = it },
+            autoDismissOnUnlock = false,
             onUnlocked = {},
+            onClose = null,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(pad)
@@ -113,10 +123,16 @@ fun PlusPaywallSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val isPlus by app.plus.isPlus.collectAsState()
+    val busy by app.plus.busy.collectAsState()
+    val offers by app.plus.offers.collectAsState()
     var selectedPlanId by remember { mutableStateOf(PlusStore.YEARLY_ID) }
 
+    LaunchedEffect(offers) {
+        selectedPlanId = PlusStore.reconciledSelection(selectedPlanId, offers.map { it.productId })
+    }
+
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!busy) onDismiss() },
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
@@ -126,7 +142,9 @@ fun PlusPaywallSheet(
                 contextFeature = feature,
                 selectedPlanId = selectedPlanId,
                 onSelectPlan = { selectedPlanId = it },
+                autoDismissOnUnlock = true,
                 onUnlocked = onDismiss,
+                onClose = { if (!busy) onDismiss() },
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
@@ -141,12 +159,21 @@ fun PlusPaywallSheet(
     }
 }
 
-private data class BenefitRowModel(
-    val icon: Int,
-    val title: String,
-    val detail: String,
-    val feature: PlusFeature,
-)
+private fun featureIconRes(feature: PlusFeature): Int = when (feature) {
+    PlusFeature.MultiCopy -> R.drawable.ic_cloud_done
+    PlusFeature.MultipleLibraries -> R.drawable.ic_library_add
+    PlusFeature.LockedFolder -> R.drawable.ic_lock
+    PlusFeature.SmartSearch -> R.drawable.ic_search
+    PlusFeature.SmartCleanup -> R.drawable.ic_auto_awesome
+    PlusFeature.MemoriesThemes -> R.drawable.ic_photo_library
+    PlusFeature.FolderBackup -> R.drawable.ic_folder
+    PlusFeature.EncryptedSharing -> R.drawable.ic_send
+    PlusFeature.S3Storage -> R.drawable.ic_dns
+    PlusFeature.SelectiveBackup -> R.drawable.ic_tune
+    PlusFeature.People -> R.drawable.ic_account_circle
+    PlusFeature.MetadataEditor -> R.drawable.ic_edit
+    PlusFeature.OfflineTravel -> R.drawable.ic_favorite
+}
 
 @Composable
 private fun PlusPaywallBody(
@@ -154,11 +181,14 @@ private fun PlusPaywallBody(
     contextFeature: PlusFeature?,
     selectedPlanId: String,
     onSelectPlan: (String) -> Unit,
+    autoDismissOnUnlock: Boolean,
     onUnlocked: () -> Unit,
+    onClose: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val isPlus by app.plus.isPlus.collectAsState()
     val activeProductId by app.plus.activeProductId.collectAsState()
+    val isAutoRenewing by app.plus.isAutoRenewing.collectAsState()
     val offers by app.plus.offers.collectAsState()
     val productsLoaded by app.plus.productsLoaded.collectAsState()
     val productsLoadFailed by app.plus.productsLoadFailed.collectAsState()
@@ -173,41 +203,23 @@ private fun PlusPaywallBody(
         app.plus.startConnection()
     }
 
-    LaunchedEffect(isPlus) {
-        if (isPlus && contextFeature != null) onUnlocked()
+    LaunchedEffect(isPlus, autoDismissOnUnlock) {
+        if (isPlus && autoDismissOnUnlock) onUnlocked()
     }
 
     val benefits = remember(contextFeature) {
-        val base = listOf(
-            BenefitRowModel(
-                R.drawable.ic_cloud_done,
-                "Second cloud copy",
-                "Back up to two providers and repair missing files",
-                PlusFeature.MultiCopy,
-            ),
-            BenefitRowModel(
-                R.drawable.ic_lock,
-                "Locked Folder & App Lock",
-                "Keep private photos behind your screen lock",
-                PlusFeature.LockedFolder,
-            ),
-            BenefitRowModel(
-                R.drawable.ic_search,
-                "Search text & scenes",
-                "Find receipts, documents and objects on this phone",
-                PlusFeature.SmartSearch,
-            ),
-            BenefitRowModel(
-                R.drawable.ic_auto_awesome,
-                "Cleanup & separate libraries",
-                "Clear similar shots and keep separate libraries",
-                PlusFeature.SmartCleanup,
-            ),
+        val defaults = listOf(
+            PlusFeature.MultiCopy,
+            PlusFeature.LockedFolder,
+            PlusFeature.SmartSearch,
+            PlusFeature.SmartCleanup,
         )
-        if (contextFeature == null) base
-        else {
-            val match = base.firstOrNull { it.feature == contextFeature }
-            if (match == null) base else listOf(match) + base.filterNot { it == match }
+        if (contextFeature == null) defaults
+        else if (contextFeature in defaults) {
+            listOf(contextFeature) + defaults.filterNot { it == contextFeature }
+        } else {
+            // Highlight the exact feature the user just tapped, alongside the top 3 core highlights.
+            listOf(contextFeature) + defaults.take(3)
         }
     }
 
@@ -220,7 +232,23 @@ private fun PlusPaywallBody(
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
         ) {
+            if (onClose != null) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    IconButton(
+                        onClick = onClose,
+                        enabled = !busy,
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.ic_close),
+                            contentDescription = "Close",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = palette.accentSoft,
@@ -233,9 +261,12 @@ private fun PlusPaywallBody(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.semantics(mergeDescendants = true) {
+                    contentDescription = "Lelvo Plus"
+                },
             ) {
                 Text(
-                    "Lelvo Plus",
+                    "Lelvo",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -265,6 +296,18 @@ private fun PlusPaywallBody(
 
         if (isPlus) {
             val plan = app.plus.activePlanLabel()
+            val planStatus = when {
+                activeProductId != null && isAutoRenewing == true ->
+                    "Renews automatically · Managed in Google Play."
+                activeProductId != null && isAutoRenewing == false ->
+                    "Cancelled · Active until the end of this billing period."
+                activeProductId != null ->
+                    "Managed through Google Play."
+                BuildConfig.DEBUG && app.plus.debugUnlocked ->
+                    "Unlocked locally for testing."
+                else ->
+                    "Active on this Google account."
+            }
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = palette.surfaceContainer,
@@ -289,11 +332,7 @@ private fun PlusPaywallBody(
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                if (activeProductId != null) {
-                                    "Managed through Google Play."
-                                } else {
-                                    "Unlocked locally for testing."
-                                },
+                                planStatus,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -311,7 +350,7 @@ private fun PlusPaywallBody(
                                         )
                                     }
                                 }
-                                .padding(vertical = 4.dp),
+                                .padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
@@ -344,8 +383,8 @@ private fun PlusPaywallBody(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            benefits.forEach { item ->
-                val isContext = !isPlus && contextFeature == item.feature
+            benefits.forEach { feature ->
+                val isContext = !isPlus && contextFeature == feature
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -359,15 +398,15 @@ private fun PlusPaywallBody(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            painterResource(item.icon),
+                            painterResource(featureIconRes(feature)),
                             contentDescription = null,
                             tint = if (isContext) MaterialTheme.colorScheme.onPrimary else palette.accent,
                             modifier = Modifier.size(18.dp),
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Text(item.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(feature.benefitTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(feature.benefitDetail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (isPlus) {
                         Icon(
@@ -385,16 +424,23 @@ private fun PlusPaywallBody(
         if (!isPlus) {
             val yearly = offers.firstOrNull { it.productId == PlusStore.YEARLY_ID }
             val monthly = offers.firstOrNull { it.productId == PlusStore.MONTHLY_ID }
+            val yearlyAvailable = yearly != null || !productsLoaded || offers.isEmpty()
+            val monthlyAvailable = monthly != null || !productsLoaded || offers.isEmpty()
             val savingsPct = when {
                 yearly != null && monthly != null ->
                     PlusStore.savingsPercent(yearly.priceAmountMicros, monthly.priceAmountMicros)
-                BuildConfig.DEBUG && productsLoaded -> 44
+                BuildConfig.DEBUG && productsLoaded && offers.isEmpty() -> 44
                 else -> null
             }
             val yearlyPerMonth = yearly?.let {
                 PlusStore.formatMonthlyEquivalent(it.priceAmountMicros, it.priceCurrencyCode)
             }
-            val yearlySubtitle = buildYearlySubtitle(yearly, yearlyPerMonth)
+            val yearlySubtitle = if (!yearlyAvailable) {
+                "Currently unavailable"
+            } else {
+                buildYearlySubtitle(yearly, yearlyPerMonth)
+            }
+            val monthlySubtitle = if (monthlyAvailable) "Billed monthly" else "Currently unavailable"
             val fallbackMissing = if (productsLoadFailed) "—" else "…"
 
             Column(
@@ -403,20 +449,32 @@ private fun PlusPaywallBody(
             ) {
                 PlanRow(
                     title = "Yearly",
-                    badge = savingsPct?.let { "Save $it%" },
+                    badge = if (yearlyAvailable) savingsPct?.let { "Save $it%" } else null,
                     subtitle = yearlySubtitle,
-                    price = yearly?.formattedPrice ?: if (BuildConfig.DEBUG && productsLoaded) "$19.99" else fallbackMissing,
+                    price = when {
+                        yearly != null -> yearly.formattedPrice
+                        !yearlyAvailable -> "—"
+                        BuildConfig.DEBUG && productsLoaded -> "$19.99"
+                        else -> fallbackMissing
+                    },
                     unit = "/year",
-                    selected = selectedPlanId == PlusStore.YEARLY_ID,
+                    available = yearlyAvailable,
+                    selected = selectedPlanId == PlusStore.YEARLY_ID && yearlyAvailable,
                     onClick = { onSelectPlan(PlusStore.YEARLY_ID) },
                 )
                 PlanRow(
                     title = "Monthly",
                     badge = null,
-                    subtitle = "Billed monthly",
-                    price = monthly?.formattedPrice ?: if (BuildConfig.DEBUG && productsLoaded) "$2.99" else fallbackMissing,
+                    subtitle = monthlySubtitle,
+                    price = when {
+                        monthly != null -> monthly.formattedPrice
+                        !monthlyAvailable -> "—"
+                        BuildConfig.DEBUG && productsLoaded -> "$2.99"
+                        else -> fallbackMissing
+                    },
                     unit = "/mo",
-                    selected = selectedPlanId == PlusStore.MONTHLY_ID,
+                    available = monthlyAvailable,
+                    selected = selectedPlanId == PlusStore.MONTHLY_ID && monthlyAvailable,
                     onClick = { onSelectPlan(PlusStore.MONTHLY_ID) },
                 )
             }
@@ -511,7 +569,7 @@ private fun PlusPaywallBody(
                     icon = R.drawable.ic_lock,
                 ) { enabled ->
                     app.plus.debugUnlocked = enabled
-                    if (enabled) onUnlocked()
+                    if (enabled && autoDismissOnUnlock) onUnlocked()
                 }
             }
         }
@@ -520,8 +578,7 @@ private fun PlusPaywallBody(
 
 private fun buildYearlySubtitle(yearly: PlusOffer?, perMonth: String?): String {
     if (yearly != null && yearly.hasFreeTrial) {
-        val days = yearly.trialDays ?: 7
-        val trialLabel = if (days == 1) "1 day" else "$days days"
+        val trialLabel = yearly.trialDurationText ?: "7 days"
         return if (perMonth != null) "$trialLabel free, then $perMonth/mo" else "$trialLabel free trial"
     }
     if (perMonth != null) return "$perMonth/mo, billed yearly"
@@ -535,6 +592,7 @@ private fun PlanRow(
     subtitle: String,
     price: String,
     unit: String,
+    available: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
@@ -548,9 +606,10 @@ private fun PlanRow(
         ),
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (available) 1f else 0.55f)
             .clip(RoundedCornerShape(16.dp))
             .semantics { this.selected = selected }
-            .clickable(role = Role.RadioButton, onClick = onClick),
+            .clickable(enabled = available, role = Role.RadioButton, onClick = onClick),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 15.dp, vertical = 14.dp),
@@ -596,8 +655,10 @@ private fun PlanRow(
             }
 
             Column(horizontalAlignment = Alignment.End) {
-                Text(price, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text(unit, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(price, style = MaterialTheme.typography.titleMedium.tabular(), fontWeight = FontWeight.Bold)
+                if (available) {
+                    Text(unit, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }
@@ -618,19 +679,21 @@ private fun StickyPlusCtaBar(
     val activity = context.findActivity()
     val yearly = offers.firstOrNull { it.productId == PlusStore.YEARLY_ID }
     val monthly = offers.firstOrNull { it.productId == PlusStore.MONTHLY_ID }
+    // Never substitute a different SKU than the selected plan.
     val selectedOffer: PlusOffer? = when (selectedPlanId) {
-        PlusStore.YEARLY_ID -> yearly ?: offers.firstOrNull()
-        PlusStore.MONTHLY_ID -> monthly ?: offers.firstOrNull()
-        else -> yearly ?: offers.firstOrNull()
+        PlusStore.YEARLY_ID -> yearly
+        PlusStore.MONTHLY_ID -> monthly
+        else -> null
     }
+    val canRetryLoad = productsLoadFailed && offers.isEmpty()
+    val ctaEnabled = !busy && (selectedOffer != null || canRetryLoad)
 
     val ctaMain = when {
         busy -> "Working…"
         !productsLoaded && selectedOffer == null -> "Loading prices…"
-        productsLoadFailed && selectedOffer == null -> "Try again"
+        canRetryLoad -> "Try again"
         selectedPlanId == PlusStore.YEARLY_ID && yearly?.hasFreeTrial == true -> {
-            val days = yearly.trialDays ?: 7
-            val trialLabel = if (days == 1) "1-day" else "$days-day"
+            val trialLabel = yearly.trialCtaLabel ?: "7-day"
             "Start $trialLabel free trial"
         }
         selectedPlanId == PlusStore.YEARLY_ID -> "Continue with Yearly"
@@ -638,23 +701,22 @@ private fun StickyPlusCtaBar(
     }
 
     val ctaNote = when {
-        productsLoadFailed && selectedOffer == null -> "Prices load from Google Play when you're online."
+        canRetryLoad -> "Prices load from Google Play when you're online."
         selectedPlanId == PlusStore.YEARLY_ID -> {
-            val price = yearly?.formattedPrice ?: if (BuildConfig.DEBUG && productsLoaded) "$19.99" else null
+            val price = yearly?.formattedPrice ?: if (BuildConfig.DEBUG && productsLoaded && offers.isEmpty()) "$19.99" else null
             if (yearly?.hasFreeTrial == true) {
-                val days = yearly.trialDays ?: 7
-                val trialLabel = if (days == 1) "1 day" else "$days days"
-                if (price != null) "$trialLabel free, then $price/year · Cancel anytime in Google Play"
-                else "$trialLabel free · Cancel anytime in Google Play"
+                val trialLabel = yearly.trialDurationText ?: "7 days"
+                if (price != null) "$trialLabel free, then $price/year · Renews automatically · Cancel anytime in Google Play"
+                else "$trialLabel free · Renews automatically · Cancel anytime in Google Play"
             } else {
-                if (price != null) "$price/year · Renews automatically · Cancel anytime"
+                if (price != null) "$price/year · Renews automatically · Cancel anytime in Google Play"
                 else "Renews automatically · Cancel anytime in Google Play"
             }
         }
         else -> {
-            val price = monthly?.formattedPrice ?: if (BuildConfig.DEBUG && productsLoaded) "$2.99" else null
-            if (price != null) "$price/month · Renews automatically · Cancel anytime"
-            else "Renews automatically · Cancel anytime in Google Play"
+            val price = monthly?.formattedPrice ?: if (BuildConfig.DEBUG && productsLoaded && offers.isEmpty()) "$2.99" else null
+            if (price != null) "$price/month · Renews automatically every month · Cancel anytime in Google Play"
+            else "Renews automatically every month · Cancel anytime in Google Play"
         }
     }
 
@@ -678,11 +740,11 @@ private fun StickyPlusCtaBar(
                     onClick = {
                         if (activity != null && selectedOffer != null) {
                             app.plus.launchPurchase(activity, selectedOffer)
-                        } else {
+                        } else if (canRetryLoad) {
                             app.plus.startConnection()
                         }
                     },
-                    enabled = !busy,
+                    enabled = ctaEnabled,
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
@@ -690,15 +752,19 @@ private fun StickyPlusCtaBar(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp),
+                        .heightIn(min = 50.dp),
                 ) {
-                    if (busy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                    } else {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (busy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                        }
                         Text(ctaMain, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     }
                 }

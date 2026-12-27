@@ -1,0 +1,85 @@
+import Foundation
+
+/// Pure cross-platform rules for Lelvo Plus SKUs, savings math, trial copy, and entitlement precedence.
+/// Kept in `LelvoCore` so StoreKit and Play Billing share identical behavior and unit-test coverage.
+public enum PlusBilling: Sendable {
+    public static let yearlyId = "lelvo_plus_yearly"
+    public static let monthlyId = "lelvo_plus_monthly"
+    public static let productIds: Set<String> = [yearlyId, monthlyId]
+
+    public enum TrialUnit: Sendable, Equatable {
+        case day, week, month, year
+    }
+
+    public static func offerSortOrder(_ productId: String) -> Int {
+        switch productId {
+        case yearlyId: return 0
+        case monthlyId: return 1
+        default: return 2
+        }
+    }
+
+    /// Prefers Yearly over Monthly if multiple active entitlements are present; ignores unknown IDs.
+    public static func resolveActiveProduct(_ productIds: [String]) -> String? {
+        let valid = productIds.filter { self.productIds.contains($0) }
+        if valid.contains(yearlyId) { return yearlyId }
+        if valid.contains(monthlyId) { return monthlyId }
+        return nil
+    }
+
+    public static func planLabel(productId: String?, debugUnlocked: Bool) -> String? {
+        switch productId {
+        case yearlyId: return "Yearly"
+        case monthlyId: return "Monthly"
+        default: return debugUnlocked ? "Debug" : nil
+        }
+    }
+
+    /// Dynamic percentage saved by choosing Yearly over 12 Monthly payments (rounded, only when >= 5%).
+    public static func savingsPercent(yearlyPrice: Decimal, monthlyPrice: Decimal) -> Int? {
+        let annualMonthly = monthlyPrice * Decimal(12)
+        guard annualMonthly > 0, yearlyPrice > 0, yearlyPrice < annualMonthly else { return nil }
+        let ratio = NSDecimalNumber(decimal: yearlyPrice).doubleValue / NSDecimalNumber(decimal: annualMonthly).doubleValue
+        let pct = Int(((1.0 - ratio) * 100.0).rounded())
+        return pct >= 5 ? pct : nil
+    }
+
+    /// Noun phrase for subtitles & billing disclosures (e.g. "7 days", "1 month").
+    public static func trialDurationText(unit: TrialUnit, value: Int) -> String? {
+        guard value > 0 else { return nil }
+        switch unit {
+        case .day:
+            return value == 1 ? "1 day" : "\(value) days"
+        case .week:
+            let days = value * 7
+            return "\(days) days"
+        case .month:
+            return value == 1 ? "1 month" : "\(value) months"
+        case .year:
+            return value == 1 ? "1 year" : "\(value) years"
+        }
+    }
+
+    /// Hyphenated modifier for CTA labels ("Start 7-day free trial", "Start 1-month free trial").
+    public static func trialCtaLabel(unit: TrialUnit, value: Int) -> String? {
+        guard value > 0 else { return nil }
+        switch unit {
+        case .day:
+            return "\(value)-day"
+        case .week:
+            return "\(value * 7)-day"
+        case .month:
+            return "\(value)-month"
+        case .year:
+            return "\(value)-year"
+        }
+    }
+
+    /// Keeps the current selection when available (or before products load); otherwise picks the first available SKU
+    /// in canonical order so the UI never displays one plan selected while purchasing another.
+    public static func reconciledSelection(current: String, availableIds: [String]) -> String {
+        guard !availableIds.isEmpty else { return current }
+        if availableIds.contains(current) { return current }
+        return availableIds.min { offerSortOrder($0) < offerSortOrder($1) } ?? current
+    }
+}

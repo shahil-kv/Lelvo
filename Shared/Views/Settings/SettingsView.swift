@@ -69,8 +69,17 @@ struct SettingsView: View {
                 if PlusStore.offered {
                     Section {
                         NavigationLink { PlusPaywallView(isModal: false) } label: {
-                            ToolLabel("Lelvo Plus", plus.activePlanLabel ?? (plus.isPlus ? "On" : "More tools for your library"), symbol: "sparkles",
-                                      tint: DS.ColorToken.brand)
+                            let detail: String = if plus.hasBillingIssue {
+                                "Update payment method"
+                            } else if let plan = plus.activePlanLabel {
+                                "\(plan) · Active"
+                            } else if plus.isPlus {
+                                "Active"
+                            } else {
+                                "Extra tools for your library"
+                            }
+                            ToolLabel("Lelvo Plus", detail, symbol: "sparkles",
+                                      tint: plus.hasBillingIssue ? DS.ColorToken.attention : DS.ColorToken.brand)
                         }
                     }
                 }

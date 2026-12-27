@@ -38,6 +38,7 @@ struct MacGalleryView: View {
     @State private var confirmDelete: [GalleryEntry] = []
     @State private var addingToAlbum: [GalleryEntry] = []
     @State private var pendingRemoveFromPhone: [GalleryEntry] = []
+    @State private var showPlusPaywall = false
     @State private var commandToken: UUID?
     @State private var scrollRequest: String?
     @State private var scrollToken = 0
@@ -197,6 +198,9 @@ struct MacGalleryView: View {
                 }
             )
             .frame(width: 380)
+        }
+        .sheet(isPresented: $showPlusPaywall) {
+            PlusPaywallView(context: .lockedFolder)
         }
     }
 
@@ -570,7 +574,7 @@ struct MacGalleryView: View {
         })
         if PlusStore.offered { items.append(GridMenuItem(title: "Move to Locked Folder", symbol: "lock.fill") {
             guard PlusStore.shared.isPlus else {
-                toast.show(.info, "Lelvo Plus", detail: "Locked folder is included with Plus. Open Settings → Lelvo Plus.")
+                showPlusPaywall = true
                 return
             }
             // Locking backs the photos up first; with no storage that would queue them for a library that doesn't exist.

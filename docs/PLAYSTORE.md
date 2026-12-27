@@ -479,12 +479,14 @@ Templates to adapt:
   ads. Photos go directly from your phone to your own Telegram account or Google Drive, and
   we never receive them.
 
-  Optional Lelvo Plus (in-app purchases via Google Play):
-  • Monthly subscription ($2.99/month)
-  • Yearly subscription ($19.99/year with a 7-day free trial)
-  Plus unlocks optional on-device tools (Locked folder, Smart search, Smart cleanup, Memories
-  themes and local folder backup). Backup, restore, encryption and Free Up Space stay free,
-  and your photos stay viewable and exportable if Plus ends.
+  Optional Lelvo Plus (auto-renewing subscriptions via Google Play):
+  • Monthly subscription ($2.99/month, renews automatically each month)
+  • Yearly subscription ($19.99/year with a 7-day free trial, renews automatically each year)
+  Plus unlocks optional tools including a second cloud copy, multiple libraries, Locked
+  Folder and App Lock, Smart Cleanup, on-device text and people search, encrypted share
+  links, selective backup rules, offline favorites and metadata editing. Backup, restore,
+  encryption and Free Up Space stay free, and your photos stay viewable and exportable if
+  Plus ends.
 
   Storage in your Telegram account or Google Drive is subject to those services' terms.
   ```

@@ -1,5 +1,6 @@
-import SwiftUI
+import LelvoCore
 import StoreKit
+import SwiftUI
 
 /// Lelvo Plus paywall and active-subscription screen for iOS and macOS.
 struct PlusPaywallView: View {
@@ -9,6 +10,7 @@ struct PlusPaywallView: View {
     @ObservedObject private var plus = PlusStore.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedPlanId: String = PlusStore.yearlyId
     @State private var showRedeem = false
     @State private var showManageSubscriptions = false
@@ -17,6 +19,9 @@ struct PlusPaywallView: View {
         Group {
             if isModal {
                 paywallScaffold
+                    #if os(macOS)
+                    .frame(minWidth: 460, idealWidth: 480, minHeight: 560, idealHeight: 620)
+                    #endif
             } else {
                 paywallScaffold
                     .navigationTitle("Lelvo Plus")
@@ -25,19 +30,32 @@ struct PlusPaywallView: View {
                     #endif
             }
         }
+        .interactiveDismissDisabled(isModal && plus.busy)
         #if os(iOS)
-        .offerCodeRedemption(isPresented: $showRedeem) { _ in
-            Task {
-                await plus.updateEntitlement()
-                if plus.isPlus && isModal { dismiss() }
+        .offerCodeRedemption(isPresented: $showRedeem) { result in
+            if case .failure(let error) = result {
+                AppLog.shared.warn("Plus: offer code redemption failed (\(error.localizedDescription))")
             }
+            Task { await plus.updateEntitlement() }
         }
         .manageSubscriptionsSheet(isPresented: $showManageSubscriptions)
         #endif
+        .onChange(of: plus.isPlus) { wasPlus, nowPlus in
+            guard !wasPlus && nowPlus else { return }
+            Haptics.success()
+            if isModal { dismiss() }
+        }
+        .onChange(of: plus.products.map(\.id)) { _, ids in
+            selectedPlanId = PlusBilling.reconciledSelection(current: selectedPlanId, availableIds: ids)
+        }
         .task {
             plus.clearMessages()
             await plus.loadProducts()
             await plus.updateEntitlement()
+            selectedPlanId = PlusBilling.reconciledSelection(
+                current: selectedPlanId,
+                availableIds: plus.products.map(\.id)
+            )
         }
     }
 
@@ -81,14 +99,11 @@ struct PlusPaywallView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .onChange(of: plus.debugUnlocked) { _, on in
-                        if on && isModal { dismiss() }
-                    }
                 }
                 #endif
             }
             .padding(.horizontal, DS.Spacing.lg)
-            .padding(.top, isModal ? DS.Spacing.md : DS.Spacing.lg)
+            .padding(.top, isModal ? DS.Spacing.sm : DS.Spacing.lg)
             .padding(.bottom, DS.Spacing.xxl)
             .frame(maxWidth: 480)
             .frame(maxWidth: .infinity)
@@ -118,30 +133,41 @@ struct PlusPaywallView: View {
                             .foregroundStyle(.secondary)
                             .frame(width: 30, height: 30)
                             .background(DS.ColorToken.surfaceSubtle, in: Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
+                    .disabled(plus.busy)
                     .accessibilityLabel("Close")
                 }
-                .padding(.bottom, -12)
+                .padding(.trailing, -7)
+                .padding(.bottom, -18)
             }
 
+            // Always use the rich dark-indigo brand gradient behind the white mark so contrast stays high in dark mode too.
             ZStack {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Brand.gradient(for: colorScheme))
+                    .fill(Brand.gradient)
                     .frame(width: 52, height: 52)
                 LelvoMark()
                     .fill(.white)
                     .aspectRatio(LelvoMark.aspectRatio, contentMode: .fit)
                     .frame(width: 32)
             }
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.14 : 0), lineWidth: 0.75)
+            )
             .accessibilityHidden(true)
 
             HStack(spacing: 6) {
-                Text("Lelvo Plus")
+                Text("Lelvo")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
                 PlusBadge()
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Lelvo Plus")
 
             Text(heroTitle)
                 .font(.title.weight(.bold))
@@ -176,15 +202,15 @@ struct PlusPaywallView: View {
         SurfaceCard(padding: DS.Spacing.md, radius: DS.Radius.lg) {
             VStack(alignment: .leading, spacing: DS.Spacing.sm) {
                 HStack(spacing: DS.Spacing.sm) {
-                    Image(systemName: "checkmark.circle.fill")
+                    Image(systemName: plus.hasBillingIssue ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                         .font(.title2)
-                        .foregroundStyle(DS.ColorToken.verified)
+                        .foregroundStyle(plus.hasBillingIssue ? DS.ColorToken.attention : DS.ColorToken.verified)
                     VStack(alignment: .leading, spacing: 2) {
                         let label = plus.activePlanLabel.map { "Lelvo Plus · \($0)" } ?? "Lelvo Plus"
                         Text(label).font(.headline)
                         Text(activePlanDetail)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(plus.hasBillingIssue ? DS.ColorToken.attention : .secondary)
                     }
                     Spacer(minLength: 0)
                 }
@@ -196,13 +222,14 @@ struct PlusPaywallView: View {
                         showManageSubscriptions = true
                     } label: {
                         HStack {
-                            Text("Manage subscription")
+                            Text(plus.hasBillingIssue ? "Update payment in App Store" : "Manage subscription")
                                 .font(.subheadline.weight(.medium))
                             Spacer()
                             Image(systemName: "chevron.right")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.tertiary)
                         }
+                        .frame(minHeight: 32)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -210,13 +237,14 @@ struct PlusPaywallView: View {
                     #else
                     Link(destination: PlusStore.manageSubscriptionsURL) {
                         HStack {
-                            Text("Manage subscription")
+                            Text(plus.hasBillingIssue ? "Update payment in App Store" : "Manage subscription")
                                 .font(.subheadline.weight(.medium))
                             Spacer()
                             Image(systemName: "arrow.up.right")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.tertiary)
                         }
+                        .frame(minHeight: 32)
                         .contentShape(Rectangle())
                     }
                     .foregroundStyle(DS.ColorToken.brand)
@@ -227,6 +255,9 @@ struct PlusPaywallView: View {
     }
 
     private var activePlanDetail: String {
+        if plus.hasBillingIssue {
+            return "Payment issue. Update your payment method so Plus stays active."
+        }
         guard let exp = plus.expirationDate else {
             #if DEBUG
             if plus.debugUnlocked { return "Unlocked locally for testing." }
@@ -236,59 +267,23 @@ struct PlusPaywallView: View {
         let dateText = exp.formatted(date: .abbreviated, time: .omitted)
         switch plus.willAutoRenew {
         case true: return "Renews \(dateText)"
-        case false: return "Ends \(dateText)"
+        case false: return "Ends \(dateText) · Won't renew"
         case nil: return "Active through \(dateText)"
         }
     }
 
     // MARK: - Included Benefits
 
-    private struct BenefitItem: Identifiable {
-        let id: String
-        let symbol: String
-        let title: String
-        let detail: String
-        let feature: PlusFeature
-    }
-
-    private var orderedBenefits: [BenefitItem] {
-        let all: [BenefitItem] = [
-            BenefitItem(
-                id: "multiCopy",
-                symbol: "checkmark.shield.fill",
-                title: "Second cloud copy",
-                detail: "Back up to two providers and repair missing files",
-                feature: .multiCopy
-            ),
-            BenefitItem(
-                id: "locked",
-                symbol: "lock.fill",
-                title: "Locked Folder & App Lock",
-                detail: "Keep private photos behind \(BiometricGate.biometryTitle) or your passcode",
-                feature: .lockedFolder
-            ),
-            BenefitItem(
-                id: "search",
-                symbol: "sparkle.magnifyingglass",
-                title: "Search text & scenes",
-                detail: "Find receipts, documents and objects on this \(Device.name)",
-                feature: .smartSearch
-            ),
-            BenefitItem(
-                id: "cleanup",
-                symbol: "square.stack.3d.up.fill",
-                title: "Cleanup & separate libraries",
-                detail: "Clear similar shots and keep separate libraries",
-                feature: .smartCleanup
-            ),
-        ]
-        guard let ctx = context, let idx = all.firstIndex(where: { $0.feature == ctx }) else {
-            return all
+    private var orderedBenefits: [PlusFeature] {
+        let defaults: [PlusFeature] = [.multiCopy, .lockedFolder, .smartSearch, .smartCleanup]
+        guard let ctx = context else { return defaults }
+        if let idx = defaults.firstIndex(of: ctx) {
+            var list = defaults
+            list.insert(list.remove(at: idx), at: 0)
+            return list
         }
-        var reordered = all
-        let picked = reordered.remove(at: idx)
-        reordered.insert(picked, at: 0)
-        return reordered
+        // Highlight the exact feature the user just tapped, alongside the top 3 core highlights.
+        return [ctx] + Array(defaults.prefix(3))
     }
 
     private var benefitsSection: some View {
@@ -298,24 +293,25 @@ struct PlusPaywallView: View {
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
-            ForEach(orderedBenefits) { item in
-                let isContext = !plus.isPlus && context == item.feature
+            ForEach(orderedBenefits) { feature in
+                let isContext = !plus.isPlus && context == feature
                 HStack(alignment: .center, spacing: 14) {
-                    Image(systemName: item.symbol)
+                    Image(systemName: feature.symbol)
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(isContext ? Color.white : DS.ColorToken.brand)
                         .frame(width: 34, height: 34)
                         .background(
-                            isContext ? DS.ColorToken.brand : DS.ColorToken.brandSoft,
+                            isContext ? ctaFillColor : DS.ColorToken.brandSoft,
                             in: RoundedRectangle(cornerRadius: 9, style: .continuous)
                         )
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(item.title)
+                        Text(feature.benefitTitle)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
-                        Text(item.detail)
+                        Text(feature.benefitDetail)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 0)
                     if plus.isPlus {
@@ -325,6 +321,7 @@ struct PlusPaywallView: View {
                             .accessibilityHidden(true)
                     }
                 }
+                .accessibilityElement(children: .combine)
             }
         }
         .padding(.horizontal, 4)
@@ -332,15 +329,20 @@ struct PlusPaywallView: View {
 
     // MARK: - Plan Selector (Yearly + Monthly)
 
+    /// Never substitutes a different SKU than the selected plan.
     private var selectedProduct: Product? {
-        switch selectedPlanId {
-        case PlusStore.yearlyId: return plus.yearly ?? plus.products.first
-        case PlusStore.monthlyId: return plus.monthly ?? plus.products.first
-        default: return plus.yearly ?? plus.products.first
-        }
+        plus.product(for: selectedPlanId)
+    }
+
+    private func isPlanAvailable(_ id: String) -> Bool {
+        if plus.product(for: id) != nil { return true }
+        // Before products load or when offline/failed, keep rows selectable while showing placeholders.
+        if !plus.productsLoaded || plus.products.isEmpty { return true }
+        return false
     }
 
     private var yearlySubtitle: String {
+        if !isPlanAvailable(PlusStore.yearlyId) { return "Currently unavailable" }
         let perMonth: String? = plus.yearly.map {
             ($0.price / Decimal(12)).formatted($0.priceFormatStyle)
         }
@@ -356,6 +358,10 @@ struct PlusPaywallView: View {
         return "Billed yearly"
     }
 
+    private var monthlySubtitle: String {
+        isPlanAvailable(PlusStore.monthlyId) ? "Billed monthly" : "Currently unavailable"
+    }
+
     private var plansList: some View {
         VStack(spacing: 10) {
             planRow(
@@ -363,15 +369,15 @@ struct PlusPaywallView: View {
                 title: "Yearly",
                 badge: plus.yearlySavingsPercent.map { "Save \($0)%" },
                 subtitle: yearlySubtitle,
-                price: priceText(for: plus.yearly, debugFallback: "$19.99"),
+                price: priceText(for: plus.yearly, id: PlusStore.yearlyId, debugFallback: "$19.99"),
                 unit: "/year"
             )
             planRow(
                 id: PlusStore.monthlyId,
                 title: "Monthly",
                 badge: nil,
-                subtitle: "Billed monthly",
-                price: priceText(for: plus.monthly, debugFallback: "$2.99"),
+                subtitle: monthlySubtitle,
+                price: priceText(for: plus.monthly, id: PlusStore.monthlyId, debugFallback: "$2.99"),
                 unit: "/mo"
             )
         }
@@ -385,9 +391,12 @@ struct PlusPaywallView: View {
         price: String,
         unit: String
     ) -> some View {
-        let selected = selectedPlanId == id
+        let available = isPlanAvailable(id)
+        let selected = selectedPlanId == id && available
         return Button {
-            withAnimation(.easeInOut(duration: 0.15)) {
+            guard available, selectedPlanId != id else { return }
+            Haptics.selection()
+            withAnimation(Motion.adaptive(Motion.tap, reduceMotion: reduceMotion)) {
                 selectedPlanId = id
             }
         } label: {
@@ -395,13 +404,14 @@ struct PlusPaywallView: View {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 21, weight: .semibold))
                     .foregroundStyle(selected ? DS.ColorToken.brand : Color.secondary.opacity(0.35))
+                    .contentTransition(.symbolEffect(.replace))
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 7) {
                         Text(title)
                             .font(.subheadline.weight(.bold))
-                            .foregroundStyle(.primary)
-                        if let badge {
+                            .foregroundStyle(available ? .primary : .secondary)
+                        if let badge, available {
                             Text(badge)
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.white)
@@ -420,10 +430,12 @@ struct PlusPaywallView: View {
                 VStack(alignment: .trailing, spacing: 0) {
                     Text(price)
                         .font(.headline.weight(.bold).monospacedDigit())
-                        .foregroundStyle(.primary)
-                    Text(unit)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(available ? .primary : .secondary)
+                    if available {
+                        Text(unit)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             .padding(.horizontal, 15)
@@ -440,14 +452,17 @@ struct PlusPaywallView: View {
                     )
             )
             .contentShape(RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
+            .opacity(available ? 1 : 0.55)
         }
         .buttonStyle(.plain)
+        .disabled(!available)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
-    private func priceText(for product: Product?, debugFallback: String) -> String {
+    private func priceText(for product: Product?, id: String, debugFallback: String) -> String {
         if let product { return product.displayPrice }
+        if !isPlanAvailable(id) { return "—" }
         #if DEBUG
         return plus.productsLoaded ? debugFallback : "…"
         #else
@@ -467,10 +482,7 @@ struct PlusPaywallView: View {
 
             HStack(spacing: DS.Spacing.md) {
                 Button("Restore purchases") {
-                    Task {
-                        await plus.restore()
-                        if plus.isPlus && isModal { dismiss() }
-                    }
+                    Task { await plus.restore() }
                 }
                 .disabled(plus.busy)
 
@@ -504,14 +516,19 @@ struct PlusPaywallView: View {
         colorScheme == .dark ? Color(red: 0.43, green: 0.24, blue: 1.0) : DS.ColorToken.brand
     }
 
+    private var ctaDisabled: Bool {
+        if plus.busy { return true }
+        if !plus.productsLoaded && selectedProduct == nil { return true }
+        // Allow retry when store load failed and nothing loaded.
+        if plus.productsLoadFailed && plus.products.isEmpty { return false }
+        return selectedProduct == nil
+    }
+
     private var stickyBottomBar: some View {
         VStack(spacing: 8) {
             Button {
                 if let product = selectedProduct {
-                    Task {
-                        await plus.purchase(product)
-                        if plus.isPlus && isModal { dismiss() }
-                    }
+                    Task { await plus.purchase(product) }
                 } else {
                     Task { await plus.loadProducts() }
                 }
@@ -529,17 +546,18 @@ struct PlusPaywallView: View {
                 .frame(minHeight: 50)
                 .foregroundStyle(.white)
                 .background(
-                    plus.busy ? ctaFillColor.opacity(0.6) : ctaFillColor,
+                    ctaDisabled ? ctaFillColor.opacity(0.55) : ctaFillColor,
                     in: RoundedRectangle(cornerRadius: 14, style: .continuous)
                 )
             }
             .buttonStyle(.plain)
-            .disabled(plus.busy)
+            .disabled(ctaDisabled)
 
             Text(ctaFootnote)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, DS.Spacing.lg)
         .padding(.top, 12)
@@ -550,13 +568,17 @@ struct PlusPaywallView: View {
         .overlay(alignment: .top) { Divider() }
     }
 
+    private var cancelLocation: String {
+        Device.isMac ? "App Store" : "Settings"
+    }
+
     private var ctaTitle: String {
         if plus.busy { return "Working…" }
         if !plus.productsLoaded && selectedProduct == nil { return "Loading prices…" }
-        if plus.productsLoadFailed && selectedProduct == nil { return "Try again" }
+        if plus.productsLoadFailed && plus.products.isEmpty { return "Try again" }
         switch selectedPlanId {
         case PlusStore.yearlyId:
-            if plus.yearlyTrialEligible, let trial = plus.yearlyTrialPeriodText {
+            if plus.yearlyTrialEligible, let trial = plus.yearlyTrialCtaLabel {
                 return "Start \(trial) free trial"
             }
             return "Continue with Yearly"
@@ -568,21 +590,21 @@ struct PlusPaywallView: View {
     }
 
     private var ctaFootnote: String {
-        if plus.productsLoadFailed && selectedProduct == nil {
+        if plus.productsLoadFailed && plus.products.isEmpty {
             return "Prices load from the App Store when you're online."
         }
         switch selectedPlanId {
         case PlusStore.yearlyId:
-            let p = priceText(for: plus.yearly, debugFallback: "$19.99")
+            let p = priceText(for: plus.yearly, id: PlusStore.yearlyId, debugFallback: "$19.99")
             if plus.yearlyTrialEligible, let trial = plus.yearlyTrialPeriodText {
-                return "\(trial) free, then \(p)/year · Cancel anytime in Settings"
+                return "\(trial) free, then \(p)/year · Renews automatically · Cancel anytime in \(cancelLocation)"
             }
-            return "\(p)/year · Renews automatically · Cancel anytime"
+            return "\(p)/year · Renews automatically · Cancel anytime in \(cancelLocation)"
         case PlusStore.monthlyId:
-            let p = priceText(for: plus.monthly, debugFallback: "$2.99")
-            return "\(p)/month · Renews automatically · Cancel anytime"
+            let p = priceText(for: plus.monthly, id: PlusStore.monthlyId, debugFallback: "$2.99")
+            return "\(p)/month · Renews automatically every month · Cancel anytime in \(cancelLocation)"
         default:
-            return "Cancel anytime in Settings"
+            return "Cancel anytime in \(cancelLocation)"
         }
     }
 

@@ -89,7 +89,7 @@ struct LibraryInsightsView: View {
         #endif
         .task { await compute() }
         .sheet(isPresented: $showPaywall) {
-            PlusPaywallView(context: .memoriesThemes)
+            PlusPaywallView(context: .offlineTravel)
         }
     }
 

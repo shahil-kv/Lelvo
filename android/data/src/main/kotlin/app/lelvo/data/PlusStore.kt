@@ -28,54 +28,89 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /** Contextual copy for the Lelvo Plus paywall sheet. */
-enum class PlusFeature(val headline: String, val subtitle: String) {
+enum class PlusFeature(
+    val headline: String,
+    val subtitle: String,
+    val benefitTitle: String,
+    val benefitDetail: String,
+) {
     MultiCopy(
         headline = "Keep a second cloud copy",
         subtitle = "Back up each photo to two providers, check every part and repair missing copies.",
+        benefitTitle = "Second cloud copy",
+        benefitDetail = "Back up to two providers and repair missing files",
     ),
     MultipleLibraries(
         headline = "Keep separate libraries",
         subtitle = "Keep personal, work or family libraries separate across providers and switch anytime.",
+        benefitTitle = "Multiple libraries",
+        benefitDetail = "Keep personal, work or family libraries separate",
     ),
     LockedFolder(
         headline = "Keep private photos out of sight",
         subtitle = "Lock sensitive photos behind your screen lock, synced encrypted across your devices.",
+        benefitTitle = "Locked Folder & App Lock",
+        benefitDetail = "Keep private photos behind your screen lock",
     ),
     SmartSearch(
         headline = "Search text and scenes in photos",
         subtitle = "Find text inside receipts, documents and screenshots, indexed privately on this phone.",
+        benefitTitle = "Search text & scenes",
+        benefitDetail = "Find receipts, documents and objects on this phone",
     ),
     SmartCleanup(
         headline = "Clean up space safely",
         subtitle = "Review similar shots, old screenshots and large videos. Your cloud library stays untouched.",
+        benefitTitle = "Smart Cleanup",
+        benefitDetail = "Review similar shots, old screenshots and large videos",
     ),
     MemoriesThemes(
         headline = "Theme memories",
         subtitle = "Automatic stories for pets, trips, food and more, built on this phone.",
+        benefitTitle = "Theme memories",
+        benefitDetail = "Automatic stories for pets, trips, food and more",
     ),
     FolderBackup(
         headline = "Keep a local folder copy",
         subtitle = "Mirror your library into Year/Month folders on storage you own.",
+        benefitTitle = "Local folder copy",
+        benefitDetail = "Mirror your library into Year/Month folders",
     ),
     EncryptedSharing(
         headline = "Share photos privately",
         subtitle = "Create encrypted links on your own storage and revoke them anytime.",
+        benefitTitle = "Encrypted share links",
+        benefitDetail = "Share encrypted links from your own storage and revoke anytime",
     ),
     S3Storage(
         headline = "Back up to your own cloud",
         subtitle = "Connect your Cloudflare R2, Backblaze B2, AWS S3 or MinIO bucket.",
+        benefitTitle = "Your own S3 cloud",
+        benefitDetail = "Connect Cloudflare R2, Backblaze B2, AWS S3 or MinIO",
     ),
     SelectiveBackup(
         headline = "Choose what backs up and when",
         subtitle = "Skip screen recordings or messaging folders, and set quiet hours for uploads.",
+        benefitTitle = "Selective backup rules",
+        benefitDetail = "Skip clutter folders and schedule quiet hours",
     ),
     People(
         headline = "Group photos by people and pets",
         subtitle = "Find photos of family, friends and pets privately on this phone.",
+        benefitTitle = "People & Pets",
+        benefitDetail = "Group photos of family, friends and pets on this phone",
     ),
     MetadataEditor(
         headline = "Edit photo dates and places",
         subtitle = "Fix camera dates and locations, synced encrypted across your devices.",
+        benefitTitle = "Edit dates & places",
+        benefitDetail = "Fix camera dates and locations, synced encrypted",
+    ),
+    OfflineTravel(
+        headline = "Keep favorites ready offline",
+        subtitle = "Keep your favorite cloud photos cached on this phone for flights and areas without signal.",
+        benefitTitle = "Offline Travel Mode",
+        benefitDetail = "Keep favorite cloud photos cached offline on this phone",
     ),
 }
 
@@ -86,7 +121,8 @@ data class PlusOffer(
     val priceAmountMicros: Long,
     val priceCurrencyCode: String,
     val hasFreeTrial: Boolean,
-    val trialDays: Int?,
+    val trialDurationText: String?,
+    val trialCtaLabel: String?,
     val productDetails: ProductDetails,
     val offerToken: String?,
 )
@@ -103,15 +139,24 @@ class PlusStore(
     private val p: SharedPreferences =
         appContext.getSharedPreferences("plus", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val stateLock = Any()
 
+    // All guarded by stateLock so Play Billing's background callbacks and main-thread callers never race.
     private var playProductId: String? = null
     private var playEntitled: Boolean = false
+    private var playAutoRenewing: Boolean? = null
+    private var connecting: Boolean = false
+    private var pendingUserRestore: Boolean = false
+    private val acknowledgingTokens = mutableSetOf<String>()
 
-    private val _isPlus = MutableStateFlow(computeEntitled())
+    private val _isPlus = MutableStateFlow(computeEntitledLocked())
     val isPlus: StateFlow<Boolean> = _isPlus.asStateFlow()
 
     private val _activeProductId = MutableStateFlow<String?>(null)
     val activeProductId: StateFlow<String?> = _activeProductId.asStateFlow()
+
+    private val _isAutoRenewing = MutableStateFlow<Boolean?>(null)
+    val isAutoRenewing: StateFlow<Boolean?> = _isAutoRenewing.asStateFlow()
 
     private val _offers = MutableStateFlow<List<PlusOffer>>(emptyList())
     val offers: StateFlow<List<PlusOffer>> = _offers.asStateFlow()
@@ -159,6 +204,8 @@ class PlusStore(
     val yearlyOffer: PlusOffer? get() = _offers.value.firstOrNull { it.productId == YEARLY_ID }
     val monthlyOffer: PlusOffer? get() = _offers.value.firstOrNull { it.productId == MONTHLY_ID }
 
+    fun offer(forProductId: String): PlusOffer? = _offers.value.firstOrNull { it.productId == forProductId }
+
     fun activePlanLabel(): String? = planLabel(_activeProductId.value, debugUnlocked)
 
     fun manageSubscriptionUrl(): String =
@@ -169,27 +216,57 @@ class PlusStore(
         _statusMessage.value = null
     }
 
-    fun startConnection() {
+    fun startConnection(userInitiatedRestore: Boolean = false) {
         if (!OFFERED) return
         if (billingClient.isReady) {
             queryProducts()
-            queryActivePurchases(userInitiatedRestore = false)
+            queryActivePurchases(userInitiatedRestore = userInitiatedRestore)
             return
         }
+        val shouldStart = synchronized(stateLock) {
+            if (userInitiatedRestore) pendingUserRestore = true
+            if (connecting) {
+                false
+            } else {
+                connecting = true
+                true
+            }
+        }
+        if (!shouldStart) return
+
         billingClient.startConnection(object : BillingClientStateListener {
             override fun onBillingSetupFinished(result: BillingResult) {
+                val restoreRequested = synchronized(stateLock) {
+                    connecting = false
+                    val r = pendingUserRestore
+                    pendingUserRestore = false
+                    r
+                }
                 if (result.responseCode == BillingClient.BillingResponseCode.OK) {
                     queryProducts()
-                    queryActivePurchases(userInitiatedRestore = false)
+                    queryActivePurchases(userInitiatedRestore = restoreRequested)
                 } else {
                     _productsLoaded.value = true
                     _productsLoadFailed.value = _offers.value.isEmpty()
+                    if (restoreRequested) {
+                        _busy.value = false
+                        _errorMessage.value = "Couldn't reach Google Play. Check your connection and try again."
+                    }
                     AppLog.warn("Plus: Play Billing setup failed (code=${result.responseCode})")
                 }
             }
 
             override fun onBillingServiceDisconnected() {
-                // Auto-reconnection is enabled on the BillingClient builder; next call reconnects.
+                val restoreRequested = synchronized(stateLock) {
+                    connecting = false
+                    val r = pendingUserRestore
+                    pendingUserRestore = false
+                    r
+                }
+                if (restoreRequested) {
+                    _busy.value = false
+                    _errorMessage.value = "Couldn't reach Google Play. Try again."
+                }
             }
         })
     }
@@ -213,21 +290,25 @@ class PlusStore(
                 val collected = mutableListOf<PlusOffer>()
                 for (details in subsResponse.productDetailsList) {
                     val allOffers = details.subscriptionOfferDetails.orEmpty()
-                    // Prefer an eligible free-trial offer, then the base plan (offerId == null), then first.
+                    // Prefer an eligible free-trial offer (starts with a 0-cost phase followed by a paid phase),
+                    // then the base plan (offerId == null), then the first available offer.
                     val offer = allOffers.firstOrNull { candidate ->
-                        candidate.pricingPhases.pricingPhaseList.any { it.priceAmountMicros == 0L }
+                        val p = candidate.pricingPhases.pricingPhaseList
+                        p.firstOrNull()?.priceAmountMicros == 0L && p.any { it.priceAmountMicros > 0L }
                     } ?: allOffers.firstOrNull { it.offerId == null } ?: allOffers.firstOrNull() ?: continue
 
                     val phases = offer.pricingPhases.pricingPhaseList
-                    val trialPhase = phases.firstOrNull { it.priceAmountMicros == 0L }
+                    val trialPhase = phases.firstOrNull()?.takeIf { it.priceAmountMicros == 0L }
                     val recurringPhase = phases.lastOrNull { it.priceAmountMicros > 0L } ?: phases.lastOrNull() ?: continue
+                    val trialPeriod = trialPhase?.billingPeriod
                     collected += PlusOffer(
                         productId = details.productId,
                         formattedPrice = recurringPhase.formattedPrice,
                         priceAmountMicros = recurringPhase.priceAmountMicros,
                         priceCurrencyCode = recurringPhase.priceCurrencyCode,
                         hasFreeTrial = trialPhase != null,
-                        trialDays = trialPhase?.billingPeriod?.let { parseTrialDays(it) },
+                        trialDurationText = trialPeriod?.let { formatTrialDuration(it) },
+                        trialCtaLabel = trialPeriod?.let { formatTrialCtaLabel(it) },
                         productDetails = details,
                         offerToken = offer.offerToken,
                     )
@@ -243,6 +324,8 @@ class PlusStore(
     }
 
     fun launchPurchase(activity: Activity, offer: PlusOffer) {
+        if (_busy.value) return
+        _busy.value = true
         _errorMessage.value = null
         _statusMessage.value = null
         val detailsParams = BillingFlowParams.ProductDetailsParams.newBuilder()
@@ -254,30 +337,19 @@ class PlusStore(
             .build()
         val result = billingClient.launchBillingFlow(activity, flowParams)
         if (result.responseCode != BillingClient.BillingResponseCode.OK) {
+            _busy.value = false
             _errorMessage.value = "Couldn't open Google Play billing. Try again."
             AppLog.warn("Plus: launchBillingFlow failed (code=${result.responseCode})")
         }
     }
 
     fun restore() {
+        if (_busy.value) return
         _busy.value = true
         _errorMessage.value = null
         _statusMessage.value = null
         if (!billingClient.isReady) {
-            billingClient.startConnection(object : BillingClientStateListener {
-                override fun onBillingSetupFinished(result: BillingResult) {
-                    if (result.responseCode == BillingClient.BillingResponseCode.OK) {
-                        queryActivePurchases(userInitiatedRestore = true)
-                    } else {
-                        _busy.value = false
-                        _errorMessage.value = "Couldn't reach Google Play. Check your connection and try again."
-                    }
-                }
-
-                override fun onBillingServiceDisconnected() {
-                    _busy.value = false
-                }
-            })
+            startConnection(userInitiatedRestore = true)
         } else {
             queryActivePurchases(userInitiatedRestore = true)
         }
@@ -287,6 +359,7 @@ class PlusStore(
         refreshLocalState()
         if (!OFFERED) return
         if (billingClient.isReady) {
+            if (_offers.value.isEmpty()) queryProducts()
             queryActivePurchases(userInitiatedRestore = false)
         } else {
             startConnection()
@@ -296,15 +369,21 @@ class PlusStore(
     override fun onPurchasesUpdated(result: BillingResult, purchases: MutableList<Purchase>?) {
         when (result.responseCode) {
             BillingClient.BillingResponseCode.OK -> {
+                _busy.value = false
                 if (purchases != null) {
                     handlePurchases(purchases, notifyActivated = true)
+                } else {
+                    queryActivePurchases(userInitiatedRestore = false)
                 }
             }
-            BillingClient.BillingResponseCode.USER_CANCELED -> Unit
+            BillingClient.BillingResponseCode.USER_CANCELED -> {
+                _busy.value = false
+            }
             BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED -> {
                 queryActivePurchases(userInitiatedRestore = true)
             }
             else -> {
+                _busy.value = false
                 _errorMessage.value = "Couldn't complete the purchase. Try again."
                 AppLog.warn("Plus: onPurchasesUpdated failed (code=${result.responseCode})")
             }
@@ -317,30 +396,37 @@ class PlusStore(
             .build()
         billingClient.queryPurchasesAsync(subsParams) { subsResult, subsPurchases ->
             if (subsResult.responseCode == BillingClient.BillingResponseCode.OK) {
-                handlePurchases(subsPurchases, notifyActivated = false)
+                val hasPending = handlePurchases(subsPurchases, notifyActivated = false)
+                _busy.value = false
+                if (userInitiatedRestore) {
+                    when {
+                        _isPlus.value -> _statusMessage.value = "Purchases restored."
+                        hasPending -> _statusMessage.value = "Your purchase is still pending approval in Google Play."
+                        else -> _errorMessage.value = "No Plus subscription found for this Google account."
+                    }
+                }
             } else {
+                _busy.value = false
                 AppLog.warn("Plus: queryPurchasesAsync failed (code=${subsResult.responseCode})")
-            }
-            _busy.value = false
-            if (userInitiatedRestore) {
-                if (_isPlus.value) {
-                    _statusMessage.value = "Purchases restored."
-                } else {
-                    _errorMessage.value = "No Plus subscription found for this Google account."
+                if (userInitiatedRestore) {
+                    _errorMessage.value = "Couldn't reach Google Play. Check your connection and try again."
                 }
             }
         }
     }
 
-    private fun handlePurchases(purchases: List<Purchase>, notifyActivated: Boolean) {
-        val activeIds = mutableListOf<String>()
+    /** Returns true if a matching Plus purchase is currently in `PENDING` state. */
+    private fun handlePurchases(purchases: List<Purchase>, notifyActivated: Boolean): Boolean {
+        val activeByProduct = mutableMapOf<String, Purchase>()
         var hasPending = false
         for (purchase in purchases) {
             val matched = purchase.products.filter { it in PRODUCT_IDS }
             if (matched.isEmpty()) continue
             when (purchase.purchaseState) {
                 Purchase.PurchaseState.PURCHASED -> {
-                    activeIds += matched
+                    for (id in matched) {
+                        activeByProduct[id] = purchase
+                    }
                     if (!purchase.isAcknowledged) {
                         acknowledge(purchase)
                     }
@@ -348,45 +434,72 @@ class PlusStore(
                 Purchase.PurchaseState.PENDING -> hasPending = true
             }
         }
-        val resolved = resolveActiveProduct(activeIds)
-        playProductId = resolved
-        playEntitled = resolved != null
+        val resolved = resolveActiveProduct(activeByProduct.keys)
+        val matchedPurchase = resolved?.let { activeByProduct[it] }
+        val entitledNow: Boolean
+        synchronized(stateLock) {
+            playProductId = resolved
+            playEntitled = resolved != null
+            playAutoRenewing = matchedPurchase?.isAutoRenewing
+            entitledNow = playEntitled
+        }
         refreshLocalState()
         if (notifyActivated) {
-            if (playEntitled) {
+            if (entitledNow) {
                 _statusMessage.value = "Lelvo Plus is active."
             } else if (hasPending) {
                 _statusMessage.value = "Purchase is pending approval."
             }
         }
+        return hasPending
     }
 
     private fun acknowledge(purchase: Purchase, attempt: Int = 1) {
+        val token = purchase.purchaseToken
+        if (attempt == 1) {
+            val added = synchronized(stateLock) { acknowledgingTokens.add(token) }
+            if (!added) return
+        }
         scope.launch {
             val params = AcknowledgePurchaseParams.newBuilder()
-                .setPurchaseToken(purchase.purchaseToken)
+                .setPurchaseToken(token)
                 .build()
             billingClient.acknowledgePurchase(params) { result ->
-                if (result.responseCode == BillingClient.BillingResponseCode.OK) return@acknowledgePurchase
+                if (result.responseCode == BillingClient.BillingResponseCode.OK) {
+                    synchronized(stateLock) { acknowledgingTokens.remove(token) }
+                    return@acknowledgePurchase
+                }
                 AppLog.warn("Plus: acknowledgePurchase failed (code=${result.responseCode}, attempt=$attempt)")
                 val transient = result.responseCode == BillingClient.BillingResponseCode.SERVICE_DISCONNECTED ||
                     result.responseCode == BillingClient.BillingResponseCode.SERVICE_UNAVAILABLE ||
-                    result.responseCode == BillingClient.BillingResponseCode.NETWORK_ERROR
-                if (transient && attempt < 2) {
+                    result.responseCode == BillingClient.BillingResponseCode.NETWORK_ERROR ||
+                    result.responseCode == BillingClient.BillingResponseCode.ERROR
+                if (transient && attempt < 3) {
                     scope.launch {
-                        delay(1500)
+                        delay(if (attempt == 1) 1500L else 4000L)
                         acknowledge(purchase, attempt = attempt + 1)
                     }
+                } else {
+                    synchronized(stateLock) { acknowledgingTokens.remove(token) }
                 }
             }
         }
     }
 
-    private fun computeEntitled(): Boolean = playEntitled || debugUnlocked
+    private fun computeEntitledLocked(): Boolean = playEntitled || debugUnlocked
 
     private fun refreshLocalState() {
-        _activeProductId.value = playProductId
-        _isPlus.value = computeEntitled()
+        val productId: String?
+        val autoRenew: Boolean?
+        val entitled: Boolean
+        synchronized(stateLock) {
+            productId = playProductId
+            autoRenew = playAutoRenewing
+            entitled = computeEntitledLocked()
+        }
+        _activeProductId.value = productId
+        _isAutoRenewing.value = autoRenew
+        _isPlus.value = entitled
     }
 
     companion object {
@@ -422,6 +535,13 @@ class PlusStore(
             else -> if (debugUnlocked) "Debug" else null
         }
 
+        /** Keeps current selection when available (or before offers load); otherwise picks first available SKU. */
+        fun reconciledSelection(current: String, availableIds: Collection<String>): String {
+            if (availableIds.isEmpty()) return current
+            if (current in availableIds) return current
+            return availableIds.minByOrNull { offerSortOrder(it) } ?: current
+        }
+
         /** Dynamic percentage saved by choosing Yearly over 12 Monthly payments (rounded, only when >= 5%). */
         fun savingsPercent(yearlyMicros: Long, monthlyMicros: Long): Int? {
             val annualMonthly = monthlyMicros * 12L
@@ -440,19 +560,39 @@ class PlusStore(
             }.getOrNull()
         }
 
-        /** Parses Google Play ISO-8601 billing periods (P7D, P1W, P1M) into approximate day counts. */
-        fun parseTrialDays(isoPeriod: String): Int? {
+        /** Noun phrase for subtitles & billing disclosures ("7 days", "1 month", "1 year"). */
+        fun formatTrialDuration(isoPeriod: String): String? {
+            val (unit, value) = parseIsoPeriod(isoPeriod) ?: return null
+            return when (unit) {
+                'D' -> if (value == 1) "1 day" else "$value days"
+                'W' -> "${value * 7} days"
+                'M' -> if (value == 1) "1 month" else "$value months"
+                'Y' -> if (value == 1) "1 year" else "$value years"
+                else -> null
+            }
+        }
+
+        /** Hyphenated modifier for CTA labels ("Start 7-day free trial", "Start 1-month free trial"). */
+        fun formatTrialCtaLabel(isoPeriod: String): String? {
+            val (unit, value) = parseIsoPeriod(isoPeriod) ?: return null
+            return when (unit) {
+                'D' -> "$value-day"
+                'W' -> "${value * 7}-day"
+                'M' -> "$value-month"
+                'Y' -> "$value-year"
+                else -> null
+            }
+        }
+
+        /** Parses Google Play ISO-8601 billing periods (P7D, P1W, P1M, P1Y) into unit + positive count. */
+        private fun parseIsoPeriod(isoPeriod: String): Pair<Char, Int>? {
             val trimmed = isoPeriod.trim().uppercase()
             if (!trimmed.startsWith("P") || trimmed.length < 3) return null
             val unit = trimmed.last()
+            if (unit !in charArrayOf('D', 'W', 'M', 'Y')) return null
             val value = trimmed.substring(1, trimmed.length - 1).toIntOrNull() ?: return null
             if (value <= 0) return null
-            return when (unit) {
-                'D' -> value
-                'W' -> value * 7
-                'M' -> value * 30
-                else -> null
-            }
+            return unit to value
         }
 
         fun manageSubscriptionUrl(packageName: String, productId: String?): String =

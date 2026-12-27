@@ -148,7 +148,6 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             hadItems = { kotlinx.coroutines.runBlocking { runCatching { store.hasBackedUpOrTrashed() }.getOrDefault(true) } },
         )
         multiCopy = app.lelvo.data.MultiCopyService(this, library, store, plus, drive) { storage.current() }
-        backup.onUploaded = { multiCopy.triggerAutoMirrorIfNeeded() }
         semanticSearch = app.lelvo.data.SemanticSearchService(this, store, plus)
         shareLinks = app.lelvo.data.ShareLinkService(this, plus, drive)
         scanner = LibraryScanner(files, library, store, telegram, storage).also { scanner ->
@@ -173,6 +172,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         motion = app.lelvo.data.media.MotionVideos(this)
         search = app.lelvo.data.search.SearchService(this, store, photos)
         backup = app.lelvo.data.backup.BackupEngine(this, store, library, scanner, uploads, storage, photos, linker, prefs, reader)
+        backup.onUploaded = { multiCopy.triggerAutoMirrorIfNeeded() }
         search.isBackupRunning = { backup.isRunning }
         freeUpSpace = app.lelvo.data.backup.FreeUpSpaceService(store, scanner, storage, backup.phone, multiCopy)
         duplicates = app.lelvo.data.backup.Duplicates(store, scanner, storage, backup.phone)

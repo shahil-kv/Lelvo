@@ -138,7 +138,7 @@ internal fun LibraryInsightsScreen(app: LelvoApp, onBack: () -> Unit) {
     if (showPaywall) {
         PlusPaywallSheet(
             app = app,
-            feature = PlusFeature.MemoriesThemes,
+            feature = PlusFeature.OfflineTravel,
             onDismiss = { showPaywall = false },
         )
     }

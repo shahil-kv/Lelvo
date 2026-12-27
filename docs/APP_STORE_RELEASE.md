@@ -498,8 +498,8 @@ All three are live (the website is deployed by Cloudflare on every push to main)
       to be sold in the EU. You must decide this yourself. A trader's address, phone and email appear publicly on the EU
       product page, so use a P.O. box and a separate number if you can. As a non-trader, EU users are told consumer
       rights don't apply. Plan for trader status once paid Plus ships. Or leave the EU out of v1.
-- [ ] No in-app purchases, no ads, no external payment or donation links in the app (3.1.1). A "donate" link in the
-      app would need In-App Purchase; leave it out of v1.
+- [ ] In-App Purchases use StoreKit 2 only (`lelvo_plus_monthly`, `lelvo_plus_yearly`); no ads and no external payment
+      or donation links in the app (3.1.1).
 
 ### 5.3 App Privacy ("nutrition label")
 
@@ -553,12 +553,14 @@ Templates to adapt:
   no ads. Photos go directly from your iPhone to your own Telegram account or Google Drive,
   and we never receive them.
 
-  Optional Lelvo Plus (in-app purchases via the App Store):
-  • Monthly subscription ($2.99/month)
-  • Yearly subscription ($19.99/year with a 7-day free trial)
-  Plus unlocks optional on-device tools (Locked folder, Smart search, Smart cleanup, Memories
-  themes and Mac folder backup). Backup, restore, encryption and Free Up Space stay free, and
-  your photos stay viewable and exportable if Plus ends.
+  Optional Lelvo Plus (auto-renewing subscriptions via the App Store):
+  • Monthly subscription ($2.99/month, renews automatically each month)
+  • Yearly subscription ($19.99/year with a 7-day free trial, renews automatically each year)
+  Plus unlocks optional tools including a second cloud copy, multiple libraries, Locked
+  Folder and App Lock, Smart Cleanup, on-device text and people search, encrypted share
+  links, selective backup rules, offline favorites and metadata editing. Backup, restore,
+  encryption and Free Up Space stay free, and your photos stay viewable and exportable if
+  Plus ends.
 
   Storage in your Telegram account or Google Drive is subject to those services' terms.
   ```

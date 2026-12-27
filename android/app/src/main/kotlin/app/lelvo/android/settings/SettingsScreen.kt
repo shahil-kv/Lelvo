@@ -229,7 +229,13 @@ private fun Main(
             SettingRow("Memories", icon = R.drawable.ic_photo_library, showChevron = true) { open(Page.Memories) }
             if (PlusStore.OFFERED) {
                 RowDivider()
-                SettingRow("Lelvo Plus", app.plus.activePlanLabel() ?: if (isPlus) "On" else "Off", icon = R.drawable.ic_verified, plus = true, showChevron = true) { open(Page.Plus) }
+                val planLabel = app.plus.activePlanLabel()
+                val plusDetail = when {
+                    planLabel != null -> "$planLabel · Active"
+                    isPlus -> "Active"
+                    else -> "Extra tools for your library"
+                }
+                SettingRow("Lelvo Plus", plusDetail, icon = R.drawable.ic_verified, plus = !isPlus, showChevron = true) { open(Page.Plus) }
             }
             RowDivider()
             SettingRow("Storage on this phone", storage, icon = R.drawable.ic_storage, showChevron = true) { open(Page.Storage) }

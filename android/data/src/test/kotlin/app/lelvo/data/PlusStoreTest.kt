@@ -32,6 +32,7 @@ class PlusStoreTest {
         assertEquals("Monthly", PlusStore.planLabel(PlusStore.MONTHLY_ID, debugUnlocked = false))
         assertEquals("Debug", PlusStore.planLabel(null, debugUnlocked = true))
         assertNull(PlusStore.planLabel(null, debugUnlocked = false))
+        assertEquals("Yearly", PlusStore.planLabel(PlusStore.YEARLY_ID, debugUnlocked = true))
     }
 
     @Test
@@ -54,14 +55,41 @@ class PlusStoreTest {
     }
 
     @Test
-    fun parseTrialDaysHandlesPlayIsoPeriods() {
-        assertEquals(7, PlusStore.parseTrialDays("P1W"))
-        assertEquals(7, PlusStore.parseTrialDays("P7D"))
-        assertEquals(14, PlusStore.parseTrialDays("P2W"))
-        assertEquals(30, PlusStore.parseTrialDays("P1M"))
-        assertNull(PlusStore.parseTrialDays(""))
-        assertNull(PlusStore.parseTrialDays("P0D"))
-        assertNull(PlusStore.parseTrialDays("invalid"))
+    fun formatTrialPeriodsHandleIsoUnitsAndGrammar() {
+        assertEquals("1 day", PlusStore.formatTrialDuration("P1D"))
+        assertEquals("7 days", PlusStore.formatTrialDuration("P1W"))
+        assertEquals("7 days", PlusStore.formatTrialDuration("P7D"))
+        assertEquals("14 days", PlusStore.formatTrialDuration("P2W"))
+        assertEquals("1 month", PlusStore.formatTrialDuration("P1M"))
+        assertEquals("3 months", PlusStore.formatTrialDuration("P3M"))
+        assertEquals("1 year", PlusStore.formatTrialDuration("P1Y"))
+        assertNull(PlusStore.formatTrialDuration(""))
+        assertNull(PlusStore.formatTrialDuration("P0D"))
+        assertNull(PlusStore.formatTrialDuration("invalid"))
+
+        assertEquals("1-day", PlusStore.formatTrialCtaLabel("P1D"))
+        assertEquals("7-day", PlusStore.formatTrialCtaLabel("P1W"))
+        assertEquals("14-day", PlusStore.formatTrialCtaLabel("P2W"))
+        assertEquals("1-month", PlusStore.formatTrialCtaLabel("P1M"))
+        assertEquals("1-year", PlusStore.formatTrialCtaLabel("P1Y"))
+        assertNull(PlusStore.formatTrialCtaLabel("P0W"))
+    }
+
+    @Test
+    fun reconciledSelectionNeverMismatchesAvailableOffers() {
+        assertEquals(PlusStore.YEARLY_ID, PlusStore.reconciledSelection(PlusStore.YEARLY_ID, emptyList()))
+        assertEquals(
+            PlusStore.MONTHLY_ID,
+            PlusStore.reconciledSelection(PlusStore.MONTHLY_ID, listOf(PlusStore.YEARLY_ID, PlusStore.MONTHLY_ID)),
+        )
+        assertEquals(
+            PlusStore.MONTHLY_ID,
+            PlusStore.reconciledSelection(PlusStore.YEARLY_ID, listOf(PlusStore.MONTHLY_ID)),
+        )
+        assertEquals(
+            PlusStore.YEARLY_ID,
+            PlusStore.reconciledSelection(PlusStore.MONTHLY_ID, listOf(PlusStore.YEARLY_ID)),
+        )
     }
 
     @Test

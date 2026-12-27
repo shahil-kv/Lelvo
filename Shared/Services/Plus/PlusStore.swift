@@ -1,4 +1,5 @@
 import Foundation
+import LelvoCore
 import os
 import StoreKit
 
@@ -16,8 +17,63 @@ enum PlusFeature: String, Identifiable, Sendable {
     case selectiveBackup
     case people
     case metadataEditor
+    case offlineTravel
 
     var id: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .multiCopy: return "checkmark.shield.fill"
+        case .multipleLibraries: return "photo.stack.fill"
+        case .lockedFolder: return "lock.fill"
+        case .smartSearch: return "sparkle.magnifyingglass"
+        case .smartCleanup: return "square.stack.3d.up.fill"
+        case .memoriesThemes: return "sparkles.rectangle.stack.fill"
+        case .folderBackup: return "externaldrive.fill"
+        case .encryptedSharing: return "link"
+        case .s3Storage: return "server.rack"
+        case .selectiveBackup: return "slider.horizontal.3"
+        case .people: return "person.2.fill"
+        case .metadataEditor: return "calendar.badge.clock"
+        case .offlineTravel: return "airplane"
+        }
+    }
+
+    var benefitTitle: String {
+        switch self {
+        case .multiCopy: return "Second cloud copy"
+        case .multipleLibraries: return "Multiple libraries"
+        case .lockedFolder: return "Locked Folder & App Lock"
+        case .smartSearch: return "Search text & scenes"
+        case .smartCleanup: return "Smart Cleanup"
+        case .memoriesThemes: return "Theme memories"
+        case .folderBackup: return "Local folder copy"
+        case .encryptedSharing: return "Encrypted share links"
+        case .s3Storage: return "Your own S3 cloud"
+        case .selectiveBackup: return "Selective backup rules"
+        case .people: return "People & Pets"
+        case .metadataEditor: return "Edit dates & places"
+        case .offlineTravel: return "Offline Travel Mode"
+        }
+    }
+
+    var benefitDetail: String {
+        switch self {
+        case .multiCopy: return "Back up to two providers and repair missing files"
+        case .multipleLibraries: return "Keep personal, work or family libraries separate"
+        case .lockedFolder: return "Keep private photos behind \(Self.lockMethodPhrase)"
+        case .smartSearch: return "Find receipts, documents and objects on this \(Device.name)"
+        case .smartCleanup: return "Review similar shots, old screenshots and large videos"
+        case .memoriesThemes: return "Automatic stories for pets, trips, food and more"
+        case .folderBackup: return "Mirror your library into Year/Month folders"
+        case .encryptedSharing: return "Share encrypted links from your own storage and revoke anytime"
+        case .s3Storage: return "Connect Cloudflare R2, Backblaze B2, AWS S3 or MinIO"
+        case .selectiveBackup: return "Skip clutter folders and schedule quiet hours"
+        case .people: return "Group photos of family, friends and pets on this \(Device.name)"
+        case .metadataEditor: return "Fix camera dates and locations, synced encrypted"
+        case .offlineTravel: return "Keep favorite cloud photos cached offline on this \(Device.name)"
+        }
+    }
 
     var headline: String {
         switch self {
@@ -33,6 +89,7 @@ enum PlusFeature: String, Identifiable, Sendable {
         case .selectiveBackup: return "Choose what backs up and when"
         case .people: return "Group photos by people and pets"
         case .metadataEditor: return "Edit photo dates and places"
+        case .offlineTravel: return "Keep favorites ready offline"
         }
     }
 
@@ -43,7 +100,7 @@ enum PlusFeature: String, Identifiable, Sendable {
         case .multipleLibraries:
             return "Keep personal, work or family libraries separate across providers and switch anytime."
         case .lockedFolder:
-            return "Lock sensitive photos behind \(BiometricGate.biometryTitle) or your passcode, synced encrypted across your devices."
+            return "Lock sensitive photos behind \(Self.lockMethodPhrase), synced encrypted across your devices."
         case .smartSearch:
             return "Find text inside receipts, documents and screenshots, indexed privately on this \(Device.name)."
         case .smartCleanup:
@@ -53,7 +110,7 @@ enum PlusFeature: String, Identifiable, Sendable {
         case .folderBackup:
             return "Mirror your library into Year/Month folders on a drive you own."
         case .encryptedSharing:
-            return "Create encrypted links and shared albums on your own storage with one-tap revoke."
+            return "Create encrypted links on your own storage and revoke them anytime."
         case .s3Storage:
             return "Connect your Cloudflare R2, Backblaze B2, AWS S3 or MinIO bucket."
         case .selectiveBackup:
@@ -62,7 +119,19 @@ enum PlusFeature: String, Identifiable, Sendable {
             return "Find photos of family, friends and pets privately on this \(Device.name)."
         case .metadataEditor:
             return "Fix camera dates and locations, synced encrypted across your devices."
+        case .offlineTravel:
+            return "Keep your favorite cloud photos cached on this \(Device.name) for flights and areas without signal."
         }
+    }
+
+    /// Natural lock phrase that never repeats "Passcode or your passcode" when biometrics aren't enrolled.
+    private static var lockMethodPhrase: String {
+        let biometry = BiometricGate.biometryTitle
+        let secret = Device.isMac ? "Mac password" : "passcode"
+        if biometry == "Passcode" {
+            return "your \(secret)"
+        }
+        return "\(biometry) or your \(secret)"
     }
 }
 
@@ -72,10 +141,10 @@ enum PlusFeature: String, Identifiable, Sendable {
 final class PlusStore: ObservableObject {
     static let shared = PlusStore()
 
-    static let yearlyId = "lelvo_plus_yearly"
-    static let monthlyId = "lelvo_plus_monthly"
+    static let yearlyId = PlusBilling.yearlyId
+    static let monthlyId = PlusBilling.monthlyId
     /// Active store SKUs queried from App Store Connect (Yearly + Monthly).
-    static let productIds: Set<String> = [yearlyId, monthlyId]
+    static let productIds: Set<String> = PlusBilling.productIds
 
     /// Plus is enabled on `phase2_plus`. Free backup, restore, encryption and Free Up Space never depend on it.
     static let offered = true
@@ -97,11 +166,13 @@ final class PlusStore: ObservableObject {
     @Published private(set) var activeProductId: String?
     @Published private(set) var expirationDate: Date?
     @Published private(set) var willAutoRenew: Bool?
+    @Published private(set) var hasBillingIssue = false
     @Published private(set) var products: [Product] = []
     @Published private(set) var productsLoaded = false
     @Published private(set) var productsLoadFailed = false
     @Published private(set) var yearlyTrialEligible = false
     @Published private(set) var yearlyTrialPeriodText: String?
+    @Published private(set) var yearlyTrialCtaLabel: String?
     @Published private(set) var busy = false
     @Published var errorMessage: String?
     @Published var statusMessage: String?
@@ -109,40 +180,59 @@ final class PlusStore: ObservableObject {
     /// Debug / local testing only: unlock without a store purchase. Ignored in Release builds.
     @Published var debugUnlocked: Bool {
         didSet {
+            #if DEBUG
             Prefs.defaults.set(debugUnlocked, forKey: Prefs.Key.plusDebugUnlocked)
             refreshEntitlement()
+            #endif
         }
     }
 
     private var updates: Task<Void, Never>?
+    private var productsLoadTask: Task<Void, Never>?
 
     private init() {
         #if DEBUG
-        debugUnlocked = Prefs.defaults.bool(forKey: Prefs.Key.plusDebugUnlocked)
+        let unlocked = Prefs.defaults.bool(forKey: Prefs.Key.plusDebugUnlocked)
+        debugUnlocked = unlocked
+        if unlocked {
+            isPlus = true
+            Self.cachedIsPlus.withLock { $0 = true }
+        }
         #else
         debugUnlocked = false
         #endif
         guard Self.offered else { return }
         refreshEntitlement()
-        updates = Task { await listenForTransactions() }
+        updates = Task.detached(priority: .utility) { [weak self] in
+            for await update in Transaction.updates {
+                if case .verified(let t) = update {
+                    await t.finish()
+                    await self?.handleTransactionUpdate()
+                }
+            }
+        }
         Task { await loadProducts() }
     }
 
-    deinit { updates?.cancel() }
+    deinit {
+        updates?.cancel()
+        productsLoadTask?.cancel()
+    }
 
     var yearly: Product? { products.first { $0.id == Self.yearlyId } }
     var monthly: Product? { products.first { $0.id == Self.monthlyId } }
 
+    func product(for id: String) -> Product? {
+        products.first { $0.id == id }
+    }
+
     var activePlanLabel: String? {
-        switch activeProductId {
-        case Self.yearlyId: return "Yearly"
-        case Self.monthlyId: return "Monthly"
-        default:
-            #if DEBUG
-            if debugUnlocked { return "Debug" }
-            #endif
-            return nil
-        }
+        #if DEBUG
+        let debug = debugUnlocked
+        #else
+        let debug = false
+        #endif
+        return PlusBilling.planLabel(productId: activeProductId, debugUnlocked: debug)
     }
 
     /// Dynamic percentage saved by choosing Yearly over 12 Monthly payments (rounded, only when >= 5%).
@@ -154,15 +244,7 @@ final class PlusStore: ObservableObject {
             return nil
             #endif
         }
-        return Self.savingsPercent(yearlyPrice: yearly.price, monthlyPrice: monthly.price)
-    }
-
-    static func savingsPercent(yearlyPrice: Decimal, monthlyPrice: Decimal) -> Int? {
-        let annualMonthly = monthlyPrice * Decimal(12)
-        guard annualMonthly > 0, yearlyPrice > 0, yearlyPrice < annualMonthly else { return nil }
-        let ratio = NSDecimalNumber(decimal: yearlyPrice).doubleValue / NSDecimalNumber(decimal: annualMonthly).doubleValue
-        let pct = Int(((1.0 - ratio) * 100.0).rounded())
-        return pct >= 5 ? pct : nil
+        return PlusBilling.savingsPercent(yearlyPrice: yearly.price, monthlyPrice: monthly.price)
     }
 
     func clearMessages() {
@@ -171,20 +253,35 @@ final class PlusStore: ObservableObject {
     }
 
     func loadProducts() async {
-        productsLoadFailed = false
-        do {
-            let loaded = try await Product.products(for: Self.productIds).sorted { $0.price < $1.price }
-            products = loaded
-            productsLoadFailed = loaded.isEmpty
-            await refreshTrialEligibility()
-        } catch {
-            productsLoadFailed = products.isEmpty
-            AppLog.shared.warn("Plus: couldn't load products (\(error.localizedDescription))")
+        // Coalesce overlapping loads (launch + paywall appear + retry) instead of racing state flags.
+        if let existing = productsLoadTask {
+            await existing.value
+            return
         }
-        productsLoaded = true
+        let task = Task { [weak self] in
+            guard let self else { return }
+            self.productsLoadFailed = false
+            do {
+                let loaded = try await Product.products(for: Self.productIds)
+                    .sorted { PlusBilling.offerSortOrder($0.id) < PlusBilling.offerSortOrder($1.id) }
+                self.products = loaded
+                self.productsLoadFailed = loaded.isEmpty
+                await self.refreshTrialEligibility()
+                // `updateEntitlement()` often finishes on launch before `products` loads; refresh renewal info now.
+                await self.refreshRenewalStatus(for: self.activeProductId)
+            } catch {
+                self.productsLoadFailed = self.products.isEmpty
+                AppLog.shared.warn("Plus: couldn't load products (\(error.localizedDescription))")
+            }
+            self.productsLoaded = true
+        }
+        productsLoadTask = task
+        await task.value
+        productsLoadTask = nil
     }
 
     func purchase(_ product: Product) async {
+        guard !busy else { return }
         busy = true
         errorMessage = nil
         statusMessage = nil
@@ -212,6 +309,7 @@ final class PlusStore: ObservableObject {
     }
 
     func restore() async {
+        guard !busy else { return }
         busy = true
         errorMessage = nil
         statusMessage = nil
@@ -237,27 +335,29 @@ final class PlusStore: ObservableObject {
     }
 
     func updateEntitlement() async {
-        var entitled = false
-        var matchedProductId: String?
-        var matchedExpiration: Date?
-        #if DEBUG
-        if debugUnlocked { entitled = true }
-        #endif
+        var activeTransactions: [String: Date?] = [:]
         for await result in Transaction.currentEntitlements {
             guard case .verified(let t) = result, Self.productIds.contains(t.productID) else { continue }
-            if t.revocationDate != nil { continue }
+            if t.revocationDate != nil || t.isUpgraded { continue }
             if let expiration = t.expirationDate, expiration < Date() { continue }
-            entitled = true
-            // Prefer yearly if multiple entitlements are ever present.
-            if matchedProductId == nil || t.productID == Self.yearlyId {
-                matchedProductId = t.productID
-                matchedExpiration = t.expirationDate
-            }
+            activeTransactions[t.productID] = t.expirationDate
         }
+        let matchedProductId = PlusBilling.resolveActiveProduct(Array(activeTransactions.keys))
+        let matchedExpiration = matchedProductId.flatMap { activeTransactions[$0] ?? nil }
+        #if DEBUG
+        let entitled = matchedProductId != nil || debugUnlocked
+        #else
+        let entitled = matchedProductId != nil
+        #endif
         activeProductId = matchedProductId
         expirationDate = matchedExpiration
         isPlus = entitled
         await refreshRenewalStatus(for: matchedProductId)
+    }
+
+    private func handleTransactionUpdate() async {
+        await updateEntitlement()
+        await refreshTrialEligibility()
     }
 
     private func refreshTrialEligibility() async {
@@ -265,10 +365,13 @@ final class PlusStore: ObservableObject {
               intro.paymentMode == .freeTrial else {
             yearlyTrialEligible = false
             yearlyTrialPeriodText = nil
+            yearlyTrialCtaLabel = nil
             return
         }
         yearlyTrialEligible = await subscription.isEligibleForIntroOffer
-        yearlyTrialPeriodText = Self.formatTrialPeriod(intro.period)
+        let unit = Self.billingUnit(intro.period.unit)
+        yearlyTrialPeriodText = PlusBilling.trialDurationText(unit: unit, value: intro.period.value)
+        yearlyTrialCtaLabel = PlusBilling.trialCtaLabel(unit: unit, value: intro.period.value)
     }
 
     private func refreshRenewalStatus(for productId: String?) async {
@@ -276,39 +379,31 @@ final class PlusStore: ObservableObject {
               let product = products.first(where: { $0.id == productId }),
               let statuses = try? await product.subscription?.status else {
             willAutoRenew = nil
+            hasBillingIssue = false
             return
         }
-        for status in statuses where status.state == .subscribed || status.state == .inGracePeriod {
+        for status in statuses where status.state == .subscribed || status.state == .inGracePeriod || status.state == .inBillingRetryPeriod {
+            let issue = status.state == .inGracePeriod || status.state == .inBillingRetryPeriod
             if case .verified(let renewal) = status.renewalInfo {
                 willAutoRenew = renewal.willAutoRenew
+                hasBillingIssue = issue || renewal.expirationReason == .billingError
                 return
             }
+            willAutoRenew = nil
+            hasBillingIssue = issue
+            return
         }
         willAutoRenew = nil
+        hasBillingIssue = false
     }
 
-    private static func formatTrialPeriod(_ period: Product.SubscriptionPeriod) -> String {
-        let days: Int
-        switch period.unit {
-        case .day: days = period.value
-        case .week: days = period.value * 7
-        case .month:
-            return period.value == 1 ? "1 month" : "\(period.value) months"
-        case .year:
-            return period.value == 1 ? "1 year" : "\(period.value) years"
-        @unknown default:
-            return "7 days"
-        }
-        return days == 1 ? "1 day" : "\(days) days"
-    }
-
-    private func listenForTransactions() async {
-        for await update in Transaction.updates {
-            if case .verified(let t) = update {
-                await t.finish()
-                await updateEntitlement()
-                await refreshTrialEligibility()
-            }
+    private static func billingUnit(_ unit: Product.SubscriptionPeriod.Unit) -> PlusBilling.TrialUnit {
+        switch unit {
+        case .day: return .day
+        case .week: return .week
+        case .month: return .month
+        case .year: return .year
+        @unknown default: return .day
         }
     }
 
