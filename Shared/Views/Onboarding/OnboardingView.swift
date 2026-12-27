@@ -849,7 +849,9 @@ private struct GoogleSetupScreen: View {
 /// One clear decision: restore the library we found, or create one. Everything else is a secondary link.
 private struct LibraryScreen: View {
     @ObservedObject var m: OnboardingModel
+    @ObservedObject private var plus = PlusStore.shared
     @State private var creating = false
+    @State private var showPlusPaywall = false
     @State private var selectedId: Int64?
     @State private var renaming: LibraryService.ChannelChoice?
     @State private var renameText = ""
@@ -933,8 +935,13 @@ private struct LibraryScreen: View {
                 .inlineNavigationTitle()
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { creating = false } } }
             }
+            #if os(iOS)
             .presentationDetents([.large])
+            #else
+            .macSheetSize(width: 480, height: 560)
+            #endif
         }
+        .sheet(isPresented: $showPlusPaywall) { PlusPaywallView(context: .multipleLibraries) }
     }
 
     /// The name is filled in for you; renaming is one tap away and can be done later too.
@@ -977,9 +984,22 @@ private struct LibraryScreen: View {
     }
 
     @ViewBuilder private func secondaryLinks(showCreate: Bool) -> some View {
+        let needsPlusToCreate = PlusStore.offered &&
+            !MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount: libraries.count, isPlus: plus.isPlus)
         VStack(alignment: .leading, spacing: 14) {
             if showCreate {
-                Button { creating = true } label: { Label("Start a new library instead", systemImage: "plus.circle") }
+                Button {
+                    if needsPlusToCreate {
+                        showPlusPaywall = true
+                    } else {
+                        creating = true
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Label("Start a new library instead", systemImage: "plus.circle")
+                        if needsPlusToCreate { PlusBadge() }
+                    }
+                }
             }
             // Straight to the phone step; sign-out runs behind it and submitPhone waits for it. Waiting here kept the
             // library screen and its busy button up for the whole sign-out.
@@ -1006,11 +1026,15 @@ struct LibraryCard: View {
     var body: some View {
         HStack(spacing: 14) {
             Image(systemName: encrypted ? "lock.shield.fill" : "photo.stack.fill")
-                .font(.title3).foregroundStyle(.white)
+                .font(.title3).foregroundStyle(encrypted ? Color.white : Color.secondary)
                 .frame(width: 52, height: 52)
-                .background(LinearGradient(colors: encrypted ? [.purple, .indigo] : [.blue, .indigo],
-                                           startPoint: .topLeading, endPoint: .bottomTrailing),
-                            in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .background {
+                    if encrypted {
+                        RoundedRectangle(cornerRadius: 15, style: .continuous).fill(Brand.gradient)
+                    } else {
+                        RoundedRectangle(cornerRadius: 15, style: .continuous).fill(DS.ColorToken.surfaceSubtle)
+                    }
+                }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(title).font(.headline).lineLimit(1)

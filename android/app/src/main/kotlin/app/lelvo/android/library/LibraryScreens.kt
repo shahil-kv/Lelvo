@@ -27,6 +27,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -57,11 +58,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import app.lelvo.android.LelvoApp
 import app.lelvo.android.R
 import app.lelvo.android.onboarding.OnboardingField
 import app.lelvo.android.onboarding.OnboardingPage
 import app.lelvo.android.onboarding.PrimaryButton
+import app.lelvo.android.settings.PlusPaywallSheet
+import app.lelvo.android.ui.PlusBadge
+import app.lelvo.android.ui.theme.LaunchColor
 import app.lelvo.android.ui.theme.Lelvo
+import app.lelvo.core.backup.MultiCopyPlan
 import app.lelvo.core.crypto.Passphrase
 import app.lelvo.core.crypto.RecoveryKey
 import app.lelvo.core.format.LibraryNames
@@ -72,6 +78,8 @@ import app.lelvo.data.LibraryException
 import app.lelvo.data.LibraryScanner
 import app.lelvo.data.LibraryService
 import app.lelvo.data.LibraryService.ChannelChoice
+import app.lelvo.data.PlusFeature
+import app.lelvo.data.PlusStore
 import app.lelvo.telegram.TelegramException
 import java.io.File
 import java.text.NumberFormat
@@ -99,10 +107,14 @@ class LibrarySetup(
     private val scanner: LibraryScanner? = null,
     /** Links what the scan found to the photos on this phone (iOS `relinkRestoredItems` after the restore scan). */
     val relink: suspend () -> Unit = {},
-    /** Runs before creating a new library (stops active backup, flushes notes, clears old index rows). */
+    /** Runs before creating a new library (stops active backup and flushes pending notes; never wipes the old index yet). */
     private val beforeCreate: suspend () -> Unit = {},
-    /** Runs before switching to an existing library (clears old index rows). */
+    /** Runs after a new library is created on remote storage (saves outgoing choices, clears old index and reader caches). */
+    private val afterCreate: suspend (previousLocationKey: String?) -> Unit = {},
+    /** Runs before switching to an existing library (non-destructive preparation). */
     private val beforeChoose: suspend () -> Unit = {},
+    /** Runs after selecting an existing library succeeds (saves outgoing choices, clears old index and reader caches). */
+    private val afterChoose: suspend (previousLocationKey: String?) -> Unit = {},
     private val staging: File = File(System.getProperty("java.io.tmpdir", "/tmp"), "lelvo-staging"),
 ) {
     /** True when setting up or opening a Google Drive library; false for Telegram. */
@@ -188,6 +200,7 @@ class LibrarySetup(
     }
 
     fun choose(c: ChannelChoice, then: () -> Unit) = run {
+        val previousKey = library?.location?.key
         beforeChoose()
         val driveLib = c.drive
         if (library == null) {
@@ -197,6 +210,7 @@ class LibrarySetup(
         } else {
             library.useExisting(c.id)
         }
+        afterChoose(previousKey)
         then()
     }
 
@@ -217,6 +231,7 @@ class LibrarySetup(
     }
 
     fun create(then: (RecoveryKey) -> Unit) = run {
+        val previousKey = library?.location?.key
         beforeCreate()
         val name = newName.trim().take(128).ifEmpty { LibraryNames.DEFAULT }
         val key = when {
@@ -224,6 +239,7 @@ class LibrarySetup(
             forDrive -> library.createDriveLibrary(name, passphrase, staging)
             else -> library.createLibrary(name, passphrase)
         }
+        afterCreate(previousKey)
         passphrase = ""; confirm = ""; acknowledged = false
         // A new library is empty: nothing to scan.
         scanDone = true
@@ -304,12 +320,22 @@ class LibrarySetup(
 
 /** One clear decision: restore the library we found, or create one. Everything else is a secondary link (iOS `LibraryScreen`). */
 @Composable
-fun LibraryScreen(setup: LibrarySetup, onChosen: () -> Unit, onCreated: (RecoveryKey) -> Unit, onSignOut: () -> Unit) {
+fun LibraryScreen(
+    setup: LibrarySetup,
+    onChosen: () -> Unit,
+    onCreated: (RecoveryKey) -> Unit,
+    onSignOut: () -> Unit,
+    app: LelvoApp? = null,
+) {
     var creating by rememberSaveable { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<ChannelChoice?>(null) }
+    var showPlusPaywall by remember { mutableStateOf(false) }
+    val isPlus = if (app != null) app.plus.isPlus.collectAsState().value else false
     LaunchedEffect(Unit) { setup.load() }
     val libraries = setup.libraries
     val haptics = LocalHapticFeedback.current
+    val needsPlusToCreate = app != null && PlusStore.OFFERED &&
+        !MultiCopyPlan.canCreateAdditionalLibrary(libraries.size, isPlus)
 
     when {
         creating -> NewLibraryPage(setup, onBack = { creating = false }, onCreated = { creating = false; onCreated(it) })
@@ -320,7 +346,7 @@ fun LibraryScreen(setup: LibrarySetup, onChosen: () -> Unit, onCreated: (Recover
             subtitle = "We need to look for an existing library before creating a new one.",
             error = setup.error,
             button = PrimaryButton("Try again", enabled = true) { setup.load() },
-        ) { SecondaryLinks(setup, showCreate = false, onCreate = {}, onSignOut = onSignOut) }
+        ) { SecondaryLinks(setup, showCreate = false, needsPlusToCreate = false, onCreate = {}, onSignOut = onSignOut) }
         libraries.isNotEmpty() -> {
             val chosen = libraries.firstOrNull { it.id == setup.selectedId } ?: libraries[0]
             val foundSubtitle = if (libraries.size == 1) {
@@ -342,7 +368,15 @@ fun LibraryScreen(setup: LibrarySetup, onChosen: () -> Unit, onCreated: (Recover
                             onClick = { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); setup.selectedId = c.id },
                         )
                     }
-                    SecondaryLinks(setup, showCreate = true, onCreate = { creating = true }, onSignOut = onSignOut)
+                    SecondaryLinks(
+                        setup = setup,
+                        showCreate = true,
+                        needsPlusToCreate = needsPlusToCreate,
+                        onCreate = {
+                            if (needsPlusToCreate) showPlusPaywall = true else creating = true
+                        },
+                        onSignOut = onSignOut,
+                    )
                 }
             }
         }
@@ -361,13 +395,20 @@ fun LibraryScreen(setup: LibrarySetup, onChosen: () -> Unit, onCreated: (Recover
                 Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
                     NameRow(setup)
                     PassphraseSetup(setup)
-                    SecondaryLinks(setup, showCreate = false, onCreate = {}, onSignOut = onSignOut)
+                    SecondaryLinks(setup, showCreate = false, needsPlusToCreate = false, onCreate = {}, onSignOut = onSignOut)
                 }
             }
         }
     }
 
     renaming?.let { c -> RenameDialog(c.title, onDismiss = { renaming = null }, onSave = { setup.rename(c, it); renaming = null }) }
+    if (showPlusPaywall && app != null) {
+        PlusPaywallSheet(
+            app = app,
+            feature = PlusFeature.MultipleLibraries,
+            onDismiss = { showPlusPaywall = false },
+        )
+    }
 }
 
 /** iOS shows a sheet over "Welcome back"; here it's a page of its own, and Back closes it. */
@@ -432,20 +473,40 @@ private fun NameRow(setup: LibrarySetup) {
 }
 
 @Composable
-private fun SecondaryLinks(setup: LibrarySetup, showCreate: Boolean, onCreate: () -> Unit, onSignOut: () -> Unit) {
+private fun SecondaryLinks(
+    setup: LibrarySetup,
+    showCreate: Boolean,
+    needsPlusToCreate: Boolean,
+    onCreate: () -> Unit,
+    onSignOut: () -> Unit,
+) {
     Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (showCreate) LinkRow(R.drawable.ic_add_circle, "Start a new library instead", !setup.busy, onCreate)
+        if (showCreate) {
+            LinkRow(
+                icon = R.drawable.ic_add_circle,
+                title = "Start a new library instead",
+                enabled = !setup.busy,
+                showPlusBadge = needsPlusToCreate,
+                onClick = onCreate,
+            )
+        }
         LinkRow(
-            R.drawable.ic_account_circle,
-            if (setup.forDrive) "Use a different Google account" else "Use a different Telegram account",
-            !setup.busy,
-            onSignOut,
+            icon = R.drawable.ic_account_circle,
+            title = if (setup.forDrive) "Use a different Google account" else "Use a different Telegram account",
+            enabled = !setup.busy,
+            onClick = onSignOut,
         )
     }
 }
 
 @Composable
-private fun LinkRow(icon: Int, title: String, enabled: Boolean, onClick: () -> Unit) {
+private fun LinkRow(
+    icon: Int,
+    title: String,
+    enabled: Boolean,
+    showPlusBadge: Boolean = false,
+    onClick: () -> Unit,
+) {
     val tint = if (enabled) Lelvo.colors.accent else MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         Modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(vertical = 8.dp),
@@ -454,12 +515,14 @@ private fun LinkRow(icon: Int, title: String, enabled: Boolean, onClick: () -> U
         Icon(painterResource(icon), null, Modifier.size(20.dp), tint = tint)
         Spacer(Modifier.width(8.dp))
         Text(title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = tint)
+        if (showPlusBadge) {
+            Spacer(Modifier.width(8.dp))
+            PlusBadge()
+        }
     }
 }
 
-private val purple = Color(0xFFAF52DE)
-private val indigo = Color(0xFF5856D6)
-private val blue = Color(0xFF007AFF)
+private val brandVioletTop = Color(0xFF6B2CF5)
 
 /** A library as a selectable card: name, encrypted or not, and a rename button when selected (iOS `LibraryCard`). */
 @Composable
@@ -483,11 +546,21 @@ fun LibraryCard(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(52.dp).clip(RoundedCornerShape(15.dp))
-                .background(Brush.linearGradient(if (encrypted) listOf(purple, indigo) else listOf(blue, indigo))),
+            Modifier.size(52.dp).clip(RoundedCornerShape(15.dp)).then(
+                if (encrypted) {
+                    Modifier.background(Brush.linearGradient(listOf(brandVioletTop, LaunchColor)))
+                } else {
+                    Modifier.background(Lelvo.colors.surfaceHigh)
+                },
+            ),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(painterResource(if (encrypted) R.drawable.ic_verified_user else R.drawable.ic_photo_library), null, Modifier.size(24.dp), tint = Color.White)
+            Icon(
+                painterResource(if (encrypted) R.drawable.ic_verified_user else R.drawable.ic_photo_library),
+                null,
+                Modifier.size(24.dp),
+                tint = if (encrypted) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {

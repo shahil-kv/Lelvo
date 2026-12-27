@@ -463,8 +463,11 @@ private fun LibraryFlow(app: LelvoApp) {
         when {
             key != null -> RecoveryKeyScreen(key, onSaveOnDevice = { app.library.saveRecoveryKey(key) }) { app.model.pendingRecoveryKey.value = null; changes++ }
             !app.library.isConfigured -> LibraryScreen(
-                setup, onChosen = { changes++ }, onSignOut = signOut,
+                setup = setup,
+                onChosen = { changes++ },
                 onCreated = { app.model.pendingRecoveryKey.value = it; changes++ },
+                onSignOut = signOut,
+                app = app,
             )
             !app.library.isUnlocked -> UnlockScreen(setup, onUnlocked = { changes++ }, onBack = {
                 app.library.forget(); setup.passphrase = ""; setup.error = null; changes++

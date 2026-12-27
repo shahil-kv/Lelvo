@@ -673,19 +673,24 @@ struct AcknowledgementsView: View {
     }
 }
 
-/// Every library in this Telegram account: rename any, switch to another, or create a new one.
+/// Every library in this cloud account: rename any, switch to another, or create a new one.
 /// The same choice as during sign-in, without signing out.
 struct LibrarySettingsView: View {
     @ObservedObject private var plus = PlusStore.shared
     @State private var channels: [LibraryService.ChannelChoice] = []
     @State private var loading = false
+    @State private var loadError: String?
     @State private var busy: String?
     @State private var alert: GalleryAlert?
     @State private var renaming: LibraryService.ChannelChoice?
     @State private var renameText = ""
     @State private var switching: LibraryService.ChannelChoice?
     @State private var switchPassphrase = ""
+    @State private var switchBusy = false
+    @State private var switchError: String?
     @State private var creating = false
+    @State private var createBusy = false
+    @State private var createError: String?
     @State private var showPlusPaywall = false
     @State private var newName = ""
     @State private var newPassphrase = ""
@@ -696,8 +701,18 @@ struct LibrarySettingsView: View {
     @State private var confirmCleanDuplicates = false
     private var env: AppEnvironment { AppEnvironment.shared }
 
+    private var s3BucketLabel: String? {
+        guard case .s3(let bucket, let prefix)? = env.library.location else { return nil }
+        return prefix.isEmpty ? bucket : "\(bucket)/\(prefix)"
+    }
+
+    private var isS3: Bool { s3BucketLabel != nil }
+
     private var libraries: [LibraryService.ChannelChoice] {
-        channels.filter(\.isLibrary).sorted { a, b in (isCurrent(a) ? 0 : 1, a.title) < (isCurrent(b) ? 0 : 1, b.title) }
+        channels.filter(\.isLibrary).sorted { a, b in
+            (isCurrent(a) ? 0 : 1, a.title.localizedCaseInsensitiveCompare(b.title) == .orderedAscending ? 0 : 1, a.title)
+                < (isCurrent(b) ? 0 : 1, b.title.localizedCaseInsensitiveCompare(a.title) == .orderedAscending ? 0 : 1, b.title)
+        }
     }
 
     /// The open library: a Drive library by its tag (its folder may have moved), a channel by its id.
@@ -714,26 +729,49 @@ struct LibrarySettingsView: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Your photos live in one library at a time. Tap another to switch; nothing is deleted from either.")
                     .font(.subheadline).foregroundStyle(.secondary)
-                if loading && libraries.isEmpty {
-                    HStack(spacing: 10) { ProgressView(); Text("Looking for your libraries…").foregroundStyle(.secondary) }
-                        .padding(.vertical, 20)
-                }
-                ForEach(libraries) { c in
-                    let current = isCurrent(c)
-                    LibraryCard(title: c.title, encrypted: c.encrypted, selected: current, badge: current ? "CURRENT" : nil,
-                                onRename: { renameText = c.title; renaming = c })
-                        .onTapGesture {
-                            guard !current else { return }
-                            Haptics.selection()
-                            switchPassphrase = ""
-                            switching = c
-                        }
-                        .contextMenu {
-                            Button { renameText = c.title; renaming = c } label: { Label("Rename", systemImage: "pencil") }
-                            if !current {
-                                Button { switchPassphrase = ""; switching = c } label: { Label("Switch to this library", systemImage: "arrow.left.arrow.right") }
+                if let bucketLabel = s3BucketLabel {
+                    LibraryCard(title: bucketLabel, encrypted: true, selected: true, badge: "CURRENT")
+                } else {
+                    if loading && libraries.isEmpty {
+                        HStack(spacing: 10) { ProgressView(); Text("Looking for your libraries…").foregroundStyle(.secondary) }
+                            .padding(.vertical, 20)
+                    } else if let loadError, libraries.isEmpty {
+                        SurfaceCard {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Label("Couldn't load your libraries", systemImage: "wifi.exclamationmark")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(DS.ColorToken.attention)
+                                Text(loadError)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Button("Try again") { Task { await load() } }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
                             }
                         }
+                    }
+                    ForEach(libraries) { c in
+                        let current = isCurrent(c)
+                        LibraryCard(title: c.title, encrypted: c.encrypted, selected: current, badge: current ? "CURRENT" : nil,
+                                    onRename: { renameText = c.title; renaming = c })
+                            .onTapGesture {
+                                guard !current else { return }
+                                Haptics.selection()
+                                switchPassphrase = ""
+                                switchError = nil
+                                switching = c
+                            }
+                            .contextMenu {
+                                Button { renameText = c.title; renaming = c } label: { Label("Rename", systemImage: "pencil") }
+                                if !current {
+                                    Button {
+                                        switchPassphrase = ""
+                                        switchError = nil
+                                        switching = c
+                                    } label: { Label("Switch to this library", systemImage: "arrow.left.arrow.right") }
+                                }
+                            }
+                    }
                 }
                 Button { rescan() } label: {
                     Label("Re-scan the current library from \(StorageWords.current.name)", systemImage: "arrow.triangle.2.circlepath")
@@ -753,25 +791,38 @@ struct LibrarySettingsView: View {
                             .font(.subheadline)
                     }
                 }
-                let existingCount = max(libraries.count, env.library.location != nil ? 1 : 0)
-                let needsPlusToCreate = PlusStore.offered && !MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount: existingCount, isPlus: plus.isPlus)
-                Button {
-                    if needsPlusToCreate {
-                        showPlusPaywall = true
-                    } else {
-                        newName = LibraryNames.unused(LibraryService.titleDefault, taken: channels.map(\.title)); newPassphrase = ""; newConfirm = ""; newAcknowledged = false
-                        creating = true
+                if !isS3 {
+                    let existingCount = max(libraries.count, env.library.location != nil ? 1 : 0)
+                    let needsPlusToCreate = PlusStore.offered && !MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount: existingCount, isPlus: plus.isPlus)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Button {
+                            if needsPlusToCreate {
+                                showPlusPaywall = true
+                            } else {
+                                newName = LibraryNames.unused(LibraryService.titleDefault, taken: channels.map(\.title))
+                                newPassphrase = ""
+                                newConfirm = ""
+                                newAcknowledged = false
+                                createError = nil
+                                creating = true
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Label("New library", systemImage: "plus").font(.headline)
+                                if needsPlusToCreate { PlusBadge() }
+                            }
+                            .frame(maxWidth: .infinity).padding(.vertical, 14)
+                        }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.roundedRectangle(radius: 16))
+                        if needsPlusToCreate && libraries.count > 1 {
+                            Text("All your existing libraries stay accessible anytime. Lelvo Plus lets you create additional libraries.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                } label: {
-                    HStack(spacing: 8) {
-                        Label("New library", systemImage: "plus").font(.headline)
-                        if needsPlusToCreate { PlusBadge() }
-                    }
-                    .frame(maxWidth: .infinity).padding(.vertical, 14)
+                    .padding(.top, 6)
                 }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.roundedRectangle(radius: 16))
-                .padding(.top, 6)
             }
             .padding(16)
         }
@@ -787,6 +838,7 @@ struct LibrarySettingsView: View {
         .sheet(item: Binding(get: { newRecoveryKey.map { IdentifiedKey(key: $0) } }, set: { newRecoveryKey = $0?.key })) { k in
             NavigationStack { RecoveryKeyView(key: k.key) { newRecoveryKey = nil }.navigationTitle("Recovery key").inlineNavigationTitle() }
                 .interactiveDismissDisabled()
+                .macSheetSize(width: 480, height: 560)
         }
         .alert(item: $alert) { a in Alert(title: Text(a.title), message: Text(a.message)) }
         .alert("Rename library", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -802,11 +854,15 @@ struct LibrarySettingsView: View {
         } message: {
             Text("Removes extra copies of files that are already backed up in your Telegram library. Your photos and videos stay safe.")
         }
-        .sheet(item: $switching) { c in switchSheet(c) }
+        .sheet(item: $switching, onDismiss: {
+            switchPassphrase = ""
+            switchError = nil
+        }) { c in switchSheet(c) }
         .sheet(isPresented: $creating, onDismiss: {
             newPassphrase = ""
             newConfirm = ""
             newAcknowledged = false
+            createError = nil
         }) { createSheet }
         .sheet(isPresented: $showPlusPaywall) { PlusPaywallView(context: .multipleLibraries) }
     }
@@ -818,19 +874,42 @@ struct LibrarySettingsView: View {
                 Text("Lelvo loads this library from \(StorageWords.current.name) and links your \(Device.name) photos to it. Backups then go here.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 if c.encrypted {
-                    OnboardingField(placeholder: "Passphrase", text: $switchPassphrase, secure: true, content: .password, autofocus: true)
+                    OnboardingField(placeholder: "Passphrase or recovery key", text: $switchPassphrase, secure: true, content: .password, autofocus: true)
+                        .disabled(switchBusy)
+                        .onChange(of: switchPassphrase) { _, _ in switchError = nil }
+                }
+                if let switchError {
+                    Text(switchError)
+                        .font(.footnote)
+                        .foregroundStyle(DS.ColorToken.destructive)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
-                PrimaryCapsuleButton(title: "Switch to “\(c.title)”", enabled: !c.encrypted || !switchPassphrase.isEmpty) {
+                PrimaryCapsuleButton(
+                    title: "Switch to “\(c.title)”",
+                    enabled: !switchBusy && (!c.encrypted || !switchPassphrase.isEmpty),
+                    busy: switchBusy,
+                    busyTitle: "Switching…"
+                ) {
                     switchTo(c, passphrase: c.encrypted ? switchPassphrase : nil)
                 }
             }
             .padding(20)
             .navigationTitle("Switch library")
             .inlineNavigationTitle()
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { switching = nil } } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { switching = nil }
+                        .disabled(switchBusy)
+                }
+            }
         }
+        .interactiveDismissDisabled(switchBusy)
+        #if os(iOS)
         .presentationDetents([.medium, .large])
+        #else
+        .macSheetSize(width: 460, height: 400)
+        #endif
     }
 
     private var createSheet: some View {
@@ -842,10 +921,22 @@ struct LibrarySettingsView: View {
                         .font(.subheadline).foregroundStyle(.secondary)
                     // No keyboard until a field is tapped: it would cover the warning about the passphrase before it's read.
                     OnboardingField(placeholder: "Library name", text: $newName)
+                        .disabled(createBusy)
                     PassphraseSetup(account: newName, passphrase: $newPassphrase, confirm: $newConfirm, acknowledged: $newAcknowledged)
+                        .disabled(createBusy)
+                    if let createError {
+                        Text(createError)
+                            .font(.footnote)
+                            .foregroundStyle(DS.ColorToken.destructive)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     // Inside the scroll content instead of a bottom inset so it never covers the passphrase fields while the keyboard is up (I6).
-                    PrimaryCapsuleButton(title: "Create and switch",
-                                         enabled: problem == nil && !newName.trimmingCharacters(in: .whitespaces).isEmpty) { create() }
+                    PrimaryCapsuleButton(
+                        title: "Create and switch",
+                        enabled: !createBusy && problem == nil && !newName.trimmingCharacters(in: .whitespaces).isEmpty,
+                        busy: createBusy,
+                        busyTitle: "Creating library…"
+                    ) { create() }
                         .padding(.top, 8)
                 }
                 .padding(20)
@@ -853,15 +944,34 @@ struct LibrarySettingsView: View {
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("New library")
             .inlineNavigationTitle()
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { creating = false } } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { creating = false }
+                        .disabled(createBusy)
+                }
+            }
         }
+        .interactiveDismissDisabled(createBusy)
+        .macSheetSize(width: 480, height: 560)
     }
 
     private func load() async {
+        guard !isS3 else {
+            channels = []
+            loadError = nil
+            loading = false
+            return
+        }
         loading = true
+        loadError = nil
         duplicateCount = env.usesTelegram ? env.library.duplicateMessageIds.count : 0
-        // The libraries where this one lives: channels in Telegram, or Lelvo's libraries in Google Drive.
-        channels = (try? await (env.usesTelegram ? env.library.candidateChannels() : env.library.driveChoices())) ?? channels
+        do {
+            channels = try await (env.usesTelegram ? env.library.candidateChannels() : env.library.driveChoices())
+        } catch {
+            if !(error is CancellationError) {
+                loadError = (error as? LocalizedError)?.errorDescription ?? "Check your connection and try again."
+            }
+        }
         loading = false
     }
 
@@ -926,10 +1036,11 @@ struct LibrarySettingsView: View {
     }
 
     private func switchTo(_ c: LibraryService.ChannelChoice, passphrase: String?) {
-        switching = nil
+        guard !switchBusy else { return }
+        switchBusy = true
+        switchError = nil
         Task {
-            busy = "Switching to \(c.title)…"
-            defer { busy = nil }
+            defer { switchBusy = false }
             do {
                 if let drive = c.drive {
                     try await env.switchLibrary(toDrive: drive, passphrase: passphrase)
@@ -937,29 +1048,33 @@ struct LibrarySettingsView: View {
                     try await env.switchLibrary(to: c.id, passphrase: passphrase)
                 }
                 Haptics.success()
+                switching = nil
                 await load()
             } catch {
+                // Keep the sheet open with an inline error so a passphrase typo can be fixed without reopening.
                 Haptics.error()
-                alert = GalleryAlert(title: "Couldn't switch", message: error.localizedDescription)
-                await load()
+                switchError = (error as? LocalizedError)?.errorDescription ?? "Couldn't open that library. Try again."
             }
         }
     }
 
     private func create() {
+        guard !createBusy else { return }
         let title = String(newName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(128))
         let passphrase = newPassphrase
-        creating = false
+        createBusy = true
+        createError = nil
         Task {
-            busy = "Creating “\(title)”…"
-            defer { busy = nil }
+            defer { createBusy = false }
             do {
-                newRecoveryKey = try await env.createLibraryAndSwitch(title: title, passphrase: passphrase)
+                let key = try await env.createLibraryAndSwitch(title: title, passphrase: passphrase)
                 Haptics.success()
+                creating = false
+                newRecoveryKey = key
                 await load()
             } catch {
                 Haptics.error()
-                alert = GalleryAlert(title: "Couldn't create the library", message: error.localizedDescription)
+                createError = (error as? LocalizedError)?.errorDescription ?? "Couldn't create the library. Try again."
             }
         }
     }

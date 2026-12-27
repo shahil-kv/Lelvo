@@ -78,18 +78,20 @@ class AppModel(private val app: LelvoApp) {
         scanner = app.scanner,
         relink = { app.linker.relink() },
         staging = java.io.File(app.noBackupFilesDir, "staging"),
-        beforeCreate = {
-            // Bug #10: never inherit an earlier library's or demo's backed-up rows when creating a new library.
+        afterCreate = { previousKey ->
+            // Bug #10: never inherit an earlier library's or demo's backed-up rows, and only clear once creation succeeds.
             withContext(Dispatchers.IO) {
-                app.library.location?.key?.let { app.choices.save(it, app.store) }
+                previousKey?.let { app.choices.save(it, app.store) }
                 app.store.deleteAll()
             }
+            app.reader.forgetCaches()
         },
-        beforeChoose = {
+        afterChoose = { previousKey ->
             withContext(Dispatchers.IO) {
-                app.library.location?.key?.let { app.choices.save(it, app.store) }
+                previousKey?.let { app.choices.save(it, app.store) }
                 app.store.deleteAll()
             }
+            app.reader.forgetCaches()
         },
     )
 
@@ -180,11 +182,13 @@ class AppModel(private val app: LelvoApp) {
             app.library.location?.key?.let { app.choices.save(it, app.store) }
             app.store.deleteAll()
         }
+        app.reader.forgetCaches()
         app.library.switchTo(opened)
         app.backup.clearLastSummary()
         app.lockedFolder.reloadForLibrary(opened.location.key)
         app.lockedFolder.refreshSynced(app.store)
         app.multiCopy.reloadForCurrentLibrary()
+        app.sync.startForegroundPolling { app.linker.relink() }
     }
 
     /** Reads the whole library again (Settings → Library → Re-scan), then links what it found to this phone's photos. */
@@ -201,9 +205,11 @@ class AppModel(private val app: LelvoApp) {
     fun createdLibrary(key: RecoveryKey) {
         app.library.setupFinished = true
         app.sync.resetState()
+        app.reader.forgetCaches()
         app.backup.clearLastSummary()
         app.lockedFolder.reloadForLibrary(app.library.location?.key)
         app.multiCopy.reloadForCurrentLibrary()
+        app.sync.startForegroundPolling { app.linker.relink() }
         pendingRecoveryKey.value = key
         scope.launch { runCatching { app.scanner.fullScan() } }
     }

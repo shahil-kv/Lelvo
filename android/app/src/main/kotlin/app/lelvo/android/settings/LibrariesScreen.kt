@@ -7,11 +7,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -25,8 +28,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -60,6 +65,7 @@ import app.lelvo.android.R
 import app.lelvo.android.library.LibrarySetup
 import app.lelvo.android.library.NewLibraryPage
 import app.lelvo.android.shell.Messages
+import app.lelvo.android.ui.theme.LaunchColor
 import app.lelvo.android.ui.theme.Lelvo
 import app.lelvo.core.storage.StorageError
 import app.lelvo.data.LibraryException
@@ -85,6 +91,7 @@ private fun Throwable.sentence(): String = when (this) {
 fun LibrariesScreen(app: LelvoApp, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     var channels by remember { mutableStateOf<List<ChannelChoice>?>(null) }
+    var loadError by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf<String?>(null) }
     var switching by remember { mutableStateOf<ChannelChoice?>(null) }
@@ -100,12 +107,15 @@ fun LibrariesScreen(app: LelvoApp, onClose: () -> Unit) {
     LaunchedEffect(reload) {
         if (isS3) {
             channels = emptyList()
+            loadError = null
             return@LaunchedEffect
         }
+        loadError = null
         channels = runCatching {
             if (isDrive) app.library.driveChoices() else app.library.candidateChannels()
         }.getOrElse {
-            if (it !is CancellationException) Messages.show(Messages.Style.Failure, "Couldn't load your libraries", it.sentence())
+            if (it is CancellationException) throw it
+            loadError = it.sentence()
             channels ?: emptyList()
         }
     }
@@ -127,7 +137,7 @@ fun LibrariesScreen(app: LelvoApp, onClose: () -> Unit) {
             )
         },
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())) {
+        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).navigationBarsPadding()) {
             // Always takes its line, so the list doesn't jump when work starts.
             Box(Modifier.fillMaxWidth().height(4.dp)) { if (busy != null) LinearProgressIndicator(Modifier.fillMaxWidth()) }
             Text(
@@ -142,9 +152,27 @@ fun LibrariesScreen(app: LelvoApp, onClose: () -> Unit) {
                 null -> false
             }
             val libraries = channels?.filter { it.isLibrary }?.sortedWith(compareBy({ !isCurrentChoice(it) }, { it.title.lowercase() }))
-            if (libraries == null) Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                Text("Looking for your libraries…", Modifier.padding(start = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (libraries == null) {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Text("Looking for your libraries…", Modifier.padding(start = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else if (loadError != null && libraries.isEmpty() && !isS3) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Lelvo.colors.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(painterResource(R.drawable.ic_wifi_off), null, Modifier.size(18.dp), tint = Lelvo.colors.orange)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Couldn't load your libraries", style = MaterialTheme.typography.titleSmall)
+                        }
+                        Text(loadError.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedButton(onClick = { channels = null; reload++ }) { Text("Try again") }
+                    }
+                }
             }
             if (currentLocation is app.lelvo.core.storage.LibraryLocation.S3) {
                 val bucketLabel = if (currentLocation.prefix.isBlank()) currentLocation.bucket else "${currentLocation.bucket}/${currentLocation.prefix}"
@@ -225,13 +253,28 @@ fun LibrariesScreen(app: LelvoApp, onClose: () -> Unit) {
                                 scope = scope,
                                 beforeCreate = {
                                     app.model.prepareForLibraryChange()
-                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { app.store.deleteAll() }
+                                },
+                                afterCreate = { previousKey ->
+                                    // Only save outgoing choices and wipe the local index once remote creation succeeds.
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        previousKey?.let { app.choices.save(it, app.store) }
+                                        app.store.deleteAll()
+                                    }
+                                    app.reader.forgetCaches()
                                 },
                                 staging = java.io.File(app.noBackupFilesDir, "staging"),
                             ).also { it.forDrive = isDrive; it.load() }
                         }
                     },
                 )
+                if (needsPlusToCreate && (libraries?.size ?: 0) > 1) {
+                    Text(
+                        "All your existing libraries stay accessible anytime. Lelvo Plus lets you create additional libraries.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
             }
         }
     }
@@ -304,12 +347,21 @@ fun LibrariesScreen(app: LelvoApp, onClose: () -> Unit) {
 @Composable
 private fun LibraryTile(encrypted: Boolean) {
     Box(
-        Modifier.size(40.dp).clip(RoundedCornerShape(11.dp)).background(
-            Brush.linearGradient(if (encrypted) listOf(Color(0xFFAF52DE), Color(0xFF5856D6)) else listOf(Color(0xFF007AFF), Color(0xFF5856D6))),
+        Modifier.size(40.dp).clip(RoundedCornerShape(11.dp)).then(
+            if (encrypted) {
+                Modifier.background(Brush.linearGradient(listOf(Color(0xFF6B2CF5), LaunchColor)))
+            } else {
+                Modifier.background(Lelvo.colors.surfaceHigh)
+            },
         ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(painterResource(if (encrypted) R.drawable.ic_verified_user else R.drawable.ic_photo_library), null, Modifier.size(20.dp), tint = Color.White)
+        Icon(
+            painterResource(if (encrypted) R.drawable.ic_verified_user else R.drawable.ic_photo_library),
+            null,
+            Modifier.size(20.dp),
+            tint = if (encrypted) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

@@ -251,6 +251,7 @@ final class AppEnvironment: @unchecked Sendable {
         let previousChat = library.chatId
         if let previousChat { LibrarySnapshots.saveChoices(chatId: previousChat, store: store) }
         reader.forgetCaches()
+        dropStorageCache()
         if let verified {
             library.use(verified)
         } else {
@@ -273,22 +274,28 @@ final class AppEnvironment: @unchecked Sendable {
             try store.upsert(saved)
             await MainActor.run {
                 LockedFolderStore.shared.reloadForLibrary()
+                MultiCopyService.shared.reloadForCurrentLibrary()
                 BackupActivity.shared.lastSummary = nil
                 BackupActivity.shared.message = nil
+                TrashSync.shared.startForegroundPolling()
             }
             lap("saved index restored (\(saved.count) items)")
             Task.detached(priority: .utility) { [self] in
                 let summary = try? await library.scan(full: true)
                 let linked = engine.relinkRestoredItems()
+                _ = await TrashSync.shared.afterCatchUp()
                 appLog("Switched library (background re-scan): \(summary?.items ?? -1) items, \(linked) linked to this \(Device.name)")
             }
             return
         }
         let summary = try await library.scan(full: true)
+        _ = await TrashSync.shared.afterCatchUp()
         await MainActor.run {
             LockedFolderStore.shared.reloadForLibrary()
+            MultiCopyService.shared.reloadForCurrentLibrary()
             BackupActivity.shared.lastSummary = nil
             BackupActivity.shared.message = nil
+            TrashSync.shared.startForegroundPolling()
         }
         lap("scanned")
         appLog("Switched library: \(summary.items) items")
@@ -299,11 +306,18 @@ final class AppEnvironment: @unchecked Sendable {
     }
 
     /// Creates a new, empty library and makes it the current one (the local index of the old one is cleared;
-    /// both libraries stay in Telegram).
+    /// both libraries stay in the cloud).
     /// Returns the new library's recovery key (encrypted libraries), to show once.
     func createLibraryAndSwitch(title: String, passphrase: String?) async throws -> RecoveryKey? {
+        if case .s3? = library.location {
+            throw LibraryError.noLibrary
+        }
         engine.stopForLibrarySwitch()
         for _ in 0..<40 where engine.isRunning { try? await Task.sleep(nanoseconds: 250_000_000) }
+        // Preserve the outgoing Telegram library's index snapshot so switching back later is instant.
+        if let currentChat = library.chatId {
+            LibrarySnapshots.save(chatId: currentChat, items: (try? store.allItems()) ?? [])
+        }
         await TrashSync.shared.sendBeforeLeaving()
         await MetaSync.shared.sendBeforeLeaving()
         TrashSync.shared.resetState()
@@ -317,12 +331,15 @@ final class AppEnvironment: @unchecked Sendable {
             guard let passphrase else { throw LibraryError.locked }
             recovery = try await library.createDriveLibrary(title: title, passphrase: passphrase).1
         }
+        dropStorageCache()
         try store.deleteAll()
         reader.forgetCaches()
         await MainActor.run {
             LockedFolderStore.shared.reloadForLibrary()
+            MultiCopyService.shared.reloadForCurrentLibrary()
             BackupActivity.shared.lastSummary = nil
             BackupActivity.shared.message = nil
+            TrashSync.shared.startForegroundPolling()
         }
         appLog("Created and switched to a new library")
         return recovery
@@ -339,15 +356,19 @@ final class AppEnvironment: @unchecked Sendable {
         TrashSync.shared.resetState()
         if let current = library.location?.key { LibrarySnapshots.saveChoices(libraryKey: current, store: store) }
         reader.forgetCaches()
+        dropStorageCache()
         library.use(verified)
         try store.deleteAll()
         let restoredWaiting = LibrarySnapshots.restoreChoices(libraryKey: verified.location.key, store: store)
         let summary = try await library.scan(full: true)
+        _ = await TrashSync.shared.afterCatchUp()
         if restoredWaiting { TrashSync.shared.schedule(); MetaSync.shared.schedule() }
         await MainActor.run {
             LockedFolderStore.shared.reloadForLibrary()
+            MultiCopyService.shared.reloadForCurrentLibrary()
             BackupActivity.shared.lastSummary = nil
             BackupActivity.shared.message = nil
+            TrashSync.shared.startForegroundPolling()
         }
         appLog("Switched Drive library: \(summary.items) items")
         Task.detached(priority: .utility) { [self] in

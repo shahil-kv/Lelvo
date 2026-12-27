@@ -105,9 +105,15 @@ class MultiCopyPlanTest {
     @Test
     fun multipleLibrariesFirstFreeAdditionalRequiresPlus() {
         assertTrue(MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount = 0, isPlus = false))
+        assertTrue(MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount = -1, isPlus = false))
         assertFalse(MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount = 1, isPlus = false))
+        // Expiration promise: expired Plus users with multiple existing libraries can still open them,
+        // while creating further libraries requires Plus again.
+        assertFalse(MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount = 2, isPlus = false))
         assertFalse(MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount = 3, isPlus = false))
+        assertTrue(MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount = 0, isPlus = true))
         assertTrue(MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount = 1, isPlus = true))
+        assertTrue(MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount = 5, isPlus = true))
     }
 
     @Test
