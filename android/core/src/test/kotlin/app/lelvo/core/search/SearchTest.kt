@@ -194,4 +194,16 @@ class SearchCorpusTest {
         assertEquals(emptyList(), s.matching("kozhikode "))
         assertEquals(emptyList(), s.matching("december 2026"))
     }
+
+    @Test fun includeFreeFalseSkipsFreeIndexAndKeepsFullIndex() {
+        val labels = mapOf("p1" to listOf("dog"))
+        val indexes = SearchCorpus.index(
+            entries, places, phone::get, ZoneOffset.UTC, Locale.US,
+            things = { e -> e.asset?.let { labels[it.localId] }.orEmpty() },
+            includeFree = false,
+        )
+        assertEquals(emptyList(), indexes.free.search("kochi"))
+        assertEquals(listOf("p2", "cloud-c1"), indexes.full.search("kochi"))
+        assertEquals(listOf("p1"), indexes.full.search("dog"))
+    }
 }

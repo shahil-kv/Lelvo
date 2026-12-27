@@ -1,5 +1,6 @@
 package app.lelvo.core.search
 
+import app.lelvo.core.backup.SmartCleanupPolicy
 import app.lelvo.core.index.GalleryEntry
 import java.time.Instant
 import java.time.ZoneId
@@ -28,14 +29,16 @@ object SearchCorpus {
 
     /**
      * The inverted indexes of every entry's words, in timeline order. [places]: cell → "City, State, Country".
-     * [things]: what is in the photo ("christmas_tree") — Pro-only in the full index (iOS Vision text/things).
+     * [things]: what is in the photo ("christmas_tree") — Plus-only in the full index.
+     * Pass [includeFree] = `false` for Plus users so only the full index is built (halving CPU and RAM, matching Apple).
      */
     fun index(
         entries: List<GalleryEntry>, places: Map<String, String>, phone: (String) -> Pair<Double, Double>?,
         zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault(),
+        includeFree: Boolean = true,
         things: (GalleryEntry) -> List<String> = { emptyList() },
     ): Indexes {
-        val freePairs = ArrayList<Pair<String, List<String>>>(entries.size)
+        val freePairs = if (includeFree) ArrayList<Pair<String, List<String>>>(entries.size) else null
         val fullPairs = ArrayList<Pair<String, List<String>>>(entries.size)
         for (e in entries) {
             val free = SearchMatcher.dateWords(e.date, zone, locale).toMutableList()
@@ -44,12 +47,15 @@ object SearchCorpus {
             // Android's own albums are folders: "whatsapp", "camera", "screenshots" find their photos.
             e.asset?.let { free += SearchMatcher.words(listOfNotNull(it.filename, it.bucketName).joinToString(" ")) }
             free += kindWords(e)
+            if (freePairs != null) freePairs += e.id to free
             val full = free.toMutableList()
             full += SearchMatcher.words(things(e).joinToString(" ") { it.replace('_', ' ') })
-            freePairs += e.id to free
             fullPairs += e.id to full
         }
-        return Indexes(SearchIndex(freePairs), SearchIndex(fullPairs))
+        return Indexes(
+            free = if (freePairs != null) SearchIndex(freePairs) else SearchIndex(emptyList()),
+            full = SearchIndex(fullPairs),
+        )
     }
 
     fun kindWords(e: GalleryEntry): List<String> = buildList {
@@ -57,7 +63,7 @@ object SearchCorpus {
         if (e.isLive) addAll(listOf("live", "photo"))
         if (!e.isVideo) addAll(listOf("photo", "photos"))
         if (e.isFavorite) addAll(listOf("favorite", "favourite", "favorites"))
-        if (e.asset?.bucketName.equals("Screenshots", ignoreCase = true)) addAll(listOf("screenshot", "screenshots"))
+        if (SmartCleanupPolicy.isScreenshotBucket(e.asset?.bucketName)) addAll(listOf("screenshot", "screenshots"))
     }
 
     enum class Category { PLACE, MONTH, KIND }
@@ -134,7 +140,7 @@ object SearchCorpus {
         if (e.isVideo) add(Kind.VIDEOS)
         if (e.isLive) add(Kind.LIVE_PHOTOS)
         if (e.isFavorite) add(Kind.FAVORITES)
-        if (e.asset?.bucketName.equals("Screenshots", ignoreCase = true)) add(Kind.SCREENSHOTS)
+        if (SmartCleanupPolicy.isScreenshotBucket(e.asset?.bucketName)) add(Kind.SCREENSHOTS)
     }
 
     /** Places (by city, the first part of the name), months and kinds, each with its newest item as the cover. */

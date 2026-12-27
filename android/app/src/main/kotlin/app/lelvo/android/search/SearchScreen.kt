@@ -129,7 +129,7 @@ fun SearchScreen(
     val isDemo by app.demo.active.collectAsState()
     val isPlus by app.plus.isPlus.collectAsState()
     var showPlusPaywall by remember { mutableStateOf(false) }
-    val data by produceState(lastData?.takeIf { it.first == isDemo }?.second ?: blankSearch(), isDemo) {
+    val data by produceState(lastData?.takeIf { it.first == isDemo }?.second ?: blankSearch(), isDemo, isPlus) {
         // Places and months from the cache, before the full library is indexed. The field is already on screen.
         if (!value.ready) {
             val preview = runCatching { app.search.preview() }.getOrNull()
@@ -148,6 +148,7 @@ fun SearchScreen(
                     val indexes = SearchCorpus.index(
                         entries, places, app.search::phoneLocation,
                         things = { e -> e.asset?.let { app.search.things(it.localId) }.orEmpty() },
+                        includeFree = !isPlus,
                     )
                     val built = SearchData(
                         indexes.free, indexes.full,
@@ -221,7 +222,7 @@ fun SearchScreen(
             // Still looking for these letters: the last results stay rather than flashing "No results".
             f == null -> Unit
             f.needsPlus && f.query == query -> NeedsPlus(Modifier.padding(padding), query, onOpenPlus = { showPlusPaywall = true })
-            f.ids.isEmpty() && f.query == query -> NoResults(Modifier.padding(padding))
+            f.ids.isEmpty() && f.query == query -> NoResults(Modifier.padding(padding), isPlus = isPlus)
             f.ids.isEmpty() -> Unit
             else -> Column(Modifier.padding(top = padding.calculateTopPadding())) {
                 if (matches.isNotEmpty()) {
@@ -250,7 +251,7 @@ private fun SearchField(query: String, isPlus: Boolean, onChange: (String) -> Un
         value = query, onValueChange = onChange, singleLine = true,
         placeholder = {
             Text(
-                if (isPlus) "Places, dates, text, objects" else "Places, dates, albums, names",
+                if (isPlus) "Places, dates, objects, albums" else "Places, dates, albums, names",
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -329,13 +330,13 @@ private fun Suggestions(
         if (PlusStore.OFFERED && !isPlus) item("smartSearch") {
             ListItem(
                 headlineContent = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Smart Search")
                         PlusBadge()
                     }
                 },
-                supportingContent = { Text("Find by things in a photo") },
-                leadingContent = { Icon(painterResource(R.drawable.ic_search), null) },
+                supportingContent = { Text("Find objects and scenes in your photos") },
+                leadingContent = { Icon(painterResource(R.drawable.ic_search), null, tint = Lelvo.colors.accent) },
                 modifier = Modifier.padding(top = 16.dp).clickable(onClick = onOpenPlus),
             )
         }
@@ -343,9 +344,9 @@ private fun Suggestions(
             val text = when {
                 status.total > 0 && status.read < status.total ->
                     "${countFormat.format(status.read)} of ${countFormat.format(status.total)} photos read for places. Reading continues while Lelvo is open."
-                isPlus -> "Search looks at places, dates, and things in your photos, on this phone."
-                !PlusStore.OFFERED -> "Search looks at places, dates and kinds of photos, on this phone."
-                else -> "Places, dates and kinds are free. Things in a photo need Lelvo Plus."
+                isPlus -> "Search looks at places, dates, and objects in your photos, on this phone."
+                !PlusStore.OFFERED -> "Search looks at places, dates, and media types, on this phone."
+                else -> "Places, dates, and media types are free. Objects and scenes in photos are included with Lelvo Plus."
             }
             Text(
                 text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -438,7 +439,7 @@ private fun Header(title: String, trailing: (@Composable () -> Unit)? = null) {
 }
 
 @Composable
-private fun NoResults(modifier: Modifier) {
+private fun NoResults(modifier: Modifier, isPlus: Boolean) {
     Column(
         modifier.fillMaxSize().padding(32.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
@@ -447,7 +448,8 @@ private fun NoResults(modifier: Modifier) {
         Icon(painterResource(R.drawable.ic_search), contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Text("No results", style = MaterialTheme.typography.titleLarge)
         Text(
-            "Try a place, a month or year, an album or a file name.",
+            if (isPlus) "Try a place, a month or year, an album, or something in a photo."
+            else "Try a place, a month or year, an album, or a file name.",
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
         )
     }
@@ -460,10 +462,18 @@ private fun NeedsPlus(modifier: Modifier, query: String, onOpenPlus: () -> Unit)
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(painterResource(R.drawable.ic_search), contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("Smart Search", style = MaterialTheme.typography.titleLarge)
+        Box(
+            Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(Lelvo.colors.accentSoft),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(painterResource(R.drawable.ic_search), contentDescription = null, modifier = Modifier.size(28.dp), tint = Lelvo.colors.accent)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Smart Search", style = MaterialTheme.typography.titleLarge)
+            PlusBadge()
+        }
         Text(
-            "“$query” matches things in your photos. That needs Lelvo Plus. Places and dates stay free.",
+            "“$query” matches objects or scenes in your photos. Places, dates, and albums stay free.",
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
         )
         androidx.compose.material3.Button(onClick = onOpenPlus) { Text("Unlock Smart Search") }

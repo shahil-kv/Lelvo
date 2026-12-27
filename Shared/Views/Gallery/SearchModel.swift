@@ -237,11 +237,11 @@ final class SearchModel: ObservableObject {
         let isPlus = PlusStore.shared.isPlus
         if s.total == 0 || s.indexed >= s.total {
             if isPlus {
-                status = "Search looks at places, dates, and text and things in your photos, on this \(Device.name)."
+                status = "Search looks at places, dates, text, and scenes in your photos, on this \(Device.name)."
             } else if PlusStore.offered {
-                status = "Places, dates and kinds are free. Text and things in a photo need Lelvo Plus."
+                status = "Places, dates, and media types are free. Text and scenes in photos are included with Lelvo Plus."
             } else {
-                status = "Search looks at places, dates, albums and kinds, on this \(Device.name)."
+                status = "Search looks at places, dates, albums, and media types, on this \(Device.name)."
             }
         } else {
             status = "\(s.indexed.formatted()) of \(s.total.formatted()) photos read for search. Reading continues while Lelvo is open."

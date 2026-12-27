@@ -53,10 +53,10 @@ enum class PlusFeature(
         benefitDetail = "Keep private photos behind your screen lock",
     ),
     SmartSearch(
-        headline = "Search text and scenes in photos",
-        subtitle = "Find text inside receipts, documents and screenshots, indexed privately on this phone.",
-        benefitTitle = "Search text & scenes",
-        benefitDetail = "Find receipts, documents and objects on this phone",
+        headline = "Search objects and scenes in photos",
+        subtitle = "Find beaches, pets, food and everyday objects, indexed privately on this phone.",
+        benefitTitle = "Search objects & scenes",
+        benefitDetail = "Find places, pets, food and objects on this phone",
     ),
     SmartCleanup(
         headline = "Clean up space safely",

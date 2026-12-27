@@ -208,6 +208,7 @@ final class SearchService: @unchecked Sendable {
             _status = (0, 0)
             places = nil
         }
+        try? FileManager.default.removeItem(at: placesURL)
         try? FileManager.default.removeItem(at: AppPaths.support.appendingPathComponent("search-places.json"))
     }
 
@@ -265,6 +266,7 @@ final class SearchService: @unchecked Sendable {
         let text = VNRecognizeTextRequest()
         text.recognitionLevel = .accurate
         text.usesLanguageCorrection = true
+        text.automaticallyDetectsLanguage = true
         let things = VNClassifyImageRequest()
         var requests: [VNRequest] = [text, things]
         var aesthetics: VNRequest?

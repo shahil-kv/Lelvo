@@ -59,7 +59,12 @@ struct SearchView: View {
             .modifier(SearchField(text: $search.query, focused: $fieldFocused,
                                   prompt: plus.isPlus ? "Places, dates, things, text" : "Places, dates, media types",
                                   submit: { search.submit() }))
-            .onChange(of: search.query) { _, _ in search.run() }
+            .onChange(of: search.query) { _, newValue in
+                if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && statusChip != .all {
+                    statusChip = .all
+                }
+                search.run()
+            }
             .onChange(of: plus.isPlus) { _, _ in search.run() }
             .onChange(of: search.choices) { _, _ in fieldFocused = false }
             .onAppear { search.load() }
@@ -149,6 +154,7 @@ struct SearchView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         Button {
+                            Haptics.selection()
                             withAnimation(.easeInOut(duration: 0.15)) { oldestFirst.toggle() }
                         } label: {
                             Label(oldestFirst ? "Oldest" : "Newest", systemImage: oldestFirst ? "arrow.up" : "arrow.down")
@@ -163,6 +169,7 @@ struct SearchView: View {
                         ForEach(StatusChip.allCases) { chip in
                             let on = statusChip == chip
                             Button {
+                                Haptics.selection()
                                 withAnimation(.easeInOut(duration: 0.15)) { statusChip = chip }
                             } label: {
                                 Text(chip.rawValue)
