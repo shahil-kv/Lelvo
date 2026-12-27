@@ -72,4 +72,23 @@ class ShareLinkTest {
 
         assertFailsWith<ShareLinkException> { ShareLink.decryptBlob(sealed, key, "item-B") }
     }
+
+    @Test
+    fun parseRejectsNonHttpsSchemeAndThumbBlobUsesIsolatedAad() {
+        val key = ShareLink.generateKey()
+        val keyB64 = ShareLink.base64UrlEncode(key)
+        assertFailsWith<ShareLinkException> { ShareLink.parseUrl("http://lelvo.app/s/d/1aBcDeFgHiJk#$keyB64") }
+
+        val thumbPayload = "jpeg-preview".toByteArray(Charsets.UTF_8)
+        val thumbId = ShareLink.thumbItemId("item-A")
+        val sealedThumb = ShareLink.encryptBlob(thumbPayload, key, thumbId)
+        assertContentEquals(thumbPayload, ShareLink.decryptBlob(sealedThumb, key, thumbId))
+        assertFailsWith<ShareLinkException> { ShareLink.decryptBlob(sealedThumb, key, "item-A") }
+
+        assertTrue(ShareLink.isWebDisplayableImage("image/jpeg"))
+        assertTrue(ShareLink.isWebDisplayableImage("IMAGE/PNG; charset=utf-8"))
+        assertTrue(!ShareLink.isWebDisplayableImage("image/heic"))
+        assertTrue(!ShareLink.isWebDisplayableImage("image/svg+xml"))
+        assertEquals(100L * 1024L * 1024L, ShareLink.MAX_ITEM_BYTES)
+    }
 }

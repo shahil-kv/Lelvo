@@ -50,15 +50,33 @@ export default {
         headers: {
           "Content-Type": "application/octet-stream",
           "Cache-Control": "no-store",
+          "Referrer-Policy": "no-referrer",
+          "Cross-Origin-Resource-Policy": "same-origin",
           "X-Content-Type-Options": "nosniff",
+          "X-Robots-Tag": "noindex, nofollow",
         },
       });
     }
 
-    // Serve the static encrypted share viewer for /s/d/<manifestId> paths.
+    // Serve the static encrypted share viewer for /s/d/<manifestId> paths with locked-down security headers.
     if (url.pathname.startsWith("/s/d/")) {
+      const manifestId = url.pathname.slice("/s/d/".length);
+      if (!DRIVE_FILE_ID_RE.test(manifestId)) {
+        return new Response("Not Found", { status: 404 });
+      }
       const viewerUrl = new URL("/s/index.html", url.origin);
-      return env.ASSETS.fetch(new Request(viewerUrl, request));
+      const assetRes = await env.ASSETS.fetch(new Request(viewerUrl, request));
+      const headers = new Headers(assetRes.headers);
+      headers.set("Cache-Control", "no-store");
+      headers.set("Referrer-Policy", "no-referrer");
+      headers.set("X-Frame-Options", "DENY");
+      headers.set("X-Content-Type-Options", "nosniff");
+      headers.set("X-Robots-Tag", "noindex, nofollow");
+      headers.set(
+        "Content-Security-Policy",
+        "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src blob: data:; media-src blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+      );
+      return new Response(assetRes.body, { status: assetRes.status, headers });
     }
 
     return env.ASSETS.fetch(request);

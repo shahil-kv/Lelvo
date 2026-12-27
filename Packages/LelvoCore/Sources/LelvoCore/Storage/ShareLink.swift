@@ -119,6 +119,28 @@ public enum ShareLink {
     public static let baseOrigin = "https://lelvo.app/s"
     private static let aad = Data("lelvo-share-v1".utf8)
     public static let keyByteCount = 32
+    /// Practical upper bound for single-blob in-browser WebCrypto decryption and mobile RAM safety (100 MiB).
+    public static let maxItemBytes: Int64 = 100 * 1024 * 1024
+
+    private static let webDisplayableImageMimes: Set<String> = [
+        "image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif", "image/avif",
+    ]
+
+    /// Item-scoped AAD identifier for an item's web-viewable preview blob (`thumbId`).
+    /// Keeps preview blobs cryptographically isolated from full-resolution `objectId` blobs.
+    public static func thumbItemId(for itemId: String) -> String {
+        "\(itemId):thumb"
+    }
+
+    /// True when standard desktop and mobile browsers (Chrome, Safari, Firefox, Edge) render this image inline.
+    /// Non-web image formats such as HEIC, HEIF, DNG, or TIFF get a companion JPEG preview (`thumbId`) while
+    /// preserving the untouched original file in `objectId` for downloads.
+    public static func isWebDisplayableImage(mime: String) -> Bool {
+        let normalized = mime.split(separator: ";").first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        return webDisplayableImageMimes.contains(normalized)
+    }
 
     public struct Parsed: Equatable, Sendable {
         public let host: ShareHostKind
@@ -168,9 +190,10 @@ public enum ShareLink {
         return url
     }
 
-    /// Parses a share link URL, strictly requiring the key to reside in the `#fragment`.
+    /// Parses a share link URL, strictly requiring HTTPS and the key in the `#fragment`.
     public static func parseURL(_ url: URL) throws -> Parsed {
         guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              comps.scheme?.lowercased() == "https",
               let fragment = comps.fragment, !fragment.isEmpty,
               let key = base64URLDecode(fragment), key.count == keyByteCount else {
             throw ShareLinkError.invalidURL

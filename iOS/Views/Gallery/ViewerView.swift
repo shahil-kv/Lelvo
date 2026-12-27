@@ -226,11 +226,12 @@ struct ViewerView: View {
                     Menu {
                         Button("Info", systemImage: "info.circle") { showInfo = true }
                         if !current.isVideo {
-                            Button("Safe Share (No Metadata)", systemImage: "location.slash") {
+                            Button("Share without location & info", systemImage: "location.slash") {
                                 transferTask = Task { await shareCurrent(stripLocation: true) }
                             }
                         }
-                        if StorageCapabilities.forKind(AppEnvironment.shared.library.location?.kind ?? .telegram).supportsPublicShareLinks
+                        if PlusStore.offered,
+                           StorageCapabilities.forKind(AppEnvironment.shared.library.location?.kind ?? .telegram).supportsPublicShareLinks
                             || GoogleSignIn.isSignedIn {
                             Button("Create Encrypted Link", systemImage: "link.badge.plus") {
                                 showCreateShareLink = true

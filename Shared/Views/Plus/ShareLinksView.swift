@@ -7,6 +7,7 @@ struct ShareLinksView: View {
     @ObservedObject private var service = ShareLinkService.shared
     @ObservedObject private var plus = PlusStore.shared
     @State private var linkToRevoke: ActiveShareLink?
+    @State private var copiedLinkId: String?
     @State private var showPaywall = false
 
     var body: some View {
@@ -19,7 +20,9 @@ struct ShareLinksView: View {
                                 .foregroundStyle(DS.ColorToken.brand)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Encrypted share links").font(.subheadline.weight(.semibold))
-                                Text("Share original-quality albums with Lelvo Plus.")
+                                Text(service.activeLinks.isEmpty
+                                     ? "Share original-quality albums with Lelvo Plus."
+                                     : "Renew Lelvo Plus to create new links. You can still revoke existing links anytime.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -52,22 +55,27 @@ struct ShareLinksView: View {
                     ForEach(service.activeLinks) { link in
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text(link.title).font(.subheadline.weight(.semibold))
+                                Text(link.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
                                 Spacer()
-                                Text(link.isExpired ? "Expired" : "\(link.itemCount) \(link.itemCount == 1 ? "photo" : "photos")")
+                                Text(link.isExpired ? "Expired" : "\(link.itemCount) \(link.itemCount == 1 ? "item" : "items")")
                                     .font(.caption)
                                     .foregroundStyle(link.isExpired ? DS.ColorToken.attention : .secondary)
                             }
-                            if let expires = link.expiresAt {
-                                Text("Expires \(expires.formatted(date: .abbreviated, time: .shortened))")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                Text("No expiry · \(link.allowDownload ? "Downloads on" : "View only")")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            HStack(spacing: 12) {
+                            Text(subtitle(for: link))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                Button {
+                                    copy(link)
+                                } label: {
+                                    Label(copiedLinkId == link.id ? "Copied" : "Copy",
+                                          systemImage: copiedLinkId == link.id ? "checkmark" : "doc.on.doc")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
                                 if let url = URL(string: link.urlString) {
                                     SwiftUI.ShareLink(item: url) {
                                         Label("Share", systemImage: "square.and.arrow.up")
@@ -75,6 +83,7 @@ struct ShareLinksView: View {
                                     .buttonStyle(.bordered)
                                     .controlSize(.small)
                                 }
+
                                 Button(role: .destructive) {
                                     linkToRevoke = link
                                 } label: {
@@ -106,6 +115,10 @@ struct ShareLinksView: View {
             }
         }
         .navigationTitle("Share Links")
+        .onAppear { service.clearError() }
+        #if os(iOS)
+        .sensoryFeedback(.selection, trigger: copiedLinkId)
+        #endif
         .sheet(isPresented: $showPaywall) { PlusPaywallView(context: .encryptedSharing) }
         .confirmationDialog(
             "Revoke share link?",
@@ -122,5 +135,26 @@ struct ShareLinksView: View {
         } message: {
             Text("The encrypted copies created for this link will be deleted from Google Drive. Your original library photos stay untouched.")
         }
+    }
+
+    private func subtitle(for link: ActiveShareLink) -> String {
+        let download = link.allowDownload ? "Downloads on" : "View only"
+        if link.isExpired {
+            return "Expired · Revoke to delete encrypted copies from Drive"
+        }
+        if let expires = link.expiresAt {
+            return "Expires \(expires.formatted(date: .abbreviated, time: .shortened)) · \(download)"
+        }
+        return "No expiry · \(download)"
+    }
+
+    private func copy(_ link: ActiveShareLink) {
+        #if os(iOS)
+        UIPasteboard.general.string = link.urlString
+        #else
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(link.urlString, forType: .string)
+        #endif
+        copiedLinkId = link.id
     }
 }

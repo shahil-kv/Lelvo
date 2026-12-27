@@ -135,10 +135,24 @@ class ShareLinkException(val kind: Kind) : Exception(kind.name) {
 object ShareLink {
     const val BASE_ORIGIN = "https://lelvo.app/s"
     const val KEY_BYTE_COUNT = 32
+    /** Practical upper bound for single-blob in-browser WebCrypto decryption and mobile RAM safety (100 MiB). */
+    const val MAX_ITEM_BYTES: Long = 100L * 1024L * 1024L
     private const val NONCE_BYTES = 12
     private const val TAG_BITS = 128
     private val AAD = "lelvo-share-v1".toByteArray(Charsets.UTF_8)
+    private val WEB_DISPLAYABLE_IMAGE_MIMES = setOf(
+        "image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif", "image/avif",
+    )
     private val rng = SecureRandom()
+
+    /** Item-scoped AAD identifier for an item's web-viewable preview blob (`thumbId`). */
+    fun thumbItemId(itemId: String): String = "$itemId:thumb"
+
+    /** True when standard browsers render this image inline; HEIC/DNG/TIFF need a companion JPEG preview (`thumbId`). */
+    fun isWebDisplayableImage(mime: String): Boolean {
+        val normalized = mime.substringBefore(';').trim().lowercase()
+        return normalized in WEB_DISPLAYABLE_IMAGE_MIMES
+    }
 
     data class Parsed(
         val host: ShareHostKind,
@@ -170,6 +184,9 @@ object ShareLink {
     fun parseUrl(rawUrl: String): Parsed {
         val uri = runCatching { URI(rawUrl) }.getOrNull()
             ?: throw ShareLinkException(ShareLinkException.Kind.InvalidUrl)
+        if (!uri.scheme.equals("https", ignoreCase = true)) {
+            throw ShareLinkException(ShareLinkException.Kind.InvalidUrl)
+        }
         val fragment = uri.rawFragment?.takeIf { it.isNotEmpty() }
             ?: throw ShareLinkException(ShareLinkException.Kind.InvalidUrl)
         val key = base64UrlDecode(fragment)?.takeIf { it.size == KEY_BYTE_COUNT }

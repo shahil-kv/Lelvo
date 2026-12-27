@@ -40,6 +40,8 @@ import app.lelvo.android.viewer.ViewerScreen
 import app.lelvo.android.shell.Messages
 import app.lelvo.android.ui.theme.Lelvo
 import app.lelvo.core.support.Feedback
+import app.lelvo.core.onboarding.StorageKind
+import app.lelvo.core.storage.StorageCapabilities
 import app.lelvo.telegram.TelegramException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -154,6 +156,7 @@ private fun Main(
     var ttl by remember { mutableStateOf<Int?>(null) }
     var auto by remember { mutableStateOf(app.prefs.autoBackup) }
     val isPlus by app.plus.isPlus.collectAsState()
+    val shareLinksState by app.shareLinks.state.collectAsState()
     // Read again on coming back, so a change in Backup options shows in the summary.
     val summary = remember(visible) { backupSummary(app.prefs) }
     val storage = if (visible) storageTotal(app) else "…"
@@ -248,8 +251,11 @@ private fun Main(
                 if (PlusStore.OFFERED) {
                     RowDivider()
                     SettingRow("Library Insights", "Photos by year, size and offline travel", icon = R.drawable.ic_photo_library, showChevron = true) { open(Page.Insights) }
-                    RowDivider()
-                    SettingRow("Share links", icon = R.drawable.ic_cloud, plus = !isPlus, showChevron = true) { open(Page.ShareLinks) }
+                    val caps = StorageCapabilities.forKind(app.library.location?.kind ?: StorageKind.Telegram)
+                    if (caps.supportsPublicShareLinks || app.drive.isAvailable || shareLinksState.activeLinks.isNotEmpty()) {
+                        RowDivider()
+                        SettingRow("Share links", icon = R.drawable.ic_cloud, plus = !isPlus, showChevron = true) { open(Page.ShareLinks) }
+                    }
                 }
                 RowDivider()
                 SettingRow("Download a copy", icon = R.drawable.ic_download, showChevron = true) { open(Page.DownloadCopy) }

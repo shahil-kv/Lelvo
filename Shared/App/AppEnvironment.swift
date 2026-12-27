@@ -391,6 +391,7 @@ final class AppEnvironment: @unchecked Sendable {
         await MainActor.run { MultiCopyService.shared.resetAllLocalData() }
         search.reset()
         SemanticSearchService.shared.reset()
+        await MainActor.run { ShareLinkService.shared.reset() }
         await TrashSync.shared.sendBeforeLeaving()
         await MetaSync.shared.sendBeforeLeaving()
         TrashSync.shared.resetState()

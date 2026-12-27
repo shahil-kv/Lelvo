@@ -51,6 +51,49 @@ final class ShareLinkService: ObservableObject {
         let width: Int
         let height: Int
         let data: Data
+        /// Optional web-viewable JPEG preview for non-web originals (e.g. HEIC, RAW, TIFF) so every browser displays
+        /// the photo inline while Download still delivers the untouched original.
+        let previewData: Data?
+
+        init(
+            id: String,
+            name: String,
+            mime: String,
+            width: Int,
+            height: Int,
+            data: Data,
+            previewData: Data? = nil
+        ) {
+            self.id = id
+            self.name = name
+            self.mime = mime
+            self.width = width
+            self.height = height
+            self.data = data
+            self.previewData = previewData
+        }
+    }
+
+    func clearError() {
+        errorMessage = nil
+    }
+
+    /// Removes local share link records and any leftover staging files on sign-out / device reset.
+    /// Does not delete remote Drive files.
+    func reset() {
+        activeLinks = []
+        errorMessage = nil
+        progress = nil
+        let storage = Self.storageURL
+        let staging = AppEnvironment.shared.stagingDirectory
+        Task.detached(priority: .utility) {
+            try? FileManager.default.removeItem(at: storage)
+            if let urls = try? FileManager.default.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil) {
+                for url in urls where url.lastPathComponent.hasPrefix("share-") {
+                    try? FileManager.default.removeItem(at: url)
+                }
+            }
+        }
     }
 
     /// Encrypts `items` with a fresh 256-bit share key, uploads to Google Drive's `Lelvo Shares` folder,
@@ -68,6 +111,14 @@ final class ShareLinkService: ObservableObject {
         }
         guard !items.isEmpty else {
             errorMessage = "Choose at least one photo to share."
+            return nil
+        }
+        if items.contains(where: { $0.data.isEmpty }) {
+            errorMessage = "One of the selected files couldn't be read."
+            return nil
+        }
+        if items.contains(where: { Int64($0.data.count) > ShareLink.maxItemBytes }) {
+            errorMessage = "Files over 100 MB can't be shared by encrypted link yet. Share the file directly instead."
             return nil
         }
         guard let client = AppEnvironment.shared.driveClient() else {
@@ -89,6 +140,7 @@ final class ShareLinkService: ObservableObject {
         let expiresAt = expiry.expirationDate(from: now)
 
         var uploadedFileIds: [String] = []
+        var uploadedBlobIds: [String] = []
         do {
             let folderId = try await ensureSharesFolder(client: client)
             var entries: [SharedMediaEntry] = []
@@ -114,8 +166,37 @@ final class ShareLinkService: ObservableObject {
                     sessionKey: nil,
                     progress: { _ in }
                 )
-                try await client.makeAnyoneReader(uploaded.id)
+                // Track immediately before makeAnyoneReader so any permission failure still rolls back the Drive file.
                 uploadedFileIds.append(uploaded.id)
+                uploadedBlobIds.append(uploaded.id)
+                try await client.makeAnyoneReader(uploaded.id)
+
+                var thumbFileId: String?
+                if let previewData = item.previewData, !previewData.isEmpty {
+                    let thumbAadId = ShareLink.thumbItemId(for: item.id)
+                    let (thumbTmp, thumbSize) = try await Task.detached(priority: .userInitiated) { () -> (URL, Int64) in
+                        let encrypted = try ShareLink.encryptBlob(previewData, key: shareKey, itemId: thumbAadId)
+                        let url = staging.appendingPathComponent("share-\(UUID().uuidString).lvt")
+                        try encrypted.write(to: url, options: .atomic)
+                        return (url, Int64(encrypted.count))
+                    }.value
+                    defer { try? FileManager.default.removeItem(at: thumbTmp) }
+
+                    let thumbUploaded = try await client.upload(
+                        file: thumbTmp,
+                        size: thumbSize,
+                        name: "\(shareId)_\(idx)_preview.lvt",
+                        description: nil,
+                        parent: folderId,
+                        sessions: nil,
+                        sessionKey: nil,
+                        progress: { _ in }
+                    )
+                    uploadedFileIds.append(thumbUploaded.id)
+                    uploadedBlobIds.append(thumbUploaded.id)
+                    try await client.makeAnyoneReader(thumbUploaded.id)
+                    thumbFileId = thumbUploaded.id
+                }
 
                 entries.append(SharedMediaEntry(
                     id: item.id,
@@ -125,14 +206,14 @@ final class ShareLinkService: ObservableObject {
                     width: item.width,
                     height: item.height,
                     objectId: uploaded.id,
-                    thumbId: nil
+                    thumbId: thumbFileId
                 ))
                 progress = (idx + 1, items.count)
             }
 
             let manifest = ShareManifest(
                 id: shareId,
-                title: title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Shared Photos" : title,
+                title: title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Shared Photos" : title.trimmingCharacters(in: .whitespacesAndNewlines),
                 createdAt: now,
                 expiresAt: expiresAt,
                 allowDownload: allowDownload,
@@ -156,6 +237,7 @@ final class ShareLinkService: ObservableObject {
                 sessionKey: nil,
                 progress: { _ in }
             )
+            uploadedFileIds.append(manifestFile.id)
             try await client.makeAnyoneReader(manifestFile.id)
 
             let url = try ShareLink.buildURL(host: .drive, manifestObjectId: manifestFile.id, key: shareKey)
@@ -164,7 +246,7 @@ final class ShareLinkService: ObservableObject {
                 title: manifest.title,
                 urlString: url.absoluteString,
                 manifestFileId: manifestFile.id,
-                blobFileIds: uploadedFileIds,
+                blobFileIds: uploadedBlobIds,
                 itemCount: entries.count,
                 createdAt: now,
                 expiresAt: expiresAt,
@@ -188,6 +270,7 @@ final class ShareLinkService: ObservableObject {
     /// Keeps the link listed if remote deletion fails so the user never thinks an active link was revoked.
     func revoke(_ link: ActiveShareLink) async {
         errorMessage = nil
+        guard !isWorking else { return }
         guard let client = AppEnvironment.shared.driveClient() else {
             errorMessage = "Reconnect Google Drive to revoke this link."
             return
@@ -236,8 +319,15 @@ final class ShareLinkService: ObservableObject {
     }
 
     private nonisolated static func saveLinks(_ links: [ActiveShareLink]) {
-        if let data = try? JSONEncoder().encode(links) {
-            try? data.write(to: storageURL, options: .atomic)
-        }
+        guard let data = try? JSONEncoder().encode(links) else { return }
+        var url = storageURL
+        #if os(iOS)
+        try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
+        try? data.write(to: url, options: .atomic)
+        #endif
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
     }
 }

@@ -90,8 +90,9 @@ private struct MacBackupSettingsTab: View {
 private struct MacLibrariesSettingsTab: View {
     @EnvironmentObject private var app: AppModel
     @Environment(\.openWindow) private var openWindow
+    @ObservedObject private var shareLinks = ShareLinkService.shared
     private enum SubTab: String, Identifiable, Hashable {
-        case libraries, encryption, memories, locked
+        case libraries, encryption, memories, locked, shareLinks
         var id: String { rawValue }
     }
     @State private var subTab: SubTab = .libraries
@@ -107,6 +108,10 @@ private struct MacLibrariesSettingsTab: View {
         list.append((.memories, "Memories"))
         if PlusStore.offered {
             list.append((.locked, "Locked Folder"))
+            let caps = StorageCapabilities.forKind(AppEnvironment.shared.library.location?.kind ?? .telegram)
+            if app.onboardingComplete && (caps.supportsPublicShareLinks || GoogleSignIn.isSignedIn || !shareLinks.activeLinks.isEmpty) {
+                list.append((.shareLinks, "Share Links"))
+            }
         }
         return list
     }
@@ -131,6 +136,8 @@ private struct MacLibrariesSettingsTab: View {
                     openWindow(id: MacNavigation.mainWindowId)
                     NSApp.activate(ignoringOtherApps: true)
                 }).formStyle(.grouped)
+            case .shareLinks:
+                ShareLinksView().formStyle(.grouped)
             }
         }
     }

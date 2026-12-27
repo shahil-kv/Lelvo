@@ -9,6 +9,7 @@ import app.lelvo.data.storage.drive.DriveHttp
 import app.lelvo.data.storage.drive.DriveProvider
 import app.lelvo.data.storage.drive.PlayServicesDriveAuth
 import app.lelvo.data.storage.drive.UploadSessionStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -139,13 +140,28 @@ internal class DebugDriveBridge(
             sessionKey = "share-$name",
             sessionStore = sessionStore,
         )
-        http.makeAnyoneReader(uploaded.id)
+        try {
+            http.makeAnyoneReader(uploaded.id)
+        } catch (e: Throwable) {
+            // Roll back the private file if granting reader permission fails so no Drive orphan is left behind.
+            runCatching { http.deleteFile(uploaded.id) }
+            throw e
+        }
         return uploaded.id
     }
 
     override suspend fun deleteFiles(fileIds: List<String>) {
+        var firstFailure: Throwable? = null
         for (id in fileIds) {
-            runCatching { http.deleteFile(id) }
+            try {
+                // DriveHttp.deleteFile already ignores StorageError.NotFound (404), so only real errors surface here.
+                http.deleteFile(id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (firstFailure == null) firstFailure = e
+            }
         }
+        firstFailure?.let { throw it }
     }
 }

@@ -71,4 +71,28 @@ struct ShareLinkTests {
             _ = try ShareLink.decryptBlob(sealed, key: key, itemId: "item-B")
         }
     }
+
+    @Test func parseRejectsNonHttpsSchemeAndThumbBlobUsesIsolatedAad() throws {
+        let key = ShareLink.generateKey()
+        let keyB64 = ShareLink.base64URLEncode(key)
+        let httpUrl = URL(string: "http://lelvo.app/s/d/1aBcDeFgHiJk#\(keyB64)")!
+        #expect(throws: ShareLinkError.invalidURL) {
+            _ = try ShareLink.parseURL(httpUrl)
+        }
+
+        let thumbPayload = Data("jpeg-preview".utf8)
+        let thumbId = ShareLink.thumbItemId(for: "item-A")
+        let sealedThumb = try ShareLink.encryptBlob(thumbPayload, key: key, itemId: thumbId)
+        #expect(try ShareLink.decryptBlob(sealedThumb, key: key, itemId: thumbId) == thumbPayload)
+        // Preview blob cannot be swapped into the full-item slot (different AAD).
+        #expect(throws: ShareLinkError.decryptionFailed) {
+            _ = try ShareLink.decryptBlob(sealedThumb, key: key, itemId: "item-A")
+        }
+
+        #expect(ShareLink.isWebDisplayableImage(mime: "image/jpeg"))
+        #expect(ShareLink.isWebDisplayableImage(mime: "IMAGE/PNG; charset=utf-8"))
+        #expect(!ShareLink.isWebDisplayableImage(mime: "image/heic"))
+        #expect(!ShareLink.isWebDisplayableImage(mime: "image/svg+xml"))
+        #expect(ShareLink.maxItemBytes == 100 * 1024 * 1024)
+    }
 }

@@ -11,6 +11,7 @@ import app.lelvo.core.support.AppLog
 import app.lelvo.data.storage.DriveBridge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -68,6 +69,7 @@ class ShareLinkService(
         val width: Int = 0,
         val height: Int = 0,
         val data: ByteArray,
+        val previewData: ByteArray? = null,
     )
 
     private val storageFile = File(context.applicationContext.noBackupFilesDir, "active-share-links.json")
@@ -75,6 +77,18 @@ class ShareLinkService(
 
     private val _state = MutableStateFlow(ShareLinkUiState(activeLinks = loadLinks()))
     val state: StateFlow<ShareLinkUiState> = _state.asStateFlow()
+
+    fun clearError() {
+        _state.value = _state.value.copy(errorMessage = null)
+    }
+
+    /** Removes local share link records (which hold `#key` URLs) and staging files on sign-out / reset. */
+    fun reset() {
+        runCatching { storageFile.delete() }
+        runCatching { File(storageFile.parentFile, "${storageFile.name}.tmp").delete() }
+        runCatching { stagingDir.listFiles()?.forEach { it.delete() } }
+        _state.value = ShareLinkUiState()
+    }
 
     suspend fun createLink(
         title: String,
@@ -91,6 +105,16 @@ class ShareLinkService(
             _state.value = _state.value.copy(errorMessage = "Choose at least one photo to share.")
             return@withContext null
         }
+        if (items.any { it.data.isEmpty() }) {
+            _state.value = _state.value.copy(errorMessage = "One of the selected files couldn't be read.")
+            return@withContext null
+        }
+        if (items.any { it.data.size.toLong() > ShareLink.MAX_ITEM_BYTES }) {
+            _state.value = _state.value.copy(
+                errorMessage = "Files over 100 MB can't be shared by encrypted link yet. Share the file directly instead.",
+            )
+            return@withContext null
+        }
         if (!drive.isAvailable) {
             _state.value = _state.value.copy(
                 errorMessage = "Connect Google Drive first. Encrypted share links use Google Drive, never Telegram.",
@@ -104,7 +128,9 @@ class ShareLinkService(
         val shareId = UUID.randomUUID().toString().lowercase()
         val nowSec = System.currentTimeMillis() / 1000L
         val expiresAtSec = expiry.expiresAtSec(nowSec)
-        val uploadedFileIds = mutableListOf<String>()
+        val uploadedAllIds = mutableListOf<String>()
+        val uploadedBlobIds = mutableListOf<String>()
+        var succeeded = false
 
         try {
             val folderId = drive.ensureSharesFolder()
@@ -113,23 +139,42 @@ class ShareLinkService(
             items.forEachIndexed { idx, item ->
                 val encrypted = ShareLink.encryptBlob(item.data, shareKey, item.id)
                 val tmp = File(stagingDir, "share-${UUID.randomUUID()}.lvb")
-                try {
+                val fileId = try {
                     tmp.writeBytes(encrypted)
-                    val fileId = drive.uploadPublicEncryptedFile(folderId, "${shareId}_$idx.lvb", tmp)
-                    uploadedFileIds += fileId
-                    entries += SharedMediaEntry(
-                        id = item.id,
-                        name = item.name,
-                        mime = item.mime,
-                        size = item.data.size.toLong(),
-                        width = item.width,
-                        height = item.height,
-                        objectId = fileId,
-                    )
-                    _state.value = _state.value.copy(progress = (idx + 1) to items.size)
+                    drive.uploadPublicEncryptedFile(folderId, "${shareId}_$idx.lvb", tmp)
                 } finally {
                     tmp.delete()
                 }
+                uploadedAllIds += fileId
+                uploadedBlobIds += fileId
+
+                var thumbFileId: String? = null
+                val preview = item.previewData
+                if (preview != null && preview.isNotEmpty()) {
+                    val encThumb = ShareLink.encryptBlob(preview, shareKey, ShareLink.thumbItemId(item.id))
+                    val thumbTmp = File(stagingDir, "share-${UUID.randomUUID()}.lvt")
+                    val tid = try {
+                        thumbTmp.writeBytes(encThumb)
+                        drive.uploadPublicEncryptedFile(folderId, "${shareId}_${idx}_preview.lvt", thumbTmp)
+                    } finally {
+                        thumbTmp.delete()
+                    }
+                    uploadedAllIds += tid
+                    uploadedBlobIds += tid
+                    thumbFileId = tid
+                }
+
+                entries += SharedMediaEntry(
+                    id = item.id,
+                    name = item.name,
+                    mime = item.mime,
+                    size = item.data.size.toLong(),
+                    width = item.width,
+                    height = item.height,
+                    objectId = fileId,
+                    thumbId = thumbFileId,
+                )
+                _state.value = _state.value.copy(progress = (idx + 1) to items.size)
             }
 
             val cleanTitle = title.trim().ifEmpty { "Shared Photos" }
@@ -149,6 +194,7 @@ class ShareLinkService(
             } finally {
                 manifestTmp.delete()
             }
+            uploadedAllIds += manifestFileId
 
             val url = ShareLink.buildUrl(ShareHostKind.Drive, manifestFileId, shareKey)
             val record = ActiveShareLink(
@@ -156,7 +202,7 @@ class ShareLinkService(
                 title = cleanTitle,
                 urlString = url,
                 manifestFileId = manifestFileId,
-                blobFileIds = uploadedFileIds.toList(),
+                blobFileIds = uploadedBlobIds.toList(),
                 itemCount = entries.size,
                 createdAtSec = nowSec,
                 expiresAtSec = expiresAtSec,
@@ -164,44 +210,54 @@ class ShareLinkService(
             )
             val updated = listOf(record) + _state.value.activeLinks
             saveLinks(updated)
+            succeeded = true
             _state.value = _state.value.copy(activeLinks = updated, isWorking = false, progress = null)
             AppLog.info("ShareLink: created encrypted Drive link (${entries.size} items)")
             record
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: StorageError) {
-            drive.deleteFiles(uploadedFileIds)
-            _state.value = _state.value.copy(isWorking = false, progress = null, errorMessage = e.userMessage)
+            _state.value = _state.value.copy(errorMessage = e.userMessage)
             null
         } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            drive.deleteFiles(uploadedFileIds)
             AppLog.warn("ShareLink: create failed (${e.message})")
-            _state.value = _state.value.copy(
-                isWorking = false,
-                progress = null,
-                errorMessage = "Couldn't create the share link. Try again.",
-            )
+            _state.value = _state.value.copy(errorMessage = "Couldn't create the share link. Try again.")
             null
+        } finally {
+            if (!succeeded) {
+                if (uploadedAllIds.isNotEmpty()) {
+                    withContext(NonCancellable) {
+                        runCatching { drive.deleteFiles(uploadedAllIds) }
+                    }
+                }
+                _state.value = _state.value.copy(isWorking = false, progress = null)
+            }
         }
     }
 
     suspend fun revoke(link: ActiveShareLink) = withContext(Dispatchers.IO) {
+        if (_state.value.isWorking) return@withContext
         if (!drive.isAvailable) {
             _state.value = _state.value.copy(errorMessage = "Reconnect Google Drive to revoke this link.")
             return@withContext
         }
         _state.value = _state.value.copy(isWorking = true, errorMessage = null)
-        val deleted = runCatching { drive.deleteFiles(link.allRemoteFileIds) }.isSuccess
-        if (!deleted) {
+        try {
+            drive.deleteFiles(link.allRemoteFileIds)
+            val updated = _state.value.activeLinks.filterNot { it.id == link.id }
+            saveLinks(updated)
+            _state.value = _state.value.copy(activeLinks = updated, isWorking = false)
+            AppLog.info("ShareLink: revoked encrypted Drive link (${link.allRemoteFileIds.size} files deleted)")
+        } catch (e: CancellationException) {
+            _state.value = _state.value.copy(isWorking = false)
+            throw e
+        } catch (e: Throwable) {
+            AppLog.warn("ShareLink: revoke failed (${e.message})")
             _state.value = _state.value.copy(
                 isWorking = false,
-                errorMessage = "Couldn't delete shared files from Google Drive. Check your connection and try again.",
+                errorMessage = "Couldn't delete all shared files from Google Drive. Check your connection and try again.",
             )
-            return@withContext
         }
-        val updated = _state.value.activeLinks.filterNot { it.id == link.id }
-        saveLinks(updated)
-        _state.value = _state.value.copy(activeLinks = updated, isWorking = false)
-        AppLog.info("ShareLink: revoked encrypted Drive link (${link.allRemoteFileIds.size} files deleted)")
     }
 
     private fun loadLinks(): List<ActiveShareLink> {

@@ -299,6 +299,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             motion.clear()
             search.clear()
             semanticSearch.reset()
+            shareLinks.reset()
             app.lelvo.android.search.forgetSearchIndex()
             app.lelvo.android.collections.forgetCollectionsCache()
             positions.clear()
