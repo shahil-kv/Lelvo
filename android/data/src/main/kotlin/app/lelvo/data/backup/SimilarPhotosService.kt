@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.util.Size
 import app.lelvo.core.backup.PerceptualHash
 import app.lelvo.core.backup.SimilarPhotos
+import app.lelvo.core.backup.SmartCleanupPolicy
 import app.lelvo.core.index.Gallery
 import app.lelvo.core.index.GalleryEntry
 import app.lelvo.core.support.AppLog
@@ -47,24 +48,27 @@ class SimilarPhotosService(
     private val running = Mutex()
 
     /**
-     * Groups of similar photos, newest first. [progress] reports (compared, to compare) every few photos. Runs in the
-     * caller, so leaving the screen stops it.
+     * Groups of similar photos, newest first. [progress] reports (compared, to compare) every few photos.
+     * [excludingLocalIds] excludes phone-only Locked Folder items in addition to synced locked items.
      */
-    suspend fun find(progress: (Int, Int) -> Unit): List<Group> = running.withLock {
-        withContext(Dispatchers.Default) { compare(progress) }
+    suspend fun find(
+        excludingLocalIds: Set<String> = emptySet(),
+        progress: (Int, Int) -> Unit,
+    ): List<Group> = running.withLock {
+        withContext(Dispatchers.Default) { compare(excludingLocalIds, progress) }
     }
 
-    private suspend fun compare(progress: (Int, Int) -> Unit): List<Group> {
+    private suspend fun compare(excludingLocalIds: Set<String>, progress: (Int, Int) -> Unit): List<Group> {
         val started = System.currentTimeMillis()
         val items = store.items().first()
-        val lockedLocal = store.lockedLocalIds()
+        val lockedLocal = store.lockedLocalIds() + excludingLocalIds
         // Locked Folder photos never show in Similar Photos: they'd be seen without unlocking and could be deleted.
         val entries = Gallery.merge(photos.assets(), items, store.aliases())
             .filter { e ->
                 !e.isVideo && e.date != null &&
                     e.item?.locked != true &&
                     e.asset?.localId !in lockedLocal &&
-                    !(e.asset?.bucketName.equals("Screenshots", ignoreCase = true))
+                    !(e.asset?.bucketName?.let(SmartCleanupPolicy::isScreenshotBucket) == true)
             }
             .associateBy { it.id }
         // Photo versions: an edited phone photo is read again.

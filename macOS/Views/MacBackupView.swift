@@ -7,6 +7,7 @@ struct MacBackupView: View {
     @EnvironmentObject private var activity: BackupActivity
     @EnvironmentObject private var navigation: MacNavigation
     @EnvironmentObject private var index: MacLibraryIndex
+    @ObservedObject private var plus = PlusStore.shared
     @StateObject private var stats = BackupStatsModel()
     @AppStorage(Prefs.Key.wifiOnly) private var wifiOnly = true
     @AppStorage(Prefs.Key.chargingOnly) private var chargingOnly = false
@@ -412,7 +413,20 @@ struct MacBackupView: View {
                     if PlusStore.offered {
                         Divider().padding(.leading, DS.Spacing.md)
                         NavigationLink { DuplicatesView() } label: {
-                            toolRow("Smart Cleanup", symbol: "wand.and.stars", tint: .purple)
+                            HStack(spacing: DS.Spacing.sm) {
+                                symbolBadge("wand.and.stars", tint: DS.ColorToken.brand)
+                                Text("Smart Cleanup")
+                                    .font(.callout)
+                                    .foregroundStyle(.primary)
+                                if !plus.isPlus { PlusBadge() }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.horizontal, DS.Spacing.md)
+                            .padding(.vertical, 10)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }

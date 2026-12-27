@@ -27,19 +27,24 @@ class Duplicates(
 
     suspend fun messageDuplicates(): List<Long> = scanner.duplicateMessageIds()
 
-    suspend fun cloudGroups(): List<CloudDuplicateGroup> = withContext(Dispatchers.IO) {
-        val items = store.items(ItemStatus.BackedUp)
+    suspend fun cloudGroups(excludingLocalIds: Set<String> = emptySet()): List<CloudDuplicateGroup> = withContext(Dispatchers.IO) {
+        // Locked Folder items must never surface in unlocked Smart Cleanup review.
+        val items = store.items(ItemStatus.BackedUp).filter { !it.locked && it.localId !in excludingLocalIds }
         CloudDuplicateGroup.find(items, phone.files(items.mapNotNull { it.localId }).keys)
     }
 
-    suspend fun phoneGroups(): List<PhoneGroup> = withContext(Dispatchers.IO) {
+    suspend fun phoneGroups(excludingLocalIds: Set<String> = emptySet()): List<PhoneGroup> = withContext(Dispatchers.IO) {
         val aliases = store.aliases()
         val present = phone.files(aliases.keys)
-        val byItem = aliases.filterKeys { it in present }.entries.groupBy({ it.value }, { present.getValue(it.key) })
+        val byItem = aliases
+            .filterKeys { it in present && it !in excludingLocalIds }
+            .entries
+            .groupBy({ it.value }, { present.getValue(it.key) })
         val items = store.items(byItem.keys).associateBy { it.id }
         val originals = phone.files(items.values.mapNotNull { it.localId })
         byItem.mapNotNull { (itemId, copies) ->
             val item = items[itemId] ?: return@mapNotNull null
+            if (item.locked || item.localId in excludingLocalIds) return@mapNotNull null
             PhoneGroup(item, item.localId?.let(originals::get), copies)
         }.sortedByDescending { it.item.createdAt ?: Long.MIN_VALUE }
     }

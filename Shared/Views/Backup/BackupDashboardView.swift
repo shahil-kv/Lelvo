@@ -952,28 +952,31 @@ struct DuplicatesView: View {
     private enum SmartBucket: String, Identifiable {
         case screenshots, largeVideos, blurry
         var id: String { rawValue }
-        var title: String {
+        func noun(count: Int) -> String {
             switch self {
-            case .screenshots: return "screenshots"
-            case .largeVideos: return "large videos"
-            case .blurry: return "low-quality photos"
+            case .screenshots: return count == 1 ? "screenshot" : "screenshots"
+            case .largeVideos: return count == 1 ? "large video" : "large videos"
+            case .blurry: return count == 1 ? "low-quality photo" : "low-quality photos"
             }
         }
     }
 
-    /// Rough space sitting in exact Telegram extras (what we can count without opening every similar group).
+    /// Rough space sitting in exact cloud extras (what we can count without opening every similar group).
     private var telegramExtraBytes: Int64 {
         cloudGroups.reduce(0) { $0 + $1.wastedBytes }
     }
 
     /// Plus teaser: screenshots + large videos + blurry + burst estimate (or real similar extras once scanned).
     private var plusEstimateBytes: Int64 {
-        // Read in the view body: no PhotoKit here, only numbers worked out when the lists arrived.
-        let similarBytes: Int64 = plus.isPlus && !similar.isEmpty ? similarExtraBytes : smart.burstBytes
-        return smart.screenshots.reduce(0) { $0 + $1.bytes }
-            + smart.largeVideos.reduce(0) { $0 + $1.bytes }
-            + smart.blurry.reduce(0) { $0 + $1.bytes }
-            + similarBytes
+        SmartCleanupPolicy.estimatedReclaimBytes(
+            screenshotsBytes: smart.screenshotsBytes,
+            largeVideosBytes: smart.largeVideosBytes,
+            blurryBytes: smart.blurryBytes,
+            burstBytes: smart.burstBytes,
+            similarExtraBytes: similarExtraBytes,
+            isPlus: plus.isPlus,
+            hasSimilarScan: !similar.isEmpty
+        )
     }
 
     /// Live bytes currently selected across Smart Cleanup categories.
@@ -987,18 +990,25 @@ struct DuplicatesView: View {
             if telegramExtraBytes > 0 || !phoneGroups.isEmpty || plusEstimateBytes > 0 || !smart.isEmpty {
                 Section {
                     if telegramExtraBytes > 0 {
-                        LabeledContent("Extra copies in \(StorageWords.current.name)", value: Format.bytes(telegramExtraBytes))
+                        LabeledContent("Extra copies in \(StorageWords.current.name)") {
+                            Text(Format.bytes(telegramExtraBytes)).monospacedDigit()
+                        }
                     }
                     if !phoneGroups.isEmpty {
-                        LabeledContent("Identical copies on this \(Device.name)", value: "\(phoneGroups.flatMap(\.copies).count)")
+                        LabeledContent("Identical copies on this \(Device.name)") {
+                            Text("\(phoneGroups.flatMap(\.copies).count.formatted())").monospacedDigit()
+                        }
                     }
                     if plusEstimateBytes > 0 {
-                        LabeledContent(plus.isPlus ? "Smart cleanup" : "About this much with Plus",
-                                       value: Format.bytes(plusEstimateBytes))
+                        LabeledContent(plus.isPlus ? "Smart cleanup" : "About this much with Plus") {
+                            Text(Format.bytes(plusEstimateBytes)).monospacedDigit()
+                        }
                     }
                     if plus.isPlus && selectedSmartBytes > 0 {
-                        LabeledContent("Selected to reclaim", value: Format.bytes(selectedSmartBytes))
-                            .foregroundStyle(DS.ColorToken.brand)
+                        LabeledContent("Selected to reclaim") {
+                            Text(Format.bytes(selectedSmartBytes)).monospacedDigit().fontWeight(.semibold)
+                        }
+                        .foregroundStyle(DS.ColorToken.brand)
                     }
                     if !plus.isPlus, plusEstimateBytes > 0 {
                         Button { showPlusPaywall = true } label: {
@@ -1046,7 +1056,9 @@ struct DuplicatesView: View {
                                     if let original = g.original {
                                         DuplicateThumb(item: g.item, localIdentifier: original, size: 72)
                                             .overlay(alignment: .bottomLeading) {
-                                                Text("Kept").font(.caption2.bold()).padding(4).background(.black.opacity(0.6), in: Capsule()).padding(4)
+                                                Text("Kept").font(.caption2.bold()).foregroundStyle(.white)
+                                                    .padding(.horizontal, 6).padding(.vertical, 3)
+                                                    .background(.black.opacity(0.65), in: Capsule()).padding(4)
                                             }
                                     }
                                     ForEach(g.copies, id: \.self) { copy in
@@ -1057,6 +1069,7 @@ struct DuplicatesView: View {
                                                     .foregroundStyle(selected ? Color.accentColor : .white).padding(4)
                                             }
                                             .onTapGesture {
+                                                Haptics.selection()
                                                 if selected { selectedCopies.remove(copy) } else { selectedCopies.insert(copy) }
                                             }
                                     }
@@ -1065,8 +1078,13 @@ struct DuplicatesView: View {
                         }
                         .padding(.vertical, 4)
                     }
+                    let allPhoneCopies = Set(phoneGroups.flatMap(\.copies))
+                    let allPhoneSelected = !allPhoneCopies.isEmpty && allPhoneCopies.isSubset(of: selectedCopies)
                     HStack {
-                        Button("Select all copies") { selectedCopies = Set(phoneGroups.flatMap(\.copies)) }
+                        Button(allPhoneSelected ? "Deselect all" : "Select all copies") {
+                            Haptics.selection()
+                            selectedCopies = allPhoneSelected ? [] : allPhoneCopies
+                        }
                         Spacer()
                         Button(role: .destructive) { deletePhoneCopies() } label: { Text("Delete \(selectedCopies.count) from \(Device.name)") }
                             .disabled(selectedCopies.isEmpty)
@@ -1089,7 +1107,7 @@ struct DuplicatesView: View {
             } else if messageDuplicates.isEmpty && cloudGroups.isEmpty && phoneGroups.isEmpty
                         && similar.isEmpty && similarProgress == nil && smart.isEmpty {
                 EmptyStateView(systemImage: "checkmark.circle", title: "Looking Good",
-                               message: "No extra copies, screenshots pile-up, large videos or low-quality shots stood out.")
+                               message: "No extra copies, screenshot clutter, large videos, or low-quality photos found.")
             }
         }
         .navigationTitle("Smart Cleanup")
@@ -1127,20 +1145,30 @@ struct DuplicatesView: View {
             if plus.isPlus { await findSimilar() }
         }
         .alert(item: $alert) { a in Alert(title: Text(a.title), message: Text(a.message)) }
-        .alert("Delete \(selectedSimilar.count) similar photos?", isPresented: $confirmSimilar) {
+        .alert(
+            selectedSimilar.count == 1 ? "Delete 1 similar photo?" : "Delete \(selectedSimilar.count.formatted()) similar photos?",
+            isPresented: $confirmSimilar
+        ) {
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive) { deleteSimilar() }
         } message: {
             let chosen = similar.flatMap(\.entries).filter { selectedSimilar.contains($0.id) }
             let unsafe = chosen.filter { $0.asset != nil && $0.item?.status != .backedUp }.count
             Text(unsafe > 0
-                 ? "\(unsafe) of these are not backed up yet and are lost once Recently Deleted in Photos is emptied."
+                 ? "\(unsafe) of these \(unsafe == 1 ? "is" : "are") not backed up yet and \(unsafe == 1 ? "is" : "are") lost once Recently Deleted in Photos is emptied."
                  : "Photos on this \(Device.name) go to Recently Deleted in Photos; photos only in \(StorageWords.current.yourLibrary) go to Recently Deleted in Lelvo.")
         }
-        .alert("Delete \(selectedIds(in: confirmSmart).count) \(confirmSmart?.title ?? "items") from Photos?", isPresented: Binding(
-            get: { confirmSmart != nil },
-            set: { if !$0 { confirmSmart = nil } }
-        )) {
+        .alert(
+            {
+                let ids = selectedIds(in: confirmSmart)
+                let noun = confirmSmart?.noun(count: ids.count) ?? (ids.count == 1 ? "item" : "items")
+                return "Delete \(ids.count.formatted()) \(noun) from Photos?"
+            }(),
+            isPresented: Binding(
+                get: { confirmSmart != nil },
+                set: { if !$0 { confirmSmart = nil } }
+            )
+        ) {
             Button("Cancel", role: .cancel) { confirmSmart = nil }
             Button("Delete from Photos", role: .destructive) { deleteSmart() }
         } message: {
@@ -1161,8 +1189,12 @@ struct DuplicatesView: View {
         let pendingLocked = LockedFolderStore.shared.pendingLocalIds
         let (m, c, p, report) = await Task.detached {
             let locked = pendingLocked.union(((try? env.store.lockedItems()) ?? []).compactMap(\.localIdentifier))
-            return (env.library.duplicateMessageIds, env.engine.cloudDuplicateGroups(), env.engine.phoneDuplicateGroups(),
-                    env.smartCleanup.scan(excluding: locked))
+            return (
+                env.library.duplicateMessageIds,
+                env.engine.cloudDuplicateGroups(excludingLocalIds: locked),
+                env.engine.phoneDuplicateGroups(excludingLocalIds: locked),
+                env.smartCleanup.scan(excluding: locked)
+            )
         }.value
         messageDuplicates = m
         cloudGroups = c
@@ -1209,13 +1241,17 @@ struct DuplicatesView: View {
                         .padding(.vertical, 4)
                     }
                 }
+                let safeExtras = Set(similar.flatMap { g in
+                    g.entries.filter { $0.id != g.best && !(($0.asset != nil) && $0.item?.status != .backedUp) }.map(\.id)
+                })
+                let allExtrasSelected = !safeExtras.isEmpty && safeExtras.isSubset(of: selectedSimilar)
                 HStack {
                     // Photos not backed up are never chosen for you: select them one by one if you mean it.
-                    Button("Select extras to delete") {
-                        selectedSimilar = Set(similar.flatMap { g in
-                            g.entries.filter { $0.id != g.best && !(($0.asset != nil) && $0.item?.status != .backedUp) }.map(\.id)
-                        })
+                    Button(allExtrasSelected ? "Deselect all" : "Select extras to delete") {
+                        Haptics.selection()
+                        selectedSimilar = allExtrasSelected ? [] : safeExtras
                     }
+                    .disabled(safeExtras.isEmpty && selectedSimilar.isEmpty)
                     Spacer()
                     Button(role: .destructive) { confirmSimilar = true } label: { Text("Delete \(selectedSimilar.count)") }
                         .disabled(selectedSimilar.isEmpty)
@@ -1244,7 +1280,7 @@ struct DuplicatesView: View {
                 HStack { Label(header(for: bucket), systemImage: symbol); PlusBadge() }
             }
         } else {
-            let limit = bucketLimits[bucket] ?? 40
+            let limit = bucketLimits[bucket] ?? SmartCleanupPolicy.pageSize
             let shown = items.prefix(limit)
             Section {
                 ForEach(shown) { item in
@@ -1261,6 +1297,7 @@ struct DuplicatesView: View {
                                         Label("Play Video", systemImage: "play.fill")
                                     }
                                     Button(role: selected ? nil : .destructive) {
+                                        Haptics.selection()
                                         if selected { selectedSmart.remove(item.id) } else { selectedSmart.insert(item.id) }
                                     } label: {
                                         Label(selected ? "Deselect" : "Select to Delete",
@@ -1281,6 +1318,7 @@ struct DuplicatesView: View {
                                 .accessibilityAddTraits(.isButton)
                         }
                         Button {
+                            Haptics.selection()
                             if selected { selectedSmart.remove(item.id) } else { selectedSmart.insert(item.id) }
                         } label: {
                             HStack(spacing: 12) {
@@ -1289,7 +1327,7 @@ struct DuplicatesView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item.asset.creationDate.map { Format.date($0) } ?? "Photo")
                                         .foregroundStyle(.primary)
-                                    Text(item.subtitle).font(.caption).foregroundStyle(.secondary)
+                                    Text(item.subtitle).font(.caption).foregroundStyle(.secondary).monospacedDigit()
                                 }
                                 Spacer()
                             }
@@ -1300,20 +1338,29 @@ struct DuplicatesView: View {
                 }
                 if items.count > shown.count {
                     Button("Show more (\(items.count - shown.count) left)") {
-                        bucketLimits[bucket] = limit + 40
+                        bucketLimits[bucket] = limit + SmartCleanupPolicy.pageSize
                     }
                     .font(.subheadline)
                 }
-                let chosenCount = shown.filter { selectedSmart.contains($0.id) }.count
+                let shownIds = Set(shown.map(\.id))
+                let bucketSelected = selectedIds(in: bucket)
+                let allShownSelected = !shownIds.isEmpty && shownIds.isSubset(of: selectedSmart)
                 HStack {
-                    Button(items.count > shown.count ? "Select \(shown.count) shown" : "Select all") {
-                        selectedSmart.formUnion(shown.map(\.id))
+                    Button(allShownSelected
+                           ? "Deselect all"
+                           : (items.count > shown.count ? "Select \(shown.count) shown" : "Select all")) {
+                        Haptics.selection()
+                        if allShownSelected {
+                            selectedSmart.subtract(items.map(\.id))
+                        } else {
+                            selectedSmart.formUnion(shownIds)
+                        }
                     }
                     Spacer()
                     Button(role: .destructive) { confirmSmart = bucket } label: {
-                        Text("Delete \(chosenCount)")
+                        Text("Delete \(bucketSelected.count)")
                     }
-                    .disabled(chosenCount == 0)
+                    .disabled(bucketSelected.isEmpty)
                 }
                 .buttonStyle(.borderless)
             } header: {
@@ -1339,7 +1386,7 @@ struct DuplicatesView: View {
         case .largeVideos:
             return "Videos over \(Int(SmartCleanupService.largeVideoSeconds / 60)) minutes or \(Format.bytes(SmartCleanupService.largeVideoBytes)). \(StorageWords.current.YourLibrary) is not changed."
         case .blurry:
-            return "Photos Vision marked as low quality on this \(Device.name). Available after Search has read them."
+            return "Blurry or low-quality photos on this \(Device.name), found on your device as Search scans your library."
         }
     }
 
@@ -1351,7 +1398,7 @@ struct DuplicatesView: View {
         case .largeVideos: items = smart.largeVideos
         case .blurry: items = smart.blurry
         }
-        return items.prefix(40).map(\.id).filter { selectedSmart.contains($0) }
+        return items.map(\.id).filter { selectedSmart.contains($0) }
     }
 
     private func deleteSmart() {
@@ -1393,7 +1440,10 @@ struct DuplicatesView: View {
                         .padding(4).foregroundStyle(.white)
                 }
             }
-            .onTapGesture { if selected { selectedSimilar.remove(id) } else { selectedSimilar.insert(id) } }
+            .onTapGesture {
+                Haptics.selection()
+                if selected { selectedSimilar.remove(id) } else { selectedSimilar.insert(id) }
+            }
             .accessibilityValue(selected ? "Will be deleted" : "")
             .accessibilityLabel("\(isBest ? "Best photo" : "Photo")\(notBackedUp ? ", not backed up" : "")\(entry.asset == nil ? ", only in the cloud" : "")\(selected ? ", selected" : "")")
             .accessibilityAddTraits(.isButton)

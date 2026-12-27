@@ -5,13 +5,14 @@ import android.content.Context
 import android.os.Build
 import android.provider.MediaStore
 import app.lelvo.core.backup.SimilarPhotos
+import app.lelvo.core.backup.SmartCleanupPolicy
 import app.lelvo.data.media.text
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
  * Smart cleanup buckets (iOS `SmartCleanupService` #16C): screenshots, large videos, and a cheap burst teaser.
- * Exact Telegram/phone duplicates stay in [Duplicates]. Nothing is deleted here — the screen confirms.
+ * Exact cloud/phone duplicates stay in [Duplicates]. Nothing is deleted here — the screen confirms.
  */
 class SmartCleanupService(private val app: Context) {
     data class Item(val localId: String, val uri: android.net.Uri, val bytes: Long, val subtitle: String)
@@ -22,15 +23,17 @@ class SmartCleanupService(private val app: Context) {
         val burstExtras: Int = 0,
         val burstBytes: Long = 0,
     ) {
+        val screenshotsBytes: Long get() = screenshots.sumOf { it.bytes }
+        val largeVideosBytes: Long get() = largeVideos.sumOf { it.bytes }
         val proBytes: Long
-            get() = screenshots.sumOf { it.bytes } + largeVideos.sumOf { it.bytes } + burstBytes
+            get() = screenshotsBytes + largeVideosBytes + burstBytes
         val isEmpty: Boolean
             get() = screenshots.isEmpty() && largeVideos.isEmpty() && burstExtras == 0
     }
 
     companion object {
-        const val LARGE_VIDEO_SECONDS = 90.0
-        const val LARGE_VIDEO_BYTES = 50_000_000L
+        const val LARGE_VIDEO_SECONDS = SmartCleanupPolicy.LARGE_VIDEO_SECONDS
+        const val LARGE_VIDEO_BYTES = SmartCleanupPolicy.LARGE_VIDEO_BYTES
     }
 
     /** [excluding]: phone photo ids that never show here (Locked Folder). */
@@ -78,15 +81,15 @@ class SmartCleanupService(private val app: Context) {
                     ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
                 }
                 val bucket = c.text(iBucket)
-                if (!video && bucket.equals("Screenshots", ignoreCase = true)) {
+                if (!video && SmartCleanupPolicy.isScreenshotBucket(bucket)) {
                     screenshots += Item(localId, contentUri, bytes, formatBytes(bytes))
                     continue
                 }
                 if (video) {
                     val durationMs = c.getLong(iDur)
                     val seconds = durationMs / 1000.0
-                    if (seconds >= LARGE_VIDEO_SECONDS || bytes >= LARGE_VIDEO_BYTES) {
-                        val clock = "%d:%02d".format((seconds / 60).toInt(), (seconds % 60).toInt())
+                    if (SmartCleanupPolicy.isLargeVideo(seconds, bytes)) {
+                        val clock = SmartCleanupPolicy.formatDuration(seconds)
                         largeVideos += Item(localId, contentUri, bytes, "$clock · ${formatBytes(bytes)}")
                     }
                     continue

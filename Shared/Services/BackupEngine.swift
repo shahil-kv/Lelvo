@@ -1665,8 +1665,13 @@ final class BackupEngine: @unchecked Sendable {
         var wastedBytes: Int64 { extras.reduce(0) { $0 + $1.fileSize + ($1.pairedVideoSize ?? 0) + ($1.editedSize ?? 0) } }
     }
 
-    func cloudDuplicateGroups() -> [CloudDuplicateGroup] {
-        let items = ((try? env.store.items(status: .backedUp)) ?? []).filter { !$0.sha256.isEmpty }
+    func cloudDuplicateGroups(excludingLocalIds: Set<String> = []) -> [CloudDuplicateGroup] {
+        // Never surface Locked Folder items inside unlocked Smart Cleanup review.
+        let items = ((try? env.store.items(status: .backedUp)) ?? []).filter { item in
+            !item.sha256.isEmpty &&
+                item.locked != true &&
+                !(item.localIdentifier.map(excludingLocalIds.contains) ?? false)
+        }
         let present = env.photos.existingIdentifiers(items.compactMap(\.localIdentifier))
         struct DupKey: Hashable { let sha256: String; let editHash: String?; let hasEdit: Bool }
         return Dictionary(grouping: items, by: { DupKey(sha256: $0.sha256, editHash: $0.roleHashes?["e"], hasEdit: $0.hasEdit == true) }).values.compactMap { group in
@@ -1709,14 +1714,18 @@ final class BackupEngine: @unchecked Sendable {
         var id: String { item.id }
     }
 
-    func phoneDuplicateGroups() -> [PhoneDuplicateGroup] {
+    func phoneDuplicateGroups(excludingLocalIds: Set<String> = []) -> [PhoneDuplicateGroup] {
         let aliases = (try? env.store.aliases()) ?? []
         let present = env.photos.existingIdentifiers(aliases.map(\.localIdentifier))
-        let byItem = Dictionary(grouping: aliases.filter { present.contains($0.localIdentifier) }, by: \.itemId)
+        let byItem = Dictionary(
+            grouping: aliases.filter { present.contains($0.localIdentifier) && !excludingLocalIds.contains($0.localIdentifier) },
+            by: \.itemId
+        )
         let items = Dictionary(((try? env.store.items(ids: byItem.keys)) ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let originals = env.photos.existingIdentifiers(items.values.compactMap(\.localIdentifier))
         return byItem.compactMap { itemId, rows in
-            guard let item = items[itemId] else { return nil }
+            guard let item = items[itemId], item.locked != true else { return nil }
+            if let local = item.localIdentifier, excludingLocalIds.contains(local) { return nil }
             let original = item.localIdentifier.flatMap { originals.contains($0) ? $0 : nil }
             return PhoneDuplicateGroup(item: item, original: original, copies: rows.map(\.localIdentifier))
         }
