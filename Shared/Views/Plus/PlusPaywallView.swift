@@ -89,14 +89,16 @@ struct PlusPaywallView: View {
                 quietFooter
 
                 #if DEBUG
-                SurfaceCard(padding: DS.Spacing.sm, radius: DS.Radius.md) {
-                    Toggle(isOn: $plus.debugUnlocked) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Debug: unlock Plus")
-                                .font(.subheadline.weight(.medium))
-                            Text("Local testing toggle (removed in Release builds).")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                if !ProcessInfo.processInfo.arguments.contains("-hideDebugPlusToggle") {
+                    SurfaceCard(padding: DS.Spacing.sm, radius: DS.Radius.md) {
+                        Toggle(isOn: $plus.debugUnlocked) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Debug: unlock Plus")
+                                    .font(.subheadline.weight(.medium))
+                                Text("Local testing toggle (removed in Release builds).")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }

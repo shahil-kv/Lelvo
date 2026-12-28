@@ -137,4 +137,21 @@ final class WebsiteScreenshots: XCTestCase {
         settle(4)
         shot("feature-search")
     }
+
+    func testPlusPaywallReview() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-showPlusPaywall", "-hideDebugPlusToggle"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Yearly"].waitForExistence(timeout: 15))
+        settle(3)
+        shot("lelvo-plus-yearly-review")
+        app.swipeUp()
+        settle(1)
+        let monthly = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Monthly")).firstMatch
+        if monthly.waitForExistence(timeout: 5) {
+            monthly.tap()
+            settle(1.5)
+        }
+        shot("lelvo-plus-monthly-review")
+    }
 }

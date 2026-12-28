@@ -77,8 +77,14 @@ struct LelvoApp: App {
         WindowGroup {
             Group {
                 #if DEBUG
-                // Debug only: the live Drive check (phase-3-drive.md, 3.4).
-                if ProcessInfo.processInfo.arguments.contains("-driveConformance") { DriveConformanceView() } else { RootView() }
+                // Debug only: the live Drive check (phase-3-drive.md, 3.4) or clean Plus paywall capture.
+                if ProcessInfo.processInfo.arguments.contains("-driveConformance") {
+                    DriveConformanceView()
+                } else if ProcessInfo.processInfo.arguments.contains("-showPlusPaywall") {
+                    NavigationStack { PlusPaywallView(context: nil, isModal: false) }
+                } else {
+                    RootView()
+                }
                 #else
                 RootView()
                 #endif
