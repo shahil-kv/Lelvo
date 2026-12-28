@@ -21,6 +21,7 @@ enum BiometricGate {
         var canEvaluate = false
         var biometryTitle = "Passcode"
         var authenticatingCount = 0
+        var systemSheetCount = 0
     }
 
     private static let state = OSAllocatedUnfairLock(initialState: Cache())
@@ -29,6 +30,18 @@ enum BiometricGate {
     /// Prevents `willResignActive` fired by Apple's own Face ID sheet from falsely re-locking App Lock.
     static var isAuthenticating: Bool {
         state.withLock { $0.authenticatingCount > 0 }
+    }
+
+    /// True while an in-app system sheet (StoreKit purchase/restore, Google OAuth) is on screen.
+    /// Prevents `willResignActive` fired by those sheets from triggering App Lock mid-flow.
+    static var isSystemSheetActive: Bool {
+        state.withLock { $0.systemSheetCount > 0 }
+    }
+
+    static func withSystemSheet<T>(_ body: () async throws -> T) async rethrows -> T {
+        state.withLock { $0.systemSheetCount += 1 }
+        defer { state.withLock { $0.systemSheetCount = max(0, $0.systemSheetCount - 1) } }
+        return try await body()
     }
 
     /// True when biometrics or device passcode can unlock. Fast cached read; call `refreshCapabilities()` on foreground.

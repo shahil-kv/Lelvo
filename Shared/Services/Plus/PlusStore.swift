@@ -294,7 +294,9 @@ final class PlusStore: ObservableObject {
         statusMessage = nil
         defer { busy = false }
         do {
-            let result = try await product.purchase()
+            let result = try await BiometricGate.withSystemSheet {
+                try await product.purchase()
+            }
             switch result {
             case .success(let verification):
                 let transaction = try check(verification)
@@ -322,7 +324,9 @@ final class PlusStore: ObservableObject {
         statusMessage = nil
         defer { busy = false }
         do {
-            try await AppStore.sync()
+            try await BiometricGate.withSystemSheet {
+                try await AppStore.sync()
+            }
             // Awaited: read before it finished, isPlus was still false and a real purchase showed as "not found".
             await updateEntitlement()
             await refreshTrialEligibility()

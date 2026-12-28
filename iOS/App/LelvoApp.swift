@@ -54,6 +54,9 @@ struct LelvoApp: App {
     /// True for this process launch only, so the opening plays on a cold launch and never on a return from the background.
     @State private var launching = !UITestSupport.isRunning
     @State private var loggedFirstAppear = false
+    /// True on cold launch and after `.background`, so quick `.inactive -> .active` bounces (Face ID,
+    /// Control Center, Task Switcher peek) don't re-run relink, search indexing, and Drive catch-up every 2s.
+    @State private var needsForegroundRefresh = true
 
     init() {
         // iOS keeps Keychain items across Delete App + reinstall, while UserDefaults is wiped.
@@ -106,6 +109,9 @@ struct LelvoApp: App {
             switch phase {
             case .active:
                 LockedFolderStore.shared.noteBecameActive()
+                if model.onboardingComplete { TrashSync.shared.startForegroundPolling() }
+                guard needsForegroundRefresh else { return }
+                needsForegroundRefresh = false
                 if PlusStore.offered { PlusStore.shared.refreshEntitlement() }
                 // On-device search, places, documents, and memory scoring work offline even without backup connected.
                 // Skip starting it right away when auto-backup is about to run so we don't scan 20k+ PHAssets twice
@@ -154,6 +160,7 @@ struct LelvoApp: App {
                 // force Face ID on every peek (Ente/Google wait for real background + grace).
                 TrashSync.shared.stopForegroundPolling()
             case .background:
+                needsForegroundRefresh = true
                 let beforeTrim = AppMemory.footprintMB()
                 // Proactively drop decoded thumbnail caches on backgrounding so iOS keeps Lelvo alive instead of
                 // Jetsam-killing it; disk cache and PhotoKit refill visible tiles in milliseconds on return.

@@ -23,6 +23,7 @@ final class LockedFolderStore: ObservableObject {
     /// Seconds since the device started (`systemUptime`): setting the clock back can't stretch the auto-lock grace.
     /// Nothing about being unlocked is saved, so every new launch of the app, in the background or not, starts locked.
     private var backgroundedAt: TimeInterval?
+    private var lastSyncedAt: TimeInterval?
     private var chatKey: String = "none"
 
     private init() {
@@ -184,6 +185,7 @@ final class LockedFolderStore: ObservableObject {
         pendingLocalIds = Self.loadPending(chat: chatKey)
         unlockedThisSession = false
         backgroundedAt = nil
+        lastSyncedAt = nil
         migrateLegacyMembershipIfNeeded()
         refreshSyncedLockedIds()
         NotificationCenter.default.post(name: Self.didChange, object: nil)
@@ -233,12 +235,18 @@ final class LockedFolderStore: ObservableObject {
     /// Locked on a second device so a lock note from iPhone/Android shows up without waiting for the 5‑minute open gap.
     /// Also re-sends a lock the channel doesn't hold yet, so a note that never left this device still reaches Mac and
     /// Android.
-    func syncFromChannel() async {
+    func syncFromChannel(force: Bool = false) async {
         let env = AppEnvironment.shared
         guard env.isConfigured, env.library.isUnlocked, !DemoMode.isActive else {
             refreshSyncedLockedIds()
             return
         }
+        let now = ProcessInfo.processInfo.systemUptime
+        if !force, let last = lastSyncedAt, now - last < 60 {
+            refreshSyncedLockedIds()
+            return
+        }
+        lastSyncedAt = now
         // Same path as Recently Deleted / favorites: catch-up only reads *new* channel messages (and a weekly full
         // pass when due). Caption prefixes pick notes (`CGM1` / `CGT1`); photo parts are not re-downloaded. Never
         // force a full library rebuild just because Locked looks empty — that would walk every document in a big library.

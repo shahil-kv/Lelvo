@@ -136,7 +136,7 @@ final class IOSPrivacyWindowController {
     private var authError: String?
 
     private var appUnlocked: Bool
-    private var backgroundedAt: TimeInterval?
+    private var resignedAt: TimeInterval?
     private var userCancelled = false
     private var window: UIWindow?
     private var shieldVC: PrivacyShieldViewController?
@@ -198,7 +198,7 @@ final class IOSPrivacyWindowController {
             pendingPromptTask?.cancel()
             pendingPromptTask = nil
             appUnlocked = true
-            backgroundedAt = nil
+            resignedAt = nil
             userCancelled = false
             authError = nil
             if mode == .appLocked {
@@ -208,24 +208,36 @@ final class IOSPrivacyWindowController {
     }
 
     private func handleWillResignActive() {
-        // Apple's own Face ID sheet triggers `willResignActive`; don't cover or re-lock while authenticating.
-        guard !BiometricGate.isAuthenticating else { return }
+        // Apple's own Face ID sheet and in-app StoreKit / OAuth sheets trigger `willResignActive`;
+        // never cover or lock while one of those is active.
+        guard !BiometricGate.isAuthenticating, !BiometricGate.isSystemSheetActive else { return }
         pendingPromptTask?.cancel()
         pendingPromptTask = nil
-        if needsAppUnlock {
-            apply(mode: .appLocked)
-        } else if appLockEnabled || LockedFolderStore.shared.unlockedThisSession {
+        if resignedAt == nil {
+            resignedAt = ProcessInfo.processInfo.systemUptime
+        }
+        if appLockEnabled {
+            if Prefs.lockedFolderAutoLockMs == 0 {
+                // Immediately: even entering the iOS Task Switcher or Notification Center locks the app
+                // so switching back always requires Face ID / Passcode.
+                appUnlocked = false
+                userCancelled = false
+                authError = nil
+                appLog("AppLock: locked on resignActive (autoLock=0)")
+            }
             apply(mode: .switcherBlur(isLockedFolder: LockedFolderStore.shared.unlockedThisSession))
+        } else if LockedFolderStore.shared.unlockedThisSession {
+            apply(mode: .switcherBlur(isLockedFolder: true))
         }
     }
 
     private func handleDidEnterBackground() {
         // Apple's Face ID sheet only triggers `willResignActive`, never `didEnterBackground`.
-        // Always record background time and lock when the user actually leaves the app.
+        // Always record leave time and lock when the user actually leaves the app.
         pendingPromptTask?.cancel()
         pendingPromptTask = nil
-        if backgroundedAt == nil {
-            backgroundedAt = ProcessInfo.processInfo.systemUptime
+        if resignedAt == nil {
+            resignedAt = ProcessInfo.processInfo.systemUptime
         }
         userCancelled = false
         if appLockEnabled {
@@ -233,6 +245,7 @@ final class IOSPrivacyWindowController {
                 appUnlocked = false
                 authError = nil
                 apply(mode: .appLocked)
+                appLog("AppLock: locked on didEnterBackground (autoLock=0)")
             } else {
                 apply(mode: .switcherBlur(isLockedFolder: LockedFolderStore.shared.unlockedThisSession))
             }
@@ -243,12 +256,15 @@ final class IOSPrivacyWindowController {
 
     private func handleDidBecomeActive() {
         BiometricGate.refreshCapabilities()
-        if let at = backgroundedAt {
-            backgroundedAt = nil
+        if let at = resignedAt {
+            resignedAt = nil
             let elapsedMs = Int64((ProcessInfo.processInfo.systemUptime - at) * 1000)
-            if appLockEnabled && LockedFolderPolicy.shouldAutoLock(elapsedMs: elapsedMs, graceMs: Prefs.lockedFolderAutoLockMs) {
+            let graceMs = Prefs.lockedFolderAutoLockMs
+            if appLockEnabled && LockedFolderPolicy.shouldAutoLock(elapsedMs: elapsedMs, graceMs: graceMs) {
                 appUnlocked = false
+                userCancelled = false
                 authError = nil
+                appLog("AppLock: locked on becomeActive (elapsed=\(elapsedMs)ms, grace=\(graceMs)ms)")
             }
         }
         if needsAppUnlock {
@@ -291,14 +307,18 @@ final class IOSPrivacyWindowController {
             if mode == .appLocked { refreshShield() }
         }
         do {
+            appLog("AppLock: requesting biometric unlock (userInitiated=\(userInitiated))")
             try await BiometricGate.unlock(reason: "Unlock Lelvo")
             appUnlocked = true
+            resignedAt = nil
             userCancelled = false
             apply(mode: .hidden)
             Haptics.success()
+            appLog("AppLock: unlocked")
         } catch BiometricGate.Failure.cancelled {
             // User explicitly tapped Cancel: stay locked without looping; tapping the button unlocks again.
             userCancelled = true
+            appLog("AppLock: user cancelled unlock")
         } catch BiometricGate.Failure.interrupted {
             // iOS interrupted the sheet mid-transition (`systemCancel`/`appCancel`): stay locked,
             // and allow the next `didBecomeActive` to auto-prompt again.
@@ -306,6 +326,7 @@ final class IOSPrivacyWindowController {
         } catch {
             authError = (error as? LocalizedError)?.errorDescription ?? "Couldn't unlock. Try again."
             Haptics.error()
+            appLog("AppLock: unlock failed")
         }
     }
 
