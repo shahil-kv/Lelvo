@@ -87,7 +87,11 @@ final class LockedFolderStore: ObservableObject {
         if !toBackUp.isEmpty {
             _ = AppEnvironment.shared.engine.enqueue(localIdentifiers: toBackUp)
         }
-        // Evict any plaintext cached thumbnails/originals, search rows, and in-memory semantic embeddings.
+        // Evict any plaintext cached thumbnails/originals, search rows, people clusters, and in-memory semantic embeddings.
+        let localIds = Set(entries.compactMap { $0.asset?.localIdentifier ?? $0.item?.localIdentifier })
+        if !localIds.isEmpty {
+            PeopleStore.shared.purgeLockedPhotos(localIds)
+        }
         let searchKeys = entries.compactMap { $0.asset?.localIdentifier } + cloud.map { "cloud-\($0.id)" }
         if !searchKeys.isEmpty {
             try? AppEnvironment.shared.store.deleteSearch(keys: searchKeys)

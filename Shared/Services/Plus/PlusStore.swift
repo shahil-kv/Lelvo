@@ -147,7 +147,7 @@ final class PlusStore: ObservableObject {
     static let productIds: Set<String> = PlusBilling.productIds
 
     /// Plus is enabled on `phase2_plus`. Free backup, restore, encryption and Free Up Space never depend on it.
-    static let offered = true
+    nonisolated static let offered = true
 
     /// Account subscriptions management page for macOS (iOS uses `.manageSubscriptionsSheet`).
     static let manageSubscriptionsURL = URL(string: "https://apps.apple.com/account/subscriptions")!

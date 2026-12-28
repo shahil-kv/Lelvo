@@ -31,9 +31,25 @@ struct Wave3CoreTests {
         // Manual split ("Not this person") separates f3 cleanly.
         overrides.removeFace("f3", newClusterId: "bob-split")
         overrides.hiddenClusters.insert("bob-split")
+        overrides.setCover(clusterId: initial[0].id, faceId: "f2")
         let split = PeopleClustering.cluster(faces: [alice1, alice2, bob1], overrides: overrides)
         #expect(split.count == 2)
         #expect(split.first(where: { $0.id == "bob-split" })?.isHidden == true)
+        #expect(split.first(where: { $0.id == initial[0].id })?.coverFaceId == "f2")
+
+        // Merging a named source into an unnamed target preserves the name; zero-norm faces are ignored.
+        var nameCarry = PeopleOverrides()
+        nameCarry.namesByCluster[initial[1].id] = "Bob"
+        nameCarry.merge(
+            sourceClusterId: initial[1].id,
+            into: initial[0].id,
+            targetFaceIds: initial[0].faceIds,
+            sourceFaceIds: initial[1].faceIds
+        )
+        let bad = DetectedFace(faceId: "zero", photoKey: "p0", embedding: [0, 0, 0, 0])
+        let carried = PeopleClustering.cluster(faces: [alice1, alice2, bob1, bad], overrides: nameCarry)
+        #expect(carried.count == 1)
+        #expect(carried[0].name == "Bob")
     }
 
     @Test func offlinePinPlanAndLibraryInsightsWorkAccurately() {

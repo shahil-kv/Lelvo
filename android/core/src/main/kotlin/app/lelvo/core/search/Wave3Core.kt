@@ -36,12 +36,20 @@ class PeopleOverrides(
         if (sourceClusterId == intoTargetClusterId) return
         for (fid in targetFaceIds) forcedClusterByFace[fid] = intoTargetClusterId
         for (fid in sourceFaceIds) forcedClusterByFace[fid] = intoTargetClusterId
-        namesByCluster.remove(sourceClusterId)
+        val sourceName = namesByCluster.remove(sourceClusterId)
+        if (!sourceName.isNullOrEmpty() && namesByCluster[intoTargetClusterId].isNullOrEmpty()) {
+            namesByCluster[intoTargetClusterId] = sourceName
+        }
         hiddenClusters.remove(sourceClusterId)
+        coverFaceByCluster.remove(sourceClusterId)
     }
 
     fun removeFace(faceId: String, newClusterId: String) {
         forcedClusterByFace[faceId] = newClusterId
+    }
+
+    fun setCover(clusterId: String, faceId: String) {
+        coverFaceByCluster[clusterId] = faceId
     }
 }
 
@@ -74,7 +82,9 @@ object PeopleClustering {
             }
         }
 
-        val sorted = faces.sortedBy { it.faceId }
+        val validFaces = faces.filter { f -> f.embedding.isNotEmpty() && f.embedding.any { it != 0f } }
+        if (validFaces.isEmpty()) return emptyList()
+        val sorted = validFaces.sortedBy { it.faceId }
         val remaining = ArrayList<DetectedFace>()
         for (face in sorted) {
             val forced = overrides.forcedClusterByFace[face.faceId]

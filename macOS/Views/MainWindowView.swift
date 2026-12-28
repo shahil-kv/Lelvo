@@ -9,7 +9,7 @@ enum SidebarItem: Hashable {
     case smart(String)
     case album(id: String, title: String)
     case backup, recentlyDeleted, locked
-    case search, map, memories
+    case search, map, memories, people
 
     var title: String {
         switch self {
@@ -26,6 +26,7 @@ enum SidebarItem: Hashable {
         case .search: return "Search"
         case .map: return "Map"
         case .memories: return "Memories"
+        case .people: return "People & Pets"
         }
     }
 
@@ -53,12 +54,14 @@ enum SidebarItem: Hashable {
         case .search: return "magnifyingglass"
         case .map: return "map"
         case .memories: return "photo.on.rectangle.angled"
+        case .people: return "person.2"
         }
     }
 
     var tint: Color {
         switch self {
         case .favorites: return .pink
+        case .people: return .purple
         case .notBackedUp: return .orange
         case .backup: return .green
         case .recentlyDeleted: return .secondary
@@ -128,7 +131,7 @@ final class MacLibraryIndex: ObservableObject {
 
     func filter(for item: SidebarItem) -> GalleryFilter? {
         switch item {
-        case .library, .backup, .recentlyDeleted, .search, .map, .memories: return nil
+        case .library, .backup, .recentlyDeleted, .search, .map, .memories, .people: return nil
         case .locked: return .locked
         case .favorites: return .favorites
         case .videos: return .videos
@@ -358,6 +361,8 @@ struct MainWindowView: View {
             NavigationStack { PhotoMapView { filter in MacGalleryView(item: .map, filter: filter) } }
         case .memories:
             NavigationStack { MemoriesView(model: memories) { filter in MacGalleryView(item: .memories, filter: filter) } }
+        case .people:
+            NavigationStack { PeopleView() }
         case let item:
             // Above the grid, not an inset: the grid is an AppKit collection view and would scroll under it.
             VStack(spacing: 0) {
@@ -395,6 +400,7 @@ struct MacSidebar: View {
                 row(.memories)
                 row(.search)
                 row(.map)
+                if PlusStore.offered { row(.people) }
                 row(.favorites)
                 row(.videos)
                 row(.livePhotos)
@@ -431,7 +437,7 @@ struct MacSidebar: View {
         Label {
             HStack(spacing: 6) {
                 Text(item.title).lineLimit(1)
-                if item == .locked && !plus.isPlus { PlusBadge() }
+                if (item == .locked || item == .people) && !plus.isPlus { PlusBadge() }
             }
         } icon: {
             Image(systemName: item.symbol).foregroundStyle(item.tint)

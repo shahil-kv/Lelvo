@@ -27,9 +27,20 @@ class Wave3CoreTest {
 
         overrides.removeFace("f3", "bob-split")
         overrides.hiddenClusters += "bob-split"
+        overrides.setCover(initial[0].id, "f2")
         val split = PeopleClustering.cluster(listOf(a1, a2, b1), overrides)
         assertEquals(2, split.size)
         assertTrue(split.first { it.id == "bob-split" }.isHidden)
+        assertEquals("f2", split.first { it.id == initial[0].id }.coverFaceId)
+
+        // Merging a named source into an unnamed target preserves the name; zero-norm embeddings are skipped.
+        val nameCarry = PeopleOverrides()
+        nameCarry.namesByCluster[initial[1].id] = "Bob"
+        nameCarry.merge(initial[1].id, initial[0].id, initial[0].faceIds, initial[1].faceIds)
+        val zeroFace = DetectedFace("zero", "p0", floatArrayOf(0f, 0f, 0f, 0f))
+        val carried = PeopleClustering.cluster(listOf(a1, a2, b1, zeroFace), nameCarry)
+        assertEquals(1, carried.size)
+        assertEquals("Bob", carried[0].name)
     }
 
     @Test

@@ -71,12 +71,20 @@ public struct PeopleOverrides: Codable, Equatable, Sendable {
         guard sourceClusterId != targetClusterId else { return }
         for fid in targetFaceIds { forcedClusterByFace[fid] = targetClusterId }
         for fid in sourceFaceIds { forcedClusterByFace[fid] = targetClusterId }
-        namesByCluster.removeValue(forKey: sourceClusterId)
+        if let sourceName = namesByCluster.removeValue(forKey: sourceClusterId),
+           (namesByCluster[targetClusterId]?.isEmpty ?? true) {
+            namesByCluster[targetClusterId] = sourceName
+        }
         hiddenClusters.remove(sourceClusterId)
+        coverFaceByCluster.removeValue(forKey: sourceClusterId)
     }
 
     public mutating func removeFace(_ faceId: String, newClusterId: String = UUID().uuidString.lowercased()) {
         forcedClusterByFace[faceId] = newClusterId
+    }
+
+    public mutating func setCover(clusterId: String, faceId: String) {
+        coverFaceByCluster[clusterId] = faceId
     }
 }
 
@@ -115,7 +123,10 @@ public enum PeopleClustering {
         }
 
         // Pass 1: Place manually overridden faces first so user merges/splits anchor their clusters.
-        let sortedFaces = faces.sorted { $0.faceId < $1.faceId }
+        // Skip degenerate empty / zero-norm embeddings so bad crops never form ghost clusters.
+        let validFaces = faces.filter { !$0.embedding.isEmpty && $0.embedding.contains { $0 != 0 } }
+        guard !validFaces.isEmpty else { return [] }
+        let sortedFaces = validFaces.sorted { $0.faceId < $1.faceId }
         var remaining: [DetectedFace] = []
         for face in sortedFaces {
             if let forcedId = overrides.forcedClusterByFace[face.faceId] {
