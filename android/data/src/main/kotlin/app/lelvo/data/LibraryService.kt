@@ -53,6 +53,7 @@ class LibraryService(
     private val td: TdClient,
     private val secrets: SecretStore,
     private val drive: DriveBridge? = null,
+    private val s3Provider: () -> app.lelvo.core.storage.S3Provider? = { null },
 ) {
     private val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
     @Volatile private var cachedKeys: E2EKeys? = null
@@ -531,7 +532,16 @@ class LibraryService(
                     HeaderResult.Missing -> throw LibraryException.notALibrary
                 }
             }
-            is LibraryLocation.S3 -> throw LibraryException.notALibrary
+            is LibraryLocation.S3 -> {
+                val s3 = s3Provider() ?: throw StorageError.AuthExpired
+                val record = withContext(Dispatchers.IO) { s3.readHeader() } ?: throw LibraryException.notALibrary
+                when (val r = LibraryHeader.parse(record.lines.joinToString("\n"))) {
+                    is HeaderResult.Found -> r.header
+                    is HeaderResult.Newer -> throw LibraryException.newerVersion
+                    HeaderResult.Damaged -> throw LibraryException.damaged
+                    HeaderResult.Missing -> throw LibraryException.notALibrary
+                }
+            }
         }
         if (!current.encrypted) throw LibraryException.notEncrypted
         if (current != header) prefs.edit().putString(HEADER, current.line).apply()
@@ -659,7 +669,19 @@ class LibraryService(
                 }
                 prefs.edit().putString(HEADER, new.line).apply()
             }
-            is LibraryLocation.S3 -> throw LibraryException.headerNotSaved
+            is LibraryLocation.S3 -> {
+                val s3 = s3Provider() ?: throw StorageError.AuthExpired
+                val lines = new.messageText.lines().filter { it.isNotBlank() }
+                try {
+                    s3.writeHeader(lines)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.error("Writing the S3 library header failed", e)
+                    throw LibraryException.headerNotSaved
+                }
+                prefs.edit().putString(HEADER, new.line).apply()
+            }
             is LibraryLocation.Telegram -> {
                 val chat = loc.chatId
                 try {

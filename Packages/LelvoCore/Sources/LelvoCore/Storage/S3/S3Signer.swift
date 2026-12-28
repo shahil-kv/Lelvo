@@ -84,23 +84,45 @@ public struct S3Config: Codable, Equatable, Sendable {
         return true
     }
 
-    /// Builds the full object URL for `key` (or bucket root when `key` is empty).
+    public var isHTTPS: Bool {
+        URL(string: endpoint)?.scheme?.lowercased() == "https"
+    }
+
+    /// Builds the full object URL for `key` (or bucket root when `key` is empty), percent-encoding path segments
+    /// and query values strictly per RFC 3986 so `/` and `+` in prefixes or continuation tokens never mismatch SigV4.
     public func objectURL(key: String = "", query: [(String, String)] = []) -> URL? {
         guard let base = URL(string: endpoint), var comps = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
             return nil
         }
         let cleanKey = key.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if usePathStyle {
-            let basePath = comps.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let parts = [basePath, bucket, cleanKey].filter { !$0.isEmpty }
-            comps.path = "/" + parts.joined(separator: "/")
+            let baseSegments = comps.path
+                .split(separator: "/", omittingEmptySubsequences: true)
+                .map { S3Signer.awsURIEncode(String($0)) }
+            let keySegments = cleanKey.isEmpty
+                ? []
+                : cleanKey.split(separator: "/", omittingEmptySubsequences: false).map { S3Signer.awsURIEncode(String($0)) }
+            let all = baseSegments + [S3Signer.awsURIEncode(bucket)] + keySegments
+            comps.percentEncodedPath = "/" + all.joined(separator: "/")
         } else {
             guard let host = comps.host else { return nil }
             comps.host = "\(bucket).\(host)"
-            comps.path = cleanKey.isEmpty ? "/" : "/\(cleanKey)"
+            if cleanKey.isEmpty {
+                comps.percentEncodedPath = "/"
+            } else {
+                let encodedKey = cleanKey
+                    .split(separator: "/", omittingEmptySubsequences: false)
+                    .map { S3Signer.awsURIEncode(String($0)) }
+                    .joined(separator: "/")
+                comps.percentEncodedPath = "/\(encodedKey)"
+            }
         }
         if !query.isEmpty {
-            comps.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) }
+            comps.percentEncodedQuery = query
+                .map { "\(S3Signer.awsURIEncode($0.0))=\(S3Signer.awsURIEncode($0.1))" }
+                .joined(separator: "&")
+        } else {
+            comps.percentEncodedQuery = nil
         }
         return comps.url
     }
@@ -189,6 +211,16 @@ public enum S3Signer {
         hex(Data(SHA256.hash(data: data)))
     }
 
+    public static func sha256Hex(fileURL: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try handle.read(upToCount: 128 * 1024), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return hex(Data(hasher.finalize()))
+    }
+
     private static func hmacSHA256(key: Data, message: Data) -> Data {
         let mac = HMAC<SHA256>.authenticationCode(for: message, using: SymmetricKey(data: key))
         return Data(mac)
@@ -223,14 +255,28 @@ public enum S3Signer {
     }
 
     private static func canonicalQueryString(for url: URL) -> String {
-        guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems, !items.isEmpty else {
+        guard let rawQuery = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQuery,
+              !rawQuery.isEmpty else {
             return ""
         }
-        return items
-            .map { (awsURIEncode($0.name), awsURIEncode($0.value ?? "")) }
-            .sorted { a, b in a.0 != b.0 ? a.0 < b.0 : a.1 < b.1 }
-            .map { "\($0.0)=\($0.1)" }
-            .joined(separator: "&")
+        let pairs: [(String, String)] = rawQuery
+            .split(separator: "&", omittingEmptySubsequences: true)
+            .map { pair in
+                let s = String(pair)
+                if let idx = s.firstIndex(of: "=") {
+                    let k = percentDecode(String(s[..<idx]))
+                    let v = percentDecode(String(s[s.index(after: idx)...]))
+                    return (awsURIEncode(k), awsURIEncode(v))
+                }
+                return (awsURIEncode(percentDecode(s)), "")
+            }
+        let sorted = pairs.sorted { a, b in a.0 != b.0 ? a.0 < b.0 : a.1 < b.1 }
+        return sorted.map { "\($0.0)=\($0.1)" }.joined(separator: "&")
+    }
+
+    /// Strict RFC 3986 percent decoder that preserves `+` literally (never turns `+` into a space).
+    public static func percentDecode(_ value: String) -> String {
+        value.removingPercentEncoding ?? value
     }
 
     /// Strict RFC 3986 unreserved-character encoding required by AWS SigV4.
@@ -266,10 +312,12 @@ public struct S3ListEntry: Equatable, Sendable {
 
 public struct S3ListPage: Equatable, Sendable {
     public let entries: [S3ListEntry]
+    public let isTruncated: Bool
     public let nextContinuationToken: String?
 
-    public init(entries: [S3ListEntry], nextContinuationToken: String?) {
+    public init(entries: [S3ListEntry], isTruncated: Bool = false, nextContinuationToken: String?) {
         self.entries = entries
+        self.isTruncated = isTruncated
         self.nextContinuationToken = nextContinuationToken
     }
 }
@@ -280,14 +328,19 @@ public enum S3ListXMLParser {
         let parser = XMLParser(data: data)
         parser.delegate = delegate
         parser.parse()
-        return S3ListPage(entries: delegate.entries, nextContinuationToken: delegate.nextToken)
+        let truncated = delegate.isTruncated ?? (delegate.nextToken != nil)
+        return S3ListPage(
+            entries: delegate.entries,
+            isTruncated: truncated,
+            nextContinuationToken: truncated ? delegate.nextToken : nil
+        )
     }
 
     private final class Delegate: NSObject, XMLParserDelegate {
         var entries: [S3ListEntry] = []
+        var isTruncated: Bool?
         var nextToken: String?
         private var inContents = false
-        private var currentElement = ""
         private var buffer = ""
         private var key = ""
         private var size: Int64 = 0
@@ -295,7 +348,6 @@ public enum S3ListXMLParser {
 
         func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                     qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
-            currentElement = elementName
             buffer = ""
             if elementName == "Contents" {
                 inContents = true
@@ -321,6 +373,8 @@ public enum S3ListXMLParser {
                     inContents = false
                 default: break
                 }
+            } else if elementName == "IsTruncated", !text.isEmpty {
+                isTruncated = text.lowercased() == "true"
             } else if elementName == "NextContinuationToken", !text.isEmpty {
                 nextToken = text
             }

@@ -1,5 +1,6 @@
 package app.lelvo.core.storage
 
+import java.io.ByteArrayOutputStream
 import java.io.StringReader
 import java.net.URI
 import java.security.MessageDigest
@@ -49,6 +50,9 @@ data class S3Config(
             return (scheme == "https" || scheme == "http") && !uri.host.isNullOrEmpty()
         }
 
+    val isHttps: Boolean
+        get() = runCatching { URI(cleanEndpoint).scheme?.equals("https", ignoreCase = true) == true }.getOrDefault(false)
+
     fun objectUrl(key: String = "", query: List<Pair<String, String>> = emptyList()): String? {
         val uri = runCatching { URI(cleanEndpoint) }.getOrNull() ?: return null
         val scheme = uri.scheme ?: return null
@@ -56,12 +60,22 @@ data class S3Config(
         val portPart = if (uri.port != -1) ":${uri.port}" else ""
         val cleanKey = key.trim('/')
 
+        val encodedKeySegments = if (cleanKey.isEmpty()) {
+            emptyList()
+        } else {
+            cleanKey.split('/').map { S3Signer.awsUriEncode(it) }
+        }
+
         val (host, path) = if (usePathStyle) {
-            val basePath = (uri.path ?: "").trim('/')
-            val parts = listOf(basePath, cleanBucket, cleanKey).filter { it.isNotEmpty() }
+            val baseSegments = (uri.path ?: "")
+                .split('/')
+                .filter { it.isNotEmpty() }
+                .map { S3Signer.awsUriEncode(it) }
+            val parts = baseSegments + S3Signer.awsUriEncode(cleanBucket) + encodedKeySegments
             rawHost to ("/" + parts.joinToString("/"))
         } else {
-            "$cleanBucket.$rawHost" to if (cleanKey.isEmpty()) "/" else "/$cleanKey"
+            val encodedPath = if (encodedKeySegments.isEmpty()) "/" else "/" + encodedKeySegments.joinToString("/")
+            "$cleanBucket.$rawHost" to encodedPath
         }
         val queryPart = if (query.isEmpty()) "" else "?" + query.joinToString("&") { (k, v) ->
             "${S3Signer.awsUriEncode(k)}=${S3Signer.awsUriEncode(v)}"
@@ -74,7 +88,9 @@ data class S3Credentials(
     val accessKeyId: String,
     val secretAccessKey: String,
 ) {
-    val isValid: Boolean get() = accessKeyId.isNotBlank() && secretAccessKey.isNotBlank()
+    val cleanAccessKeyId: String get() = accessKeyId.trim()
+    val cleanSecretAccessKey: String get() = secretAccessKey.trim()
+    val isValid: Boolean get() = cleanAccessKeyId.isNotEmpty() && cleanSecretAccessKey.isNotEmpty()
 }
 
 /** Pure, dependency-free AWS Signature Version 4 (`AWS4-HMAC-SHA256`) signer. Bit-identical with Swift `S3Signer`. */
@@ -98,6 +114,8 @@ object S3Signer {
         val amzDate = AMZ_DATE_FMT.format(now)
         val dateStamp = DATE_STAMP_FMT.format(now)
         val host = hostHeader(uri)
+        val accessKey = credentials.cleanAccessKeyId
+        val secretKey = credentials.cleanSecretAccessKey
 
         val headers = LinkedHashMap<String, String>()
         for ((k, v) in extraHeaders) headers[k.lowercase()] = v.trim()
@@ -109,8 +127,9 @@ object S3Signer {
         val canonicalHeaders = sortedKeys.joinToString("") { "$it:${headers[it]}\n" }
         val signedHeaders = sortedKeys.joinToString(";")
 
+        // Decode already percent-encoded path/query segments first so `%2F`, `%2B`, `%3D`, and spaces are NEVER double-encoded.
         val rawPath = uri.rawPath.orEmpty().ifEmpty { "/" }
-        val canonicalUri = rawPath.split('/').joinToString("/") { awsUriEncode(it) }
+        val canonicalUri = rawPath.split('/').joinToString("/") { awsUriEncode(percentDecode(it)) }
         val canonicalQuery = canonicalQueryString(uri.rawQuery)
 
         val canonicalRequest = listOf(
@@ -130,13 +149,13 @@ object S3Signer {
             sha256Hex(canonicalRequest.toByteArray(Charsets.UTF_8)),
         ).joinToString("\n")
 
-        val kDate = hmacSha256("AWS4${credentials.secretAccessKey}".toByteArray(Charsets.UTF_8), dateStamp.toByteArray(Charsets.UTF_8))
+        val kDate = hmacSha256("AWS4$secretKey".toByteArray(Charsets.UTF_8), dateStamp.toByteArray(Charsets.UTF_8))
         val kRegion = hmacSha256(kDate, region.toByteArray(Charsets.UTF_8))
         val kService = hmacSha256(kRegion, "s3".toByteArray(Charsets.UTF_8))
         val kSigning = hmacSha256(kService, "aws4_request".toByteArray(Charsets.UTF_8))
         val signature = hex(hmacSha256(kSigning, stringToSign.toByteArray(Charsets.UTF_8)))
 
-        val auth = "AWS4-HMAC-SHA256 Credential=${credentials.accessKeyId}/$scope, SignedHeaders=$signedHeaders, Signature=$signature"
+        val auth = "AWS4-HMAC-SHA256 Credential=$accessKey/$scope, SignedHeaders=$signedHeaders, Signature=$signature"
         val out = LinkedHashMap<String, String>(extraHeaders)
         out["Host"] = host
         out["x-amz-date"] = amzDate
@@ -167,11 +186,33 @@ object S3Signer {
             .filter { it.isNotEmpty() }
             .map { pair ->
                 val idx = pair.indexOf('=')
-                if (idx < 0) awsUriEncode(pair) to ""
-                else awsUriEncode(pair.substring(0, idx)) to awsUriEncode(pair.substring(idx + 1))
+                if (idx < 0) awsUriEncode(percentDecode(pair)) to ""
+                else awsUriEncode(percentDecode(pair.substring(0, idx))) to awsUriEncode(percentDecode(pair.substring(idx + 1)))
             }
             .sortedWith(compareBy<Pair<String, String>> { it.first }.thenBy { it.second })
             .joinToString("&") { "${it.first}=${it.second}" }
+    }
+
+    /** Strict RFC 3986 `%XX` UTF-8 decoder that preserves `+` literally (unlike `URLDecoder`). */
+    fun percentDecode(value: String): String {
+        if (!value.contains('%')) return value
+        val out = ByteArrayOutputStream(value.length)
+        var i = 0
+        while (i < value.length) {
+            val c = value[i]
+            if (c == '%' && i + 2 < value.length) {
+                val hi = Character.digit(value[i + 1], 16)
+                val lo = Character.digit(value[i + 2], 16)
+                if (hi >= 0 && lo >= 0) {
+                    out.write((hi shl 4) or lo)
+                    i += 3
+                    continue
+                }
+            }
+            out.write(c.toString().toByteArray(Charsets.UTF_8))
+            i += 1
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
     }
 
     fun awsUriEncode(value: String): String {
@@ -219,8 +260,10 @@ object S3Signer {
             return null
         }
 
-        val isTruncated = childText(root, "IsTruncated")?.trim()?.equals("true", ignoreCase = true) == true
-        val nextToken = childText(root, "NextContinuationToken")?.trim()?.takeIf { it.isNotEmpty() }
+        val isTruncatedRaw = childText(root, "IsTruncated")?.trim()
+        val rawNextToken = childText(root, "NextContinuationToken")?.trim()?.takeIf { it.isNotEmpty() }
+        val isTruncated = isTruncatedRaw?.equals("true", ignoreCase = true) ?: (rawNextToken != null)
+        val nextToken = if (isTruncated) rawNextToken else null
         val items = mutableListOf<ListedObject>()
         val children = root.childNodes
         for (i in 0 until children.length) {

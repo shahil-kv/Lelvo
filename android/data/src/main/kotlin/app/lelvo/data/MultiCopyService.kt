@@ -94,6 +94,7 @@ class MultiCopyService(
     private val store: LibraryStore,
     private val plus: PlusStore,
     private val drive: DriveBridge,
+    private val s3Provider: () -> StorageProvider? = { null },
     private val primaryProvider: () -> StorageProvider?,
 ) {
     private val appContext = context.applicationContext
@@ -773,7 +774,7 @@ class MultiCopyService(
         is LibraryLocation.Drive -> if (drive.isAvailable) {
             drive.provider(location.folderId) { _state.value.confirmedPartsByItem.isNotEmpty() }
         } else null
-        is LibraryLocation.S3 -> null
+        is LibraryLocation.S3 -> s3Provider()
         is LibraryLocation.Telegram -> null
     }
 

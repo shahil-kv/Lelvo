@@ -5,14 +5,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -21,6 +27,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,6 +40,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import app.lelvo.android.LelvoApp
@@ -63,13 +72,25 @@ fun S3SetupSheet(app: LelvoApp, onDismiss: () -> Unit) {
     var accessKeyId by remember { mutableStateOf(initialCreds?.accessKeyId ?: "") }
     var secretAccessKey by remember { mutableStateOf(initialCreds?.secretAccessKey ?: "") }
     var verified by remember { mutableStateOf(false) }
+    var confirmRemove by remember { mutableStateOf(false) }
+
+    fun invalidateVerification() {
+        verified = false
+        app.s3.clearMessages()
+    }
 
     LaunchedEffect(Unit) { app.s3.clearMessages() }
 
     val currentConfig = S3Config(preset, endpoint, region, bucket, prefix, usePathStyle)
+    val currentCredentials = S3Credentials(accessKeyId, secretAccessKey)
+    val hasPlainHttp = endpoint.trim().startsWith("http://", ignoreCase = true)
+    val noAutoCorrect = KeyboardOptions(
+        capitalization = KeyboardCapitalization.None,
+        autoCorrectEnabled = false,
+    )
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!state.isTesting) onDismiss() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
         Column(
@@ -81,9 +102,20 @@ fun S3SetupSheet(app: LelvoApp, onDismiss: () -> Unit) {
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("S3-Compatible Cloud", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("S3-Compatible Cloud", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                TextButton(onClick = onDismiss, enabled = !state.isTesting) { Text("Close") }
+            }
             Text(
-                "Connect Cloudflare R2, Backblaze B2, Amazon S3, Wasabi, or MinIO. Files are encrypted on this phone before upload.",
+                if (hasPlainHttp) {
+                    "Using plain HTTP. Files are still end-to-end encrypted on this phone, though HTTPS is recommended outside a local network."
+                } else {
+                    "Connect Cloudflare R2, Backblaze B2, Amazon S3, Wasabi, or MinIO. Files are encrypted on this phone before upload."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -92,11 +124,12 @@ fun S3SetupSheet(app: LelvoApp, onDismiss: () -> Unit) {
                 for (p in S3Preset.entries) {
                     FilterChip(
                         selected = preset == p,
+                        enabled = !state.isTesting,
                         onClick = {
                             preset = p
                             region = p.defaultRegion
                             usePathStyle = p.defaultUsePathStyle
-                            verified = false
+                            invalidateVerification()
                         },
                         label = { Text(p.title) },
                     )
@@ -105,32 +138,40 @@ fun S3SetupSheet(app: LelvoApp, onDismiss: () -> Unit) {
 
             OutlinedTextField(
                 value = endpoint,
-                onValueChange = { endpoint = it; verified = false },
+                onValueChange = { endpoint = it; invalidateVerification() },
                 label = { Text("Endpoint URL") },
                 placeholder = { Text(preset.endpointPlaceholder) },
                 singleLine = true,
+                enabled = !state.isTesting,
+                keyboardOptions = noAutoCorrect.copy(keyboardType = KeyboardType.Uri),
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
                 value = bucket,
-                onValueChange = { bucket = it; verified = false },
+                onValueChange = { bucket = it; invalidateVerification() },
                 label = { Text("Bucket name") },
                 singleLine = true,
+                enabled = !state.isTesting,
+                keyboardOptions = noAutoCorrect,
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedTextField(
                     value = region,
-                    onValueChange = { region = it; verified = false },
+                    onValueChange = { region = it; invalidateVerification() },
                     label = { Text("Region") },
                     singleLine = true,
+                    enabled = !state.isTesting,
+                    keyboardOptions = noAutoCorrect,
                     modifier = Modifier.weight(1f),
                 )
                 OutlinedTextField(
                     value = prefix,
-                    onValueChange = { prefix = it; verified = false },
+                    onValueChange = { prefix = it; invalidateVerification() },
                     label = { Text("Prefix") },
                     singleLine = true,
+                    enabled = !state.isTesting,
+                    keyboardOptions = noAutoCorrect,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -140,23 +181,36 @@ fun S3SetupSheet(app: LelvoApp, onDismiss: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Use path-style URLs", style = MaterialTheme.typography.bodyMedium)
-                Switch(checked = usePathStyle, onCheckedChange = { usePathStyle = it; verified = false })
+                Switch(
+                    checked = usePathStyle,
+                    enabled = !state.isTesting,
+                    onCheckedChange = { usePathStyle = it; invalidateVerification() },
+                )
             }
 
             OutlinedTextField(
                 value = accessKeyId,
-                onValueChange = { accessKeyId = it; verified = false },
+                onValueChange = { accessKeyId = it; invalidateVerification() },
                 label = { Text("Access Key ID") },
                 singleLine = true,
+                enabled = !state.isTesting,
+                keyboardOptions = noAutoCorrect,
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
                 value = secretAccessKey,
-                onValueChange = { secretAccessKey = it; verified = false },
+                onValueChange = { secretAccessKey = it; invalidateVerification() },
                 label = { Text("Secret Access Key") },
                 visualTransformation = PasswordVisualTransformation(),
                 singleLine = true,
+                enabled = !state.isTesting,
+                keyboardOptions = noAutoCorrect.copy(keyboardType = KeyboardType.Password),
                 modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                "Stored encrypted in Android Keystore. Never sent to Lelvo.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
             state.statusMessage?.let {
@@ -169,40 +223,66 @@ fun S3SetupSheet(app: LelvoApp, onDismiss: () -> Unit) {
             OutlinedButton(
                 onClick = {
                     scope.launch {
-                        verified = app.s3.testConnection(currentConfig, S3Credentials(accessKeyId, secretAccessKey))
+                        verified = app.s3.testConnection(currentConfig, currentCredentials)
                     }
                 },
-                enabled = !state.isTesting && currentConfig.isValid && accessKeyId.isNotBlank() && secretAccessKey.isNotBlank(),
+                enabled = !state.isTesting && currentConfig.isValid && currentCredentials.isValid,
                 shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth().height(48.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) {
-                Text(if (state.isTesting) "Testing connection…" else "Test connection")
+                if (state.isTesting) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Testing connection…")
+                } else {
+                    Text("Test connection")
+                }
             }
 
             Button(
                 onClick = {
-                    app.s3.save(currentConfig, S3Credentials(accessKeyId, secretAccessKey))
+                    app.s3.save(currentConfig, currentCredentials)
                     onDismiss()
                 },
                 enabled = verified && !state.isTesting,
                 shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth().height(48.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) {
                 Text("Save S3 Storage")
             }
 
             if (initialCfg != null) {
                 OutlinedButton(
-                    onClick = {
-                        app.s3.clear()
-                        onDismiss()
-                    },
+                    onClick = { confirmRemove = true },
+                    enabled = !state.isTesting,
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
                     Text("Remove saved S3 configuration", color = palette.red)
                 }
             }
         }
+    }
+
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = { Text("Remove S3 configuration?") },
+            text = { Text("Your S3 credentials will be removed from this phone's Keystore. Files already in your bucket stay untouched.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmRemove = false
+                        app.s3.clear()
+                        onDismiss()
+                    },
+                ) {
+                    Text("Remove", color = palette.red)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemove = false }) { Text("Cancel") }
+            },
+        )
     }
 }

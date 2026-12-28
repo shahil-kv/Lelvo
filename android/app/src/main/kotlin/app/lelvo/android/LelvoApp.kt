@@ -117,7 +117,8 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         }
         telegram = TdClient(config, secrets.telegramDatabaseKeys())
         drive = app.lelvo.data.storage.DriveBridgeFactory.create(this, noBackupFilesDir)
-        library = LibraryService(this, telegram, secrets, drive)
+        s3 = app.lelvo.data.S3ConnectionService(this)
+        library = LibraryService(this, telegram, secrets, drive, s3Provider = { s3.provider() })
         // Nothing talks to Telegram before a Telegram library is set up (D-008, bug #2).
         if (library.isConfigured && library.usesTelegram) telegram.start()
         val tStorage = android.os.SystemClock.elapsedRealtime()
@@ -138,7 +139,6 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             beforeSend = { backup.waitForFlood() },
             isFreshSession = { library.usesTelegram && telegram.isFreshLoginSession },
         )
-        s3 = app.lelvo.data.S3ConnectionService(this)
         storage = app.lelvo.data.storage.ActiveStorage(
             td = telegram,
             files = files,
@@ -150,7 +150,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             // Bug #9: one COUNT query; if the index can't say, assume it had items so an empty listing never wipes it.
             hadItems = { kotlinx.coroutines.runBlocking { runCatching { store.hasBackedUpOrTrashed() }.getOrDefault(true) } },
         )
-        multiCopy = app.lelvo.data.MultiCopyService(this, library, store, plus, drive) { storage.current() }
+        multiCopy = app.lelvo.data.MultiCopyService(this, library, store, plus, drive, s3Provider = { s3.provider() }) { storage.current() }
         semanticSearch = app.lelvo.data.SemanticSearchService(this, store, plus)
         shareLinks = app.lelvo.data.ShareLinkService(this, plus, drive)
         scanner = LibraryScanner(files, library, store, telegram, storage).also { scanner ->
@@ -300,6 +300,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             search.clear()
             semanticSearch.reset()
             shareLinks.reset()
+            s3.clear()
             app.lelvo.android.search.forgetSearchIndex()
             app.lelvo.android.collections.forgetCollectionsCache()
             positions.clear()

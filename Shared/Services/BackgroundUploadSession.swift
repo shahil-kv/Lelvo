@@ -15,6 +15,7 @@ final class BackgroundUploadSession: NSObject, URLSessionDataDelegate, URLSessio
     private var taskContinuations: [Int: CheckedContinuation<(Data, HTTPURLResponse), Error>] = [:]
     private var taskBuffers: [Int: Data] = [:]
     private var taskProgress: [Int: @Sendable (Int64) -> Void] = [:]
+    private var earlyCancelledTasks: Set<Int> = []
     private var session: URLSession!
 
     private override init() {
@@ -36,19 +37,39 @@ final class BackgroundUploadSession: NSObject, URLSessionDataDelegate, URLSessio
         onSendProgress: (@Sendable (Int64) -> Void)? = nil
     ) async throws -> (Data, HTTPURLResponse) {
         let task = session.uploadTask(with: request, fromFile: fileURL)
+        let id = task.taskIdentifier
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { cont in
-                lock.withLock {
-                    taskContinuations[task.taskIdentifier] = cont
-                    taskBuffers[task.taskIdentifier] = Data()
-                    if let onSendProgress {
-                        taskProgress[task.taskIdentifier] = onSendProgress
+                let alreadyCancelled: Bool = lock.withLock {
+                    if earlyCancelledTasks.remove(id) != nil {
+                        return true
                     }
+                    taskContinuations[id] = cont
+                    taskBuffers[id] = Data()
+                    if let onSendProgress {
+                        taskProgress[id] = onSendProgress
+                    }
+                    return false
                 }
-                task.resume()
+                if alreadyCancelled {
+                    task.cancel()
+                    cont.resume(throwing: CancellationError())
+                } else {
+                    task.resume()
+                }
             }
         } onCancel: {
+            let pending: CheckedContinuation<(Data, HTTPURLResponse), Error>? = lock.withLock {
+                taskProgress.removeValue(forKey: id)
+                taskBuffers.removeValue(forKey: id)
+                if let cont = taskContinuations.removeValue(forKey: id) {
+                    return cont
+                }
+                earlyCancelledTasks.insert(id)
+                return nil
+            }
             task.cancel()
+            pending?.resume(throwing: CancellationError())
         }
     }
 
@@ -78,6 +99,7 @@ final class BackgroundUploadSession: NSObject, URLSessionDataDelegate, URLSessio
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         let (cont, body) = lock.withLock {
+            earlyCancelledTasks.remove(task.taskIdentifier)
             taskProgress.removeValue(forKey: task.taskIdentifier)
             return (
                 taskContinuations.removeValue(forKey: task.taskIdentifier),
@@ -170,10 +192,15 @@ struct BackgroundS3Transport: S3Provider.Transport {
         }
         return (http.statusCode, headers, data)
         #else
-        let body = try Data(contentsOf: fileURL)
-        let res = try await foreground.send(request, body: body)
-        onSendProgress?(Int64(body.count))
-        return res
+        return try await foreground.sendFile(request, fileURL: fileURL, onSendProgress: onSendProgress)
         #endif
+    }
+
+    func downloadFile(
+        _ request: URLRequest,
+        to destination: URL,
+        onProgress: (@Sendable (Int64) -> Void)?
+    ) async throws -> (statusCode: Int, headers: [String: String]) {
+        try await foreground.downloadFile(request, to: destination, onProgress: onProgress)
     }
 }

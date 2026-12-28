@@ -74,14 +74,14 @@ final class S3ConnectionService: ObservableObject {
             errorMessage = "Enter both Access Key ID and Secret Access Key."
             return false
         }
-        guard let url = config.objectURL(
-            key: "",
-            query: [("list-type", "2"), ("max-keys", "1"), ("prefix", config.prefix)]
-        ) else {
+        var query: [(String, String)] = [("list-type", "2"), ("max-keys", "1")]
+        if !config.prefix.isEmpty { query.append(("prefix", config.prefix)) }
+        guard let url = config.objectURL(key: "", query: query) else {
             errorMessage = "Couldn't build the S3 bucket URL. Check the endpoint."
             return false
         }
 
+        guard !isTesting else { return false }
         isTesting = true
         defer { isTesting = false }
 
@@ -137,6 +137,7 @@ final class S3ConnectionService: ObservableObject {
         writeKeychain(account: Self.accessKeyAccount, value: credentials.accessKeyId)
         writeKeychain(account: Self.secretKeyAccount, value: credentials.secretAccessKey)
         savedConfig = config
+        AppEnvironment.shared.dropStorageCache()
         statusMessage = "\(config.preset.title) saved securely."
         errorMessage = nil
     }
@@ -146,7 +147,8 @@ final class S3ConnectionService: ObservableObject {
         deleteKeychain(account: Self.accessKeyAccount)
         deleteKeychain(account: Self.secretKeyAccount)
         savedConfig = nil
-        statusMessage = "S3 configuration removed from this device."
+        AppEnvironment.shared.dropStorageCache()
+        statusMessage = "S3 configuration removed from this \(Device.name)."
         errorMessage = nil
     }
 

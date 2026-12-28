@@ -9,13 +9,15 @@ import java.net.URL
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.format.DateTimeFormatter
+import java.util.Base64
 
 /**
  * Full [StorageProvider] implementation for S3-compatible BYO clouds
  * (Cloudflare R2, Backblaze B2, AWS S3, Wasabi, MinIO).
  * Mirrors `Packages/LelvoCore/Sources/LelvoCore/Storage/S3/S3Provider.swift`:
- * - Every file uploaded is CGFE ciphertext with an opaque key; captions live in `x-amz-meta-lelvo-caption`
- *   (and optional sidecar `.meta` if ever needed) so zero plaintext metadata leaves the device.
+ * - Every file uploaded is CGFE ciphertext with an opaque key; captions are Base64-encoded UTF-8
+ *   in `x-amz-meta-lelvo` (bit-identical wire contract with Apple `S3Provider`) so no S3 gateway
+ *   ever rejects header characters and iOS/macOS/Android share one library cleanly.
  * - Uses AWS4-HMAC-SHA256 (`S3Signer`) with zero external dependencies.
  */
 class S3Provider(
@@ -36,6 +38,7 @@ class S3Provider(
             url: String,
             headers: Map<String, String>,
             body: ByteArray? = null,
+            timeoutMs: Int? = null,
         ): Response
 
         suspend fun sendFile(
@@ -45,6 +48,32 @@ class S3Provider(
             file: File,
             progress: (Long) -> Unit = {},
         ): Response = send(method, url, headers, file.readBytes()).also { progress(file.length()) }
+
+        suspend fun downloadFile(
+            method: String,
+            url: String,
+            headers: Map<String, String>,
+            to: File,
+            progress: (Long) -> Unit = {},
+        ): Response {
+            val resp = send(method, url, headers)
+            if (resp.statusCode in 200..299) {
+                to.parentFile?.mkdirs()
+                val tmp = File(to.parentFile, "${to.name}.tmp")
+                try {
+                    FileOutputStream(tmp).use { it.write(resp.body) }
+                    if (!tmp.renameTo(to)) {
+                        tmp.copyTo(to, overwrite = true)
+                        tmp.delete()
+                    }
+                    progress(resp.body.size.toLong())
+                } catch (e: Throwable) {
+                    tmp.delete()
+                    throw e
+                }
+            }
+            return resp
+        }
     }
 
     class HttpTransport : Transport {
@@ -53,11 +82,12 @@ class S3Provider(
             url: String,
             headers: Map<String, String>,
             body: ByteArray?,
+            timeoutMs: Int?,
         ): Transport.Response {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = method
-                connectTimeout = 20_000
-                readTimeout = 60_000
+                connectTimeout = timeoutMs ?: 20_000
+                readTimeout = timeoutMs ?: 60_000
                 for ((k, v) in headers) {
                     if (!k.equals("host", ignoreCase = true)) setRequestProperty(k, v)
                 }
@@ -73,11 +103,7 @@ class S3Provider(
                 val code = conn.responseCode
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
                 val respBody = stream?.use { it.readBytes() } ?: ByteArray(0)
-                val respHeaders = LinkedHashMap<String, String>()
-                for ((k, v) in conn.headerFields) {
-                    if (k != null && !v.isNullOrEmpty()) respHeaders[k.lowercase()] = v.first()
-                }
-                Transport.Response(code, respHeaders, respBody)
+                Transport.Response(code, collectHeaders(conn), respBody)
             } finally {
                 conn.disconnect()
             }
@@ -118,14 +144,70 @@ class S3Provider(
                 val code = conn.responseCode
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
                 val respBody = stream?.use { it.readBytes() } ?: ByteArray(0)
-                val respHeaders = LinkedHashMap<String, String>()
-                for ((k, v) in conn.headerFields) {
-                    if (k != null && !v.isNullOrEmpty()) respHeaders[k.lowercase()] = v.first()
-                }
-                Transport.Response(code, respHeaders, respBody)
+                Transport.Response(code, collectHeaders(conn), respBody)
             } finally {
                 conn.disconnect()
             }
+        }
+
+        override suspend fun downloadFile(
+            method: String,
+            url: String,
+            headers: Map<String, String>,
+            to: File,
+            progress: (Long) -> Unit,
+        ): Transport.Response {
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = 20_000
+                readTimeout = 120_000
+                for ((k, v) in headers) {
+                    if (!k.equals("host", ignoreCase = true)) setRequestProperty(k, v)
+                }
+            }
+            return try {
+                val code = conn.responseCode
+                val respHeaders = collectHeaders(conn)
+                if (code !in 200..299) {
+                    val err = conn.errorStream?.use { it.readBytes() } ?: ByteArray(0)
+                    return Transport.Response(code, respHeaders, err)
+                }
+                to.parentFile?.mkdirs()
+                val tmp = File(to.parentFile, "${to.name}.tmp")
+                try {
+                    val buf = ByteArray(64 * 1024)
+                    var received = 0L
+                    conn.inputStream.use { input ->
+                        FileOutputStream(tmp).use { out ->
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                out.write(buf, 0, read)
+                                received += read
+                                progress(received)
+                            }
+                        }
+                    }
+                    if (!tmp.renameTo(to)) {
+                        tmp.copyTo(to, overwrite = true)
+                        tmp.delete()
+                    }
+                } catch (e: Throwable) {
+                    tmp.delete()
+                    throw e
+                }
+                Transport.Response(code, respHeaders, ByteArray(0))
+            } finally {
+                conn.disconnect()
+            }
+        }
+
+        private fun collectHeaders(conn: HttpURLConnection): Map<String, String> {
+            val respHeaders = LinkedHashMap<String, String>()
+            for ((k, v) in conn.headerFields) {
+                if (k != null && !v.isNullOrEmpty()) respHeaders[k.lowercase()] = v.first()
+            }
+            return respHeaders
         }
     }
 
@@ -161,12 +243,14 @@ class S3Provider(
         if (config.cleanBucket.isBlank()) "S3 Storage" else "${config.preset.title} · ${config.cleanBucket}"
 
     override suspend fun put(obj: OutgoingObject, progress: (Long) -> Unit): StoredObject {
-        val key = "${config.cleanPrefix}${obj.name}"
+        val key = "${config.cleanPrefix}${obj.name.trimStart('/')}"
         val url = config.objectUrl(key) ?: throw StorageError.LibraryUnavailable
+        if (obj.file.length() != obj.size) throw StorageError.IntegrityMismatch
         val payloadSha = obj.sha256 ?: sha256HexFile(obj.file)
+        val captionB64 = Base64.getEncoder().encodeToString(obj.meta.caption.toByteArray(Charsets.UTF_8))
         val extra = mapOf(
             "content-type" to "application/octet-stream",
-            CAPTION_HEADER to obj.meta.caption,
+            CAPTION_HEADER to captionB64,
         )
         val headers = S3Signer.sign(
             method = "PUT",
@@ -188,20 +272,9 @@ class S3Provider(
     }
 
     override suspend fun list(after: ListCursor?, pageSize: Int): ObjectPage {
-        val query = mutableListOf(
-            "list-type" to "2",
-            "max-keys" to pageSize.coerceIn(1, 1000).toString(),
-            "prefix" to config.cleanPrefix,
-        )
-        if (after != null && after.value.isNotEmpty()) {
-            query += "continuation-token" to after.value
-        }
-        val url = config.objectUrl(key = "", query = query) ?: throw StorageError.LibraryUnavailable
-        val resp = signedSend("GET", url, S3Signer.EMPTY_PAYLOAD_SHA256)
-        checkStatus(resp)
-        val page = S3Signer.parseListObjectsV2(resp.body.toString(Charsets.UTF_8))
+        val page = listRawPage(after?.value, pageSize)
         val objects = page.objects
-            .filterNot { it.key == headerKey || it.key.endsWith("/") }
+            .filterNot { it.key == headerKey || it.key == "library.cg" || it.key.endsWith("/") }
             .map { entry ->
                 val caption = fetchCaption(entry.key)
                 StoredObject(
@@ -229,12 +302,16 @@ class S3Provider(
 
     override suspend fun download(ref: ObjectRef, to: File, progress: (Long) -> Unit) {
         val url = config.objectUrl(ref.id) ?: throw StorageError.NotFound
-        val resp = signedSend("GET", url, S3Signer.EMPTY_PAYLOAD_SHA256)
+        val headers = S3Signer.sign(
+            method = "GET",
+            rawUrl = url,
+            region = config.cleanRegion,
+            credentials = credentials,
+            payloadSha256 = S3Signer.EMPTY_PAYLOAD_SHA256,
+        )
+        val resp = transport.downloadFile("GET", url, headers, to, progress)
         if (resp.statusCode == 404) throw StorageError.NotFound
         checkStatus(resp)
-        to.parentFile?.mkdirs()
-        FileOutputStream(to).use { it.write(resp.body) }
-        progress(resp.body.size.toLong())
     }
 
     override suspend fun exists(refs: List<ObjectRef>): Set<ObjectRef> = describeAll(refs).keys
@@ -245,7 +322,7 @@ class S3Provider(
         if (resp.statusCode == 404) return null
         checkStatus(resp)
         val size = resp.headers["content-length"]?.toLongOrNull() ?: return null
-        return ObjectInfo(size = size, sha256 = null)
+        return ObjectInfo(size = size, sha256 = resp.headers["x-amz-checksum-sha256"])
     }
 
     override suspend fun describeAll(refs: List<ObjectRef>): Map<ObjectRef, ObjectInfo> {
@@ -254,21 +331,12 @@ class S3Provider(
         val found = LinkedHashMap<ObjectRef, ObjectInfo>()
         var cursor: String? = null
         while (true) {
-            val query = mutableListOf(
-                "list-type" to "2",
-                "max-keys" to "1000",
-                "prefix" to config.cleanPrefix,
-            )
-            if (cursor != null) query += "continuation-token" to cursor
-            val url = config.objectUrl(key = "", query = query) ?: break
-            val resp = signedSend("GET", url, S3Signer.EMPTY_PAYLOAD_SHA256)
-            checkStatus(resp)
-            val page = S3Signer.parseListObjectsV2(resp.body.toString(Charsets.UTF_8))
+            val page = listRawPage(cursor, 1000)
             for (obj in page.objects) {
                 val ref = wanted[obj.key] ?: continue
                 found[ref] = ObjectInfo(size = obj.size, sha256 = null)
             }
-            if (!page.isTruncated || page.nextContinuationToken.isNullOrEmpty()) break
+            if (found.size == wanted.size || !page.isTruncated || page.nextContinuationToken.isNullOrEmpty()) break
             cursor = page.nextContinuationToken
         }
         return found
@@ -287,29 +355,58 @@ class S3Provider(
 
     override suspend fun serverTime(timeoutMs: Long): Instant? {
         val url = config.objectUrl(key = "", query = listOf("list-type" to "2", "max-keys" to "1")) ?: return null
-        val resp = runCatching { signedSend("GET", url, S3Signer.EMPTY_PAYLOAD_SHA256) }.getOrNull() ?: return null
+        val t = timeoutMs.coerceIn(1_000L, 60_000L).toInt()
+        val resp = runCatching { signedSend("GET", url, S3Signer.EMPTY_PAYLOAD_SHA256, timeoutMs = t) }.getOrNull() ?: return null
         val dateStr = resp.headers["date"] ?: return null
         return runCatching { DateTimeFormatter.RFC_1123_DATE_TIME.parse(dateStr, Instant::from) }.getOrNull()
     }
 
     override suspend fun signOut() = Unit
 
+    /** Deletes every object under this library's prefix without doing N+1 `HEAD` calls for captions. */
     override suspend fun removeLibrary() {
-        var cursor: ListCursor? = null
-        val allRefs = mutableListOf<ObjectRef>()
+        var cursor: String? = null
+        val allRefs = LinkedHashSet<ObjectRef>()
         while (true) {
-            val page = list(after = cursor, pageSize = 1000)
-            allRefs += page.objects.map { it.ref }
-            cursor = page.next ?: break
+            val page = listRawPage(cursor, 1000)
+            for (obj in page.objects) {
+                if (!obj.key.endsWith("/")) {
+                    allRefs += ObjectRef(provider = kind, id = obj.key)
+                }
+            }
+            if (!page.isTruncated || page.nextContinuationToken.isNullOrEmpty()) break
+            cursor = page.nextContinuationToken
         }
         allRefs += ObjectRef(provider = kind, id = headerKey)
-        delete(allRefs)
+        delete(allRefs.toList())
+    }
+
+    private suspend fun listRawPage(token: String?, pageSize: Int): S3Signer.ListPage {
+        val query = mutableListOf(
+            "list-type" to "2",
+            "max-keys" to pageSize.coerceIn(1, 1000).toString(),
+        )
+        if (config.cleanPrefix.isNotEmpty()) {
+            query += "prefix" to config.cleanPrefix
+        }
+        if (!token.isNullOrEmpty()) {
+            query += "continuation-token" to token
+        }
+        val url = config.objectUrl(key = "", query = query) ?: throw StorageError.LibraryUnavailable
+        val resp = signedSend("GET", url, S3Signer.EMPTY_PAYLOAD_SHA256)
+        checkStatus(resp)
+        return S3Signer.parseListObjectsV2(resp.body.toString(Charsets.UTF_8))
     }
 
     private suspend fun fetchCaption(key: String): String {
         val url = config.objectUrl(key) ?: return ""
         val resp = runCatching { signedSend("HEAD", url, S3Signer.EMPTY_PAYLOAD_SHA256) }.getOrNull() ?: return ""
-        return resp.headers[CAPTION_HEADER].orEmpty()
+        val b64 = resp.headers[CAPTION_HEADER]
+        if (!b64.isNullOrEmpty()) {
+            val decoded = runCatching { String(Base64.getDecoder().decode(b64), Charsets.UTF_8) }.getOrNull()
+            if (decoded != null) return decoded
+        }
+        return resp.headers[LEGACY_CAPTION_HEADER].orEmpty()
     }
 
     private suspend fun signedSend(
@@ -318,6 +415,7 @@ class S3Provider(
         payloadSha256: String,
         body: ByteArray? = null,
         extraHeaders: Map<String, String> = emptyMap(),
+        timeoutMs: Int? = null,
     ): Transport.Response {
         val headers = S3Signer.sign(
             method = method,
@@ -327,7 +425,7 @@ class S3Provider(
             payloadSha256 = payloadSha256,
             extraHeaders = extraHeaders,
         )
-        return transport.send(method, url, headers, body)
+        return transport.send(method, url, headers, body, timeoutMs)
     }
 
     private fun checkStatus(resp: Transport.Response) {
@@ -336,7 +434,7 @@ class S3Provider(
             401, 403 -> throw StorageError.AuthExpired
             404 -> throw StorageError.NotFound
             429, 503 -> {
-                val retry = resp.headers["retry-after"]?.toIntOrNull() ?: 5
+                val retry = (resp.headers["retry-after"]?.toIntOrNull() ?: 5).coerceAtLeast(1)
                 throw StorageError.RateLimited(retry)
             }
             in 500..599 -> throw StorageError.TransientServerError
@@ -345,7 +443,8 @@ class S3Provider(
     }
 
     companion object {
-        private const val CAPTION_HEADER = "x-amz-meta-lelvo-caption"
+        const val CAPTION_HEADER = "x-amz-meta-lelvo"
+        private const val LEGACY_CAPTION_HEADER = "x-amz-meta-lelvo-caption"
 
         private fun sha256Hex(bytes: ByteArray): String =
             MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }

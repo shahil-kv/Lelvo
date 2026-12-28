@@ -79,10 +79,12 @@ class S3ConnectionService(context: Context) {
             _state.value = _state.value.copy(errorMessage = "Enter both Access Key ID and Secret Access Key.")
             return@withContext false
         }
-        val url = config.objectUrl(
-            key = "",
-            query = listOf("list-type" to "2", "max-keys" to "1", "prefix" to config.cleanPrefix),
-        )
+        if (_state.value.isTesting) return@withContext false
+        val query = mutableListOf("list-type" to "2", "max-keys" to "1")
+        if (config.cleanPrefix.isNotEmpty()) {
+            query += "prefix" to config.cleanPrefix
+        }
+        val url = config.objectUrl(key = "", query = query)
         if (url == null) {
             _state.value = _state.value.copy(errorMessage = "Couldn't build the S3 bucket URL. Check the endpoint.")
             return@withContext false
@@ -150,7 +152,7 @@ class S3ConnectionService(context: Context) {
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            AppLog.warn("S3: connection test failed (${e.message})")
+            AppLog.warn("S3: connection test failed (${e::class.simpleName})")
             _state.value = _state.value.copy(
                 isTesting = false,
                 errorMessage = "Couldn't reach the S3 endpoint. Check the URL and your connection.",
