@@ -67,6 +67,7 @@ import app.lelvo.android.collections.MemoriesSettingsScreen
 import app.lelvo.android.collections.MemoryStoryScreen
 import app.lelvo.android.collections.RecentlyDeletedScreen
 import app.lelvo.android.collections.LockedFolderScreen
+import app.lelvo.android.collections.PeopleScreen
 import app.lelvo.android.shell.AppShell
 import app.lelvo.android.shell.CommunityNote
 import app.lelvo.android.shell.MessageHost
@@ -600,6 +601,11 @@ private fun Library(
                             onOpen = { list, index -> open = list to index },
                             onBack = closePage,
                             onOpenPlus = { settings = true; pages = emptyList() },
+                        )
+                        CollectionPage.People -> PeopleScreen(
+                            app = app,
+                            onOpen = { list, index -> open = list to index },
+                            onBack = closePage,
                         )
                         is CollectionPage.Story -> MemoryStoryScreen(
                             app, page,

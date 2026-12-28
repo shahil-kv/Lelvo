@@ -213,6 +213,7 @@ internal fun SelectionActions(
                     onEvictLocalCaches = { itemIds, localIds ->
                         app.media.evict(itemIds)
                         app.search.evict(localIds)
+                        app.people.purgeLockedPhotos(localIds)
                         app.semanticSearch.trimMemory()
                         coil3.SingletonImageLoader.get(app).memoryCache?.clear()
                     },

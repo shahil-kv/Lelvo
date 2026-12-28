@@ -105,6 +105,7 @@ sealed interface CollectionPage {
     data object Duplicates : CollectionPage
     data object SaveAll : CollectionPage
     data object Locked : CollectionPage
+    data object People : CollectionPage
 }
 
 /** Everything Collections shows, made together off the main thread. */
@@ -225,7 +226,18 @@ fun CollectionsScreen(app: LelvoApp, onOpen: (CollectionPage) -> Unit, onSetting
                 }
             }
             item("places") {
-                Section("Places") {
+                val isPlus by app.plus.isPlus.collectAsState()
+                val peopleState by app.people.state.collectAsState()
+                val visiblePeople = peopleState.clusters.count { !it.isHidden }
+                Section("People & Places") {
+                    if (PlusStore.OFFERED) {
+                        LinkRow(
+                            title = "People & Pets",
+                            icon = R.drawable.ic_people,
+                            count = visiblePeople.takeIf { it > 0 },
+                            plus = !isPlus,
+                        ) { onOpen(CollectionPage.People) }
+                    }
                     LinkRow("Map", R.drawable.ic_map, null) { onOpen(CollectionPage.Places(st.byId.values.toList())) }
                 }
             }

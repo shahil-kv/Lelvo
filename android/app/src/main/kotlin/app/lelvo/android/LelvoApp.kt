@@ -48,6 +48,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
     lateinit var shareLinks: app.lelvo.data.ShareLinkService private set
     lateinit var s3: app.lelvo.data.S3ConnectionService private set
     lateinit var lockedFolder: app.lelvo.data.LockedFolderStore private set
+    lateinit var people: app.lelvo.data.PeopleStore private set
     lateinit var files: TdFiles private set
     lateinit var scanner: LibraryScanner private set
     lateinit var coreCheck: CoreCheck private set
@@ -166,6 +167,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         }
         coreCheck = CoreCheck(files, library, scanner, store)
         photos = app.lelvo.data.media.PhotoAccess(this)
+        people = app.lelvo.data.PeopleStore(this, photos, store, plus, lockedFolder)
         linker = app.lelvo.data.media.PhotoLinker(store, photos)
         reader = app.lelvo.data.media.MediaReader(files, library, telegram, storage)
         media = app.lelvo.data.media.CloudMedia(this, reader, prefs)
@@ -216,6 +218,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
                     sync.stopForegroundPolling()
                     lockedFolder.noteEnteredBackground(appLockEnabled = prefs.appLockEnabled)
                     semanticSearch.stopIndexing()
+                    people.stopScanning()
                     sync.onBackground()
                     // No handler on this scope: a throw from the index would end the process, so it is caught here.
                     if (library.setupFinished) io.launch {
@@ -301,6 +304,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             motion.clear()
             search.clear()
             semanticSearch.reset()
+            people.reset()
             shareLinks.reset()
             s3.clear()
             app.lelvo.android.search.forgetSearchIndex()
