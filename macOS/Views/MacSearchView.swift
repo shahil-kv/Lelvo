@@ -53,7 +53,7 @@ struct MacSearchView: View {
                 Color.clear
             } else {
                 EmptyStateView(systemImage: "magnifyingglass", title: "No Results",
-                               message: PlusStore.offered
+                               message: (PlusStore.offered && PlusReleaseFlags.smartSearch)
                                    ? "Try a place, a month or year, or something in the photo."
                                    : "Try a place, a month or year, or a media type.")
             }

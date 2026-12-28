@@ -30,7 +30,7 @@ struct MacBackupView: View {
 
                 librarySection
 
-                if PlusStore.offered {
+                if PlusStore.offered && PlusReleaseFlags.multiCopy {
                     MultiCopyDestinationsCard(backedUpCount: stats.backedUp)
                 }
 
@@ -410,7 +410,7 @@ struct MacBackupView: View {
                     }
                     .buttonStyle(.plain)
 
-                    if PlusStore.offered {
+                    if PlusStore.offered && PlusReleaseFlags.smartCleanup {
                         Divider().padding(.leading, DS.Spacing.md)
                         NavigationLink { DuplicatesView() } label: {
                             HStack(spacing: DS.Spacing.sm) {

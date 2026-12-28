@@ -74,7 +74,7 @@ private struct MacBackupSettingsTab: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if PlusStore.offered {
+            if PlusStore.offered && PlusReleaseFlags.macSecondCopy {
                 MacSubTabBar(tabs: [(.options, "Backup"), (.secondCopy, "Second Copy")], selection: $subTab)
             }
             switch subTab {
@@ -106,8 +106,10 @@ private struct MacLibrariesSettingsTab: View {
             }
         }
         list.append((.memories, "Memories"))
-        if PlusStore.offered {
+        if PlusStore.offered && PlusReleaseFlags.lockedFolder {
             list.append((.locked, "Locked Folder"))
+        }
+        if PlusStore.offered && PlusReleaseFlags.encryptedSharing {
             let caps = StorageCapabilities.forKind(AppEnvironment.shared.library.location?.kind ?? .telegram)
             if app.onboardingComplete && (caps.supportsPublicShareLinks || GoogleSignIn.isSignedIn || !shareLinks.activeLinks.isEmpty) {
                 list.append((.shareLinks, "Share Links"))
@@ -154,7 +156,7 @@ private struct MacStorageSettingsTab: View {
     private var availableTabs: [(tab: SubTab, title: String)] {
         var list: [(SubTab, String)] = [(.cache, "Cache")]
         if app.onboardingComplete {
-            if PlusStore.offered {
+            if PlusStore.offered && PlusReleaseFlags.offlineTravelAndInsights {
                 list.append((.insights, "Insights"))
             }
             list.append((.saveAll, "Save All to Photos"))

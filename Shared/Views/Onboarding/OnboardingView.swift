@@ -984,7 +984,7 @@ private struct LibraryScreen: View {
     }
 
     @ViewBuilder private func secondaryLinks(showCreate: Bool) -> some View {
-        let needsPlusToCreate = PlusStore.offered &&
+        let needsPlusToCreate = PlusStore.offered && PlusReleaseFlags.multipleLibraries &&
             !MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount: libraries.count, isPlus: plus.isPlus)
         VStack(alignment: .leading, spacing: 14) {
             if showCreate {

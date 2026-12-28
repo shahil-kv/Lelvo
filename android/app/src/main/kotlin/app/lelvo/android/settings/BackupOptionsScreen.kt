@@ -38,6 +38,7 @@ import app.lelvo.android.background.BackupScheduler
 import app.lelvo.android.shell.Messages
 import app.lelvo.android.ui.PlusBadge
 import app.lelvo.data.PlusFeature
+import app.lelvo.data.PlusReleaseFlags
 import app.lelvo.data.PlusStore
 import app.lelvo.data.Prefs
 import androidx.compose.ui.platform.LocalContext
@@ -111,7 +112,7 @@ internal fun BackupOptionsScreen(app: LelvoApp, onAlbums: () -> Unit, onRulesCha
         ToggleRow("Only while charging", null, charging) { charging = it; prefs.chargingOnly = it; onRulesChanged(true) }
         BackupNotificationsSwitch(prefs)
 
-        if (PlusStore.OFFERED) {
+        if (PlusStore.OFFERED && PlusReleaseFlags.SELECTIVE_BACKUP) {
             SectionDivider()
             Row(
                 modifier = Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 4.dp),

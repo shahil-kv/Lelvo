@@ -27,6 +27,33 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+/**
+ * Controls which Lelvo Plus features ship in the current release (mirrors Swift `PlusReleaseFlags`).
+ * All Plus features stay built and tested in the repository; each release flips the next wave's flag(s) to `true`.
+ */
+object PlusReleaseFlags {
+    const val LOCKED_FOLDER = true
+    const val MULTI_COPY = false
+    const val MULTIPLE_LIBRARIES = false
+    const val S3_STORAGE = false
+    const val ENCRYPTED_SHARING = false
+    const val SMART_SEARCH = false
+    const val SMART_CLEANUP = false
+    const val PEOPLE = false
+    const val MEMORIES_THEMES = false
+    const val SELECTIVE_BACKUP = false
+    const val OFFLINE_TRAVEL_AND_INSIGHTS = false
+    const val METADATA_EDITOR = false
+    const val RECOVERY_KEY_DRILL = false
+
+    val isLockedFolderOnlyLaunch: Boolean
+        get() = LOCKED_FOLDER
+            && !MULTI_COPY && !MULTIPLE_LIBRARIES && !S3_STORAGE && !ENCRYPTED_SHARING
+            && !SMART_SEARCH && !SMART_CLEANUP && !PEOPLE && !MEMORIES_THEMES
+            && !SELECTIVE_BACKUP && !OFFLINE_TRAVEL_AND_INSIGHTS
+            && !METADATA_EDITOR && !RECOVERY_KEY_DRILL
+}
+
 /** Contextual copy for the Lelvo Plus paywall sheet. */
 enum class PlusFeature(
     val headline: String,

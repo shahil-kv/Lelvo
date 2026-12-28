@@ -23,7 +23,7 @@ struct SearchHomeView: View {
                 if !suggestions.places.isEmpty { placesSection }
                 if !suggestions.months.isEmpty { monthsSection }
                 if !suggestions.kinds.isEmpty { kindsSection }
-                if PlusStore.offered, !plus.isPlus { smartSearchCard }
+                if PlusStore.offered && PlusReleaseFlags.smartSearch, !plus.isPlus { smartSearchCard }
                 Text(search.status)
                     .font(.footnote)
                     .foregroundStyle(.secondary)

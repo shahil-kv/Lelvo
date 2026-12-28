@@ -217,7 +217,7 @@ final class SearchModel: ObservableObject {
                 plusLayer1Hits: fullHits,
                 semanticHits: semanticHits,
                 isPlus: isPlus,
-                plusOffered: PlusStore.offered
+                plusOffered: PlusStore.offered && PlusReleaseFlags.smartSearch
             )
             let set = Set(ranked.orderedKeys)
             if set != results { results = set }
@@ -238,7 +238,7 @@ final class SearchModel: ObservableObject {
         if s.total == 0 || s.indexed >= s.total {
             if isPlus {
                 status = "Search looks at places, dates, text, and scenes in your photos, on this \(Device.name)."
-            } else if PlusStore.offered {
+            } else if PlusStore.offered && PlusReleaseFlags.smartSearch {
                 status = "Places, dates, and media types are free. Text and scenes in photos are included with Lelvo Plus."
             } else {
                 status = "Search looks at places, dates, albums, and media types, on this \(Device.name)."

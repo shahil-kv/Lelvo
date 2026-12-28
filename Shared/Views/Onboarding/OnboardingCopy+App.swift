@@ -19,6 +19,6 @@ extension OnboardingCopy {
         // Searching for things in a photo ("beach") needs Plus, so the line about it shows only once Plus can be bought
         // (store-policy finding F3). Lelvo Cloud (Pro) is not on sale yet.
         return OnboardingCopy(kinds: kinds, deviceName: Device.name, isMac: Device.isMac,
-                              thingsSearch: PlusStore.offered, plusOnSale: PlusStore.offered, proOnSale: false)
+                              thingsSearch: PlusStore.offered && PlusReleaseFlags.smartSearch, plusOnSale: PlusStore.offered, proOnSale: false)
     }()
 }

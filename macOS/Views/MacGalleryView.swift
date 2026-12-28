@@ -555,7 +555,7 @@ struct MacGalleryView: View {
             return items
         }
         items.append(GridMenuItem(title: "Share…", symbol: "square.and.arrow.up") { Task { await MacActions.share(group, toast: toast) } })
-        if PlusStore.offered,
+        if PlusStore.offered && PlusReleaseFlags.encryptedSharing,
            StorageCapabilities.forKind(AppEnvironment.shared.library.location?.kind ?? .telegram).supportsPublicShareLinks
             || GoogleSignIn.isSignedIn {
             items.append(GridMenuItem(title: "Create Encrypted Link…", symbol: "link.badge.plus") {

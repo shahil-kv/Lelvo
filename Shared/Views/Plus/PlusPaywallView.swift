@@ -188,12 +188,20 @@ struct PlusPaywallView: View {
 
     private var heroTitle: String {
         if plus.isPlus { return "You have Lelvo Plus" }
+        if PlusReleaseFlags.isLockedFolderOnlyLaunch {
+            return PlusFeature.lockedFolder.headline
+        }
         return context?.headline ?? "Extra safety and tools for your library"
     }
 
     private var heroSubtitle: String {
         if plus.isPlus {
-            return "All Plus tools are active on this \(Device.name)."
+            return PlusReleaseFlags.isLockedFolderOnlyLaunch
+                ? "Locked Folder and App Lock are active on this \(Device.name)."
+                : "All Plus tools are active on this \(Device.name)."
+        }
+        if PlusReleaseFlags.isLockedFolderOnlyLaunch {
+            return "Backup, restore and encryption are always free. Plus adds Locked Folder and App Lock for your private photos."
         }
         return context?.subtitle ?? "Backup, restore and encryption are always free. Plus adds extra copies, privacy tools and smarter search."
     }
@@ -276,15 +284,76 @@ struct PlusPaywallView: View {
 
     // MARK: - Included Benefits
 
+    private struct BenefitRow: Identifiable {
+        let id: String
+        let symbol: String
+        let title: String
+        let detail: String
+        let highlight: Bool
+    }
+
+    private var benefitRows: [BenefitRow] {
+        if PlusReleaseFlags.isLockedFolderOnlyLaunch {
+            let biometry = BiometricGate.biometryTitle
+            let secret = Device.isMac ? "Mac password" : "passcode"
+            let lockPhrase = biometry == "Passcode" ? "your \(secret)" : "\(biometry) or your \(secret)"
+            return [
+                BenefitRow(
+                    id: "locked-folder",
+                    symbol: "lock.fill",
+                    title: "Locked Folder",
+                    detail: "Hide sensitive photos behind \(lockPhrase), out of your timeline and search",
+                    highlight: !plus.isPlus && context == .lockedFolder
+                ),
+                BenefitRow(
+                    id: "app-lock",
+                    symbol: "lock.shield.fill",
+                    title: "App Lock & Auto-Lock",
+                    detail: "Lock Lelvo automatically when you leave, with screen-switcher privacy",
+                    highlight: false
+                ),
+                BenefitRow(
+                    id: "stealth-hide",
+                    symbol: "eye.slash.fill",
+                    title: "Hide Locked Folder entry",
+                    detail: Device.isMac
+                        ? "Remove Locked Folder from the sidebar and open it only from Settings"
+                        : "Remove Locked Folder from Collections and open it only from Settings",
+                    highlight: false
+                ),
+                BenefitRow(
+                    id: "encrypted-sync",
+                    symbol: "checkmark.shield.fill",
+                    title: "Synced encrypted across your devices",
+                    detail: "Protected with your own library key and kept out of plaintext exports",
+                    highlight: false
+                ),
+            ]
+        }
+        return orderedBenefits.map { feature in
+            BenefitRow(
+                id: feature.id,
+                symbol: feature.symbol,
+                title: feature.benefitTitle,
+                detail: feature.benefitDetail,
+                highlight: !plus.isPlus && context == feature
+            )
+        }
+    }
+
     private var orderedBenefits: [PlusFeature] {
-        let defaults: [PlusFeature] = [.multiCopy, .lockedFolder, .smartSearch, .smartCleanup]
+        var defaults: [PlusFeature] = []
+        if PlusReleaseFlags.multiCopy { defaults.append(.multiCopy) }
+        if PlusReleaseFlags.lockedFolder { defaults.append(.lockedFolder) }
+        if PlusReleaseFlags.smartSearch { defaults.append(.smartSearch) }
+        if PlusReleaseFlags.smartCleanup { defaults.append(.smartCleanup) }
+        if defaults.isEmpty { defaults = [.lockedFolder] }
         guard let ctx = context else { return defaults }
         if let idx = defaults.firstIndex(of: ctx) {
             var list = defaults
             list.insert(list.remove(at: idx), at: 0)
             return list
         }
-        // Highlight the exact feature the user just tapped, alongside the top 3 core highlights.
         return [ctx] + Array(defaults.prefix(3))
     }
 
@@ -295,22 +364,21 @@ struct PlusPaywallView: View {
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
-            ForEach(orderedBenefits) { feature in
-                let isContext = !plus.isPlus && context == feature
+            ForEach(benefitRows) { row in
                 HStack(alignment: .center, spacing: 14) {
-                    Image(systemName: feature.symbol)
+                    Image(systemName: row.symbol)
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(isContext ? Color.white : DS.ColorToken.brand)
+                        .foregroundStyle(row.highlight ? Color.white : DS.ColorToken.brand)
                         .frame(width: 34, height: 34)
                         .background(
-                            isContext ? ctaFillColor : DS.ColorToken.brandSoft,
+                            row.highlight ? ctaFillColor : DS.ColorToken.brandSoft,
                             in: RoundedRectangle(cornerRadius: 9, style: .continuous)
                         )
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(feature.benefitTitle)
+                        Text(row.title)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
-                        Text(feature.benefitDetail)
+                        Text(row.detail)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -476,7 +544,11 @@ struct PlusPaywallView: View {
 
     private var quietFooter: some View {
         VStack(spacing: DS.Spacing.sm) {
-            Text("If Plus ends, your photos, extra libraries and Locked Folder always stay viewable and exportable.")
+            Text(
+                PlusReleaseFlags.isLockedFolderOnlyLaunch
+                    ? "If Plus ends, your photos and Locked Folder always stay viewable and exportable."
+                    : "If Plus ends, your photos, extra libraries and Locked Folder always stay viewable and exportable."
+            )
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

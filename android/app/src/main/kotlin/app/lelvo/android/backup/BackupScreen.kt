@@ -1,5 +1,6 @@
 package app.lelvo.android.backup
 
+import app.lelvo.data.PlusReleaseFlags
 import app.lelvo.data.PlusStore
 import app.lelvo.android.background.BackupScheduler
 import app.lelvo.android.settings.BackgroundIssueCard
@@ -395,9 +396,11 @@ fun BackupScreen(
                     )
                 }
             }
-            item("destinations") {
-                HorizontalDivider(Modifier.padding(top = 8.dp))
-                MultiCopySection(app = app, backedUpCount = stats.backedUp)
+            if (PlusStore.OFFERED && PlusReleaseFlags.MULTI_COPY) {
+                item("destinations") {
+                    HorizontalDivider(Modifier.padding(top = 8.dp))
+                    MultiCopySection(app = app, backedUpCount = stats.backedUp)
+                }
             }
             item("tools") {
                 HorizontalDivider(Modifier.padding(top = 8.dp))
@@ -405,8 +408,10 @@ fun BackupScreen(
                     modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp).semantics { heading() })
                 ToolRow("Free up space", "Remove backed-up photos from this phone", R.drawable.ic_phone) { page = Page.FreeUp }
                 ToolRow("Save all to this phone", "Download ${app.library.words.yourLibrary} here", R.drawable.ic_download) { page = Page.SaveAll }
-                if (PlusStore.OFFERED) {
+                if (PlusStore.OFFERED && PlusReleaseFlags.SMART_CLEANUP) {
                     ToolRow("Smart Cleanup", "Similar shots, screenshots, large videos and duplicates", R.drawable.ic_auto_awesome) { page = Page.Duplicates }
+                }
+                if (PlusStore.OFFERED && PlusReleaseFlags.MULTI_COPY) {
                     ToolRow("Second copy to a folder", "Keep another copy on a drive you choose", R.drawable.ic_folder) { page = Page.SecondCopy }
                 }
                 var rescanning by remember { mutableStateOf(false) }

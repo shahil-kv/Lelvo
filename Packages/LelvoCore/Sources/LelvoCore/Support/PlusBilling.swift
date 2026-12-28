@@ -83,3 +83,32 @@ public enum PlusBilling: Sendable {
         return availableIds.min { offerSortOrder($0) < offerSortOrder($1) } ?? current
     }
 }
+
+/// Controls which Lelvo Plus features ship in the current release (AGENTS.md Rule 8).
+/// All Plus features stay built, tested, and ready in the repository; each release flips the next wave's
+/// flag(s) to `true` so every build shows only what works and is advertised for that version.
+public enum PlusReleaseFlags: Sendable {
+    public static let lockedFolder = true
+    public static let multiCopy = false
+    public static let multipleLibraries = false
+    public static let s3Storage = false
+    public static let encryptedSharing = false
+    public static let smartSearch = false
+    public static let smartCleanup = false
+    public static let people = false
+    public static let memoriesThemes = false
+    public static let macSecondCopy = false
+    public static let selectiveBackup = false
+    public static let offlineTravelAndInsights = false
+    public static let metadataEditor = false
+    public static let recoveryKeyDrill = false
+
+    /// True when Locked Folder & App Lock is the sole active Plus feature in this release.
+    public static var isLockedFolderOnlyLaunch: Bool {
+        lockedFolder
+            && !multiCopy && !multipleLibraries && !s3Storage && !encryptedSharing
+            && !smartSearch && !smartCleanup && !people && !memoriesThemes
+            && !macSecondCopy && !selectiveBackup && !offlineTravelAndInsights
+            && !metadataEditor && !recoveryKeyDrill
+    }
+}

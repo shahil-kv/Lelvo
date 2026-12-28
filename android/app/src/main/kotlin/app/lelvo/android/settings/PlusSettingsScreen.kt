@@ -67,6 +67,7 @@ import app.lelvo.android.ui.theme.Lelvo
 import app.lelvo.android.ui.theme.tabular
 import app.lelvo.data.PlusFeature
 import app.lelvo.data.PlusOffer
+import app.lelvo.data.PlusReleaseFlags
 import app.lelvo.data.PlusStore
 
 /** Full-screen Lelvo Plus screen opened from Settings. */
@@ -159,6 +160,13 @@ fun PlusPaywallSheet(
     }
 }
 
+private data class PaywallBenefitRow(
+    val iconRes: Int,
+    val title: String,
+    val detail: String,
+    val highlight: Boolean,
+)
+
 private fun featureIconRes(feature: PlusFeature): Int = when (feature) {
     PlusFeature.MultiCopy -> R.drawable.ic_cloud_done
     PlusFeature.MultipleLibraries -> R.drawable.ic_library_add
@@ -207,19 +215,52 @@ private fun PlusPaywallBody(
         if (isPlus && autoDismissOnUnlock) onUnlocked()
     }
 
-    val benefits = remember(contextFeature) {
-        val defaults = listOf(
-            PlusFeature.MultiCopy,
-            PlusFeature.LockedFolder,
-            PlusFeature.SmartSearch,
-            PlusFeature.SmartCleanup,
-        )
-        if (contextFeature == null) defaults
-        else if (contextFeature in defaults) {
-            listOf(contextFeature) + defaults.filterNot { it == contextFeature }
+    val benefitRows = remember(contextFeature, isPlus) {
+        if (PlusReleaseFlags.isLockedFolderOnlyLaunch) {
+            listOf(
+                PaywallBenefitRow(
+                    iconRes = R.drawable.ic_lock,
+                    title = "Locked Folder",
+                    detail = "Hide sensitive photos behind your screen lock, out of your timeline and search",
+                    highlight = !isPlus && contextFeature == PlusFeature.LockedFolder,
+                ),
+                PaywallBenefitRow(
+                    iconRes = R.drawable.ic_verified,
+                    title = "App Lock & Auto-Lock",
+                    detail = "Lock Lelvo automatically when you leave, with screenshot blocking",
+                    highlight = false,
+                ),
+                PaywallBenefitRow(
+                    iconRes = R.drawable.ic_visibility_off,
+                    title = "Hide Locked Folder entry",
+                    detail = "Remove Locked Folder from Collections and open it only from Settings",
+                    highlight = false,
+                ),
+                PaywallBenefitRow(
+                    iconRes = R.drawable.ic_cloud_done,
+                    title = "Synced encrypted across your devices",
+                    detail = "Protected with your own library key and kept out of plaintext caches",
+                    highlight = false,
+                ),
+            )
         } else {
-            // Highlight the exact feature the user just tapped, alongside the top 3 core highlights.
-            listOf(contextFeature) + defaults.take(3)
+            val defaults = buildList {
+                if (PlusReleaseFlags.MULTI_COPY) add(PlusFeature.MultiCopy)
+                if (PlusReleaseFlags.LOCKED_FOLDER) add(PlusFeature.LockedFolder)
+                if (PlusReleaseFlags.SMART_SEARCH) add(PlusFeature.SmartSearch)
+                if (PlusReleaseFlags.SMART_CLEANUP) add(PlusFeature.SmartCleanup)
+            }.ifEmpty { listOf(PlusFeature.LockedFolder) }
+            val ordered = if (contextFeature == null) defaults
+            else if (contextFeature in defaults) listOf(contextFeature) + defaults.filterNot { it == contextFeature }
+            else listOf(contextFeature) + defaults.take(3)
+            ordered.map { feature ->
+                PaywallBenefitRow(
+                    iconRes = featureIconRes(feature),
+                    title = feature.benefitTitle,
+                    detail = feature.benefitDetail,
+                    highlight = !isPlus && contextFeature == feature,
+                )
+            }
         }
     }
 
@@ -275,6 +316,7 @@ private fun PlusPaywallBody(
             Text(
                 when {
                     isPlus -> "You have Lelvo Plus"
+                    PlusReleaseFlags.isLockedFolderOnlyLaunch -> PlusFeature.LockedFolder.headline
                     contextFeature != null -> contextFeature.headline
                     else -> "Extra safety and tools for your library"
                 },
@@ -284,7 +326,9 @@ private fun PlusPaywallBody(
             )
             Text(
                 when {
+                    isPlus && PlusReleaseFlags.isLockedFolderOnlyLaunch -> "Locked Folder and App Lock are active on this phone."
                     isPlus -> "All Plus tools are active on this phone."
+                    PlusReleaseFlags.isLockedFolderOnlyLaunch -> "Backup, restore and encryption are always free. Plus adds Locked Folder and App Lock for your private photos."
                     contextFeature != null -> contextFeature.subtitle
                     else -> "Backup, restore and encryption are always free. Plus adds extra copies, privacy tools and smarter search."
                 },
@@ -383,8 +427,7 @@ private fun PlusPaywallBody(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            benefits.forEach { feature ->
-                val isContext = !isPlus && contextFeature == feature
+            benefitRows.forEach { row ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -394,19 +437,19 @@ private fun PlusPaywallBody(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(RoundedCornerShape(9.dp))
-                            .background(if (isContext) palette.accent else palette.accentSoft),
+                            .background(if (row.highlight) palette.accent else palette.accentSoft),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            painterResource(featureIconRes(feature)),
+                            painterResource(row.iconRes),
                             contentDescription = null,
-                            tint = if (isContext) MaterialTheme.colorScheme.onPrimary else palette.accent,
+                            tint = if (row.highlight) MaterialTheme.colorScheme.onPrimary else palette.accent,
                             modifier = Modifier.size(18.dp),
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(feature.benefitTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Text(feature.benefitDetail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(row.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(row.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (isPlus) {
                         Icon(
@@ -497,7 +540,11 @@ private fun PlusPaywallBody(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                "If Plus ends, your photos, extra libraries and Locked Folder always stay viewable and exportable.",
+                if (PlusReleaseFlags.isLockedFolderOnlyLaunch) {
+                    "If Plus ends, your photos and Locked Folder always stay viewable and exportable."
+                } else {
+                    "If Plus ends, your photos, extra libraries and Locked Folder always stay viewable and exportable."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,

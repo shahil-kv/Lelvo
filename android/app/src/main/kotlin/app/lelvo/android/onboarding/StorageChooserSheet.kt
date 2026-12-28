@@ -55,6 +55,7 @@ import app.lelvo.android.ui.theme.Lelvo
 import app.lelvo.core.onboarding.OnboardingCopy
 import app.lelvo.core.onboarding.StorageCardCopy
 import app.lelvo.core.onboarding.StorageKind
+import app.lelvo.data.PlusReleaseFlags
 import app.lelvo.data.PlusStore
 
 /**
@@ -178,7 +179,7 @@ fun StorageChooserSheet(
                     onInfo = { infoKind = card.kind },
                 )
             }
-            if (app.lelvo.android.BuildConfig.DEBUG && PlusStore.OFFERED && onSelectS3 != null) {
+            if (app.lelvo.android.BuildConfig.DEBUG && PlusStore.OFFERED && PlusReleaseFlags.S3_STORAGE && onSelectS3 != null) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface,

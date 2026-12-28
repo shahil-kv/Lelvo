@@ -64,6 +64,7 @@ import app.lelvo.core.index.Collections
 import app.lelvo.core.index.GalleryEntry
 import app.lelvo.core.index.GalleryFilter
 import app.lelvo.data.DemoMode
+import app.lelvo.data.PlusReleaseFlags
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
@@ -229,8 +230,9 @@ fun CollectionsScreen(app: LelvoApp, onOpen: (CollectionPage) -> Unit, onSetting
                 val isPlus by app.plus.isPlus.collectAsState()
                 val peopleState by app.people.state.collectAsState()
                 val visiblePeople = peopleState.clusters.count { !it.isHidden }
-                Section("People & Places") {
-                    if (PlusStore.OFFERED) {
+                val showPeople = PlusStore.OFFERED && PlusReleaseFlags.PEOPLE
+                Section(if (showPeople) "People & Places" else "Places") {
+                    if (showPeople) {
                         LinkRow(
                             title = "People & Pets",
                             icon = R.drawable.ic_people,
@@ -261,10 +263,12 @@ fun CollectionsScreen(app: LelvoApp, onOpen: (CollectionPage) -> Unit, onSetting
                 }
                 Section("Utilities") {
                     if (PlusStore.OFFERED) {
-                        if (hasBackup && !hideLocked) {
+                        if (PlusReleaseFlags.LOCKED_FOLDER && hasBackup && !hideLocked) {
                             LinkRow("Locked Folder", R.drawable.ic_lock, null, plus = !isPlus) { onOpen(CollectionPage.Locked) }
                         }
-                        LinkRow("Smart Cleanup", R.drawable.ic_auto_awesome, null, plus = !isPlus) { onOpen(CollectionPage.Duplicates) }
+                        if (PlusReleaseFlags.SMART_CLEANUP) {
+                            LinkRow("Smart Cleanup", R.drawable.ic_auto_awesome, null, plus = !isPlus) { onOpen(CollectionPage.Duplicates) }
+                        }
                     }
                     if (hasBackup) LinkRow("Recently Deleted", R.drawable.ic_delete, trashed) { onOpen(CollectionPage.RecentlyDeleted) }
                 }

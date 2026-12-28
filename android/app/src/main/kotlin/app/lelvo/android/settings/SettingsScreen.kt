@@ -1,5 +1,6 @@
 package app.lelvo.android.settings
 
+import app.lelvo.data.PlusReleaseFlags
 import app.lelvo.data.PlusStore
 import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.draw.clip
@@ -248,9 +249,11 @@ private fun Main(
             SettingsGroup(title = "Your data", footer = "Your library is never locked in.") {
                 // Also under Backup → Tools; here so it's easy to find (owner, 2026-12-01).
                 SettingRow("Save all to this phone", icon = R.drawable.ic_photo_library, showChevron = true) { open(Page.SaveAll) }
-                if (PlusStore.OFFERED) {
+                if (PlusStore.OFFERED && PlusReleaseFlags.OFFLINE_TRAVEL_AND_INSIGHTS) {
                     RowDivider()
                     SettingRow("Library Insights", "Photos by year, size and offline travel", icon = R.drawable.ic_photo_library, showChevron = true) { open(Page.Insights) }
+                }
+                if (PlusStore.OFFERED && PlusReleaseFlags.ENCRYPTED_SHARING) {
                     val caps = StorageCapabilities.forKind(app.library.location?.kind ?: StorageKind.Telegram)
                     if (caps.supportsPublicShareLinks || app.drive.isAvailable || shareLinksState.activeLinks.isNotEmpty()) {
                         RowDivider()

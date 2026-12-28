@@ -28,7 +28,7 @@ struct MemoriesSettingsView: View {
                 Toggle("Trips", isOn: $trips)
                 if plus.isPlus {
                     Toggle("Themes: pets, beaches, food and more", isOn: $themes)
-                } else if PlusStore.offered {
+                } else if PlusStore.offered && PlusReleaseFlags.memoriesThemes {
                     Button {
                         Haptics.selection()
                         showPlusPaywall = true
@@ -43,7 +43,7 @@ struct MemoriesSettingsView: View {
                     .buttonStyle(.plain)
                 }
             } footer: {
-                Text(plus.isPlus || !PlusStore.offered
+                Text(plus.isPlus || !(PlusStore.offered && PlusReleaseFlags.memoriesThemes)
                      ? "Memories are made on this \(Device.name) from your photos' dates, places and what's in them. Nothing is sent anywhere."
                      : "On this day, recent highlights and trips stay free. Theme stories need Lelvo Plus.")
             }

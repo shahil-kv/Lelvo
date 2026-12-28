@@ -49,7 +49,7 @@ struct MacSecondCopyView: View {
                     } else {
                         LabeledContent("Folder", value: activity.folderName ?? Prefs.secondCopyVolume ?? "…")
                         status
-                        if PlusStore.offered && !plus.isPlus {
+                        if PlusStore.offered && PlusReleaseFlags.macSecondCopy && !plus.isPlus {
                             Button { showPlusPaywall = true } label: {
                                 Label {
                                     HStack {
@@ -64,9 +64,9 @@ struct MacSecondCopyView: View {
                         }
                         HStack {
                             Button("Copy now") { env.secondCopy.syncNow() }
-                                .disabled((PlusStore.offered && !plus.isPlus) || activity.phase == .copying || activity.phase == .checking)
+                                .disabled((PlusStore.offered && PlusReleaseFlags.macSecondCopy && !plus.isPlus) || activity.phase == .copying || activity.phase == .checking)
                             Button("Change folder…") { picking = true }
-                                .disabled(PlusStore.offered && !plus.isPlus)
+                                .disabled(PlusStore.offered && PlusReleaseFlags.macSecondCopy && !plus.isPlus)
                             Spacer()
                             Button("Turn off", role: .destructive) { confirmOff = true }
                         }

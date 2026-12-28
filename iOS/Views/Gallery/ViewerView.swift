@@ -230,7 +230,7 @@ struct ViewerView: View {
                                 transferTask = Task { await shareCurrent(stripLocation: true) }
                             }
                         }
-                        if PlusStore.offered,
+                        if PlusStore.offered && PlusReleaseFlags.encryptedSharing,
                            StorageCapabilities.forKind(AppEnvironment.shared.library.location?.kind ?? .telegram).supportsPublicShareLinks
                             || GoogleSignIn.isSignedIn {
                             Button("Create Encrypted Link", systemImage: "link.badge.plus") {
@@ -1502,7 +1502,7 @@ struct InfoSheet: View {
             .navigationTitle("Info")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if PlusStore.offered && !LockedFolderStore.shared.hidesFromTimeline(entry) {
+                if PlusStore.offered && PlusReleaseFlags.metadataEditor && !LockedFolderStore.shared.hidesFromTimeline(entry) {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Edit") { showEditMetadata = true }
                     }

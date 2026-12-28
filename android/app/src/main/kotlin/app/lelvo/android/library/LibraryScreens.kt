@@ -79,6 +79,7 @@ import app.lelvo.data.LibraryScanner
 import app.lelvo.data.LibraryService
 import app.lelvo.data.LibraryService.ChannelChoice
 import app.lelvo.data.PlusFeature
+import app.lelvo.data.PlusReleaseFlags
 import app.lelvo.data.PlusStore
 import app.lelvo.telegram.TelegramException
 import java.io.File
@@ -334,7 +335,7 @@ fun LibraryScreen(
     LaunchedEffect(Unit) { setup.load() }
     val libraries = setup.libraries
     val haptics = LocalHapticFeedback.current
-    val needsPlusToCreate = app != null && PlusStore.OFFERED &&
+    val needsPlusToCreate = app != null && PlusStore.OFFERED && PlusReleaseFlags.MULTIPLE_LIBRARIES &&
         !MultiCopyPlan.canCreateAdditionalLibrary(libraries.size, isPlus)
 
     when {

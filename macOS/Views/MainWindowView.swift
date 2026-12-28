@@ -400,7 +400,7 @@ struct MacSidebar: View {
                 row(.memories)
                 row(.search)
                 row(.map)
-                if PlusStore.offered { row(.people) }
+                if PlusStore.offered && PlusReleaseFlags.people { row(.people) }
                 row(.favorites)
                 row(.videos)
                 row(.livePhotos)

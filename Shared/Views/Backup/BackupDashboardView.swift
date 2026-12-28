@@ -465,13 +465,15 @@ struct BackupDashboardView: View {
                     }
                 }
 
-                MultiCopySectionView(backedUpCount: stats.backedUp)
+                if PlusStore.offered && PlusReleaseFlags.multiCopy {
+                    MultiCopySectionView(backedUpCount: stats.backedUp)
+                }
 
                 Section("Tools") {
                     NavigationLink { FreeUpSpaceView() } label: {
                         ToolLabel("Free up space", "Remove backed-up photos from this \(Device.name)", symbol: "internaldrive", tint: DS.ColorToken.brand)
                     }
-                    if PlusStore.offered {
+                    if PlusStore.offered && PlusReleaseFlags.smartCleanup {
                         NavigationLink { DuplicatesView() } label: {
                             HStack(spacing: DS.Spacing.xs) {
                                 ToolLabel("Smart Cleanup", "Similar shots, screenshots, large videos and more", symbol: "wand.and.stars", tint: DS.ColorToken.brand)

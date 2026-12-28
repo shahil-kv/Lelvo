@@ -145,7 +145,7 @@ struct SearchView: View {
             Color.clear
         } else if search.results.isEmpty {
             EmptyStateView(systemImage: "magnifyingglass", title: "No Results",
-                           message: PlusStore.offered
+                           message: (PlusStore.offered && PlusReleaseFlags.smartSearch)
                                ? "Try a place, a month or year, or something in the photo."
                                : "Try a place, a month or year, or a kind of photo.")
         } else {

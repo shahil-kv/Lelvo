@@ -148,7 +148,7 @@ final class SecondCopyService: @unchecked Sendable {
             return
         }
         guard !DemoMode.isActive, env.isConfigured else { return }
-        if PlusStore.offered && !PlusStore.isPlusSnapshot {
+        if PlusStore.offered && PlusReleaseFlags.macSecondCopy && !PlusStore.isPlusSnapshot {
             let drive = Prefs.secondCopyVolume ?? "your folder"
             await publish {
                 $0.folderName = $0.folderName ?? drive

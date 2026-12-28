@@ -90,7 +90,7 @@ private struct SingleInfo: View {
                     }
                 }
             }
-            if PlusStore.offered && !LockedFolderStore.shared.hidesFromTimeline(entry) {
+            if PlusStore.offered && PlusReleaseFlags.metadataEditor && !LockedFolderStore.shared.hidesFromTimeline(entry) {
                 Section {
                     Button("Edit Date & Location…") { showEditMetadata = true }
                 }

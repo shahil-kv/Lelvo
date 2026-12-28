@@ -120,7 +120,7 @@ struct SettingsView: View {
                                 ToolLabel("Encryption", symbol: "lock.open", tint: .gray)
                             }
                         }
-                        if PlusStore.offered && (plus.isPlus || locked.isSetUp || locked.count > 0) {
+                        if PlusStore.offered && PlusReleaseFlags.lockedFolder {
                             NavigationLink { LockedFolderSettingsView() } label: {
                                 ToolLabel("Locked Folder", symbol: "lock.rectangle.stack", tint: DS.ColorToken.brand)
                             }
@@ -141,7 +141,7 @@ struct SettingsView: View {
                         }
                     }
                     if app.onboardingComplete {
-                        if PlusStore.offered {
+                        if PlusStore.offered && PlusReleaseFlags.encryptedSharing {
                             let caps = StorageCapabilities.forKind(AppEnvironment.shared.library.location?.kind ?? .telegram)
                             if caps.supportsPublicShareLinks || GoogleSignIn.isSignedIn || !ShareLinkService.shared.activeLinks.isEmpty {
                                 NavigationLink { ShareLinksView() } label: {
@@ -155,9 +155,13 @@ struct SettingsView: View {
                                 }
                             }
                             #endif
+                        }
+                        if PlusStore.offered && PlusReleaseFlags.people {
                             NavigationLink { PeopleView() } label: {
                                 ToolLabel("People & Pets", symbol: "person.2", tint: .purple)
                             }
+                        }
+                        if PlusStore.offered && PlusReleaseFlags.offlineTravelAndInsights {
                             NavigationLink { LibraryInsightsView() } label: {
                                 ToolLabel("Library Insights", symbol: "chart.bar.xaxis", tint: .teal)
                             }
@@ -793,7 +797,7 @@ struct LibrarySettingsView: View {
                 }
                 if !isS3 {
                     let existingCount = max(libraries.count, env.library.location != nil ? 1 : 0)
-                    let needsPlusToCreate = PlusStore.offered && !MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount: existingCount, isPlus: plus.isPlus)
+                    let needsPlusToCreate = PlusStore.offered && PlusReleaseFlags.multipleLibraries && !MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount: existingCount, isPlus: plus.isPlus)
                     VStack(alignment: .leading, spacing: 6) {
                         Button {
                             if needsPlusToCreate {
@@ -1407,7 +1411,7 @@ struct BackupOptionsView: View {
                 Text("Applies to both automatic backup and Back up now. Choose Photos only to skip videos.")
             }
 
-            if PlusStore.offered {
+            if PlusStore.offered && PlusReleaseFlags.selectiveBackup {
                 Section {
                     Toggle("Skip screen recordings", isOn: Binding(
                         get: { skipScreenRecordings },
@@ -1640,7 +1644,7 @@ struct StorageSettingsView: View {
             } header: { Text("Used on this \(Device.name)") } footer: {
                 Text("Previews of cloud items you've viewed, kept so they open instantly next time. Clearing never touches your photos or your backup.")
             }
-            if PlusStore.offered {
+            if PlusStore.offered && PlusReleaseFlags.smartSearch {
                 let spec = SemanticModelManager.mobileCLIP2Apple
                 let state = models.state(for: spec)
                 Section {

@@ -50,6 +50,7 @@ import app.lelvo.core.crypto.Passphrase
 import app.lelvo.core.crypto.RecoveryKey
 import app.lelvo.core.storage.StorageError
 import app.lelvo.data.LibraryException
+import app.lelvo.data.PlusReleaseFlags
 import app.lelvo.data.PlusStore
 import app.lelvo.telegram.TelegramException
 import kotlinx.coroutines.CancellationException
@@ -133,11 +134,9 @@ internal fun EncryptionScreen(app: LelvoApp, onBack: () -> Unit) {
         SettingRow("Change passphrase", if (needsUpgrade) "Your library also gets a recovery key" else "Your recovery key keeps working", icon = R.drawable.ic_lock) {
             change = Change.Passphrase
         }
-        if (PlusStore.OFFERED) {
-            if (PlusStore.OFFERED) {
-                SettingRow("Test recovery key or passphrase", "Prove your key unlocks this library locally", icon = R.drawable.ic_verified) {
-                    showDrill = true
-                }
+        if (PlusStore.OFFERED && PlusReleaseFlags.RECOVERY_KEY_DRILL) {
+            SettingRow("Test recovery key or passphrase", "Prove your key unlocks this library locally", icon = R.drawable.ic_verified) {
+                showDrill = true
             }
         }
         if (!needsUpgrade && hasSavedKey) {

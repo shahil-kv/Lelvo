@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.Brush
 import app.lelvo.android.ui.PlusBadge
 import app.lelvo.core.backup.MultiCopyPlan
 import app.lelvo.data.PlusFeature
+import app.lelvo.data.PlusReleaseFlags
 import app.lelvo.data.PlusStore
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
@@ -233,7 +234,7 @@ fun LibrariesScreen(app: LelvoApp, onClose: () -> Unit) {
             )
             if (!isS3) {
                 val existingCount = maxOf(libraries?.size ?: 0, if (currentLocation != null) 1 else 0)
-                val needsPlusToCreate = PlusStore.OFFERED &&
+                val needsPlusToCreate = PlusStore.OFFERED && PlusReleaseFlags.MULTIPLE_LIBRARIES &&
                     !MultiCopyPlan.canCreateAdditionalLibrary(existingCount, isPlus)
                 ListItem(
                     leadingContent = { Icon(painterResource(R.drawable.ic_add_circle), null) },

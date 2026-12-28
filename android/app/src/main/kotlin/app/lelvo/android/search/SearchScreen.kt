@@ -1,5 +1,6 @@
 package app.lelvo.android.search
 
+import app.lelvo.data.PlusReleaseFlags
 import app.lelvo.data.PlusStore
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
@@ -180,7 +181,7 @@ fun SearchScreen(
                 plusLayer1Hits = fullHits,
                 semanticHits = semanticHits,
                 isPlus = isPlus,
-                plusOffered = PlusStore.OFFERED,
+                plusOffered = PlusStore.OFFERED && PlusReleaseFlags.SMART_SEARCH,
             )
             Found(text, ranked.orderedKeys.toHashSet(), needsPlus = ranked.needsPlusForQuery)
         }
@@ -327,7 +328,7 @@ private fun Suggestions(
                 }
             }
         }
-        if (PlusStore.OFFERED && !isPlus) item("smartSearch") {
+        if (PlusStore.OFFERED && PlusReleaseFlags.SMART_SEARCH && !isPlus) item("smartSearch") {
             ListItem(
                 headlineContent = {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -345,7 +346,7 @@ private fun Suggestions(
                 status.total > 0 && status.read < status.total ->
                     "${countFormat.format(status.read)} of ${countFormat.format(status.total)} photos read for places. Reading continues while Lelvo is open."
                 isPlus -> "Search looks at places, dates, and objects in your photos, on this phone."
-                !PlusStore.OFFERED -> "Search looks at places, dates, and media types, on this phone."
+                !(PlusStore.OFFERED && PlusReleaseFlags.SMART_SEARCH) -> "Search looks at places, dates, and media types, on this phone."
                 else -> "Places, dates, and media types are free. Objects and scenes in photos are included with Lelvo Plus."
             }
             Text(

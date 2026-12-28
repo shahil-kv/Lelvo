@@ -34,7 +34,7 @@ struct MacSearchSuggestions: View {
                         }
                     }
                 }
-                if PlusStore.offered, !plus.isPlus { smartSearchCard }
+                if PlusStore.offered && PlusReleaseFlags.smartSearch, !plus.isPlus { smartSearchCard }
                 Text(search.status).font(.callout).foregroundStyle(.secondary)
             }
             .padding(24)

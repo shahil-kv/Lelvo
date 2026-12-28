@@ -63,6 +63,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import app.lelvo.android.LelvoApp
+import app.lelvo.data.PlusReleaseFlags
 import app.lelvo.data.PlusStore
 import app.lelvo.android.R
 import app.lelvo.android.actions.DeleteDialog
@@ -256,7 +257,7 @@ fun ViewerScreen(items: List<GalleryEntry>, start: Int, onClose: () -> Unit) {
                 onCopy = { copy(entry) },
                 onShareOriginal = if (!locked && canShareOriginal(entry)) ({ share(entry, original = true) }) else null,
                 onSafeShare = if (!locked && !entry.isVideo) ({ safeShare(entry) }) else null,
-                onCreateLink = if (PlusStore.OFFERED && !locked && (caps.supportsPublicShareLinks || app.drive.isAvailable)) {
+                onCreateLink = if (PlusStore.OFFERED && PlusReleaseFlags.ENCRYPTED_SHARING && !locked && (caps.supportsPublicShareLinks || app.drive.isAvailable)) {
                     { showCreateLink = true }
                 } else {
                     null

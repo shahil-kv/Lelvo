@@ -1,5 +1,6 @@
 package app.lelvo.android.collections
 
+import app.lelvo.data.PlusReleaseFlags
 import app.lelvo.data.PlusStore
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
@@ -276,7 +277,7 @@ fun MemoriesSettingsScreen(app: LelvoApp, onBack: () -> Unit) {
                         kinds = prefs.memoryKinds
                     },
                 )
-            } else if (PlusStore.OFFERED) {
+            } else if (PlusStore.OFFERED && PlusReleaseFlags.MEMORIES_THEMES) {
                 ListItem(
                     headlineContent = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -288,7 +289,7 @@ fun MemoriesSettingsScreen(app: LelvoApp, onBack: () -> Unit) {
                 )
             }
             Text(
-                if (isPlus || !PlusStore.OFFERED) "Memories are made on this phone from your photos' dates, places and what's in them. Nothing is sent anywhere."
+                if (isPlus || !(PlusStore.OFFERED && PlusReleaseFlags.MEMORIES_THEMES)) "Memories are made on this phone from your photos' dates, places and what's in them. Nothing is sent anywhere."
                 else "On this day, recent highlights and trips stay free. Theme stories need Lelvo Plus.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(16.dp),

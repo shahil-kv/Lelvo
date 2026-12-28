@@ -245,7 +245,7 @@ struct StorageChooserSheet: View {
                         }
 
                         #if DEBUG
-                        if PlusStore.offered {
+                        if PlusStore.offered && PlusReleaseFlags.s3Storage {
                             Button {
                                 Haptics.selection()
                                 if plus.isPlus { showS3Setup = true } else { showPlusPaywall = true }

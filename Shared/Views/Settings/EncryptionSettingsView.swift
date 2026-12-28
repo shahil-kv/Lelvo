@@ -457,7 +457,7 @@ struct EncryptionSettingsView: View {
             Section {
                 Button(needsUpgrade ? "Add a Recovery Key" : "New Recovery Key") { open(.newRecoveryKey) }
                 Button("Change Passphrase") { open(.changePassphrase) }
-                if PlusStore.offered {
+                if PlusStore.offered && PlusReleaseFlags.recoveryKeyDrill {
                     NavigationLink { RecoveryKeyDrillView() } label: {
                         Text("Test recovery key or passphrase")
                     }
