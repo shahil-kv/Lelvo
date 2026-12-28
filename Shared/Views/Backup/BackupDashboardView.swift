@@ -471,7 +471,10 @@ struct BackupDashboardView: View {
 
                 Section("Tools") {
                     NavigationLink { FreeUpSpaceView() } label: {
-                        ToolLabel("Free up space", "Remove backed-up photos from this \(Device.name)", symbol: "internaldrive", tint: DS.ColorToken.brand)
+                        HStack(spacing: DS.Spacing.xs) {
+                            ToolLabel("Free up space", "Remove backed-up photos from this \(Device.name)", symbol: "internaldrive", tint: DS.ColorToken.brand)
+                            if PlusStore.offered && PlusReleaseFlags.freeUpSpace && !plus.isPlus { PlusBadge() }
+                        }
                     }
                     if PlusStore.offered && PlusReleaseFlags.smartCleanup {
                         NavigationLink { DuplicatesView() } label: {

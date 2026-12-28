@@ -392,7 +392,20 @@ struct MacBackupView: View {
             SurfaceCard(padding: 0, radius: DS.Radius.lg) {
                 VStack(spacing: 0) {
                     NavigationLink { FreeUpSpaceView() } label: {
-                        toolRow("Free Up Space", symbol: "internaldrive", tint: DS.ColorToken.brand)
+                        HStack(spacing: DS.Spacing.sm) {
+                            symbolBadge("internaldrive", tint: DS.ColorToken.brand)
+                            Text("Free Up Space")
+                                .font(.callout)
+                                .foregroundStyle(.primary)
+                            if PlusStore.offered && PlusReleaseFlags.freeUpSpace && !plus.isPlus { PlusBadge() }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.horizontal, DS.Spacing.md)
+                        .padding(.vertical, 10)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
 

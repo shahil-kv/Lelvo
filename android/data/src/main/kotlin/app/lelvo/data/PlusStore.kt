@@ -33,8 +33,9 @@ import kotlinx.coroutines.launch
  */
 object PlusReleaseFlags {
     const val LOCKED_FOLDER = true
+    const val FREE_UP_SPACE = true
+    const val MULTIPLE_LIBRARIES = true
     const val MULTI_COPY = false
-    const val MULTIPLE_LIBRARIES = false
     const val S3_STORAGE = false
     const val ENCRYPTED_SHARING = false
     const val SMART_SEARCH = false
@@ -46,9 +47,9 @@ object PlusReleaseFlags {
     const val METADATA_EDITOR = false
     const val RECOVERY_KEY_DRILL = false
 
-    val isLockedFolderOnlyLaunch: Boolean
-        get() = LOCKED_FOLDER
-            && !MULTI_COPY && !MULTIPLE_LIBRARIES && !S3_STORAGE && !ENCRYPTED_SHARING
+    val isWave1Launch: Boolean
+        get() = LOCKED_FOLDER && FREE_UP_SPACE && MULTIPLE_LIBRARIES
+            && !MULTI_COPY && !S3_STORAGE && !ENCRYPTED_SHARING
             && !SMART_SEARCH && !SMART_CLEANUP && !PEOPLE && !MEMORIES_THEMES
             && !SELECTIVE_BACKUP && !OFFLINE_TRAVEL_AND_INSIGHTS
             && !METADATA_EDITOR && !RECOVERY_KEY_DRILL
@@ -78,6 +79,12 @@ enum class PlusFeature(
         subtitle = "Lock sensitive photos behind your screen lock, synced encrypted across your devices.",
         benefitTitle = "Locked Folder & App Lock",
         benefitDetail = "Keep private photos behind your screen lock",
+    ),
+    FreeUpSpace(
+        headline = "Free up space safely",
+        subtitle = "Verify every backed-up photo and reclaim space on this phone in one tap. Your cloud library stays untouched.",
+        benefitTitle = "Free up space",
+        benefitDetail = "Verify backed-up photos and reclaim storage on this phone",
     ),
     SmartSearch(
         headline = "Search objects and scenes in photos",

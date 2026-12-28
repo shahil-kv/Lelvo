@@ -60,7 +60,7 @@ supported by Telegram, Google, or any S3 provider.
 
 ## Optional Lelvo Plus subscriptions
 
-- Core photo backup, restore, end-to-end encryption, and Free Up Space are free. Optional extra tools are available
+- Core photo backup, restore, and end-to-end encryption are free. Optional extra tools are available
   through **Lelvo Plus** auto-renewing subscriptions (Monthly or Yearly, with an optional free trial where offered)
   purchased through the Apple App Store or Google Play.
 - Payment is charged to your Apple Account or Google Play account at confirmation of purchase (or at the end of a free

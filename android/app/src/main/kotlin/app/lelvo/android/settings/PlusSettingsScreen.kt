@@ -171,6 +171,7 @@ private fun featureIconRes(feature: PlusFeature): Int = when (feature) {
     PlusFeature.MultiCopy -> R.drawable.ic_cloud_done
     PlusFeature.MultipleLibraries -> R.drawable.ic_library_add
     PlusFeature.LockedFolder -> R.drawable.ic_lock
+    PlusFeature.FreeUpSpace -> R.drawable.ic_phone
     PlusFeature.SmartSearch -> R.drawable.ic_search
     PlusFeature.SmartCleanup -> R.drawable.ic_auto_awesome
     PlusFeature.MemoriesThemes -> R.drawable.ic_photo_library
@@ -216,31 +217,31 @@ private fun PlusPaywallBody(
     }
 
     val benefitRows = remember(contextFeature, isPlus) {
-        if (PlusReleaseFlags.isLockedFolderOnlyLaunch) {
+        if (PlusReleaseFlags.isWave1Launch) {
             listOf(
+                PaywallBenefitRow(
+                    iconRes = R.drawable.ic_phone,
+                    title = "Free up space",
+                    detail = "Verify backed-up photos and reclaim storage on this phone in one tap",
+                    highlight = !isPlus && contextFeature == PlusFeature.FreeUpSpace,
+                ),
                 PaywallBenefitRow(
                     iconRes = R.drawable.ic_lock,
                     title = "Locked Folder",
-                    detail = "Hide sensitive photos behind your screen lock, out of your timeline and search",
+                    detail = "Hide sensitive photos behind your screen lock, synced encrypted across devices",
                     highlight = !isPlus && contextFeature == PlusFeature.LockedFolder,
                 ),
                 PaywallBenefitRow(
-                    iconRes = R.drawable.ic_verified,
-                    title = "App Lock & Auto-Lock",
-                    detail = "Lock Lelvo automatically when you leave, with screenshot blocking",
-                    highlight = false,
-                ),
-                PaywallBenefitRow(
                     iconRes = R.drawable.ic_visibility_off,
-                    title = "Hide Locked Folder entry",
-                    detail = "Remove Locked Folder from Collections and open it only from Settings",
+                    title = "App Lock & stealth mode",
+                    detail = "Auto-lock Lelvo when you leave, block screenshots, or hide the entry",
                     highlight = false,
                 ),
                 PaywallBenefitRow(
-                    iconRes = R.drawable.ic_cloud_done,
-                    title = "Synced encrypted across your devices",
-                    detail = "Protected with your own library key and kept out of plaintext caches",
-                    highlight = false,
+                    iconRes = R.drawable.ic_library_add,
+                    title = "Multiple libraries",
+                    detail = "Keep personal, work or family libraries separate and switch anytime",
+                    highlight = !isPlus && contextFeature == PlusFeature.MultipleLibraries,
                 ),
             )
         } else {
@@ -316,7 +317,7 @@ private fun PlusPaywallBody(
             Text(
                 when {
                     isPlus -> "You have Lelvo Plus"
-                    PlusReleaseFlags.isLockedFolderOnlyLaunch -> PlusFeature.LockedFolder.headline
+                    PlusReleaseFlags.isWave1Launch -> contextFeature?.headline ?: "Extra privacy and control for your library"
                     contextFeature != null -> contextFeature.headline
                     else -> "Extra safety and tools for your library"
                 },
@@ -326,9 +327,9 @@ private fun PlusPaywallBody(
             )
             Text(
                 when {
-                    isPlus && PlusReleaseFlags.isLockedFolderOnlyLaunch -> "Locked Folder and App Lock are active on this phone."
+                    isPlus && PlusReleaseFlags.isWave1Launch -> "Free Up Space, Locked Folder, App Lock and Multiple Libraries are active on this phone."
                     isPlus -> "All Plus tools are active on this phone."
-                    PlusReleaseFlags.isLockedFolderOnlyLaunch -> "Backup, restore and encryption are always free. Plus adds Locked Folder and App Lock for your private photos."
+                    PlusReleaseFlags.isWave1Launch -> contextFeature?.subtitle ?: "Backup, restore and encryption are always free. Plus adds Free Up Space, Locked Folder, App Lock and Multiple Libraries."
                     contextFeature != null -> contextFeature.subtitle
                     else -> "Backup, restore and encryption are always free. Plus adds extra copies, privacy tools and smarter search."
                 },
@@ -540,11 +541,7 @@ private fun PlusPaywallBody(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                if (PlusReleaseFlags.isLockedFolderOnlyLaunch) {
-                    "If Plus ends, your photos and Locked Folder always stay viewable and exportable."
-                } else {
-                    "If Plus ends, your photos, extra libraries and Locked Folder always stay viewable and exportable."
-                },
+                "If Plus ends, your photos, extra libraries and private folder always stay viewable and exportable.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,

@@ -8,6 +8,7 @@ enum PlusFeature: String, Identifiable, Sendable {
     case multiCopy
     case multipleLibraries
     case lockedFolder
+    case freeUpSpace
     case smartSearch
     case smartCleanup
     case memoriesThemes
@@ -26,6 +27,7 @@ enum PlusFeature: String, Identifiable, Sendable {
         case .multiCopy: return "checkmark.shield.fill"
         case .multipleLibraries: return "photo.stack.fill"
         case .lockedFolder: return "lock.fill"
+        case .freeUpSpace: return "internaldrive.fill"
         case .smartSearch: return "sparkle.magnifyingglass"
         case .smartCleanup: return "square.stack.3d.up.fill"
         case .memoriesThemes: return "sparkles.rectangle.stack.fill"
@@ -44,6 +46,7 @@ enum PlusFeature: String, Identifiable, Sendable {
         case .multiCopy: return "Second cloud copy"
         case .multipleLibraries: return "Multiple libraries"
         case .lockedFolder: return "Locked Folder & App Lock"
+        case .freeUpSpace: return "Free up space"
         case .smartSearch: return "Search text & scenes"
         case .smartCleanup: return "Smart Cleanup"
         case .memoriesThemes: return "Theme memories"
@@ -62,6 +65,7 @@ enum PlusFeature: String, Identifiable, Sendable {
         case .multiCopy: return "Back up to two providers and repair missing files"
         case .multipleLibraries: return "Keep personal, work or family libraries separate"
         case .lockedFolder: return "Keep private photos behind \(Self.lockMethodPhrase)"
+        case .freeUpSpace: return "Verify backed-up photos and reclaim storage on this \(Device.name)"
         case .smartSearch: return "Find receipts, documents and objects on this \(Device.name)"
         case .smartCleanup: return "Review similar shots, old screenshots and large videos"
         case .memoriesThemes: return "Automatic stories for pets, trips, food and more"
@@ -80,6 +84,7 @@ enum PlusFeature: String, Identifiable, Sendable {
         case .multiCopy: return "Keep a second cloud copy"
         case .multipleLibraries: return "Keep separate libraries"
         case .lockedFolder: return "Keep private photos out of sight"
+        case .freeUpSpace: return "Free up space safely"
         case .smartSearch: return "Search text and scenes in photos"
         case .smartCleanup: return "Clean up space safely"
         case .memoriesThemes: return "Theme memories"
@@ -101,6 +106,8 @@ enum PlusFeature: String, Identifiable, Sendable {
             return "Keep personal, work or family libraries separate across providers and switch anytime."
         case .lockedFolder:
             return "Lock sensitive photos behind \(Self.lockMethodPhrase), synced encrypted across your devices."
+        case .freeUpSpace:
+            return "Verify every backed-up photo and reclaim space on this \(Device.name) in one tap. Your cloud library stays untouched."
         case .smartSearch:
             return "Find text inside receipts, documents and screenshots, indexed privately on this \(Device.name)."
         case .smartCleanup:

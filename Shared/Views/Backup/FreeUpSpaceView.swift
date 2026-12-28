@@ -4,6 +4,7 @@ import AVKit
 import LelvoCore
 
 struct FreeUpSpaceView: View {
+    @ObservedObject private var plus = PlusStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var candidates: [MediaItem] = []
     @State private var verified: [MediaItem] = []
@@ -13,6 +14,7 @@ struct FreeUpSpaceView: View {
     @State private var deleting = false
     @State private var deleteStatus: String?
     @State private var result: GalleryAlert?
+    @State private var showPaywall = false
     /// What the last removal freed, shown in place (rolling up) instead of in an alert.
     @State private var freed: (count: Int, bytes: Int64)?
     @State private var shownBytes: Int64 = 0
@@ -201,9 +203,13 @@ struct FreeUpSpaceView: View {
         .sheet(item: $previewItem) { item in
             MediaItemPreviewSheet(item: item, onRemove: nil)
         }
+        .sheet(isPresented: $showPaywall) {
+            PlusPaywallView(context: .freeUpSpace)
+        }
     }
 
     @ViewBuilder private var actions: some View {
+        let needsPlus = PlusStore.offered && PlusReleaseFlags.freeUpSpace && !plus.isPlus
         let removeTitle = deleting ? "Removing…" : "Remove \(verified.count) from \(Device.name) (\(Format.bytes(FreeUpSpaceService.bytes(of: verified))))"
         #if os(macOS)
         HStack {
@@ -215,10 +221,12 @@ struct FreeUpSpaceView: View {
                     .disabled(deleting)
             }
             if !verified.isEmpty {
-                Button(removeTitle, role: .destructive) { Task { await delete() } }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.red)
-                    .disabled(verifying || deleting)
+                Button(removeTitle, role: needsPlus ? nil : .destructive) {
+                    if needsPlus { showPaywall = true } else { Task { await delete() } }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(needsPlus ? DS.ColorToken.brand : .red)
+                .disabled(verifying || deleting)
             }
         }
         #else
@@ -230,8 +238,18 @@ struct FreeUpSpaceView: View {
             } label: { Label("Check what's safe to remove", systemImage: "checkmark.shield") }
                 .disabled(deleting)
         }
-        Button(role: .destructive) { Task { await delete() } } label: { Label(removeTitle, systemImage: "trash") }
-            .disabled(verified.isEmpty || verifying || deleting)
+        Button(role: needsPlus ? nil : .destructive) {
+            if needsPlus { showPaywall = true } else { Task { await delete() } }
+        } label: {
+            HStack {
+                Label(removeTitle, systemImage: needsPlus ? "lock.fill" : "trash")
+                if needsPlus {
+                    Spacer()
+                    PlusBadge()
+                }
+            }
+        }
+        .disabled(verified.isEmpty || verifying || deleting)
         #endif
     }
 

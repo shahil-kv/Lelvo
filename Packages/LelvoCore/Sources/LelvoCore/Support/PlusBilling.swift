@@ -89,8 +89,9 @@ public enum PlusBilling: Sendable {
 /// flag(s) to `true` so every build shows only what works and is advertised for that version.
 public enum PlusReleaseFlags: Sendable {
     public static let lockedFolder = true
+    public static let freeUpSpace = true
+    public static let multipleLibraries = true
     public static let multiCopy = false
-    public static let multipleLibraries = false
     public static let s3Storage = false
     public static let encryptedSharing = false
     public static let smartSearch = false
@@ -103,10 +104,10 @@ public enum PlusReleaseFlags: Sendable {
     public static let metadataEditor = false
     public static let recoveryKeyDrill = false
 
-    /// True when Locked Folder & App Lock is the sole active Plus feature in this release.
-    public static var isLockedFolderOnlyLaunch: Bool {
-        lockedFolder
-            && !multiCopy && !multipleLibraries && !s3Storage && !encryptedSharing
+    /// True when Locked Folder & App Lock, Free Up Space, and Multiple Libraries are the active Plus features in v1.6.0.
+    public static var isWave1Launch: Bool {
+        lockedFolder && freeUpSpace && multipleLibraries
+            && !multiCopy && !s3Storage && !encryptedSharing
             && !smartSearch && !smartCleanup && !people && !memoriesThemes
             && !macSecondCopy && !selectiveBackup && !offlineTravelAndInsights
             && !metadataEditor && !recoveryKeyDrill

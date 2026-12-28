@@ -65,6 +65,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -88,6 +89,11 @@ import app.lelvo.android.brand.CatchingBurst
 import app.lelvo.android.brand.CatchingMark
 import app.lelvo.android.brand.CatchingStatus
 import app.lelvo.android.media.PhoneThumbnail
+import app.lelvo.android.settings.PlusPaywallSheet
+import app.lelvo.android.ui.PlusBadge
+import app.lelvo.data.PlusFeature
+import app.lelvo.data.PlusReleaseFlags
+import app.lelvo.data.PlusStore
 import app.lelvo.android.ui.theme.rememberReduceMotion
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
@@ -115,6 +121,8 @@ fun FreeUpSpaceScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mo
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val service = app.freeUpSpace
+    val isPlus by app.plus.isPlus.collectAsState()
+    var showPaywall by remember { mutableStateOf(false) }
     var candidates by remember { mutableStateOf<List<LibraryItem>?>(null) }
     var verified by remember { mutableStateOf<List<LibraryItem>>(emptyList()) }
     var checked by remember { mutableIntStateOf(0) }
@@ -266,10 +274,27 @@ fun FreeUpSpaceScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mo
                             },
                             enabled = !list.isNullOrEmpty() && !removingBusy, modifier = Modifier.fillMaxWidth(),
                         ) { Text("Check what's safe to remove") }
-                        if (verified.isNotEmpty()) Button(
-                            onClick = { remove() }, enabled = !removingBusy, modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                        ) { Text(if (removingBusy) "Preparing…" else "Remove ${"%,d".format(verified.size)} item${if (verified.size == 1) "" else "s"} (${Formatter.formatShortFileSize(context, FreeUpSpace.bytes(verified))})") }
+                        if (verified.isNotEmpty()) {
+                            val needsPlus = PlusStore.OFFERED && PlusReleaseFlags.FREE_UP_SPACE && !isPlus
+                            Button(
+                                onClick = { if (needsPlus) showPaywall = true else remove() },
+                                enabled = !removingBusy,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = if (needsPlus) {
+                                    ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                                } else {
+                                    ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                                },
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(if (removingBusy) "Preparing…" else "Remove ${"%,d".format(verified.size)} item${if (verified.size == 1) "" else "s"} (${Formatter.formatShortFileSize(context, FreeUpSpace.bytes(verified))})")
+                                    if (needsPlus) PlusBadge()
+                                }
+                            }
+                        }
                     }
                 }
                 Note("Android asks you to confirm. Removed items go to the trash on this phone for 30 days; empty it to get the space back right away. They stay in Lelvo as cloud items.")
@@ -364,6 +389,13 @@ fun FreeUpSpaceScreen(app: LelvoApp, onBack: () -> Unit, modifier: Modifier = Mo
         } else {
             previewItem = null
         }
+    }
+    if (showPaywall) {
+        PlusPaywallSheet(
+            app = app,
+            feature = PlusFeature.FreeUpSpace,
+            onDismiss = { showPaywall = false },
+        )
     }
 }
 

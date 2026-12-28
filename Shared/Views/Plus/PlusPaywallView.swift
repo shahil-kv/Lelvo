@@ -188,20 +188,20 @@ struct PlusPaywallView: View {
 
     private var heroTitle: String {
         if plus.isPlus { return "You have Lelvo Plus" }
-        if PlusReleaseFlags.isLockedFolderOnlyLaunch {
-            return PlusFeature.lockedFolder.headline
+        if PlusReleaseFlags.isWave1Launch {
+            return context?.headline ?? "Extra privacy and control for your library"
         }
         return context?.headline ?? "Extra safety and tools for your library"
     }
 
     private var heroSubtitle: String {
         if plus.isPlus {
-            return PlusReleaseFlags.isLockedFolderOnlyLaunch
-                ? "Locked Folder and App Lock are active on this \(Device.name)."
+            return PlusReleaseFlags.isWave1Launch
+                ? "Free Up Space, Locked Folder, App Lock and Multiple Libraries are active on this \(Device.name)."
                 : "All Plus tools are active on this \(Device.name)."
         }
-        if PlusReleaseFlags.isLockedFolderOnlyLaunch {
-            return "Backup, restore and encryption are always free. Plus adds Locked Folder and App Lock for your private photos."
+        if PlusReleaseFlags.isWave1Launch {
+            return context?.subtitle ?? "Backup, restore and encryption are always free. Plus adds Free Up Space, Locked Folder, App Lock and Multiple Libraries."
         }
         return context?.subtitle ?? "Backup, restore and encryption are always free. Plus adds extra copies, privacy tools and smarter search."
     }
@@ -293,40 +293,40 @@ struct PlusPaywallView: View {
     }
 
     private var benefitRows: [BenefitRow] {
-        if PlusReleaseFlags.isLockedFolderOnlyLaunch {
+        if PlusReleaseFlags.isWave1Launch {
             let biometry = BiometricGate.biometryTitle
             let secret = Device.isMac ? "Mac password" : "passcode"
             let lockPhrase = biometry == "Passcode" ? "your \(secret)" : "\(biometry) or your \(secret)"
             return [
                 BenefitRow(
+                    id: "free-up-space",
+                    symbol: "internaldrive.fill",
+                    title: "Free up space",
+                    detail: "Verify backed-up photos and reclaim storage on this \(Device.name) in one tap",
+                    highlight: !plus.isPlus && context == .freeUpSpace
+                ),
+                BenefitRow(
                     id: "locked-folder",
                     symbol: "lock.fill",
                     title: "Locked Folder",
-                    detail: "Hide sensitive photos behind \(lockPhrase), out of your timeline and search",
+                    detail: "Hide sensitive photos behind \(lockPhrase), synced encrypted across devices",
                     highlight: !plus.isPlus && context == .lockedFolder
                 ),
                 BenefitRow(
                     id: "app-lock",
                     symbol: "lock.shield.fill",
-                    title: "App Lock & Auto-Lock",
-                    detail: "Lock Lelvo automatically when you leave, with screen-switcher privacy",
-                    highlight: false
-                ),
-                BenefitRow(
-                    id: "stealth-hide",
-                    symbol: "eye.slash.fill",
-                    title: "Hide Locked Folder entry",
+                    title: "App Lock & stealth mode",
                     detail: Device.isMac
-                        ? "Remove Locked Folder from the sidebar and open it only from Settings"
-                        : "Remove Locked Folder from Collections and open it only from Settings",
+                        ? "Auto-lock Lelvo when you step away, or hide the folder from the sidebar"
+                        : "Auto-lock Lelvo when you leave, blur the app switcher, or hide the entry",
                     highlight: false
                 ),
                 BenefitRow(
-                    id: "encrypted-sync",
-                    symbol: "checkmark.shield.fill",
-                    title: "Synced encrypted across your devices",
-                    detail: "Protected with your own library key and kept out of plaintext exports",
-                    highlight: false
+                    id: "multiple-libraries",
+                    symbol: "photo.stack.fill",
+                    title: "Multiple libraries",
+                    detail: "Keep personal, work or family libraries separate and switch anytime",
+                    highlight: !plus.isPlus && context == .multipleLibraries
                 ),
             ]
         }
@@ -544,11 +544,7 @@ struct PlusPaywallView: View {
 
     private var quietFooter: some View {
         VStack(spacing: DS.Spacing.sm) {
-            Text(
-                PlusReleaseFlags.isLockedFolderOnlyLaunch
-                    ? "If Plus ends, your photos and Locked Folder always stay viewable and exportable."
-                    : "If Plus ends, your photos, extra libraries and Locked Folder always stay viewable and exportable."
-            )
+            Text("If Plus ends, your photos, extra libraries and private folder always stay viewable and exportable.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
