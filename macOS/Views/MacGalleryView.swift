@@ -490,6 +490,12 @@ struct MacGalleryView: View {
                         .help("Save to Photos on this Mac")
                     }
                     Menu {
+                        if targets.count == 1, let single = targets.first, !single.isVideo {
+                            Button("Share Without Location & Info…", systemImage: "location.slash") {
+                                Task { await MacActions.safeShare(single, toast: toast) }
+                            }
+                            Divider()
+                        }
                         Button("Export…", systemImage: "square.and.arrow.down.on.square") { Task { await MacActions.export(targets, toast: toast) } }
                         Button("Export Unmodified Original…", systemImage: "doc.on.doc") { Task { await MacActions.export(targets, toast: toast, originals: true) } }
                         Divider()

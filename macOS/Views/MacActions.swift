@@ -76,6 +76,48 @@ enum MacActions {
         }
     }
 
+    /// Safe Share on Mac: strips GPS coordinates, camera EXIF, TIFF, and IPTC metadata before opening the share sheet.
+    static func safeShare(_ entry: GalleryEntry, toast: ToastCenter) async {
+        guard !entry.isVideo else {
+            toast.show(.info, "Photos only", detail: "Share without location & info works on photos.")
+            return
+        }
+        await toast.runStoppable {
+            let urls = await prepareFiles([entry], toast: toast, verb: "Removing location")
+            guard let sourceURL = urls.first, !Task.isCancelled else {
+                for url in urls { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+                return
+            }
+            do {
+                let cleanURL = try await Task.detached(priority: .userInitiated) {
+                    defer { try? FileManager.default.removeItem(at: sourceURL.deletingLastPathComponent()) }
+                    let dir = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("SafeShare-\(UUID().uuidString)", isDirectory: true)
+                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    let ext = sourceURL.pathExtension.isEmpty ? "jpg" : sourceURL.pathExtension
+                    let base = sourceURL.deletingPathExtension().lastPathComponent
+                    let dest = dir.appendingPathComponent("\(base)-safe.\(ext)")
+                    do {
+                        try SafeShareService.stripMetadata(from: sourceURL, to: dest)
+                        return dest
+                    } catch {
+                        try? FileManager.default.removeItem(at: dir)
+                        throw error
+                    }
+                }.value
+                if Task.isCancelled {
+                    try? FileManager.default.removeItem(at: cleanURL.deletingLastPathComponent())
+                } else {
+                    share([cleanURL])
+                }
+            } catch {
+                if !Task.isCancelled {
+                    toast.show(.failure, "Can't share", detail: error.localizedDescription)
+                }
+            }
+        }
+    }
+
     /// Exports originals (with their real names and dates) into a folder the user picks.
     /// `originals`: the untouched originals instead of what Photos shows, like "Export Unmodified Original" in Photos.
     static func export(_ entries: [GalleryEntry], toast: ToastCenter, originals: Bool = false) async {

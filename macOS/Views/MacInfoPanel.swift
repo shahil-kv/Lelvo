@@ -26,6 +26,7 @@ private struct SingleInfo: View {
     let entry: GalleryEntry
     @State private var resourceName: String?
     @State private var resourceSize: Int64?
+    @State private var showEditMetadata = false
 
     private var coordinate: CLLocationCoordinate2D? {
         if let loc = entry.asset?.location { return loc.coordinate }
@@ -89,8 +90,16 @@ private struct SingleInfo: View {
                     }
                 }
             }
+            if PlusStore.offered && !LockedFolderStore.shared.hidesFromTimeline(entry) {
+                Section {
+                    Button("Edit Date & Location…") { showEditMetadata = true }
+                }
+            }
         }
         .formStyle(.grouped)
+        .sheet(isPresented: $showEditMetadata) {
+            EditMetadataSheet(entry: entry)
+        }
         .task {
             guard entry.item == nil, let asset = entry.asset else { return }
             let resource = PHAssetResource.assetResources(for: asset).first

@@ -33,7 +33,13 @@ enum SafeShareService {
             kCGImagePropertyExifAuxDictionary: kCFNull as Any,
             kCGImagePropertyTIFFDictionary: kCFNull as Any,
             kCGImagePropertyIPTCDictionary: kCFNull as Any,
+            kCGImagePropertyDNGDictionary: kCFNull as Any,
+            kCGImagePropertyCIFFDictionary: kCFNull as Any,
+            kCGImageProperty8BIMDictionary: kCFNull as Any,
             kCGImagePropertyMakerAppleDictionary: kCFNull as Any,
+            kCGImagePropertyMakerCanonDictionary: kCFNull as Any,
+            kCGImagePropertyMakerNikonDictionary: kCFNull as Any,
+            kCGImagePropertyMakerFujiDictionary: kCFNull as Any,
         ]
         // Keep top-level orientation so portrait photos don't rotate sideways after EXIF strip.
         if let srcProps = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -43,6 +49,7 @@ enum SafeShareService {
 
         CGImageDestinationAddImageFromSource(dest, source, 0, cleanProps as CFDictionary)
         guard CGImageDestinationFinalize(dest) else {
+            try? FileManager.default.removeItem(at: destinationURL)
             throw SafeShareError.writeFailed
         }
     }

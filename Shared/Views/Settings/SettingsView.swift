@@ -1181,11 +1181,16 @@ struct ExportLibraryView: View {
                 return
             }
             // Reading every backed-up item is slow on a big library: off the main actor, so the screen stays responsive.
-            // Locked Folder items stay out of plaintext exports so Face ID isn't bypassed.
+            // Locked Folder items (both synced and pending local locks) stay out of plaintext exports so biometric lock isn't bypassed.
             let only = onlyIds
+            let pendingLocked = LockedFolderStore.shared.pendingLocalIds
             let items = await Task.detached(priority: .userInitiated) {
                 ((try? AppEnvironment.shared.store.items(status: .backedUp)) ?? [])
-                    .filter { $0.isViewableFromCloud && $0.locked != true && (only?.contains($0.id) ?? true) }
+                    .filter { item in
+                        guard item.isViewableFromCloud, item.locked != true else { return false }
+                        if let localId = item.localIdentifier, pendingLocked.contains(localId) { return false }
+                        return only?.contains(item.id) ?? true
+                    }
             }.value
             total = items.count
             #if os(iOS)
@@ -1197,7 +1202,6 @@ struct ExportLibraryView: View {
             #endif
             let access = folder.startAccessingSecurityScopedResource()
             defer { if access { folder.stopAccessingSecurityScopedResource() } }
-            let fm = FileManager.default
             let calendar = Calendar(identifier: .gregorian)
             for item in items {
                 if Task.isCancelled { stopped = true; break }
@@ -1314,7 +1318,7 @@ struct ExportLibraryView: View {
     }
 
     /// Same name, different item (e.g. two IMG_0001.HEIC from different years in one month folder): add a suffix.
-    private static func uniqueURL(_ url: URL, itemId: String, expectedSize: Int64) -> URL {
+    private nonisolated static func uniqueURL(_ url: URL, itemId: String, expectedSize: Int64) -> URL {
         let fm = FileManager.default
         guard let existing = try? fm.attributesOfItem(atPath: url.path)[.size] as? NSNumber,
               existing.int64Value != expectedSize else { return url }

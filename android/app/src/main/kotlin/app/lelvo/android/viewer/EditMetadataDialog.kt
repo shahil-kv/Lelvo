@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -26,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import app.lelvo.android.LelvoApp
 import app.lelvo.android.settings.PlusPaywallSheet
@@ -68,6 +70,7 @@ internal fun EditMetadataDialog(
     var matchedPlace by remember { mutableStateOf<String?>(null) }
     var latText by remember { mutableStateOf(initialLat?.let { String.format(Locale.ROOT, "%.6f", it) } ?: "") }
     var lonText by remember { mutableStateOf(initialLon?.let { String.format(Locale.ROOT, "%.6f", it) } ?: "") }
+    var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var showPaywall by remember { mutableStateOf(false) }
 
@@ -77,7 +80,7 @@ internal fun EditMetadataDialog(
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = { Text("Edit info") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -90,7 +93,7 @@ internal fun EditMetadataDialog(
                         Text("Date", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(formattedDate, style = MaterialTheme.typography.bodyMedium)
                     }
-                    OutlinedButton(onClick = { showDatePicker = true }) {
+                    OutlinedButton(enabled = !saving, onClick = { showDatePicker = true }) {
                         Text("Change")
                     }
                 }
@@ -100,7 +103,7 @@ internal fun EditMetadataDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("Include location", style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = includeLocation, onCheckedChange = { includeLocation = it })
+                    Switch(checked = includeLocation, enabled = !saving, onCheckedChange = { includeLocation = it; error = null })
                 }
                 if (includeLocation) {
                     Row(
@@ -151,64 +154,81 @@ internal fun EditMetadataDialog(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedTextField(
                             value = latText,
-                            onValueChange = { latText = it },
+                            onValueChange = { latText = it; error = null },
                             label = { Text("Latitude") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
                         OutlinedTextField(
                             value = lonText,
-                            onValueChange = { lonText = it },
+                            onValueChange = { lonText = it; error = null },
                             label = { Text("Longitude") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
                     }
                 }
+                Text(
+                    "Updates the date and location in your local library index.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 error?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                if (!isPlus) {
-                    showPaywall = true
-                    return@TextButton
-                }
-                val lat: Double?
-                val lon: Double?
-                if (includeLocation) {
-                    val parsedLat = latText.trim().toDoubleOrNull()
-                    val parsedLon = lonText.trim().toDoubleOrNull()
-                    if (parsedLat == null || parsedLon == null || parsedLat !in -90.0..90.0 || parsedLon !in -180.0..180.0) {
-                        error = "Choose a place or enter a valid latitude and longitude."
+            TextButton(
+                enabled = !saving,
+                onClick = {
+                    if (!isPlus) {
+                        showPaywall = true
                         return@TextButton
                     }
-                    lat = parsedLat
-                    lon = parsedLon
-                } else {
-                    lat = null
-                    lon = null
-                }
-                val item = entry.item
-                if (item == null) {
-                    error = "Back up this photo first to edit its library info."
-                    return@TextButton
-                }
-                scope.launch {
-                    withContext(Dispatchers.IO) {
-                        app.store.upsert(listOf(item.copy(createdAt = dateMs, latitude = lat, longitude = lon)))
+                    val lat: Double?
+                    val lon: Double?
+                    if (includeLocation) {
+                        val parsedLat = latText.trim().toDoubleOrNull()
+                        val parsedLon = lonText.trim().toDoubleOrNull()
+                        if (parsedLat == null || parsedLon == null || parsedLat !in -90.0..90.0 || parsedLon !in -180.0..180.0) {
+                            error = "Choose a place or enter a valid latitude and longitude."
+                            return@TextButton
+                        }
+                        lat = parsedLat
+                        lon = parsedLon
+                    } else {
+                        lat = null
+                        lon = null
                     }
-                    Messages.show(Messages.Style.Success, "Photo info updated")
-                    onDismiss()
-                }
-            }) {
-                Text("Save")
+                    val item = entry.item
+                    if (item == null) {
+                        error = "Back up this photo first to edit its library info."
+                        return@TextButton
+                    }
+                    saving = true
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                app.store.upsert(listOf(item.copy(createdAt = dateMs, latitude = lat, longitude = lon)))
+                            }
+                            Messages.show(Messages.Style.Success, "Photo info updated")
+                            onDismiss()
+                        } catch (e: Exception) {
+                            error = e.message ?: "Couldn't save photo info."
+                        } finally {
+                            saving = false
+                        }
+                    }
+                },
+            ) {
+                Text(if (saving) "Saving…" else "Save")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(enabled = !saving, onClick = onDismiss) { Text("Cancel") }
         },
     )
 

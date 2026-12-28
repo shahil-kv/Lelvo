@@ -33,7 +33,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalAutofillManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -132,8 +134,10 @@ internal fun EncryptionScreen(app: LelvoApp, onBack: () -> Unit) {
             change = Change.Passphrase
         }
         if (PlusStore.OFFERED) {
-            SettingRow("Test recovery key or passphrase", "Prove your key unlocks this library locally", icon = R.drawable.ic_verified) {
-                showDrill = true
+            if (PlusStore.OFFERED) {
+                SettingRow("Test recovery key or passphrase", "Prove your key unlocks this library locally", icon = R.drawable.ic_verified) {
+                    showDrill = true
+                }
             }
         }
         if (!needsUpgrade && hasSavedKey) {
@@ -158,6 +162,7 @@ internal fun EncryptionScreen(app: LelvoApp, onBack: () -> Unit) {
     }
 
     if (showDrill) {
+        val haptics = LocalHapticFeedback.current
         var secret by remember { mutableStateOf("") }
         var checking by remember { mutableStateOf(false) }
         var result by remember { mutableStateOf<Boolean?>(null) }
@@ -172,6 +177,10 @@ internal fun EncryptionScreen(app: LelvoApp, onBack: () -> Unit) {
                         onValueChange = { secret = it; result = null },
                         label = { Text("Passphrase or recovery key") },
                         visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false,
+                        ),
                         singleLine = true,
                     )
                     when (result) {
@@ -191,6 +200,7 @@ internal fun EncryptionScreen(app: LelvoApp, onBack: () -> Unit) {
                             val ok = library.verifySecret(candidate)
                             checking = false
                             result = ok
+                            haptics.performHapticFeedback(if (ok) HapticFeedbackType.Confirm else HapticFeedbackType.Reject)
                             if (ok) secret = ""
                         }
                     },

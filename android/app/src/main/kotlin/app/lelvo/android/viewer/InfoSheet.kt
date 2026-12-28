@@ -46,6 +46,7 @@ import app.lelvo.android.timeline.listTint
 import app.lelvo.android.ui.theme.Lelvo
 import app.lelvo.core.index.ItemStatus
 import app.lelvo.core.index.GalleryEntry
+import app.lelvo.data.PlusStore
 import app.lelvo.data.media.MediaDetails
 import java.time.Instant
 import java.time.ZoneId
@@ -139,8 +140,8 @@ internal fun InfoSheet(entry: GalleryEntry, onDismiss: () -> Unit) {
                 item.verifiedAt?.let { Row(R.drawable.ic_check_circle, "Verified", DateUtils.getRelativeTimeSpanString(it).toString()) }
                 item.lastError?.let { Row(R.drawable.ic_error, it, null, tint = Lelvo.colors.orange) }
             }
-            if (item != null) {
-                Row(R.drawable.ic_edit, "Edit location", "Change or remove GPS coordinates") {
+            if (PlusStore.OFFERED && item != null && !app.lockedFolder.hidesFromTimeline(entry)) {
+                Row(R.drawable.ic_edit, "Edit date & location", "Fix taken date or GPS coordinates") {
                     editingMetadata = true
                 }
             }

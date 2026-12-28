@@ -28,11 +28,28 @@ object SafeShareService {
         ExifInterface.TAG_GPS_DEST_LATITUDE_REF,
         ExifInterface.TAG_GPS_DEST_LONGITUDE,
         ExifInterface.TAG_GPS_DEST_LONGITUDE_REF,
+        ExifInterface.TAG_GPS_IMG_DIRECTION,
+        ExifInterface.TAG_GPS_IMG_DIRECTION_REF,
+        ExifInterface.TAG_GPS_SPEED,
+        ExifInterface.TAG_GPS_SPEED_REF,
+        ExifInterface.TAG_GPS_AREA_INFORMATION,
         ExifInterface.TAG_DATETIME,
         ExifInterface.TAG_DATETIME_ORIGINAL,
         ExifInterface.TAG_DATETIME_DIGITIZED,
+        ExifInterface.TAG_OFFSET_TIME,
+        ExifInterface.TAG_OFFSET_TIME_ORIGINAL,
+        ExifInterface.TAG_OFFSET_TIME_DIGITIZED,
+        ExifInterface.TAG_SUBSEC_TIME,
+        ExifInterface.TAG_SUBSEC_TIME_ORIGINAL,
+        ExifInterface.TAG_SUBSEC_TIME_DIGITIZED,
         ExifInterface.TAG_MAKE,
         ExifInterface.TAG_MODEL,
+        ExifInterface.TAG_MAKER_NOTE,
+        "LensMake",
+        "LensModel",
+        "LensSerialNumber",
+        "BodySerialNumber",
+        "CameraOwnerName",
         ExifInterface.TAG_SOFTWARE,
         ExifInterface.TAG_USER_COMMENT,
         ExifInterface.TAG_IMAGE_DESCRIPTION,
@@ -40,8 +57,11 @@ object SafeShareService {
         ExifInterface.TAG_COPYRIGHT,
     )
 
-    /** Copies [source] to [destination] and strips sensitive GPS, camera, and timestamp EXIF tags. */
-    fun stripMetadata(source: File, destination: File) {
+    /**
+     * Copies [source] to [destination] and strips sensitive GPS, camera, lens, and timestamp EXIF tags.
+     * Returns the actual written file (may have a `.jpg` extension if JPEG fallback was required for HEIC/RAW).
+     */
+    fun stripMetadata(source: File, destination: File): File {
         source.copyTo(destination, overwrite = true)
         val orientation = runCatching {
             ExifInterface(source.absolutePath).getAttributeInt(
@@ -57,15 +77,25 @@ object SafeShareService {
             }
             exif.saveAttributes()
         }.isSuccess
-        if (savedInPlace) return
+        if (savedInPlace) return destination
 
-        // Fallback for formats ExifInterface cannot rewrite in place (e.g. HEIC): re-encode pixels cleanly with zero EXIF.
+        // Fallback for formats ExifInterface cannot rewrite in place (e.g. HEIC): re-encode pixels cleanly as JPEG
+        // with zero EXIF, using a .jpg extension so receiving apps don't choke on JPEG bytes inside a .heic name.
+        val jpegDest = if (destination.extension.equals("jpg", ignoreCase = true) ||
+            destination.extension.equals("jpeg", ignoreCase = true)
+        ) {
+            destination
+        } else {
+            destination.delete()
+            File(destination.parentFile, "${destination.nameWithoutExtension}.jpg")
+        }
         val decoded = BitmapFactory.decodeFile(source.absolutePath)
             ?: throw IllegalStateException("Couldn't read this photo to remove location and camera info.")
         val oriented = applyOrientation(decoded, orientation)
         try {
-            FileOutputStream(destination).use { out ->
+            FileOutputStream(jpegDest).use { out ->
                 if (!oriented.compress(Bitmap.CompressFormat.JPEG, 95, out)) {
+                    jpegDest.delete()
                     throw IllegalStateException("Couldn't create a clean copy to share.")
                 }
             }
@@ -73,6 +103,7 @@ object SafeShareService {
             if (oriented !== decoded) oriented.recycle()
             decoded.recycle()
         }
+        return jpegDest
     }
 
     private fun applyOrientation(bitmap: Bitmap, orientation: Int): Bitmap {

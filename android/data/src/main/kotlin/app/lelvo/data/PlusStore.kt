@@ -102,9 +102,9 @@ enum class PlusFeature(
     ),
     MetadataEditor(
         headline = "Edit photo dates and places",
-        subtitle = "Fix camera dates and locations, synced encrypted across your devices.",
+        subtitle = "Fix wrong photo dates and missing locations in your local library index.",
         benefitTitle = "Edit dates & places",
-        benefitDetail = "Fix camera dates and locations, synced encrypted",
+        benefitDetail = "Fix photo dates and locations in your library index",
     ),
     OfflineTravel(
         headline = "Keep favorites ready offline",

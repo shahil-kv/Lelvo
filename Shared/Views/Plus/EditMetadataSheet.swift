@@ -17,6 +17,7 @@ struct EditMetadataSheet: View {
     @State private var placeQuery = ""
     @State private var placeResults: [MKMapItem] = []
     @State private var isSearchingPlaces = false
+    @State private var placeSearchEmpty = false
     @State private var selectedPlaceName: String?
     @State private var latitudeText: String
     @State private var longitudeText: String
@@ -47,6 +48,7 @@ struct EditMetadataSheet: View {
                         HStack {
                             TextField("Search a city or place", text: $placeQuery)
                                 .onSubmit { Task { await searchPlace() } }
+                                .onChange(of: placeQuery) { _, _ in placeSearchEmpty = false }
                             if isSearchingPlaces {
                                 ProgressView().controlSize(.small)
                             } else if !placeQuery.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -54,15 +56,23 @@ struct EditMetadataSheet: View {
                                     .buttonStyle(.borderless)
                             }
                         }
+                        if placeSearchEmpty {
+                            Text("No places found. Try a city or landmark name.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         if !placeResults.isEmpty {
                             ForEach(placeResults.prefix(4), id: \.self) { mapItem in
                                 Button {
+                                    Haptics.selection()
                                     let coord = mapItem.placemark.coordinate
                                     latitudeText = String(format: "%.6f", coord.latitude)
                                     longitudeText = String(format: "%.6f", coord.longitude)
                                     selectedPlaceName = [mapItem.name, mapItem.placemark.locality, mapItem.placemark.country]
                                         .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
                                     placeResults = []
+                                    placeSearchEmpty = false
+                                    errorMessage = nil
                                 } label: {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(mapItem.name ?? "Place")
@@ -86,10 +96,12 @@ struct EditMetadataSheet: View {
                             #if os(iOS)
                             .keyboardType(.numbersAndPunctuation)
                             #endif
+                            .onChange(of: latitudeText) { _, _ in errorMessage = nil }
                         TextField("Longitude", text: $longitudeText)
                             #if os(iOS)
                             .keyboardType(.numbersAndPunctuation)
                             #endif
+                            .onChange(of: longitudeText) { _, _ in errorMessage = nil }
                     }
                 } header: {
                     Text("Location")
@@ -101,20 +113,23 @@ struct EditMetadataSheet: View {
                     Section {
                         Text(err)
                             .font(.footnote)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(DS.ColorToken.destructive)
                     }
                 }
             }
+            .platformGroupedForm()
             .navigationTitle("Edit Info")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
+            .interactiveDismissDisabled(isSaving)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                        .disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
+                    Button(isSaving ? "Saving…" : "Save") {
                         if !plus.isPlus {
                             showPaywall = true
                         } else {
@@ -128,19 +143,25 @@ struct EditMetadataSheet: View {
                 PlusPaywallView(context: .metadataEditor)
             }
         }
+        #if os(macOS)
+        .frame(minWidth: 420, minHeight: 400)
+        #endif
     }
 
     private func searchPlace() async {
         let q = placeQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
         isSearchingPlaces = true
+        placeSearchEmpty = false
         defer { isSearchingPlaces = false }
         let req = MKLocalSearch.Request()
         req.naturalLanguageQuery = q
         if let response = try? await MKLocalSearch(request: req).start() {
             placeResults = response.mapItems
+            placeSearchEmpty = response.mapItems.isEmpty
         } else {
             placeResults = []
+            placeSearchEmpty = true
         }
     }
 
@@ -154,6 +175,7 @@ struct EditMetadataSheet: View {
                   (-90.0...90.0).contains(lat),
                   (-180.0...180.0).contains(lon) else {
                 errorMessage = "Choose a place or enter a valid latitude (-90 to 90) and longitude (-180 to 180)."
+                Haptics.error()
                 return
             }
             newLat = lat
@@ -189,8 +211,10 @@ struct EditMetadataSheet: View {
                     }
                 }.value
             }
+            Haptics.success()
             dismiss()
         } catch {
+            Haptics.error()
             errorMessage = error.localizedDescription
         }
     }

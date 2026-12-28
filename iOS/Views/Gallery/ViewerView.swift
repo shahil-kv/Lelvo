@@ -472,13 +472,22 @@ struct ViewerView: View {
             var url = try await GalleryActions.shareableFile(for: current, original: original) { p in report(p, to: started) }
             try Task.checkCancellation()
             if stripLocation {
+                let sourceURL = url
                 url = try await Task.detached(priority: .userInitiated) {
-                    let ext = url.pathExtension.isEmpty ? "jpg" : url.pathExtension
-                    let base = url.deletingPathExtension().lastPathComponent
-                    let dest = FileManager.default.temporaryDirectory
-                        .appendingPathComponent("\(base)-safe-\(UUID().uuidString.prefix(6)).\(ext)")
-                    try SafeShareService.stripMetadata(from: url, to: dest)
-                    return dest
+                    defer { try? FileManager.default.removeItem(at: sourceURL.deletingLastPathComponent()) }
+                    let dir = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("SafeShare-\(UUID().uuidString)", isDirectory: true)
+                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    let ext = sourceURL.pathExtension.isEmpty ? "jpg" : sourceURL.pathExtension
+                    let base = sourceURL.deletingPathExtension().lastPathComponent
+                    let dest = dir.appendingPathComponent("\(base)-safe.\(ext)")
+                    do {
+                        try SafeShareService.stripMetadata(from: sourceURL, to: dest)
+                        return dest
+                    } catch {
+                        try? FileManager.default.removeItem(at: dir)
+                        throw error
+                    }
                 }.value
             }
             try Task.checkCancellation()
@@ -489,30 +498,6 @@ struct ViewerView: View {
             if Task.isCancelled { return }
             message = GalleryAlert(title: "Can't share", message: error.localizedDescription)
         }
-    }
-
-    /// Writes a temporary copy with GPS EXIF stripped so the original photo is never modified.
-    private nonisolated static func stripGPSMetadata(from sourceURL: URL) throws -> URL {
-        guard let src = CGImageSourceCreateWithURL(sourceURL as CFURL, nil),
-              let uti = CGImageSourceGetType(src) else {
-            throw LocationStripError.failed
-        }
-        let ext = sourceURL.pathExtension.isEmpty ? "jpg" : sourceURL.pathExtension
-        let base = sourceURL.deletingPathExtension().lastPathComponent
-        let destURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(base)-no-location-\(UUID().uuidString.prefix(6)).\(ext)")
-        guard let dst = CGImageDestinationCreateWithURL(destURL as CFURL, uti, 1, nil) else {
-            throw LocationStripError.failed
-        }
-        let stripOptions: [CFString: Any] = [
-            kCGImagePropertyGPSDictionary: kCFNull as Any
-        ]
-        CGImageDestinationAddImageFromSource(dst, src, 0, stripOptions as CFDictionary)
-        guard CGImageDestinationFinalize(dst) else {
-            try? FileManager.default.removeItem(at: destURL)
-            throw LocationStripError.failed
-        }
-        return destURL
     }
 
     private nonisolated func report(_ progress: Double, to started: Transfer) {
@@ -1517,8 +1502,10 @@ struct InfoSheet: View {
             .navigationTitle("Info")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Edit") { showEditMetadata = true }
+                if PlusStore.offered && !LockedFolderStore.shared.hidesFromTimeline(entry) {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Edit") { showEditMetadata = true }
+                    }
                 }
             }
             .sheet(isPresented: $showEditMetadata) {

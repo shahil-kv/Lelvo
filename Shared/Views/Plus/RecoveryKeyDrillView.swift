@@ -30,6 +30,14 @@ struct RecoveryKeyDrillView: View {
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
                     #endif
+                    .onChange(of: input) { _, _ in
+                        if outcome != nil { outcome = nil }
+                    }
+                    .onSubmit {
+                        if !checking && !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            runDrill()
+                        }
+                    }
                 Button {
                     runDrill()
                 } label: {
@@ -63,6 +71,7 @@ struct RecoveryKeyDrillView: View {
                 }
             }
         }
+        .platformGroupedForm()
         .navigationTitle("Recovery Key Drill")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -93,6 +102,8 @@ struct RecoveryKeyDrillView: View {
             if result == .verifiedPassphrase || result == .verifiedRecoveryKey {
                 Haptics.success()
                 input = ""
+            } else if result == .mismatch {
+                Haptics.error()
             }
         }
     }

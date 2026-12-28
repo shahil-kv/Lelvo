@@ -70,7 +70,7 @@ enum PlusFeature: String, Identifiable, Sendable {
         case .s3Storage: return "Connect Cloudflare R2, Backblaze B2, AWS S3 or MinIO"
         case .selectiveBackup: return "Skip clutter folders and schedule quiet hours"
         case .people: return "Group photos of family, friends and pets on this \(Device.name)"
-        case .metadataEditor: return "Fix camera dates and locations, synced encrypted"
+        case .metadataEditor: return "Fix camera dates and locations in Photos and your index"
         case .offlineTravel: return "Keep favorite cloud photos cached offline on this \(Device.name)"
         }
     }
@@ -118,7 +118,7 @@ enum PlusFeature: String, Identifiable, Sendable {
         case .people:
             return "Find photos of family, friends and pets privately on this \(Device.name)."
         case .metadataEditor:
-            return "Fix camera dates and locations, synced encrypted across your devices."
+            return "Fix wrong camera dates and missing locations in Photos and your local library index."
         case .offlineTravel:
             return "Keep your favorite cloud photos cached on this \(Device.name) for flights and areas without signal."
         }

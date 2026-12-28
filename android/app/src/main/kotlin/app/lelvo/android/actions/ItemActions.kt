@@ -334,13 +334,18 @@ suspend fun safeShareEntry(context: Context, entry: GalleryEntry) {
         val dir = File(context.cacheDir, "SafeShare").apply { deleteRecursively(); mkdirs() }
         val name = (entry.item?.filename ?: entry.asset?.filename ?: "photo.jpg")
         val raw = File(dir, "raw-$name")
-        val clean = File(dir, name)
-        context.contentResolver.openInputStream(srcUri)?.use { input ->
-            raw.outputStream().use { input.copyTo(it) }
-        } ?: error("Couldn't read photo")
-        app.lelvo.data.SafeShareService.stripMetadata(raw, clean)
-        raw.delete()
-        androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.share", clean)
+        val cleanTarget = File(dir, name)
+        try {
+            context.contentResolver.openInputStream(srcUri)?.use { input ->
+                raw.outputStream().use { input.copyTo(it) }
+            } ?: error("Couldn't read photo")
+            val clean = app.lelvo.data.SafeShareService.stripMetadata(raw, cleanTarget)
+            androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.share", clean)
+        } finally {
+            raw.delete()
+            // Remove the unstripped intermediate copy right away so original metadata doesn't linger in cache.
+            File(context.cacheDir, "SafeShareSrc").deleteRecursively()
+        }
     }
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "image/*"
