@@ -22,10 +22,7 @@ data class SelectiveBackupRules(
         if (skipScreenshots && isScreenshot) return true
         if (skipScreenRecordings && isScreenRecording) return true
         if (skipMessagingFolders) {
-            for (name in albumOrFolderNames) {
-                val lower = name.lowercase()
-                if (MESSAGING_TOKENS.any { lower.contains(it) }) return true
-            }
+            if (albumOrFolderNames.any { isMessagingFolder(it) }) return true
         }
         return false
     }
@@ -40,8 +37,32 @@ data class SelectiveBackupRules(
     }
 
     companion object {
-        private val MESSAGING_TOKENS = setOf(
-            "whatsapp", "telegram", "signal", "messenger", "viber", "wechat", "line", "snapchat",
+        private val MESSAGING_PREFIXES = setOf(
+            "whatsapp", "telegram", "instagram", "messenger", "viber", "wechat", "snapchat",
         )
+        private val MESSAGING_EXACT_WORDS = setOf(
+            "signal", "line",
+        )
+        private val NON_ALNUM = Regex("[^a-z0-9]+")
+
+        /** True when a folder or album name looks like a messaging/social app save folder (zero false positives on "Skyline", "Timeline", etc.). */
+        fun isMessagingFolder(name: String?): Boolean {
+            if (name.isNullOrBlank()) return false
+            val words = name.lowercase().split(NON_ALNUM).filter { it.isNotEmpty() }
+            for (word in words) {
+                if (word in MESSAGING_EXACT_WORDS) return true
+                if (MESSAGING_PREFIXES.any { word.startsWith(it) }) return true
+            }
+            return false
+        }
+
+        /** True when a folder name looks like a screen-recording container (without matching "Green Screen" or "Screenshots"). */
+        fun isScreenRecordingFolder(name: String?): Boolean {
+            if (name.isNullOrBlank()) return false
+            val compact = name.lowercase().filter { it.isLetterOrDigit() }
+            return compact.contains("screenrecord") ||
+                compact.contains("screenrec") ||
+                compact.contains("screencapture")
+        }
     }
 }

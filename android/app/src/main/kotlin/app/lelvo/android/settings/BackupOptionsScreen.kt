@@ -111,39 +111,44 @@ internal fun BackupOptionsScreen(app: LelvoApp, onAlbums: () -> Unit, onRulesCha
         ToggleRow("Only while charging", null, charging) { charging = it; prefs.chargingOnly = it; onRulesChanged(true) }
         BackupNotificationsSwitch(prefs)
 
-        SectionDivider()
-        Row(
-            modifier = Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text("Selective rules & quiet hours", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-            if (PlusStore.OFFERED && !isPlus) PlusBadge()
-        }
-        ToggleRow("Skip screen recordings", "Skip screen recording videos automatically.", skipScreenRec) { on ->
-            if (on && PlusStore.OFFERED && !isPlus) {
-                showPlusPaywall = true
-            } else {
-                skipScreenRec = on; prefs.skipScreenRecordings = on; onRulesChanged(false)
+        if (PlusStore.OFFERED) {
+            SectionDivider()
+            Row(
+                modifier = Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("Selective rules & quiet hours", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                if (!isPlus) PlusBadge()
             }
-        }
-        ToggleRow("Skip messaging folders", "Skip WhatsApp, Telegram, Instagram, Messenger, and Snapchat folders.", skipMessaging) { on ->
-            if (on && PlusStore.OFFERED && !isPlus) {
-                showPlusPaywall = true
-            } else {
-                skipMessaging = on; prefs.skipMessagingFolders = on; onRulesChanged(false)
+            ToggleRow("Skip screen recordings", "Skip screen recording videos automatically.", skipScreenRec) { on ->
+                if (on && !isPlus) {
+                    showPlusPaywall = true
+                } else {
+                    skipScreenRec = on; prefs.skipScreenRecordings = on; onRulesChanged(false)
+                }
             }
-        }
-        ToggleRow("Quiet hours", "Pause background uploads during quiet hours.", quietHours) { on ->
-            if (on && PlusStore.OFFERED && !isPlus) {
-                showPlusPaywall = true
-            } else {
-                quietHours = on; prefs.quietHoursEnabled = on; onRulesChanged(true)
+            ToggleRow("Skip messaging folders", "Skip WhatsApp, Telegram, Instagram, Messenger, and Snapchat folders.", skipMessaging) { on ->
+                if (on && !isPlus) {
+                    showPlusPaywall = true
+                } else {
+                    skipMessaging = on; prefs.skipMessagingFolders = on; onRulesChanged(false)
+                }
             }
-        }
-        if (quietHours) {
-            SettingRow("Pause from", "%02d:00".format(quietStart)) { picking = "quietStart" }
-            SettingRow("Resume at", "%02d:00".format(quietEnd)) { picking = "quietEnd" }
+            ToggleRow("Quiet hours", "Pause automatic uploads during quiet hours. Manual backups always run.", quietHours) { on ->
+                if (on && !isPlus) {
+                    showPlusPaywall = true
+                } else {
+                    quietHours = on; prefs.quietHoursEnabled = on; onRulesChanged(true)
+                }
+            }
+            if (quietHours) {
+                SettingRow("Pause from", "%02d:00".format(quietStart)) { picking = "quietStart" }
+                SettingRow("Resume at", "%02d:00".format(quietEnd)) { picking = "quietEnd" }
+                if (quietStart == quietEnd) {
+                    Footnote("Choose different pause and resume hours for quiet hours to take effect.")
+                }
+            }
         }
 
         SectionDivider()

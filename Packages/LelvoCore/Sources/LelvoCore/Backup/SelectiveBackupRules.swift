@@ -29,9 +29,35 @@ public struct SelectiveBackupRules: Codable, Equatable, Sendable {
 
     public static let `default` = SelectiveBackupRules()
 
-    private static let messagingTokens: Set<String> = [
-        "whatsapp", "telegram", "signal", "messenger", "viber", "wechat", "line", "snapchat"
+    /// Unambiguous app names safe to match as prefixes of a path/album word (e.g. "WhatsApp Images", "TelegramVideo").
+    private static let messagingPrefixes: Set<String> = [
+        "whatsapp", "telegram", "instagram", "messenger", "viber", "wechat", "snapchat",
     ]
+
+    /// Short app names that must match a whole word (never substrings like "Skyline", "Timeline", "Airlines").
+    private static let messagingExactWords: Set<String> = [
+        "signal", "line",
+    ]
+
+    /// True when a folder or album name looks like a messaging/social app save folder.
+    public static func isMessagingFolder(_ name: String?) -> Bool {
+        guard let name, !name.isEmpty else { return false }
+        let words = name.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        for word in words {
+            if messagingExactWords.contains(word) { return true }
+            if messagingPrefixes.contains(where: { word.hasPrefix($0) }) { return true }
+        }
+        return false
+    }
+
+    /// True when a folder or album title looks like a screen-recording container (without matching "Green Screen").
+    public static func isScreenRecordingFolder(_ name: String?) -> Bool {
+        guard let name, !name.isEmpty else { return false }
+        let compact = name.lowercased().filter { $0.isLetter || $0.isNumber }
+        return compact.contains("screenrecord")
+            || compact.contains("screenrec")
+            || compact.contains("screencapture")
+    }
 
     /// Returns `true` if the item should be skipped based on Plus selective backup rules.
     /// When `isPlus` is false, selective rules never skip anything (Free default backs up all photos).
@@ -45,11 +71,8 @@ public struct SelectiveBackupRules: Codable, Equatable, Sendable {
         if skipScreenshots && isScreenshot { return true }
         if skipScreenRecordings && isScreenRecording { return true }
         if skipMessagingFolders {
-            for name in albumOrFolderNames {
-                let lower = name.lowercased()
-                if Self.messagingTokens.contains(where: { lower.contains($0) }) {
-                    return true
-                }
+            if albumOrFolderNames.contains(where: { Self.isMessagingFolder($0) }) {
+                return true
             }
         }
         return false

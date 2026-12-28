@@ -49,10 +49,24 @@ struct MacSecondCopyView: View {
                     } else {
                         LabeledContent("Folder", value: activity.folderName ?? Prefs.secondCopyVolume ?? "…")
                         status
+                        if PlusStore.offered && !plus.isPlus {
+                            Button { showPlusPaywall = true } label: {
+                                Label {
+                                    HStack {
+                                        Text("Renew Lelvo Plus to resume syncing")
+                                        PlusBadge()
+                                    }
+                                } icon: {
+                                    Image(systemName: "sparkles")
+                                        .foregroundStyle(DS.ColorToken.brand)
+                                }
+                            }
+                        }
                         HStack {
                             Button("Copy now") { env.secondCopy.syncNow() }
-                                .disabled(activity.phase == .copying || activity.phase == .checking)
+                                .disabled((PlusStore.offered && !plus.isPlus) || activity.phase == .copying || activity.phase == .checking)
                             Button("Change folder…") { picking = true }
+                                .disabled(PlusStore.offered && !plus.isPlus)
                             Spacer()
                             Button("Turn off", role: .destructive) { confirmOff = true }
                         }

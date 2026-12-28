@@ -14,6 +14,8 @@ import app.lelvo.core.backup.PhotoChangeScan
 import app.lelvo.core.backup.RunStopCause
 import app.lelvo.core.backup.RunStopClassifier
 import app.lelvo.core.backup.ScreenCopyPolicy
+import app.lelvo.core.backup.SelectiveBackupRules
+import app.lelvo.core.backup.SmartCleanupPolicy
 import app.lelvo.core.backup.TelegramErrorClassifier
 import app.lelvo.core.backup.TelegramErrorKind
 import app.lelvo.core.format.ThumbHash
@@ -159,6 +161,7 @@ class BackupEngine(
     private val linker: PhotoLinker,
     private val prefs: Prefs,
     private val reader: app.lelvo.data.media.MediaReader,
+    private val isPlus: () -> Boolean = { true },
 ) {
     private val app = context.applicationContext
     val phone = PhoneFiles(app)
@@ -321,12 +324,12 @@ class BackupEngine(
         val albums = prefs.albumIds
         val rules = prefs.selectiveBackupRules()
         val isScreenRec = isVideo && (
-            bucketName?.contains("Screen", ignoreCase = true) == true ||
-                relativePath?.contains("Screen", ignoreCase = true) == true
+            SelectiveBackupRules.isScreenRecordingFolder(bucketName) ||
+                SelectiveBackupRules.isScreenRecordingFolder(relativePath)
             )
         val folders = listOfNotNull(bucketName, relativePath)
         val skippedByPlusRules = rules.shouldSkip(
-            isPlus = true,
+            isPlus = isPlus(),
             isScreenshot = false, // Screenshots are already controlled by the Free includeScreenshots toggle below.
             isScreenRecording = isScreenRec,
             albumOrFolderNames = folders,
@@ -347,7 +350,8 @@ class BackupEngine(
     }
 
     private fun isScreenshot(bucketName: String?, relativePath: String?) =
-        bucketName.equals("Screenshots", ignoreCase = true) || relativePath?.contains("Screenshots", ignoreCase = true) == true
+        SmartCleanupPolicy.isScreenshotBucket(bucketName) ||
+            relativePath?.contains("Screenshots", ignoreCase = true) == true
 
     /** Queued items an automatic run would upload, including ones left "uploading" by a killed process. */
     suspend fun readyCount(): Int = withContext(Dispatchers.IO) {
@@ -502,6 +506,14 @@ class BackupEngine(
     suspend fun run(userStarted: Boolean, includeNew: Boolean, deadlineMs: Long? = null): Summary = withContext(Dispatchers.IO) {
         if (userStarted) prefs.backupPaused = false
         else if (prefs.backupPaused) return@withContext Summary(error = "Backup is paused. Open Lelvo and tap Back up now to resume.", blockedByRule = true)
+        else if (prefs.selectiveBackupRules().isQuietHour(
+                hour = java.time.LocalTime.now().hour,
+                isPlus = isPlus(),
+            )
+        ) {
+            AppLog.info("Automatic backup paused for quiet hours")
+            return@withContext Summary(error = "Paused for quiet hours.", blockedByRule = true)
+        }
         blocker()?.let { reason ->
             // A tap must say why nothing happens, or the button looks broken.
             return@withContext finish(Summary(error = reason.text, blockedByRule = true), started = false, announce = userStarted)

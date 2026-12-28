@@ -483,20 +483,22 @@ final class PhotoLibraryService: @unchecked Sendable {
 
         let included: Set<String>? = (mode == .include) ? albumMembers(albumIds) : nil
         var excluded: Set<String> = (mode == .exclude) ? albumMembers(albumIds) : []
-        if skipScreenRecordings {
-            let srCollections = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .smartAlbumVideos, options: nil)
-            srCollections.enumerateObjects { c, _, _ in
-                if c.localizedTitle?.localizedCaseInsensitiveContains("screen") == true {
+        let isPlus = PlusStore.isPlusSnapshot
+        if isPlus && skipScreenRecordings {
+            // Query all smart albums: Screen Recordings is subtype 217 (.smartAlbumScreenRecordings), NOT .smartAlbumVideos.
+            let smartAlbums = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .any, options: nil)
+            smartAlbums.enumerateObjects { c, _, _ in
+                if c.assetCollectionSubtype.rawValue == 217 || SelectiveBackupRules.isScreenRecordingFolder(c.localizedTitle) {
                     PHAsset.fetchAssets(in: c, options: memberOptions).enumerateObjects { a, _, _ in excluded.insert(a.localIdentifier) }
                 }
             }
         }
-        if Prefs.skipMessagingFolders {
+        if isPlus && Prefs.skipMessagingFolders {
             let userAlbums = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil)
             let rules = Prefs.selectiveBackupRules
             userAlbums.enumerateObjects { c, _, _ in
                 if let title = c.localizedTitle,
-                   rules.shouldSkip(isPlus: true, isScreenshot: false, isScreenRecording: false, albumOrFolderNames: [title]) {
+                   rules.shouldSkip(isPlus: isPlus, isScreenshot: false, isScreenRecording: false, albumOrFolderNames: [title]) {
                     PHAsset.fetchAssets(in: c, options: memberOptions).enumerateObjects { a, _, _ in excluded.insert(a.localIdentifier) }
                 }
             }

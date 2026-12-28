@@ -174,7 +174,9 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         details = app.lelvo.data.media.MediaDetailsReader(this)
         motion = app.lelvo.data.media.MotionVideos(this)
         search = app.lelvo.data.search.SearchService(this, store, photos)
-        backup = app.lelvo.data.backup.BackupEngine(this, store, library, scanner, uploads, storage, photos, linker, prefs, reader)
+        backup = app.lelvo.data.backup.BackupEngine(this, store, library, scanner, uploads, storage, photos, linker, prefs, reader) {
+            plus.isPlus.value
+        }
         backup.onUploaded = { multiCopy.triggerAutoMirrorIfNeeded() }
         search.isBackupRunning = { backup.isRunning }
         search.pendingLockedIds = { lockedFolder.pendingLocalIds.value }

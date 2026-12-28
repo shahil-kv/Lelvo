@@ -15,8 +15,24 @@ class SelectiveBackupRulesTest {
         assertTrue(rules.shouldSkip(isPlus = true, isScreenshot = true, isScreenRecording = false, albumOrFolderNames = emptyList()))
         assertTrue(rules.shouldSkip(isPlus = true, isScreenshot = false, isScreenRecording = true, albumOrFolderNames = emptyList()))
         assertTrue(rules.shouldSkip(isPlus = true, isScreenshot = false, isScreenRecording = false, albumOrFolderNames = listOf("WhatsApp Images")))
+        assertTrue(rules.shouldSkip(isPlus = true, isScreenshot = false, isScreenRecording = false, albumOrFolderNames = listOf("Instagram")))
+        assertTrue(rules.shouldSkip(isPlus = true, isScreenshot = false, isScreenRecording = false, albumOrFolderNames = listOf("LINE Photos")))
+        assertTrue(rules.shouldSkip(isPlus = true, isScreenshot = false, isScreenRecording = false, albumOrFolderNames = listOf("Signal")))
         assertFalse(rules.shouldSkip(isPlus = true, isScreenshot = false, isScreenRecording = false, albumOrFolderNames = listOf("Camera", "Goa")))
+        // Whole-word matching avoids false positives on everyday album names containing "line".
+        assertFalse(rules.shouldSkip(isPlus = true, isScreenshot = false, isScreenRecording = false, albumOrFolderNames = listOf("NYC Skyline", "Timeline", "Airlines")))
         assertFalse(rules.shouldSkip(isPlus = false, isScreenshot = true, isScreenRecording = true, albumOrFolderNames = listOf("WhatsApp Images")))
+    }
+
+    @Test
+    fun screenRecordingFolderMatchesOemVariantsWithoutFalsePositives() {
+        assertTrue(SelectiveBackupRules.isScreenRecordingFolder("Screen Recordings"))
+        assertTrue(SelectiveBackupRules.isScreenRecordingFolder("DCIM/ScreenRecorder"))
+        assertTrue(SelectiveBackupRules.isScreenRecordingFolder("Movies/Screen_Recordings"))
+        assertTrue(SelectiveBackupRules.isScreenRecordingFolder("Screen Capture"))
+        assertFalse(SelectiveBackupRules.isScreenRecordingFolder("Screenshots"))
+        assertFalse(SelectiveBackupRules.isScreenRecordingFolder("Green Screen"))
+        assertFalse(SelectiveBackupRules.isScreenRecordingFolder("Camera"))
     }
 
     @Test
@@ -34,5 +50,8 @@ class SelectiveBackupRulesTest {
         assertTrue(daytime.isQuietHour(16, isPlus = true))
         assertFalse(daytime.isQuietHour(17, isPlus = true))
         assertFalse(daytime.isQuietHour(8, isPlus = true))
+
+        val equal = SelectiveBackupRules(quietHoursEnabled = true, quietStartHour = 10, quietEndHour = 10)
+        assertFalse(equal.isQuietHour(10, isPlus = true))
     }
 }

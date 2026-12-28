@@ -914,6 +914,13 @@ final class BackupEngine: @unchecked Sendable {
         } else if Prefs.backupPaused {
             summary.error = "Backup is paused. Open Lelvo and tap Back up now to resume."
             return summary
+        } else if Prefs.selectiveBackupRules.isQuietHour(
+            hour: Calendar.current.component(.hour, from: Date()),
+            isPlus: PlusStore.isPlusSnapshot
+        ) {
+            appLog("Automatic backup paused for quiet hours")
+            summary.error = "Paused for quiet hours."
+            return summary
         }
         if DemoMode.isActive {
             guard userStarted else { return summary }

@@ -1403,40 +1403,50 @@ struct BackupOptionsView: View {
                 Text("Applies to both automatic backup and Back up now. Choose Photos only to skip videos.")
             }
 
-            Section {
-                Toggle("Skip screen recordings", isOn: Binding(
-                    get: { skipScreenRecordings },
-                    set: { on in
-                        if on && !plus.isPlus { showPlusPaywall = true } else { skipScreenRecordings = on }
+            if PlusStore.offered {
+                Section {
+                    Toggle("Skip screen recordings", isOn: Binding(
+                        get: { skipScreenRecordings },
+                        set: { on in
+                            Haptics.selection()
+                            if on && !plus.isPlus { showPlusPaywall = true } else { skipScreenRecordings = on }
+                        }
+                    ))
+                    Toggle("Skip messaging folders", isOn: Binding(
+                        get: { skipMessagingFolders },
+                        set: { on in
+                            Haptics.selection()
+                            if on && !plus.isPlus { showPlusPaywall = true } else { skipMessagingFolders = on }
+                        }
+                    ))
+                    Toggle("Quiet hours", isOn: Binding(
+                        get: { quietHoursEnabled },
+                        set: { on in
+                            Haptics.selection()
+                            if on && !plus.isPlus { showPlusPaywall = true } else { quietHoursEnabled = on }
+                        }
+                    ))
+                    if quietHoursEnabled {
+                        Picker("Pause from", selection: $quietHoursStartHour) {
+                            ForEach(0..<24, id: \.self) { h in Text(String(format: "%02d:00", h)).tag(h) }
+                        }
+                        Picker("Resume at", selection: $quietHoursEndHour) {
+                            ForEach(0..<24, id: \.self) { h in Text(String(format: "%02d:00", h)).tag(h) }
+                        }
+                        if quietHoursStartHour == quietHoursEndHour {
+                            Text("Choose different pause and resume hours for quiet hours to take effect.")
+                                .font(.caption)
+                                .foregroundStyle(DS.ColorToken.attention)
+                        }
                     }
-                ))
-                Toggle("Skip messaging folders", isOn: Binding(
-                    get: { skipMessagingFolders },
-                    set: { on in
-                        if on && !plus.isPlus { showPlusPaywall = true } else { skipMessagingFolders = on }
+                } header: {
+                    HStack(spacing: 6) {
+                        Text("Selective rules & quiet hours")
+                        if !plus.isPlus { PlusBadge() }
                     }
-                ))
-                Toggle("Quiet hours", isOn: Binding(
-                    get: { quietHoursEnabled },
-                    set: { on in
-                        if on && !plus.isPlus { showPlusPaywall = true } else { quietHoursEnabled = on }
-                    }
-                ))
-                if quietHoursEnabled {
-                    Picker("Pause from", selection: $quietHoursStartHour) {
-                        ForEach(0..<24, id: \.self) { h in Text(String(format: "%02d:00", h)).tag(h) }
-                    }
-                    Picker("Resume at", selection: $quietHoursEndHour) {
-                        ForEach(0..<24, id: \.self) { h in Text(String(format: "%02d:00", h)).tag(h) }
-                    }
+                } footer: {
+                    Text("Skip WhatsApp, Telegram, Instagram, or screen recordings automatically, or pause automatic uploads during quiet hours. Manual backups always run.")
                 }
-            } header: {
-                HStack(spacing: 6) {
-                    Text("Selective rules & quiet hours")
-                    if !plus.isPlus { PlusBadge() }
-                }
-            } footer: {
-                Text("Skip WhatsApp, Telegram, or screen recordings automatically, or pause background uploads during quiet hours.")
             }
 
             #if os(iOS)

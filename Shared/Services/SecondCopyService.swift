@@ -148,6 +148,15 @@ final class SecondCopyService: @unchecked Sendable {
             return
         }
         guard !DemoMode.isActive, env.isConfigured else { return }
+        if PlusStore.offered && !PlusStore.isPlusSnapshot {
+            let drive = Prefs.secondCopyVolume ?? "your folder"
+            await publish {
+                $0.folderName = $0.folderName ?? drive
+                $0.phase = .paused
+                $0.message = "Renew Lelvo Plus to keep syncing new photos. Files already in \(drive) stay untouched."
+            }
+            return
+        }
         guard let folder = resolve(bookmark) else {
             let drive = Prefs.secondCopyVolume ?? "the drive"
             await publish { $0.phase = .paused; $0.message = "Paused. Connect \(drive) to continue." }
