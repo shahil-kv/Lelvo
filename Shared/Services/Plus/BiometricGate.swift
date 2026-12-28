@@ -1,42 +1,96 @@
+import Foundation
 import LocalAuthentication
+import os
 
-/// Face ID / Touch ID / Optic ID, or device passcode. Used for Locked folder.
+/// Face ID / Touch ID / Optic ID, or device passcode. Used for App Lock and Locked Folder.
+/// Caches `canEvaluate` and `biometryTitle` so SwiftUI `body` renders never block the main thread on `coreauthd` XPC.
 enum BiometricGate {
     enum Failure: LocalizedError {
         case unavailable, cancelled, failed
         var errorDescription: String? {
             switch self {
-            case .unavailable: return "This device can't use Face ID, Touch ID or a passcode for Locked folder."
+            case .unavailable: return "This device can't use Face ID, Touch ID or a passcode."
             case .cancelled: return nil
             case .failed: return "Couldn't unlock. Try again."
             }
         }
     }
 
-    /// True when biometrics or device passcode can unlock Locked folder.
-    static var canEvaluate: Bool {
-        var error: NSError?
-        return LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: &error)
+    private struct Cache {
+        var loaded = false
+        var canEvaluate = false
+        var biometryTitle = "Passcode"
+        var authenticatingCount = 0
     }
 
-    /// Short label for the unlock button ("Face ID", "Touch ID", "Optic ID", or "Passcode").
+    private static let state = OSAllocatedUnfairLock(initialState: Cache())
+
+    /// True while a system Face ID / Touch ID / passcode prompt is actively on screen.
+    /// Prevents `willResignActive` fired by Apple's own Face ID sheet from falsely re-locking App Lock.
+    static var isAuthenticating: Bool {
+        state.withLock { $0.authenticatingCount > 0 }
+    }
+
+    /// True when biometrics or device passcode can unlock. Fast cached read; call `refreshCapabilities()` on foreground.
+    static var canEvaluate: Bool {
+        ensureLoaded()
+        return state.withLock { $0.canEvaluate }
+    }
+
+    /// Short label for the unlock button ("Face ID", "Touch ID", "Optic ID", or "Passcode"). Fast cached read.
     static var biometryTitle: String {
-        let context = LAContext()
-        _ = context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
-        switch context.biometryType {
-        case .faceID: return "Face ID"
-        case .touchID: return "Touch ID"
-        case .opticID: return "Optic ID"
-        case .none: return "Passcode"
-        @unknown default: return "Passcode"
+        ensureLoaded()
+        return state.withLock { $0.biometryTitle }
+    }
+
+    /// Refreshes cached biometry availability off the main thread (call when returning to foreground).
+    static func refreshCapabilities() {
+        Task.detached(priority: .utility) {
+            let (canEval, title) = probeCapabilities()
+            state.withLock {
+                $0.loaded = true
+                $0.canEvaluate = canEval
+                $0.biometryTitle = title
+            }
         }
     }
 
-    static func unlock(reason: String = "Unlock Locked folder") async throws {
+    private static func ensureLoaded() {
+        let already = state.withLock { $0.loaded }
+        guard !already else { return }
+        let (canEval, title) = probeCapabilities()
+        state.withLock {
+            $0.loaded = true
+            $0.canEvaluate = canEval
+            $0.biometryTitle = title
+        }
+    }
+
+    private static func probeCapabilities() -> (Bool, String) {
+        let context = LAContext()
+        var error: NSError?
+        let canEval = context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error)
+        let title: String
+        switch context.biometryType {
+        case .faceID: title = "Face ID"
+        case .touchID: title = "Touch ID"
+        case .opticID: title = "Optic ID"
+        case .none: title = "Passcode"
+        @unknown default: title = "Passcode"
+        }
+        return (canEval, title)
+    }
+
+    static func unlock(reason: String = "Unlock Locked Folder") async throws {
+        state.withLock { $0.authenticatingCount += 1 }
+        defer {
+            state.withLock { $0.authenticatingCount = max(0, $0.authenticatingCount - 1) }
+        }
         let context = LAContext()
         context.localizedCancelTitle = "Cancel"
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+            state.withLock { $0.loaded = true; $0.canEvaluate = false }
             throw Failure.unavailable
         }
         do {

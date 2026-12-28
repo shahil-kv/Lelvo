@@ -122,7 +122,7 @@ struct SettingsView: View {
                         }
                         if PlusStore.offered && PlusReleaseFlags.lockedFolder {
                             NavigationLink { LockedFolderSettingsView() } label: {
-                                ToolLabel("Locked Folder", symbol: "lock.rectangle.stack", tint: DS.ColorToken.brand)
+                                ToolLabel("App Lock & Locked Folder", symbol: "lock.rectangle.stack", tint: DS.ColorToken.brand)
                             }
                         }
                     }

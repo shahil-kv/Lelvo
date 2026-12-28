@@ -11,6 +11,7 @@ struct LockedFolderGate<Content: View>: View {
     @State private var unlocking = false
     /// Avoid double Face ID prompts if the view reappears while a prompt is up (Apple Photos Hidden auto-prompt).
     @State private var didAutoPrompt = false
+    @State private var unlockTask: Task<Void, Never>?
     @ViewBuilder var unlocked: () -> Content
 
     /// Expiration Promise: if the user already has a Locked Folder or locked items, they can ALWAYS
@@ -43,24 +44,27 @@ struct LockedFolderGate<Content: View>: View {
         .sheet(isPresented: $showPaywall) { PlusPaywallView(context: .lockedFolder) }
         // Google Photos: leaving Locked Folder re-locks so the next open needs Face ID again.
         .onDisappear {
+            unlockTask?.cancel()
+            unlockTask = nil
             locked.lockSession()
             didAutoPrompt = false
         }
-        .task(id: autoPromptKey) {
-            // Apple Photos Hidden: open the folder → Face ID comes up on its own.
-            guard canAccessExistingVault, (locked.isSetUp || locked.count > 0), !locked.unlockedThisSession, !didAutoPrompt, BiometricGate.canEvaluate else { return }
+        .onAppear {
+            // Trigger Face ID once immediately on entry without cancelling it if background sync updates `isSetUp`.
+            guard canAccessExistingVault,
+                  (locked.isSetUp || locked.count > 0),
+                  !locked.unlockedThisSession,
+                  !didAutoPrompt,
+                  !unlocking,
+                  BiometricGate.canEvaluate else { return }
             didAutoPrompt = true
-            await unlock()
+            unlockTask = Task { await unlock() }
         }
-        .task(id: canAccessExistingVault) {
-            // Second device: pull MetaLog lock notes so iPhone/Android membership shows here.
-            guard canAccessExistingVault else { return }
+        .task(id: locked.unlockedThisSession) {
+            // Sync remote MetaLog lock notes after unlock so network I/O never slows down or interrupts Face ID.
+            guard canAccessExistingVault, locked.unlockedThisSession else { return }
             await locked.syncFromChannel()
         }
-    }
-
-    private var autoPromptKey: String {
-        "\(plus.isPlus)-\(locked.isSetUp)-\(locked.unlockedThisSession)"
     }
 
     private var lockedOutPlus: some View {
@@ -212,16 +216,6 @@ struct LockedFolderSettingsView: View {
     var body: some View {
         Form {
             Section {
-                Picker("Auto-lock", selection: $autoLockMs) {
-                    ForEach(LockedFolderPolicy.autoLockOptionsMs, id: \.self) { ms in
-                        Text(LockedFolderPolicy.autoLockLabel(ms: ms)).tag(ms)
-                    }
-                }
-            } footer: {
-                Text("After Lelvo has been in the background this long, Locked Folder needs \(BiometricGate.biometryTitle) again. The app switcher always blurs Locked Folder while it’s open, even before auto-lock.")
-            }
-
-            Section {
                 Toggle(isOn: Binding(
                     get: { appLockEnabled },
                     set: { enabled in
@@ -259,25 +253,15 @@ struct LockedFolderSettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(DS.ColorToken.destructive)
                 }
-                Toggle(isOn: Binding(
-                    get: { hideLockedFolderEntry },
-                    set: { enabled in
-                        if enabled && !plus.isPlus {
-                            showPaywall = true
-                        } else {
-                            hideLockedFolderEntry = enabled
-                        }
-                    }
-                )) {
-                    HStack(spacing: 8) {
-                        Text(hideLocationTitle)
-                        if !plus.isPlus { PlusBadge() }
+                Picker("Auto-lock", selection: $autoLockMs) {
+                    ForEach(LockedFolderPolicy.autoLockOptionsMs, id: \.self) { ms in
+                        Text(LockedFolderPolicy.autoLockLabel(ms: ms)).tag(ms)
                     }
                 }
             } header: {
-                Text("Privacy")
+                Text("App Lock")
             } footer: {
-                Text("When hidden, Locked Folder stays reachable from Settings. Existing locked items remain viewable and exportable even if Plus ends.")
+                Text("Locks Lelvo and blurs the app switcher after this time in the background. Applies to both App Lock and an open Locked Folder.")
             }
 
             Section {
@@ -294,14 +278,29 @@ struct LockedFolderSettingsView: View {
                     }
                 }
                 #endif
+                Toggle(isOn: Binding(
+                    get: { hideLockedFolderEntry },
+                    set: { enabled in
+                        if enabled && !plus.isPlus {
+                            showPaywall = true
+                        } else {
+                            hideLockedFolderEntry = enabled
+                        }
+                    }
+                )) {
+                    HStack(spacing: 8) {
+                        Text(hideLocationTitle)
+                        if !plus.isPlus { PlusBadge() }
+                    }
+                }
                 LabeledContent("Unlock with", value: BiometricGate.biometryTitle)
+            } header: {
+                Text("Locked Folder")
             } footer: {
-                Text(AppEnvironment.shared.usesTelegram
-                     ? "Locked membership syncs through \(StorageWords.current.yourLibrary) as a small note (like favorites), so every Lelvo device agrees. Photo files are never moved or deleted. Sharing and deleting are blocked inside Locked Folder. Opening the channel in Telegram can still list files unless the library is end-to-end encrypted."
-                     : "Locked membership syncs through \(StorageWords.current.yourLibrary) as an encrypted note (like favorites), so every Lelvo device agrees. Photo files are never moved or deleted. Sharing and deleting are blocked inside Locked Folder.")
+                Text("Keeps chosen photos hidden from timeline, search, and exports, synced encrypted across your devices. When hidden, Locked Folder stays reachable here. Existing locked items remain viewable even if Plus ends.")
             }
         }
-        .navigationTitle("Locked Folder")
+        .navigationTitle("App Lock & Locked Folder")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
