@@ -6,11 +6,11 @@ import os
 /// Caches `canEvaluate` and `biometryTitle` so SwiftUI `body` renders never block the main thread on `coreauthd` XPC.
 enum BiometricGate {
     enum Failure: LocalizedError {
-        case unavailable, cancelled, failed
+        case unavailable, cancelled, interrupted, failed
         var errorDescription: String? {
             switch self {
             case .unavailable: return "This device can't use Face ID, Touch ID or a passcode."
-            case .cancelled: return nil
+            case .cancelled, .interrupted: return nil
             case .failed: return "Couldn't unlock. Try again."
             }
         }
@@ -88,18 +88,29 @@ enum BiometricGate {
         }
         let context = LAContext()
         context.localizedCancelTitle = "Cancel"
+        #if os(iOS)
+        context.localizedFallbackTitle = "Use Passcode"
+        #else
+        context.localizedFallbackTitle = "Use Password"
+        #endif
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
             state.withLock { $0.loaded = true; $0.canEvaluate = false }
             throw Failure.unavailable
         }
         do {
+            // `.deviceOwnerAuthentication` tries Face ID / Touch ID first and automatically falls back
+            // to the device passcode after failed attempts or biometric lockout.
             let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
             if !ok { throw Failure.failed }
         } catch let err as LAError {
             switch err.code {
-            case .userCancel, .appCancel, .systemCancel: throw Failure.cancelled
-            default: throw Failure.failed
+            case .userCancel:
+                throw Failure.cancelled
+            case .appCancel, .systemCancel:
+                throw Failure.interrupted
+            default:
+                throw Failure.failed
             }
         }
     }

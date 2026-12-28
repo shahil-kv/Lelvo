@@ -156,7 +156,7 @@ struct LockedFolderGate<Content: View>: View {
             locked.markSetUp()
             locked.markSessionUnlocked()
             Haptics.success()
-        } catch BiometricGate.Failure.cancelled {
+        } catch BiometricGate.Failure.cancelled, BiometricGate.Failure.interrupted {
             // quiet — user can tap Set up again
         } catch {
             authError = (error as? LocalizedError)?.errorDescription ?? "Couldn't set up Locked folder. Try again."
@@ -173,7 +173,7 @@ struct LockedFolderGate<Content: View>: View {
             try await BiometricGate.unlock()
             locked.markSessionUnlocked()
             Haptics.success()
-        } catch BiometricGate.Failure.cancelled {
+        } catch BiometricGate.Failure.cancelled, BiometricGate.Failure.interrupted {
             // quiet — Unlock button remains
         } catch {
             authError = (error as? LocalizedError)?.errorDescription ?? "Couldn't unlock. Try again."
@@ -230,8 +230,8 @@ struct LockedFolderSettingsView: View {
                                     try await BiometricGate.unlock(reason: "Turn on App Lock")
                                     appLockEnabled = true
                                     Haptics.success()
-                                } catch BiometricGate.Failure.cancelled {
-                                    // Keep toggle off when cancelled.
+                                } catch BiometricGate.Failure.cancelled, BiometricGate.Failure.interrupted {
+                                    // Keep toggle off when cancelled or interrupted.
                                 } catch {
                                     appLockError = (error as? LocalizedError)?.errorDescription ?? "Set a passcode in Settings first."
                                     Haptics.error()

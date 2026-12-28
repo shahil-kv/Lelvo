@@ -339,6 +339,28 @@ import Testing
         #expect(rig.server.files[second.folderId]?.parents == [root])
     }
 
+    @Test func librariesWithHeaderCopyReportsValidEncryptedInlineHeader() async throws {
+        let rig = Rig()
+        let staging = FileManager.default.temporaryDirectory
+        let lib = try await DriveProvider.createLibrary(rig.client, title: "FastList", staging: staging)
+        // Before writeHeader, the folder has no inline header copy yet.
+        let before = try await DriveProvider.librariesWithHeaderCopy(rig.client)
+        #expect(before.count == 1)
+        #expect(before.first?.library == lib)
+        #expect(before.first?.hasValidEncryptedHeader == false)
+
+        // After writeHeader with a real encrypted header, discovery validates it in a single request.
+        let (header, _, _) = try LibraryHeader.newLibrary(passphrase: "correct horse battery staple")
+        let lines = header.messageText.split(whereSeparator: \.isNewline).map(String.init)
+        let p = DriveProvider(client: rig.client, folderId: lib.folderId, sessions: rig.sessions, hadItems: { true }, forgetSignIn: {})
+        try await p.writeHeader(lines, staging: staging)
+
+        let after = try await DriveProvider.librariesWithHeaderCopy(rig.client)
+        #expect(after.count == 1)
+        #expect(after.first?.library == lib)
+        #expect(after.first?.hasValidEncryptedHeader == true)
+    }
+
     @Test func libraryInTrashIsNeverWrittenOrReadAsEmpty() async throws {
         let rig = Rig()
         let staging = FileManager.default.temporaryDirectory

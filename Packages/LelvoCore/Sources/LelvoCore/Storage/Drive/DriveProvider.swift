@@ -67,9 +67,24 @@ public actor DriveProvider: StorageProvider {
 
     /// Every library this app made, oldest first, wherever the user moved them and whatever they are called now.
     public static func libraries(_ client: DriveClient) async throws -> [Library] {
+        try await librariesWithHeaderCopy(client).map(\.library)
+    }
+
+    /// Every library folder plus whether its `appProperties` already carries a valid encrypted header copy.
+    /// Lets discovery verify modern Drive libraries in a single Drive API request instead of 2+ per folder.
+    public static func librariesWithHeaderCopy(_ client: DriveClient) async throws -> [(library: Library, hasValidEncryptedHeader: Bool)] {
         try await client.tagged(DriveFormat.Tag.kind, DriveFormat.Tag.library).compactMap { f in
             guard let id = DriveFormat.libraryId(appProperties: f.appProperties) else { return nil }
-            return Library(folderId: f.id, libraryId: id, title: f.name)
+            let copyLines = DriveFormat.HeaderCopy.lines(f.appProperties)
+            let validCopy: Bool
+            if !copyLines.isEmpty,
+               case .found(let h) = LibraryHeader.parseResult(copyLines.joined(separator: "\n")),
+               h.encrypted {
+                validCopy = true
+            } else {
+                validCopy = false
+            }
+            return (Library(folderId: f.id, libraryId: id, title: f.name), validCopy)
         }
     }
 

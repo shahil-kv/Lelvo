@@ -89,6 +89,9 @@ final class LibraryService: @unchecked Sendable {
     private let store: LibraryStore
     private let lock = NSLock()
     private var cachedKeys: E2EKeys?
+    /// Last discovered library choices in memory so reopening Settings → Libraries renders immediately.
+    private var cachedChoicesByProvider: [Bool: [ChannelChoice]] = [:]
+    private var cachedCurrentTitle: String?
 
     init(td: TDService, store: LibraryStore) {
         self.td = td
@@ -197,7 +200,11 @@ final class LibraryService: @unchecked Sendable {
         UserDefaults.standard.removeObject(forKey: Self.duplicatesKey) // ids of the old library's channel
         UserDefaults.standard.removeObject(forKey: Self.keysChatKey)
         KeychainStore.set(nil as Data?, for: .e2eMasterKey)
-        lock.withLock { cachedKeys = nil }
+        lock.withLock {
+            cachedKeys = nil
+            cachedChoicesByProvider.removeAll()
+            cachedCurrentTitle = nil
+        }
         Task { @MainActor in
             RestoreActivity.shared.reset()
             MultiCopyService.shared.reloadForCurrentLibrary()
@@ -215,25 +222,80 @@ final class LibraryService: @unchecked Sendable {
         var drive: DriveProvider.Library?
     }
 
+    /// Immediately available library choices (cached from last discovery, or at least the currently open library)
+    /// so Settings → Libraries renders with zero spinner delay while refreshing in the background.
+    func cachedChoices(usesTelegram: Bool) -> [ChannelChoice] {
+        let (cached, currentTitle) = lock.withLock {
+            (cachedChoicesByProvider[usesTelegram], cachedCurrentTitle)
+        }
+        if let cached, !cached.isEmpty { return cached }
+        switch location {
+        case .telegram(let chatId)? where usesTelegram:
+            return [ChannelChoice(id: chatId, title: currentTitle ?? Self.titleDefault, isLibrary: true, encrypted: isEncrypted)]
+        case .drive(let folderId, let libraryId)? where !usesTelegram:
+            let lib = DriveProvider.Library(folderId: folderId, libraryId: libraryId, title: currentTitle ?? Self.titleDefault)
+            return [ChannelChoice(id: 1, title: lib.title, isLibrary: true, encrypted: true, drive: lib)]
+        default:
+            return []
+        }
+    }
+
     /// Drive libraries with a readable header, as choices for the library step. A tagged folder without a header (setup
     /// stopped half-way) isn't offered; it is never deleted.
+    /// Uses the inline verified header copy from `appProperties` (1 Drive API request total) and falls back to parallel
+    /// `library.cg` reads only for legacy folders that predate the `appProperties` copy.
     func driveChoices() async throws -> [ChannelChoice] {
-        var out: [ChannelChoice] = []
-        for (i, lib) in try await driveLibraries().enumerated() {
-            guard (try await readDriveHeader(lib)) != nil else { continue }
-            out.append(ChannelChoice(id: Int64(i + 1), title: lib.title, isLibrary: true, encrypted: true, drive: lib))
+        let started = Date()
+        guard let client = AppEnvironment.shared.driveClient() else { throw StorageError.authExpired }
+        let entries = try await DriveProvider.librariesWithHeaderCopy(client)
+
+        var validByIndex: [Int: DriveProvider.Library] = [:]
+        var needsHeaderCheck: [(Int, DriveProvider.Library)] = []
+        for (i, entry) in entries.enumerated() {
+            if entry.hasValidEncryptedHeader {
+                validByIndex[i] = entry.library
+            } else {
+                needsHeaderCheck.append((i, entry.library))
+            }
         }
+
+        if !needsHeaderCheck.isEmpty {
+            try await withThrowingTaskGroup(of: (Int, DriveProvider.Library?).self) { group in
+                for (i, lib) in needsHeaderCheck {
+                    group.addTask { [self] in
+                        let ok = (try await self.readDriveHeader(lib)) != nil
+                        return (i, ok ? lib : nil)
+                    }
+                }
+                for try await (i, lib) in group {
+                    if let lib { validByIndex[i] = lib }
+                }
+            }
+        }
+
+        let out = validByIndex.keys.sorted().compactMap { i -> ChannelChoice? in
+            guard let lib = validByIndex[i] else { return nil }
+            return ChannelChoice(id: Int64(i + 1), title: lib.title, isLibrary: true, encrypted: true, drive: lib)
+        }
+        lock.withLock { cachedChoicesByProvider[false] = out }
+        appLog(String(format: "Drive discovery: found %d library(s) (%d inline, %d verified) in %.2f s",
+                      out.count, entries.count - needsHeaderCheck.count, needsHeaderCheck.count, Date().timeIntervalSince(started)))
         return out
     }
 
     /// The library channel's current name in Telegram.
     func title() async -> String {
+        let resolved: String
         if case .drive? = location {
             // The folder's name as it is now in Drive: the user may have renamed it.
-            return (try? await AppEnvironment.shared.storage?.title()) ?? Self.titleDefault
+            resolved = (try? await AppEnvironment.shared.storage?.title()) ?? Self.titleDefault
+        } else if let chatId, let chat = try? await td.chat(chatId) {
+            resolved = LibraryNames.plain(chat.title)
+        } else {
+            resolved = Self.titleDefault
         }
-        guard let chatId, let chat = try? await td.chat(chatId) else { return Self.titleDefault }
-        return LibraryNames.plain(chat.title)
+        lock.withLock { cachedCurrentTitle = resolved }
+        return resolved
     }
 
     /// Renames the current library (Telegram channel or Drive folder). Libraries are recognised by header/tag, never name.
@@ -264,24 +326,54 @@ final class LibraryService: @unchecked Sendable {
         let api = try td.api()
         var seen = Set<Int64>()
 
+        // Seed the currently open library's header locally so discovery doesn't re-fetch it over the network.
+        var knownHeaders: [Int64: LibraryHeader] = [:]
+        if let currentId = chatId, let currentHeader = header {
+            knownHeaders[currentId] = currentHeader
+        }
+
         func inspect(_ chatIds: [Int64], inlineHeaders: [Int64: LibraryHeader] = [:]) async throws -> [ChannelChoice] {
+            var uniqueIds: [Int64] = []
+            for id in chatIds where seen.insert(id).inserted {
+                uniqueIds.append(id)
+            }
+            guard !uniqueIds.isEmpty else { return [] }
+            let mergedHeaders = knownHeaders.merging(inlineHeaders) { _, new in new }
+
+            // Inspect up to 6 chats concurrently so TDLib's local cache and header reads finish in parallel
+            // without overwhelming TDLib or Telegram pacing.
             var found: [ChannelChoice] = []
-            for id in chatIds {
-                try Task.checkCancellation()
-                guard seen.insert(id).inserted else { continue }
-                guard let chat = try? await td.chat(id), case .chatTypeSupergroup(let sg) = chat.type, sg.isChannel,
-                      let group = try? await api.getSupergroup(supergroupId: sg.supergroupId) else { continue }
-                switch group.status {
-                case .chatMemberStatusCreator, .chatMemberStatusAdministrator: break
-                default: continue
+            let maxConcurrent = 6
+            try await withThrowingTaskGroup(of: ChannelChoice?.self) { group in
+                var nextIndex = 0
+                func enqueueNext() {
+                    guard nextIndex < uniqueIds.count else { return }
+                    let id = uniqueIds[nextIndex]
+                    nextIndex += 1
+                    group.addTask { [self] in
+                        try Task.checkCancellation()
+                        guard let chat = try? await self.td.chat(id),
+                              case .chatTypeSupergroup(let sg) = chat.type, sg.isChannel,
+                              let groupInfo = try? await api.getSupergroup(supergroupId: sg.supergroupId) else { return nil }
+                        switch groupInfo.status {
+                        case .chatMemberStatusCreator, .chatMemberStatusAdministrator: break
+                        default: return nil
+                        }
+                        let header: LibraryHeader?
+                        if let inline = mergedHeaders[id] {
+                            header = inline
+                        } else {
+                            header = await self.readHeader(chatId: id)
+                        }
+                        return ChannelChoice(id: id, title: LibraryNames.plain(chat.title),
+                                             isLibrary: header != nil, encrypted: header?.encrypted == true)
+                    }
                 }
-                let header: LibraryHeader?
-                if let inline = inlineHeaders[id] {
-                    header = inline
-                } else {
-                    header = await readHeader(chatId: id)
+                for _ in 0..<min(maxConcurrent, uniqueIds.count) { enqueueNext() }
+                for try await choice in group {
+                    if let choice { found.append(choice) }
+                    enqueueNext()
                 }
-                found.append(ChannelChoice(id: id, title: LibraryNames.plain(chat.title), isLibrary: header != nil, encrypted: header?.encrypted == true))
             }
             return found
         }
@@ -299,12 +391,16 @@ final class LibraryService: @unchecked Sendable {
                     inlineHeaders[msg.chatId] = h
                 }
             }
-            let matches = try await inspect(found.messages.map(\.chatId), inlineHeaders: inlineHeaders)
+            var fastIds = found.messages.map(\.chatId)
+            if let currentId = chatId { fastIds.append(currentId) }
+            let matches = try await inspect(fastIds, inlineHeaders: inlineHeaders)
             out.append(contentsOf: matches)
             if out.contains(where: \.isLibrary) {
+                let sorted = out.sorted { ($0.isLibrary ? 0 : 1, $0.title) < ($1.isLibrary ? 0 : 1, $1.title) }
+                lock.withLock { cachedChoicesByProvider[true] = sorted }
                 appLog(String(format: "Library discovery: hashtag fast path found %d library(s) in %.2f s",
-                              out.filter(\.isLibrary).count, Date().timeIntervalSince(started)))
-                return out.sorted { ($0.isLibrary ? 0 : 1, $0.title) < ($1.isLibrary ? 0 : 1, $1.title) }
+                              sorted.filter(\.isLibrary).count, Date().timeIntervalSince(started)))
+                return sorted
             }
         }
 
@@ -327,10 +423,13 @@ final class LibraryService: @unchecked Sendable {
         if let archived = try? await api.getChats(chatList: .chatListArchive, limit: 100) {
             fallbackIds.append(contentsOf: archived.chatIds)
         }
+        if let currentId = chatId { fallbackIds.insert(currentId, at: 0) }
         out.append(contentsOf: try await inspect(fallbackIds))
+        let sorted = out.sorted { ($0.isLibrary ? 0 : 1, $0.title) < ($1.isLibrary ? 0 : 1, $1.title) }
+        lock.withLock { cachedChoicesByProvider[true] = sorted }
         appLog(String(format: "Library discovery: fallback inspected %d chat(s), found %d library(s) in %.2f s",
-                      fallbackIds.count, out.filter(\.isLibrary).count, Date().timeIntervalSince(started)))
-        return out.sorted { ($0.isLibrary ? 0 : 1, $0.title) < ($1.isLibrary ? 0 : 1, $1.title) }
+                      fallbackIds.count, sorted.filter(\.isLibrary).count, Date().timeIntervalSince(started)))
+        return sorted
     }
 
     /// Creates a private channel with the format-1 header (pinned message + description).

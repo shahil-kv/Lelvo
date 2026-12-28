@@ -776,6 +776,15 @@ struct LibrarySettingsView: View {
                                 }
                             }
                     }
+                    if loading && !libraries.isEmpty {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Checking for other libraries…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.top, 2)
+                    }
                 }
                 Button { rescan() } label: {
                     Label("Re-scan the current library from \(StorageWords.current.name)", systemImage: "arrow.triangle.2.circlepath")
@@ -965,6 +974,10 @@ struct LibrarySettingsView: View {
             loadError = nil
             loading = false
             return
+        }
+        // Show cached libraries (or at least the open library) immediately while refreshing from the cloud.
+        if channels.isEmpty {
+            channels = env.library.cachedChoices(usesTelegram: env.usesTelegram)
         }
         loading = true
         loadError = nil

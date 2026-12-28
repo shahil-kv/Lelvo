@@ -7,11 +7,122 @@ import AppKit
 #endif
 
 #if os(iOS)
-/// Dedicated top-level iOS window (`alert + 1`) for App Lock and app-switcher privacy blur.
-/// A SwiftUI `.overlay` on `WindowGroup` sits *underneath* `.sheet` (like Settings) and `.fullScreenCover`;
-/// a top-level `UIWindow` covers the entire app instantaneously, including every open sheet and modal.
+/// Pure UIKit view controller backing the top-level App Lock & app-switcher privacy window.
+/// Using UIKit directly (instead of `UIHostingController` + `@Published`) guarantees synchronous
+/// rendering inside `willResignActive` / `didEnterBackground`, before iOS captures the app-switcher snapshot.
 @MainActor
-final class IOSPrivacyWindowController: ObservableObject {
+private final class PrivacyShieldViewController: UIViewController {
+    var onUnlockTap: (() -> Void)?
+
+    private let backingView = UIView()
+    private let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterial))
+    private let iconView = UIImageView()
+    private let titleLabel = UILabel()
+    private let unlockButton = UIButton(type: .system)
+    private let hintLabel = UILabel()
+    private let stack = UIStackView()
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+
+        // Translucent solid backing behind thick blur ensures high-contrast sheets (like Settings)
+        // stay completely unreadable in the iOS app-switcher snapshot in both light and dark modes.
+        backingView.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.55)
+        backingView.frame = view.bounds
+        backingView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(backingView)
+
+        blurView.frame = view.bounds
+        blurView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(blurView)
+
+        let symbolConfig = UIImage.SymbolConfiguration(pointSize: 40, weight: .semibold)
+        iconView.image = UIImage(systemName: "lock.fill", withConfiguration: symbolConfig)
+        iconView.contentMode = .scaleAspectFit
+        iconView.tintColor = .secondaryLabel
+
+        titleLabel.font = UIFont.preferredFont(forTextStyle: .title3)
+        titleLabel.adjustsFontForContentSizeCategory = true
+        titleLabel.textAlignment = .center
+        titleLabel.numberOfLines = 0
+
+        var buttonConfig = UIButton.Configuration.filled()
+        buttonConfig.cornerStyle = .capsule
+        buttonConfig.buttonSize = .large
+        buttonConfig.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 24, bottom: 12, trailing: 24)
+        unlockButton.configuration = buttonConfig
+        unlockButton.addTarget(self, action: #selector(unlockTapped), for: .touchUpInside)
+
+        hintLabel.font = UIFont.preferredFont(forTextStyle: .footnote)
+        hintLabel.adjustsFontForContentSizeCategory = true
+        hintLabel.textAlignment = .center
+        hintLabel.numberOfLines = 0
+        hintLabel.textColor = .secondaryLabel
+
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 14
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.addArrangedSubview(iconView)
+        stack.addArrangedSubview(titleLabel)
+        stack.addArrangedSubview(unlockButton)
+        stack.addArrangedSubview(hintLabel)
+        stack.setCustomSpacing(20, after: titleLabel)
+
+        blurView.contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: blurView.contentView.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: blurView.contentView.centerYAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: blurView.contentView.safeAreaLayoutGuide.leadingAnchor, constant: 32),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: blurView.contentView.safeAreaLayoutGuide.trailingAnchor, constant: -32),
+        ])
+    }
+
+    @objc private func unlockTapped() {
+        onUnlockTap?()
+    }
+
+    func configure(mode: IOSPrivacyWindowController.Mode, unlocking: Bool, authError: String?) {
+        loadViewIfNeeded()
+        switch mode {
+        case .hidden:
+            break
+        case .switcherBlur(let isLockedFolder):
+            iconView.tintColor = .secondaryLabel
+            titleLabel.text = isLockedFolder ? "Locked Folder" : "Lelvo"
+            titleLabel.textColor = .secondaryLabel
+            unlockButton.isHidden = true
+            hintLabel.isHidden = true
+        case .appLocked:
+            iconView.tintColor = .tintColor
+            titleLabel.text = "Lelvo is locked"
+            titleLabel.textColor = .label
+            var config = unlockButton.configuration ?? .filled()
+            config.title = "Unlock with \(BiometricGate.biometryTitle)"
+            config.showsActivityIndicator = unlocking
+            unlockButton.configuration = config
+            unlockButton.isEnabled = !unlocking
+            unlockButton.isHidden = false
+            if let authError {
+                hintLabel.text = authError
+                hintLabel.textColor = .systemRed
+            } else {
+                hintLabel.text = "Your iPhone passcode also works if \(BiometricGate.biometryTitle) doesn't recognize you."
+                hintLabel.textColor = .secondaryLabel
+            }
+            hintLabel.isHidden = false
+        }
+        view.layoutIfNeeded()
+    }
+}
+
+/// Dedicated top-level iOS window (`statusBar + 1`) for App Lock and app-switcher privacy blur.
+/// - Sits above all `.sheet` (like Settings) and `.fullScreenCover` presentations.
+/// - Sits below `UIWindow.Level.alert` so iOS Face ID & Passcode prompts always present cleanly above it.
+/// - Pre-allocated in pure UIKit so showing it in `willResignActive` commits synchronously before iOS snapshots.
+@MainActor
+final class IOSPrivacyWindowController {
     static let shared = IOSPrivacyWindowController()
 
     enum Mode: Equatable {
@@ -20,15 +131,17 @@ final class IOSPrivacyWindowController: ObservableObject {
         case appLocked
     }
 
-    @Published private(set) var mode: Mode = .hidden
-    @Published private(set) var unlocking = false
-    @Published private(set) var authError: String?
+    private(set) var mode: Mode = .hidden
+    private var unlocking = false
+    private var authError: String?
 
     private var appUnlocked: Bool
     private var backgroundedAt: TimeInterval?
     private var userCancelled = false
     private var window: UIWindow?
+    private var shieldVC: PrivacyShieldViewController?
     private var observers: [NSObjectProtocol] = []
+    private var pendingPromptTask: Task<Void, Never>?
     private var started = false
 
     private init() {
@@ -46,12 +159,25 @@ final class IOSPrivacyWindowController: ObservableObject {
     func startIfNeeded() {
         guard !started else { return }
         started = true
+        // Pre-warm the pure UIKit window up front so `willResignActive` toggles `isHidden = false` in <0.1 ms.
+        ensureWindow()
+
         let nc = NotificationCenter.default
+        // Observe both UIScene (fires earliest in SwiftUI App lifecycle) and UIApplication notifications.
+        observers.append(nc.addObserver(forName: UIScene.willDeactivateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.handleWillResignActive() }
+        })
         observers.append(nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.handleWillResignActive() }
         })
+        observers.append(nc.addObserver(forName: UIScene.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.handleDidEnterBackground() }
+        })
         observers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.handleDidEnterBackground() }
+        })
+        observers.append(nc.addObserver(forName: UIScene.didActivateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.handleDidBecomeActive() }
         })
         observers.append(nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.handleDidBecomeActive() }
@@ -63,14 +189,17 @@ final class IOSPrivacyWindowController: ObservableObject {
         // Cold start with App Lock enabled: cover immediately before first frame flashes gallery.
         if needsAppUnlock {
             apply(mode: .appLocked)
-            Task { await unlockApp() }
+            scheduleAutoUnlockPrompt(delayMs: 250)
         }
     }
 
     private func handleDefaultsChanged() {
         if !appLockEnabled {
+            pendingPromptTask?.cancel()
+            pendingPromptTask = nil
             appUnlocked = true
             backgroundedAt = nil
+            userCancelled = false
             authError = nil
             if mode == .appLocked {
                 apply(mode: .hidden)
@@ -81,6 +210,8 @@ final class IOSPrivacyWindowController: ObservableObject {
     private func handleWillResignActive() {
         // Apple's own Face ID sheet triggers `willResignActive`; don't cover or re-lock while authenticating.
         guard !BiometricGate.isAuthenticating else { return }
+        pendingPromptTask?.cancel()
+        pendingPromptTask = nil
         if needsAppUnlock {
             apply(mode: .appLocked)
         } else if appLockEnabled || LockedFolderStore.shared.unlockedThisSession {
@@ -89,8 +220,13 @@ final class IOSPrivacyWindowController: ObservableObject {
     }
 
     private func handleDidEnterBackground() {
-        guard !BiometricGate.isAuthenticating else { return }
-        backgroundedAt = ProcessInfo.processInfo.systemUptime
+        // Apple's Face ID sheet only triggers `willResignActive`, never `didEnterBackground`.
+        // Always record background time and lock when the user actually leaves the app.
+        pendingPromptTask?.cancel()
+        pendingPromptTask = nil
+        if backgroundedAt == nil {
+            backgroundedAt = ProcessInfo.processInfo.systemUptime
+        }
         userCancelled = false
         if appLockEnabled {
             if Prefs.lockedFolderAutoLockMs == 0 {
@@ -118,10 +254,25 @@ final class IOSPrivacyWindowController: ObservableObject {
         if needsAppUnlock {
             apply(mode: .appLocked)
             if !userCancelled {
-                Task { await unlockApp() }
+                // Wait briefly for the app-switcher zoom animation to finish; calling `LAContext` at 0 ms
+                // inside `didBecomeActive` causes iOS to abort Face ID with `LAError.systemCancel`.
+                scheduleAutoUnlockPrompt(delayMs: 180)
             }
         } else {
             apply(mode: .hidden)
+        }
+    }
+
+    private func scheduleAutoUnlockPrompt(delayMs: Int) {
+        pendingPromptTask?.cancel()
+        pendingPromptTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard !Task.isCancelled, let self else { return }
+            guard UIApplication.shared.applicationState == .active,
+                  self.needsAppUnlock,
+                  !self.userCancelled,
+                  !self.unlocking else { return }
+            await self.unlockApp(userInitiated: false)
         }
     }
 
@@ -134,7 +285,11 @@ final class IOSPrivacyWindowController: ObservableObject {
         if userInitiated { userCancelled = false }
         unlocking = true
         authError = nil
-        defer { unlocking = false }
+        refreshShield()
+        defer {
+            unlocking = false
+            if mode == .appLocked { refreshShield() }
+        }
         do {
             try await BiometricGate.unlock(reason: "Unlock Lelvo")
             appUnlocked = true
@@ -142,27 +297,53 @@ final class IOSPrivacyWindowController: ObservableObject {
             apply(mode: .hidden)
             Haptics.success()
         } catch BiometricGate.Failure.cancelled {
-            // Stay locked on screen without looping; user can tap Unlock again.
+            // User explicitly tapped Cancel: stay locked without looping; tapping the button unlocks again.
             userCancelled = true
+        } catch BiometricGate.Failure.interrupted {
+            // iOS interrupted the sheet mid-transition (`systemCancel`/`appCancel`): stay locked,
+            // and allow the next `didBecomeActive` to auto-prompt again.
+            appLog("AppLock: biometric prompt interrupted by system")
         } catch {
             authError = (error as? LocalizedError)?.errorDescription ?? "Couldn't unlock. Try again."
             Haptics.error()
         }
     }
 
+    private func refreshShield() {
+        shieldVC?.configure(mode: mode, unlocking: unlocking, authError: authError)
+    }
+
     private func apply(mode newMode: Mode) {
+        let alreadyApplied = (mode == newMode) && (window?.isHidden == (newMode == .hidden))
         mode = newMode
+        guard !alreadyApplied else { return }
         switch newMode {
         case .hidden:
-            window?.resignKey()
-            window?.isHidden = true
+            if let win = window, !win.isHidden {
+                win.resignKey()
+                win.isHidden = true
+                // Restore key window status to the main app window so search bars & sheets receive input.
+                win.windowScene?.windows
+                    .first(where: { $0 !== win && !$0.isHidden })?
+                    .makeKey()
+            }
         case .switcherBlur:
             ensureWindow()
-            window?.isHidden = false
+            refreshShield()
+            if let win = window {
+                win.isHidden = false
+                win.layoutIfNeeded()
+                CATransaction.flush()
+            }
         case .appLocked:
             ensureWindow()
-            window?.isHidden = false
-            window?.makeKeyAndVisible()
+            refreshShield()
+            if let win = window {
+                win.isHidden = false
+                win.makeKeyAndVisible()
+                win.layoutIfNeeded()
+                CATransaction.flush()
+            }
         }
     }
 
@@ -174,72 +355,19 @@ final class IOSPrivacyWindowController: ObservableObject {
             ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
             return
         }
-        let host = UIHostingController(rootView: IOSPrivacyOverlayView(controller: self))
-        host.view.backgroundColor = .clear
-        let win = UIWindow(windowScene: scene)
-        win.windowLevel = .alert + 1
-        win.backgroundColor = .clear
-        win.rootViewController = host
-        self.window = win
-    }
-}
-
-private struct IOSPrivacyOverlayView: View {
-    @ObservedObject var controller: IOSPrivacyWindowController
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        switch controller.mode {
-        case .hidden:
-            Color.clear
-        case .switcherBlur(let isLockedFolder):
-            ZStack {
-                Rectangle().fill(.ultraThickMaterial)
-                VStack(spacing: DS.Spacing.sm) {
-                    Image(systemName: "lock.fill")
-                        .font(.largeTitle)
-                        .foregroundStyle(.secondary)
-                    Text(isLockedFolder ? "Locked Folder" : "Lelvo")
-                        .font(.headline)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .ignoresSafeArea()
-            .accessibilityHidden(true)
-        case .appLocked:
-            ZStack {
-                Rectangle().fill(.ultraThickMaterial)
-                VStack(spacing: DS.Spacing.md) {
-                    LelvoMark()
-                        .fill(Brand.gradient(for: colorScheme))
-                        .aspectRatio(LelvoMark.aspectRatio, contentMode: .fit)
-                        .frame(width: 56)
-                    Text("Lelvo is locked")
-                        .font(.title3.weight(.semibold))
-                    Button {
-                        Task { await controller.unlockApp(userInitiated: true) }
-                    } label: {
-                        HStack(spacing: DS.Spacing.xs) {
-                            if controller.unlocking { ProgressView().controlSize(.small) }
-                            Text("Unlock with \(BiometricGate.biometryTitle)")
-                                .font(.headline)
-                        }
-                        .padding(.horizontal, DS.Spacing.lg)
-                        .padding(.vertical, DS.Spacing.sm)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(controller.unlocking)
-                    if let authError = controller.authError {
-                        Text(authError)
-                            .font(.caption)
-                            .foregroundStyle(DS.ColorToken.destructive)
-                            .multilineTextAlignment(.center)
-                    }
-                }
-                .padding(DS.Spacing.xl)
-            }
-            .ignoresSafeArea()
+        let vc = PrivacyShieldViewController()
+        vc.onUnlockTap = { [weak self] in
+            guard let self else { return }
+            Task { await self.unlockApp(userInitiated: true) }
         }
+        vc.loadViewIfNeeded()
+        let win = UIWindow(windowScene: scene)
+        win.windowLevel = .statusBar + 1
+        win.backgroundColor = .clear
+        win.rootViewController = vc
+        win.isHidden = true
+        self.shieldVC = vc
+        self.window = win
     }
 }
 #endif
@@ -393,7 +521,7 @@ struct LockedFolderPrivacyCover: ViewModifier {
             try await BiometricGate.unlock(reason: "Unlock Lelvo")
             appUnlocked = true
             Haptics.success()
-        } catch BiometricGate.Failure.cancelled {
+        } catch BiometricGate.Failure.cancelled, BiometricGate.Failure.interrupted {
             // Stay locked; user can tap Unlock again.
         } catch {
             authError = (error as? LocalizedError)?.errorDescription ?? "Couldn't unlock. Try again."
