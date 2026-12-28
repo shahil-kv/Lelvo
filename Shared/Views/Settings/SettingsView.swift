@@ -1540,6 +1540,9 @@ struct StorageSettingsView: View {
     @AppStorage(Prefs.Key.cacheCapMB) private var cacheCapMB = 1000
     @AppStorage(Prefs.Key.thumbnailCacheMB) private var thumbnailCacheMB = 300
     @State private var usage: CloudMediaService.CacheUsage?
+    @ObservedObject private var models = SemanticModelManager.shared
+    @ObservedObject private var plus = PlusStore.shared
+    @State private var showSemanticPaywall = false
     @State private var aiModelBytes: Int64 = 0
     @State private var mediaBreakdown: MediaBreakdown?
     @State private var clearing = false
@@ -1637,6 +1640,85 @@ struct StorageSettingsView: View {
             } header: { Text("Used on this \(Device.name)") } footer: {
                 Text("Previews of cloud items you've viewed, kept so they open instantly next time. Clearing never touches your photos or your backup.")
             }
+            if PlusStore.offered {
+                let spec = SemanticModelManager.mobileCLIP2Apple
+                let state = models.state(for: spec)
+                Section {
+                    switch state {
+                    case .notInstalled:
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Enhanced Search Model")
+                                Text("MobileCLIP2 · \(Format.bytes(spec.expectedBytes))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Download") {
+                                if plus.isPlus {
+                                    Haptics.selection()
+                                    models.download(spec)
+                                } else {
+                                    showSemanticPaywall = true
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+                    case .downloading(let progress):
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("Downloading model…")
+                                Spacer()
+                                Text("\(Int((progress * 100).rounded()))%")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            ProgressView(value: progress)
+                            Button("Cancel", role: .destructive) {
+                                models.cancelDownload(spec)
+                            }
+                            .font(.footnote)
+                        }
+                    case .verifying:
+                        HStack(spacing: DS.Spacing.sm) {
+                            ProgressView().controlSize(.small)
+                            Text("Verifying checksum and unpacking…")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    case .ready:
+                        HStack {
+                            Label("Ready on this \(Device.name)", systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(DS.ColorToken.verified)
+                            Spacer()
+                            Button("Remove", role: .destructive) {
+                                Haptics.selection()
+                                models.deleteModel(spec)
+                                refresh()
+                            }
+                            .font(.footnote)
+                        }
+                    case .failed(let message):
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(message)
+                                .font(.footnote)
+                                .foregroundStyle(DS.ColorToken.destructive)
+                            Button("Try again") {
+                                models.download(spec)
+                            }
+                            .font(.footnote.weight(.semibold))
+                        }
+                    }
+                } header: {
+                    HStack(spacing: 6) {
+                        Text("On-device search model")
+                        if !plus.isPlus { PlusBadge() }
+                    }
+                } footer: {
+                    Text("Downloads once over Wi-Fi from GitHub Releases and verifies its SHA-256 checksum on this \(Device.name). Photos and queries never leave your device.")
+                }
+            }
             Section {
                 Picker("Viewed photos & videos", selection: $cacheCapMB) {
                     ForEach([250, 500, 1000, 2000, 5000], id: \.self) { mb in Text(mb >= 1000 ? "\(mb / 1000) GB" : "\(mb) MB").tag(mb) }
@@ -1652,6 +1734,15 @@ struct StorageSettingsView: View {
         .task { refresh() }
         .onChange(of: cacheCapMB) { _, _ in Task { await env.enforceCacheLimits(); refresh() } }
         .onChange(of: thumbnailCacheMB) { _, _ in Task { await env.enforceCacheLimits(); refresh() } }
+        .onChange(of: models.states[SemanticModelManager.mobileCLIP2Apple.id]) { _, newState in
+            if case .ready = newState {
+                Haptics.success()
+                refresh()
+            }
+        }
+        .sheet(isPresented: $showSemanticPaywall) {
+            PlusPaywallView(context: .smartSearch)
+        }
     }
 
     private func refresh() {

@@ -129,6 +129,7 @@ final class AppEnvironment: @unchecked Sendable {
         secondCopy = SecondCopyService(environment: self)
         importer = TakeoutImporter(environment: self)
         uploader.storage = { [unowned self] in self.storage(for: $0) }
+        SemanticModelManager.activateInstalledMobileCLIPIfReady()
     }
 
     /// False only for a library somewhere else (Drive): then nothing talks to Telegram, and Telegram's sign-in state

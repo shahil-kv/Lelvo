@@ -17,6 +17,16 @@ protocol SemanticEmbeddingRunner: Sendable {
 final class SemanticModelManager: ObservableObject {
     static let shared = SemanticModelManager()
 
+    /// Official MobileCLIP2-S0 CoreML bundle (FP16 image encoder + INT8 text encoder + CLIP BPE vocab)
+    /// hosted on GitHub Releases (`models-v1`) and verified locally against exact size + SHA-256 before loading.
+    nonisolated static let mobileCLIP2Apple = SemanticModelSpec(
+        id: "mobileclip2-s0-apple",
+        filename: "mobileclip2-s0-apple.zip",
+        expectedBytes: 79_825_319,
+        sha256Hex: "274631d85ab85b1e459f240eb57dd73770487870760679705ee3126f61ccef91",
+        downloadURL: URL(string: "https://github.com/shahil-kv/Lelvo/releases/download/models-v1/mobileclip2-s0-apple.zip")!
+    )
+
     enum State: Equatable {
         case notInstalled
         case downloading(progress: Double)
@@ -45,11 +55,76 @@ final class SemanticModelManager: ObservableObject {
             .appendingPathComponent(spec.filename)
     }
 
+    nonisolated static func bundleRootURL(for spec: SemanticModelSpec) -> URL {
+        modelsDirectory
+            .appendingPathComponent(spec.id, isDirectory: true)
+            .appendingPathComponent("bundle", isDirectory: true)
+    }
+
+    nonisolated static func verifiedMarkerURL(for spec: SemanticModelSpec) -> URL {
+        modelsDirectory
+            .appendingPathComponent(spec.id, isDirectory: true)
+            .appendingPathComponent(".verified-sha256")
+    }
+
     nonisolated static func isInstalled(_ spec: SemanticModelSpec) -> Bool {
+        let fm = FileManager.default
+        if spec.filename.lowercased().hasSuffix(".zip") {
+            let marker = (try? String(contentsOf: verifiedMarkerURL(for: spec), encoding: .utf8))?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard marker == spec.sha256Hex.lowercased() else { return false }
+            return resolveCoreMLBundle(for: spec) != nil
+        }
         let url = localURL(for: spec)
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+        guard let attrs = try? fm.attributesOfItem(atPath: url.path),
               let size = attrs[.size] as? Int64 else { return false }
         return size == spec.expectedBytes
+    }
+
+    /// Locates `(imageModelURL, textModelURL, vocabURL)` inside an extracted CoreML model bundle.
+    nonisolated static func resolveCoreMLBundle(for spec: SemanticModelSpec) -> (image: URL, text: URL, vocab: URL?)? {
+        let fm = FileManager.default
+        let root = bundleRootURL(for: spec)
+        let candidateDirs = [root, root.appendingPathComponent(spec.id, isDirectory: true)]
+        for dir in candidateDirs {
+            let imageCompiled = dir.appendingPathComponent("image.mlmodelc")
+            let imagePkg = dir.appendingPathComponent("image.mlpackage")
+            let textCompiled = dir.appendingPathComponent("text.mlmodelc")
+            let textPkg = dir.appendingPathComponent("text.mlpackage")
+            let img = fm.fileExists(atPath: imageCompiled.path) ? imageCompiled : (fm.fileExists(atPath: imagePkg.path) ? imagePkg : nil)
+            let txt = fm.fileExists(atPath: textCompiled.path) ? textCompiled : (fm.fileExists(atPath: textPkg.path) ? textPkg : nil)
+            if let img, let txt {
+                let vocab = dir.appendingPathComponent("vocab.json")
+                return (img, txt, fm.fileExists(atPath: vocab.path) ? vocab : nil)
+            }
+        }
+        return nil
+    }
+
+    /// Loads the verified on-device MobileCLIP2 runner off the main thread and starts background local indexing.
+    nonisolated static func activateInstalledMobileCLIPIfReady() {
+        let spec = Self.mobileCLIP2Apple
+        guard PlusStore.isPlusSnapshot, Self.isInstalled(spec) else { return }
+        guard !SemanticSearchService.shared.isReady else { return }
+        Task.detached(priority: .utility) {
+            guard let files = Self.resolveCoreMLBundle(for: spec) else { return }
+            do {
+                let runner = try CoreMLSemanticRunner(
+                    modelId: spec.id,
+                    dimensions: SemanticVector.defaultDimensions,
+                    imageModelURL: files.image,
+                    textModelURL: files.text,
+                    vocabularyURL: files.vocab,
+                    imageSize: 256,
+                    contextLength: 77
+                )
+                SemanticSearchService.shared.setRunner(runner)
+                SemanticSearchService.shared.indexInBackground()
+                AppLog.shared.log("SemanticModelManager: activated \(spec.id)")
+            } catch {
+                AppLog.shared.warn("SemanticModelManager: failed to load \(spec.id) (\(error.localizedDescription))")
+            }
+        }
     }
 
     func state(for spec: SemanticModelSpec) -> State {
@@ -125,13 +200,42 @@ final class SemanticModelManager: ObservableObject {
 
                 let dest = Self.localURL(for: spec)
                 let parent = dest.deletingLastPathComponent()
-                try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-                if FileManager.default.fileExists(atPath: dest.path) {
-                    try FileManager.default.removeItem(at: dest)
+                let fm = FileManager.default
+                try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+
+                if spec.filename.lowercased().hasSuffix(".zip") {
+                    let staging = parent.appendingPathComponent("bundle-staging-\(UUID().uuidString)", isDirectory: true)
+                    defer { try? fm.removeItem(at: staging) }
+                    try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+                    let archive = try ZipArchive(url: downloadedTempURL)
+                    for entry in archive.entries {
+                        try Task.checkCancellation()
+                        guard !entry.path.isEmpty,
+                              !entry.path.hasSuffix("/"),
+                              !entry.path.hasPrefix("/"),
+                              !entry.path.split(separator: "/").contains("..") else { continue }
+                        let outURL = staging.appendingPathComponent(entry.path)
+                        try fm.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        _ = try archive.extract(entry, to: outURL)
+                    }
+                    let bundleDest = Self.bundleRootURL(for: spec)
+                    if fm.fileExists(atPath: bundleDest.path) {
+                        try fm.removeItem(at: bundleDest)
+                    }
+                    try fm.moveItem(at: staging, to: bundleDest)
+                    try spec.sha256Hex.lowercased().write(to: Self.verifiedMarkerURL(for: spec), atomically: true, encoding: .utf8)
+                } else {
+                    if fm.fileExists(atPath: dest.path) {
+                        try fm.removeItem(at: dest)
+                    }
+                    try fm.moveItem(at: downloadedTempURL, to: dest)
                 }
-                try FileManager.default.moveItem(at: downloadedTempURL, to: dest)
+
                 await MainActor.run { owner?.states[spec.id] = .ready }
                 AppLog.shared.log("SemanticModelManager: installed \(spec.id) (\(written) bytes)")
+                if spec.id == Self.mobileCLIP2Apple.id {
+                    Self.activateInstalledMobileCLIPIfReady()
+                }
             } catch is CancellationError {
                 await MainActor.run { owner?.states[spec.id] = .notInstalled }
             } catch {
@@ -154,6 +258,10 @@ final class SemanticModelManager: ObservableObject {
         cancelDownload(spec)
         let folder = Self.localURL(for: spec).deletingLastPathComponent()
         let modelId = spec.id
+        if SemanticSearchService.shared.activeModelId == modelId {
+            SemanticSearchService.shared.stopIndexing()
+            SemanticSearchService.shared.setRunner(nil)
+        }
         Task.detached(priority: .utility) {
             try? FileManager.default.removeItem(at: folder)
             try? AppEnvironment.shared.store.deleteEmbeddings(modelId: modelId)
