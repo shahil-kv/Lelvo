@@ -29,13 +29,18 @@ struct MemoriesSettingsView: View {
                 if plus.isPlus {
                     Toggle("Themes: pets, beaches, food and more", isOn: $themes)
                 } else if PlusStore.offered {
-                    Button { showPlusPaywall = true } label: {
+                    Button {
+                        Haptics.selection()
+                        showPlusPaywall = true
+                    } label: {
                         HStack {
                             Text("Themes: pets, beaches, food and more")
+                                .foregroundStyle(.primary)
                             Spacer()
                             PlusBadge()
                         }
                     }
+                    .buttonStyle(.plain)
                 }
             } footer: {
                 Text(plus.isPlus || !PlusStore.offered

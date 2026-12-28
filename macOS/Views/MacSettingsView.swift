@@ -146,7 +146,7 @@ private struct MacLibrariesSettingsTab: View {
 private struct MacStorageSettingsTab: View {
     @EnvironmentObject private var app: AppModel
     private enum SubTab: String, Identifiable, Hashable {
-        case cache, saveAll, export
+        case cache, insights, saveAll, export
         var id: String { rawValue }
     }
     @State private var subTab: SubTab = .cache
@@ -154,6 +154,9 @@ private struct MacStorageSettingsTab: View {
     private var availableTabs: [(tab: SubTab, title: String)] {
         var list: [(SubTab, String)] = [(.cache, "Cache")]
         if app.onboardingComplete {
+            if PlusStore.offered {
+                list.append((.insights, "Insights"))
+            }
             list.append((.saveAll, "Save All to Photos"))
             list.append((.export, "Export"))
         }
@@ -170,6 +173,8 @@ private struct MacStorageSettingsTab: View {
             switch active {
             case .cache:
                 StorageSettingsView().formStyle(.grouped)
+            case .insights:
+                LibraryInsightsView()
             case .saveAll:
                 NavigationStack { SaveAllToPhotosView().formStyle(.grouped) }
             case .export:

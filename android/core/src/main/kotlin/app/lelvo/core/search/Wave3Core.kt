@@ -1,6 +1,7 @@
 package app.lelvo.core.search
 
 import java.time.Instant
+import java.time.ZoneId
 import java.time.ZoneOffset
 
 /** Step 10: On-Device People & Pets clustering (mirrors Swift `PeopleClustering`). */
@@ -170,7 +171,7 @@ object LibraryInsights {
         val hasLocation: Boolean,
     )
 
-    fun compute(samples: List<Sample>): LibraryInsightsReport {
+    fun compute(samples: List<Sample>, zone: ZoneId = ZoneOffset.UTC): LibraryInsightsReport {
         var totalBytes = 0L
         var photos = 0; var videos = 0; var live = 0; var geo = 0
         val byYearMap = HashMap<Int, Pair<Int, Long>>()
@@ -185,7 +186,7 @@ object LibraryInsights {
             }
             if (s.hasLocation) geo++
             s.createdAtMs?.let { ms ->
-                val y = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).year
+                val y = Instant.ofEpochMilli(ms).atZone(zone).year
                 val cur = byYearMap[y] ?: (0 to 0L)
                 byYearMap[y] = (cur.first + 1) to (cur.second + sz)
             }
