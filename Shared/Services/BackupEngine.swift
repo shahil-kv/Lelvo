@@ -1233,6 +1233,14 @@ final class BackupEngine: @unchecked Sendable {
                             a.recordEstimateCompletion(isVideo: isVideo, videoDuration: videoDuration, uploaded: wasUploaded)
                             if let landed { a.landed = BackupActivity.Landed(localIdentifier: landed, sequence: done) }
                         }
+                        // Pipelined Multi-Copy: feed each confirmed upload straight to Step 2 in parallel
+                        // so the second cloud starts copying immediately (with zero Drive re-download via handoff).
+                        if wasUploaded && !shortRun && MultiCopyService.isSecondCopyPipelineEnabledSnapshot {
+                            let confirmedId = item.id
+                            Task { @MainActor in
+                                MultiCopyService.shared.enqueueConfirmedPrimaryItem(confirmedId)
+                            }
+                        }
                     }
                 }
             }

@@ -65,15 +65,27 @@ final class MultiCopyService: ObservableObject {
     private nonisolated static let lastAuditPrefix = "multiCopy.lastAuditAt."
     private nonisolated static let pausedPrefix = "multiCopy.paused."
     private nonisolated static let repairingFlag = OSAllocatedUnfairLock(initialState: false)
+    private nonisolated static let pipelineEnabledFlag = OSAllocatedUnfairLock(initialState: false)
     nonisolated static var isMirroringSnapshot: Bool { repairingFlag.withLock { $0 } }
+    /// True ONLY when an active, unpaused second copy is attached (always `false` for 1-cloud users).
+    /// Checked lock-free by `CloudUploader` and `BackupEngine` so single-cloud backups do zero extra work.
+    nonisolated static var isSecondCopyPipelineEnabledSnapshot: Bool { pipelineEnabledFlag.withLock { $0 } }
 
     private var cancelCurrentMirror: (() -> Void)?
+    private var activeWorkQueue: MirrorWorkQueue?
+    private var activeMirrorTask: Task<(copied: Int, remaining: Int, failed: Int, error: String?), Never>?
     private var reloadGeneration: UInt64 = 0
     private var saveTask: Task<Void, Never>?
     private var rates: [String: (name: String, rate: TransferRate)] = [:]
     private var estimator: BackupTimeEstimator?
     private var lastLanePublish: [String: CFAbsoluteTime] = [:]
     private var landedSeq: Int = 0
+
+    private func refreshPipelineSnapshot() {
+        let enabled = hasActiveSecondCopy && !isPausedByUser
+            && (secondaryDestination?.state == .active || secondaryDestination?.state == .syncing)
+        Self.pipelineEnabledFlag.withLock { $0 = enabled }
+    }
 
     /// Total items handled in the active copy run.
     var runDone: Int { mirrorProgress?.done ?? 0 }
@@ -160,6 +172,7 @@ final class MultiCopyService: ObservableObject {
     private func setPausedByUser(_ paused: Bool) {
         isPausedByUser = paused
         Prefs.defaults.set(paused, forKey: Self.pausedPrefix + currentPrimaryKey)
+        refreshPipelineSnapshot()
     }
 
     /// Called by `ContinuedBackup.startSecondCopy` immediately on tap so the UI switches to "Starting copy…"
@@ -370,6 +383,9 @@ final class MultiCopyService: ObservableObject {
         resetRunProgress()
         statusMessage = nil
         errorMessage = nil
+        refreshPipelineSnapshot()
+        let staging = AppEnvironment.shared.stagingDirectory
+        Task.detached(priority: .utility) { LocalMirrorHandoff.clearAll(in: staging) }
 
         let store = AppEnvironment.shared.store
         let libEncrypted = AppEnvironment.shared.library.isEncrypted
@@ -412,6 +428,9 @@ final class MultiCopyService: ObservableObject {
         resetRunProgress()
         statusMessage = nil
         errorMessage = nil
+        refreshPipelineSnapshot()
+        let staging = AppEnvironment.shared.stagingDirectory
+        Task.detached(priority: .utility) { LocalMirrorHandoff.clearAll(in: staging) }
         #if os(iOS)
         IdleTimerHold.set("multicopy", false)
         #endif
@@ -489,6 +508,7 @@ final class MultiCopyService: ObservableObject {
             let dest = CopyDestination(location: location, displayName: "Google Drive", role: .secondary, state: .active)
             persistDestination(dest, for: primary.key)
             secondaryDestination = dest
+            refreshPipelineSnapshot()
             if resumed, let provider = Self.resolveProvider(for: location, env: AppEnvironment.shared),
                let captionKey = library.keys?.captionKey {
                 await adoptExistingSecondaryParts(from: provider, captionKey: captionKey, primaryKey: primary.key, destKind: .drive)
@@ -568,6 +588,7 @@ final class MultiCopyService: ObservableObject {
             let dest = CopyDestination(location: location, displayName: "Telegram", role: .secondary, state: .active)
             persistDestination(dest, for: primary.key)
             secondaryDestination = dest
+            refreshPipelineSnapshot()
             if resumed, let provider = Self.resolveProvider(for: location, env: AppEnvironment.shared),
                let captionKey = library.keys?.captionKey {
                 await adoptExistingSecondaryParts(from: provider, captionKey: captionKey, primaryKey: primary.key, destKind: .telegram)
@@ -821,6 +842,9 @@ final class MultiCopyService: ObservableObject {
         isPausedByUser = false
         isStartingCopy = false
         resetRunProgress()
+        refreshPipelineSnapshot()
+        let staging = AppEnvironment.shared.stagingDirectory
+        Task.detached(priority: .utility) { LocalMirrorHandoff.clearAll(in: staging) }
         statusMessage = "Second copy disconnected. Existing files in both clouds were not deleted."
         errorMessage = nil
     }
@@ -828,9 +852,12 @@ final class MultiCopyService: ObservableObject {
     func stopMirroring(userInitiated: Bool = true) {
         if userInitiated {
             setPausedByUser(true)
+            let staging = AppEnvironment.shared.stagingDirectory
+            Task.detached(priority: .utility) { LocalMirrorHandoff.clearAll(in: staging) }
         }
         cancelCurrentMirror?()
         cancelCurrentMirror = nil
+        activeWorkQueue = nil
         isRepairing = false
         isStartingCopy = false
         resetRunProgress()
@@ -940,6 +967,67 @@ final class MultiCopyService: ObservableObject {
         }
     }
 
+    /// Feeds a freshly confirmed primary upload directly into the parallel second-copy worker so Step 2
+    /// starts copying within seconds of upload #1 (using `LocalMirrorHandoff` with zero re-download from primary).
+    /// Never blocks primary backup.
+    func enqueueConfirmedPrimaryItem(_ itemId: String) {
+        guard hasActiveSecondCopy, !isPausedByUser, let secondary = secondaryDestination else { return }
+        guard secondary.state == .active || secondary.state == .syncing else { return }
+        guard AppEnvironment.shared.library.isEncrypted, AppEnvironment.shared.library.isUnlocked else { return }
+        let store = AppEnvironment.shared.store
+        let primaryKey = currentPrimaryKey
+        let destId = secondary.id
+        let destKind = secondary.location.kind
+        let includeSmoothPreview = Prefs.streamingCopies(for: destKind)
+        let confirmed = confirmedPartsByItem[itemId] ?? []
+
+        Task { @MainActor [weak self] in
+            guard let self, self.hasActiveSecondCopy, !self.isPausedByUser else { return }
+            guard let item = await Task.detached(priority: .utility, operation: { try? store.item(id: itemId) }).value,
+                  item.status == .backedUp,
+                  MultiCopyPlan.canMirrorItem(item, libraryEncrypted: true, destinationKind: destKind) else {
+                return
+            }
+            let plans = MultiCopyPlan.mirrorParts(for: item, includeSmoothPreview: includeSmoothPreview)
+            guard !plans.isEmpty else { return }
+            var byIndex: [Int: Int64] = [:]
+            for part in confirmed { byIndex[part.partIndex] = part.size }
+            let missing = plans.indices.filter { idx in byIndex[idx] != plans[idx].file.size }
+            guard !missing.isEmpty else { return }
+
+            let action = CopyRepairAction(
+                itemId: item.id,
+                sourceDestinationKey: primaryKey,
+                targetDestinationKey: destId,
+                missingPartIndices: missing
+            )
+            if let queue = self.activeWorkQueue {
+                let added = await queue.enqueue(action)
+                if added {
+                    let current = self.mirrorProgress ?? (0, 0)
+                    self.mirrorProgress = (current.done, current.total + 1)
+                    self.estimator?.addQueued(isVideo: item.kind == .video, videoDuration: item.duration)
+                    self.refreshOverallTimeLeft()
+                }
+            } else if !self.isRepairing && !self.isAuditing && !self.isStartingCopy && self.shouldAutoMirrorNow {
+                Task { @MainActor in
+                    _ = await self.repairMissingParts(
+                        userStarted: false,
+                        initialActions: [action],
+                        runPostAudit: false
+                    )
+                }
+            }
+        }
+    }
+
+    /// Awaits an already-running pipelined copy session (if any) before checking for remaining backlog items.
+    func awaitCurrentMirrorIfRunning() async {
+        if let running = activeMirrorTask {
+            _ = await running.value
+        }
+    }
+
     /// Automatically audits and mirrors newly backed-up items right after a primary backup finishes.
     /// Respects user pause; runs inside `ContinuedBackup` so iOS 26 gets Live Activity & background continuity.
     func triggerAutoMirrorIfNeeded() {
@@ -994,18 +1082,28 @@ final class MultiCopyService: ObservableObject {
 
     /// Transfers encrypted CGFE parts from the healthy primary `StorageProvider` to the secondary `StorageProvider`,
     /// using parallel lanes (2 for Telegram per AGENTS.md Rule 3, 3 for Google Drive), live byte progress,
-    /// `BackupTimeEstimator` ETA, and `StorageConfirmation.confirms(...)` before recording each part (Rule 1).
+    /// `BackupTimeEstimator` ETA, `LocalMirrorHandoff` zero-download optimization, and `StorageConfirmation.confirms(...)`
+    /// before recording each part (Rule 1).
     @discardableResult
     func repairMissingParts(
         userStarted: Bool = true,
-        isCancelled callerCancelled: @escaping @Sendable () -> Bool = { false }
+        isCancelled callerCancelled: @escaping @Sendable () -> Bool = { false },
+        initialActions: [CopyRepairAction]? = nil,
+        runPostAudit: Bool = true
     ) async -> (copied: Int, remaining: Int, failed: Int, error: String?) {
         guard PlusStore.shared.isPlus else {
             errorMessage = "Lelvo Plus is required to mirror and repair copies."
             return (0, 0, 0, errorMessage)
         }
         guard let secondary = secondaryDestination else { return (0, 0, 0, nil) }
-        guard let report = lastAuditReport, !report.repairActions.isEmpty else { return (0, 0, 0, nil) }
+        let sourceActions: [CopyRepairAction]
+        if let initialActions, !initialActions.isEmpty {
+            sourceActions = initialActions
+        } else if let report = lastAuditReport, !report.repairActions.isEmpty {
+            sourceActions = report.repairActions
+        } else {
+            return (0, 0, 0, nil)
+        }
         guard !isRepairing, !isAuditing else { return (0, runRemaining, failedInRun, nil) }
 
         let secondaryName = secondary.displayName
@@ -1035,10 +1133,10 @@ final class MultiCopyService: ObservableObject {
         if let blockerMsg = block.message {
             if userStarted { errorMessage = blockerMsg }
             statusMessage = blockerMsg
-            return (0, report.repairActions.count, 0, blockerMsg)
+            return (0, sourceActions.count, 0, blockerMsg)
         }
 
-        let allActions = report.repairActions.filter { $0.targetDestinationKey == secondary.id }
+        let allActions = sourceActions.filter { $0.targetDestinationKey == secondary.id }
         guard !allActions.isEmpty else { return (0, 0, 0, nil) }
 
         let primaryKey = currentPrimaryKey
@@ -1105,11 +1203,14 @@ final class MultiCopyService: ObservableObject {
         let workQueue = MirrorWorkQueue(actions: prep.actions)
         let floodGate = MirrorFloodGate()
         // AGENTS.md Rule 3: at most 2 parallel uploads to Telegram; 3 parallel lanes to Google Drive.
-        let laneCount = min(total, destKind == .telegram ? 2 : 3)
+        // Keep full lane count even on a pipelined 1-item start so newly arriving items run in parallel immediately.
+        let maxLanes = destKind == .telegram ? 2 : 3
+        let laneCount = initialActions != nil ? maxLanes : min(total, maxLanes)
         let confirmedSnapshot = self.confirmedPartsByItem
         let manualCancel = OSAllocatedUnfairLock(initialState: false)
+        self.activeWorkQueue = workQueue
 
-        let task = Task { @MainActor () -> (copied: Int, remaining: Int, failed: Int, error: String?) in
+        let task = Task { @MainActor [self] () -> (copied: Int, remaining: Int, failed: Int, error: String?) in
             var stoppedForError = false
             var fatalError: String?
             var completed = 0
@@ -1126,6 +1227,8 @@ final class MultiCopyService: ObservableObject {
             #endif
             defer {
                 self.cancelCurrentMirror = nil
+                self.activeWorkQueue = nil
+                self.activeMirrorTask = nil
                 self.isRepairing = false
                 self.isStartingCopy = false
                 self.lanes = [:]
@@ -1199,8 +1302,19 @@ final class MultiCopyService: ObservableObject {
                                 defer { try? FileManager.default.removeItem(at: tempURL) }
 
                                 do {
-                                    // Phase 1: Download encrypted CGFE blob from primary cloud.
-                                    try await primaryProvider.download(part.ref, to: tempURL) { _ in }
+                                    // Phase 1: Reuse the exact just-encrypted `.cgfe` part from LocalMirrorHandoff when
+                                    // available (zero download from primary); otherwise download the encrypted blob from primary.
+                                    let usedLocalHandoff = LocalMirrorHandoff.take(
+                                        itemId: item.id,
+                                        role: plan.role.rawValue,
+                                        partIndex: plan.partIndexInRole,
+                                        expectedSize: part.size,
+                                        to: tempURL,
+                                        in: staging
+                                    )
+                                    if !usedLocalHandoff {
+                                        try await primaryProvider.download(part.ref, to: tempURL) { _ in }
+                                    }
                                     if shouldStop() { break }
 
                                     let (byteSize, sha256) = try await Task.detached(priority: .utility) {
@@ -1354,7 +1468,8 @@ final class MultiCopyService: ObservableObject {
                                     }
                                 } else if !shouldStop() {
                                     completed += 1
-                                    self.mirrorProgress = (completed, total)
+                                    let currentTotal = max(self.mirrorProgress?.total ?? total, completed)
+                                    self.mirrorProgress = (completed, currentTotal)
                                     self.estimator?.recordCompletion(
                                         isVideo: item.kind == .video,
                                         videoDuration: item.duration,
@@ -1382,22 +1497,27 @@ final class MultiCopyService: ObservableObject {
             stoppedForError = stopState.stopped
             fatalError = stopState.error
 
-            let remaining = max(0, total - completed) + prep.deferredVideos
+            let finalTotal = max(self.mirrorProgress?.total ?? total, completed)
+            let remaining = max(0, finalTotal - completed) + prep.deferredVideos
 
             // Never run a post-audit or clobber pause/error messages when stopped early.
             guard !Task.isCancelled, !callerCancelled(), !manualCancel.withLock({ $0 }), !stoppedForError else {
                 return (completed, remaining, failed, fatalError)
             }
             self.isRepairing = false
+            self.activeWorkQueue = nil
             self.lanes = [:]
             self.mirrorProgress = nil
-            await self.runIntegrityAudit()
-            if completed > 0 {
-                Haptics.success()
-                self.statusMessage = "Verified and copied \(completed.formatted()) \(completed == 1 ? "item" : "items") to \(secondaryName)."
+            if runPostAudit {
+                await self.runIntegrityAudit()
+                if completed > 0 {
+                    Haptics.success()
+                    self.statusMessage = "Verified and copied \(completed.formatted()) \(completed == 1 ? "item" : "items") to \(secondaryName)."
+                }
             }
             return (completed, remaining, failed, nil)
         }
+        activeMirrorTask = task
         cancelCurrentMirror = {
             manualCancel.withLock { $0 = true }
             task.cancel()
@@ -1442,6 +1562,7 @@ final class MultiCopyService: ObservableObject {
         dest.state = state
         secondaryDestination = dest
         persistDestination(dest, for: currentPrimaryKey)
+        refreshPipelineSnapshot()
     }
 
     private func persistDestination(_ dest: CopyDestination, for primaryKey: String) {
@@ -1635,13 +1756,22 @@ final class MultiCopyService: ObservableObject {
     }
 }
 
-/// Thread-safe work queue handing out copy actions to parallel mirror lanes.
+/// Thread-safe work queue handing out copy actions to parallel mirror lanes and accepting newly confirmed
+/// primary items dynamically while Step 1 and Step 2 run in parallel.
 private actor MirrorWorkQueue {
-    private let actions: [CopyRepairAction]
+    private var actions: [CopyRepairAction]
+    private var seenItemIds: Set<String>
     private var index = 0
 
     init(actions: [CopyRepairAction]) {
         self.actions = actions
+        self.seenItemIds = Set(actions.map(\.itemId))
+    }
+
+    func enqueue(_ action: CopyRepairAction) -> Bool {
+        guard seenItemIds.insert(action.itemId).inserted else { return false }
+        actions.append(action)
+        return true
     }
 
     func next() -> CopyRepairAction? {

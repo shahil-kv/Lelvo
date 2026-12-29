@@ -1280,6 +1280,9 @@ private struct GalleryBackupPill: View {
         if backup.isRunning {
             guard backup.total > 0 else { return "Backing up…" }
             let base = "Backing up · \(backup.done.formatted()) of \(backup.total.formatted())"
+            if PlusStore.offered && PlusReleaseFlags.multiCopy && multiCopy.isRepairing {
+                return "\(base) + copying"
+            }
             if let eta = backup.shortOverallTimeLeft { return "\(base) · \(eta)" }
             return base
         }

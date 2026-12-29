@@ -233,7 +233,7 @@ struct MultiCopyDestinationsCard: View {
 
 // MARK: - Shared Rows & Helpers
 
-private enum MultiCopyCopy {
+enum MultiCopyCopy {
     @MainActor static func auditSubtitle(multiCopy: MultiCopyService) -> String {
         let name = multiCopy.secondaryProviderName
         if multiCopy.isRepairing, let p = multiCopy.mirrorProgress, p.total > 0 {

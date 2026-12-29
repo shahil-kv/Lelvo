@@ -376,6 +376,9 @@ struct BackupDashboardView: View {
                             PrimaryActionButton(title: "Pause backup", symbol: "pause.fill", style: .destructive) {
                                 debugLog("UI tap: Pause backup")
                                 AppEnvironment.shared.engine.pause()
+                                if multiCopy.isRepairing {
+                                    multiCopy.stopMirroring(userInitiated: true)
+                                }
                                 ToastCenter.shared.show(.info, "Pausing the backup")
                             }
                             #if os(iOS)
@@ -497,6 +500,10 @@ struct BackupDashboardView: View {
                             secondsLeft: activity.secondsLeft,
                             moreVerb: "uploading"
                         )
+                        if PlusStore.offered && PlusReleaseFlags.multiCopy && multiCopy.hasActiveSecondCopy && multiCopy.isRepairing,
+                           let secondary = multiCopy.secondaryDestination {
+                            parallelSecondCopyStrip(secondary)
+                        }
                     } else if isSecondCopyRunningHero {
                         let confirmed = min(multiCopy.verifiedSecondaryItemCount, stats.backedUp)
                         liveProgressBlock(
@@ -758,7 +765,7 @@ struct BackupDashboardView: View {
             }
         }
         let subtitle: String = if secondCopyCopying {
-            "Step 2 of 2 · Copying encrypted files to \(multiCopy.secondaryProviderName)"
+            "\(StorageWords.current.name) is backed up · Copying remaining files to \(multiCopy.secondaryProviderName)"
         } else if secondCopyPending {
             "\(StorageWords.current.name) is backed up. Copy remaining items to \(multiCopy.secondaryProviderName)."
         } else if state == .complete && stats.loaded && stats.onDevice == 0 {
@@ -773,13 +780,15 @@ struct BackupDashboardView: View {
             activity.lastSummary?.error ?? ""
         } else if state == .notBackedUp {
             hasTwoClouds
-                ? "Uploads to \(StorageWords.current.name) first, then copies encrypted files to \(multiCopy.secondaryProviderName)."
+                ? "Uploads to \(StorageWords.current.name) and copies encrypted files to \(multiCopy.secondaryProviderName) in parallel."
                 : "Back up now uploads them all, or select items in Photos."
         } else if state == .running && hasTwoClouds {
-            "Step 1 of 2 · Uploading to \(StorageWords.current.name), then copying to \(multiCopy.secondaryProviderName)"
+            multiCopy.isRepairing
+                ? "Uploading to \(StorageWords.current.name) · Copying to \(multiCopy.secondaryProviderName) in parallel"
+                : "Uploading to \(StorageWords.current.name) · \(multiCopy.secondaryProviderName) copies automatically"
         } else {
             hasTwoClouds
-                ? "Uploads to \(StorageWords.current.name), then copies to \(multiCopy.secondaryProviderName)"
+                ? "Uploads to \(StorageWords.current.name) and copies to \(multiCopy.secondaryProviderName)"
                 : "To \(StorageWords.current.yourLibrary)"
         }
         return VStack(spacing: 8) {
@@ -805,6 +814,43 @@ struct BackupDashboardView: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 8)
         .accessibilityElement(children: .combine)
+    }
+
+    /// Compact live second-copy bar shown inside the hero card while primary upload and second-copy mirroring run in parallel.
+    @ViewBuilder
+    private func parallelSecondCopyStrip(_ secondary: CopyDestination) -> some View {
+        let confirmed = min(multiCopy.verifiedSecondaryItemCount, max(stats.backedUp, multiCopy.verifiedSecondaryItemCount))
+        let targetTotal = max(stats.backedUp, confirmed, 1)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Image(systemName: MultiCopyCopy.icon(for: secondary.location))
+                    .foregroundStyle(.secondary)
+                Text("\(secondary.displayName) copy")
+                    .fontWeight(.medium)
+                Spacer()
+                Text("\(confirmed.formatted()) of \(targetTotal.formatted()) copied")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .contentTransition(.numericText())
+            }
+            .font(.footnote)
+            ProgressView(value: Double(confirmed), total: Double(targetTotal))
+                .tint(DS.ColorToken.brand)
+            if let lead = Self.leadLane(from: multiCopy.lanes, preferred: nil) {
+                let lane = lead.value
+                let detail: String = if lane.total > 0 && lane.sent < lane.total {
+                    "Copying \(lane.name) · \(Format.bytes(lane.sent)) of \(Format.bytes(lane.total))"
+                } else {
+                    "Copying \(lane.name)…"
+                }
+                Text(detail)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+        .padding(.top, 4)
     }
 
     /// Unified live progress + ETA + per-file lane UI shared identically by Step 1 (primary backup) and Step 2 (second copy).
