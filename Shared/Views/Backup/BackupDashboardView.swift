@@ -160,12 +160,14 @@ final class BackupStatsModel: ObservableObject {
                 if let cachedSnapshot {
                     snapshot = cachedSnapshot
                 } else {
-                    let assets = env.photos.fetchAllAssets()
-                    var allIds = Set<String>()
-                    allIds.reserveCapacity(assets.count)
-                    assets.enumerateObjects { a, _, _ in allIds.insert(a.localIdentifier) }
-                    let candidates = env.photos.backupCandidates().map(\.localIdentifier)
-                    snapshot = PhotoSnapshot(onDevice: assets.count, allIds: allIds, candidates: candidates)
+                    snapshot = autoreleasepool {
+                        let assets = env.photos.fetchAllAssets()
+                        var allIds = Set<String>()
+                        allIds.reserveCapacity(assets.count)
+                        assets.enumerateObjects { a, _, _ in allIds.insert(a.localIdentifier) }
+                        let candidates = env.photos.backupCandidates().map(\.localIdentifier)
+                        return PhotoSnapshot(onDevice: assets.count, allIds: allIds, candidates: candidates)
+                    }
                     nextSnapshot = snapshot
                 }
                 onDevice = snapshot.onDevice
@@ -757,7 +759,9 @@ struct BackupDashboardView: View {
         } else if state == .notBackedUp {
             "Back up now uploads them all, or select items in Photos."
         } else {
-            "To \(StorageWords.current.yourLibrary)"
+            (PlusStore.offered && PlusReleaseFlags.multiCopy && multiCopy.hasActiveSecondCopy)
+                ? "To \(StorageWords.current.name) and \(multiCopy.secondaryProviderName)"
+                : "To \(StorageWords.current.yourLibrary)"
         }
         return VStack(spacing: 8) {
             CatchingMark(status: mark)

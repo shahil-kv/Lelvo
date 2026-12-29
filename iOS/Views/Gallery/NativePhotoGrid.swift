@@ -10,6 +10,9 @@ struct NativePhotoGrid: UIViewRepresentable {
     let sections: [GallerySection]
     /// Bumped whenever `sections` changes, so unrelated SwiftUI updates never touch the collection view.
     let dataVersion: Int
+    /// Non-empty when only a small set of entries changed content in-place (e.g. backup badge updated),
+    /// skipping full 27k-entry `GridSnapshot` dictionary rebuilds.
+    var patchedEntries: [GalleryEntry] = []
     @Binding var columns: Int
     let grouping: GalleryModel.Grouping
     let selecting: Bool
@@ -265,7 +268,20 @@ struct NativePhotoGrid: UIViewRepresentable {
                 let regrouping = p.grouping != appliedGrouping
                 appliedVersion = p.dataVersion
                 appliedGrouping = p.grouping
-                apply(p.sections, in: cv, keepTopTile: regrouping)
+                if !regrouping && !p.patchedEntries.isEmpty && !sectionIds.isEmpty && snapshotBuild == nil
+                    && p.sections.count == sectionIds.count {
+                    // O(K) in-place badge update: patch only the 1–5 changed entries instead of rebuilding a
+                    // 27,000-entry `GridSnapshot` dictionary on every upload!
+                    for e in p.patchedEntries {
+                        entries[e.id] = e
+                    }
+                    for s in p.sections where sections[s.id]?.entries.count == s.entries.count {
+                        sections[s.id] = s
+                    }
+                    refreshVisible()
+                } else {
+                    apply(p.sections, in: cv, keepTopTile: regrouping)
+                }
             }
             if p.selecting != appliedSelecting {
                 appliedSelecting = p.selecting

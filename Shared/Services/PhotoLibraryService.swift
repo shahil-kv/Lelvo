@@ -477,7 +477,8 @@ final class PhotoLibraryService: @unchecked Sendable {
     /// `among`: only these assets (new and changed ones from Photos' change history) instead of the whole library.
     func backupCandidates(among ids: Set<String>? = nil) -> [PHAsset] {
         if let ids, ids.isEmpty { return [] }
-        let filter = Prefs.mediaFilter
+        return autoreleasepool {
+            let filter = Prefs.mediaFilter
         let since = Prefs.dateFrom
         let includeScreenshots = Prefs.includeScreenshots
         let skipScreenRecordings = Prefs.skipScreenRecordings
@@ -546,6 +547,7 @@ final class PhotoLibraryService: @unchecked Sendable {
             out.append(a)
         }
         return out
+        }
     }
 
     // MARK: - Change history
@@ -966,15 +968,21 @@ final class PhotoLibraryService: @unchecked Sendable {
     }
 
     static func compressedJPEG(_ image: PlatformImage, maxPixel: CGFloat, maxBytes: Int) -> Data? {
-        var side = maxPixel
-        while side >= 80 {
-            let scaled = image.scaledToFit(maxPixel: side)
-            for quality in stride(from: 0.75, through: 0.3, by: -0.15) {
-                if let data = scaled.jpegData(compressionQuality: quality), data.count <= maxBytes { return data }
+        autoreleasepool {
+            var side = maxPixel
+            while side >= 80 {
+                let result: Data? = autoreleasepool {
+                    let scaled = image.scaledToFit(maxPixel: side)
+                    for quality in stride(from: 0.75, through: 0.3, by: -0.15) {
+                        if let data = scaled.jpegData(compressionQuality: quality), data.count <= maxBytes { return data }
+                    }
+                    return nil
+                }
+                if let result { return result }
+                side *= 0.8
             }
-            side *= 0.8
+            return image.scaledToFit(maxPixel: 80).jpegData(compressionQuality: 0.3)
         }
-        return image.scaledToFit(maxPixel: 80).jpegData(compressionQuality: 0.3)
     }
 
     // MARK: - Changes

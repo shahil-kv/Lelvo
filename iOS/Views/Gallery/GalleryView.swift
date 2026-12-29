@@ -365,7 +365,9 @@ struct GalleryView: View {
         // In a ZStack so only the grid reaches under the bars (an album's cover goes up behind them); the date
         // scrubber stays inside the safe area.
         ZStack(alignment: .trailing) {
-            NativePhotoGrid(entries: entries, sections: sections, dataVersion: gridVersion, columns: $columns, grouping: grouping,
+            NativePhotoGrid(entries: entries, sections: sections, dataVersion: gridVersion,
+                            patchedEntries: (shown == nil && activeFilter == nil && !oldestFirst) ? model.lastPatchedEntries : [],
+                            columns: $columns, grouping: grouping,
                             selecting: selecting, selection: $selection, scrubFraction: scrubFraction, scrubToken: scrubToken, motion: motion,
                             onLongPress: { entry in
                                 Haptics.press()
@@ -1267,16 +1269,27 @@ private struct LibrarySkeleton: View {
 /// never re-evaluate `GalleryView.body` or `NativePhotoGrid.updateUIView` on a large library.
 private struct GalleryBackupPill: View {
     @ObservedObject private var backup = BackupActivity.shared
+    @ObservedObject private var multiCopy = MultiCopyService.shared
     let onTap: () -> Void
 
+    private var isVisible: Bool {
+        backup.isRunning || (PlusStore.offered && PlusReleaseFlags.multiCopy && multiCopy.isRepairing)
+    }
+
     private var pillText: String {
-        guard backup.total > 0 else { return "Backing up…" }
-        return "Backing up · \(backup.done.formatted()) of \(backup.total.formatted())"
+        if backup.isRunning {
+            guard backup.total > 0 else { return "Backing up…" }
+            return "Backing up · \(backup.done.formatted()) of \(backup.total.formatted())"
+        }
+        if let p = multiCopy.mirrorProgress, p.total > 0 {
+            return "Copying to \(multiCopy.secondaryProviderName) · \(p.done.formatted()) of \(p.total.formatted())"
+        }
+        return "Copying to \(multiCopy.secondaryProviderName)…"
     }
 
     var body: some View {
         Group {
-            if backup.isRunning {
+            if isVisible {
                 Button(action: onTap) {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.mini)
@@ -1296,7 +1309,7 @@ private struct GalleryBackupPill: View {
                 .accessibilityHint("Opens the Backup tab")
             }
         }
-        .animation(Motion.standard, value: backup.isRunning)
+        .animation(Motion.standard, value: isVisible)
     }
 }
 

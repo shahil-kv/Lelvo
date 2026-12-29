@@ -1176,6 +1176,11 @@ final class BackupEngine: @unchecked Sendable {
                         }
                         let done = await counter.record(outcome, isVideo: item.kind == .video)
                         let snap = await counter.snapshot()
+                        // Keep TDLib's internal file/chat cache bounded during huge 25k-item backups so RAM
+                        // never creeps toward iOS jetsam limits on 4–6 GB devices (iPhone 12 Pro / 13 Pro).
+                        if env.usesTelegram && done > 0 && done % 40 == 0 && AppMemory.footprintMB() >= 250 {
+                            await env.td.optimizeStorage(maxBytes: Prefs.mediaCacheBytes)
+                        }
                         progress?(done, total)
                         let landed = outcome == .uploaded ? item.localIdentifier : nil
                         let isVideo = item.kind == .video
