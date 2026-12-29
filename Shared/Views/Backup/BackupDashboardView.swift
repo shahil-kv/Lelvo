@@ -257,11 +257,17 @@ struct BackupDashboardView: View {
     }
 
     private var isSecondCopyRunningHero: Bool {
-        isSecondCopyHeroActive && multiCopy.isRepairing
+        // Always show Step 2's live progress whenever it is actively running and Step 1 is idle,
+        // even if a new photo was taken mid-copy or an older primary pause error is still present.
+        !activity.isRunning && !activity.isStarting
+            && PlusStore.offered && PlusReleaseFlags.multiCopy && multiCopy.hasActiveSecondCopy
+            && multiCopy.isRepairing
     }
 
     private var isSecondCopyStartingHero: Bool {
-        isSecondCopyHeroActive && !multiCopy.isRepairing && (multiCopy.isStartingCopy || multiCopy.isAuditing)
+        !activity.isRunning && !activity.isStarting
+            && PlusStore.offered && PlusReleaseFlags.multiCopy && multiCopy.hasActiveSecondCopy
+            && !multiCopy.isRepairing && (multiCopy.isStartingCopy || multiCopy.isAuditing)
     }
 
     private var isSecondCopyPendingHero: Bool {
@@ -398,33 +404,6 @@ struct BackupDashboardView: View {
                     } else if activity.isStarting {
                         PrimaryActionButton(title: "Starting backup…", style: .prominent, busy: true) {}
                             .listRowSeparator(.hidden)
-                    } else if stats.pending > 0 || stats.notQueued > 0 {
-                        let hasStopAction = activity.lastSummary?.stopCause?.actionLabel(for: StorageWords.current.kind) != nil
-                        PrimaryActionButton(
-                            title: paused ? "Resume backup" : "Back up now",
-                            symbol: "icloud.and.arrow.up",
-                            style: hasStopAction ? .secondary : .prominent
-                        ) {
-                            let everything = stats.pending == 0
-                            debugLog("UI tap: \(paused ? "Resume backup" : "Back up now") (everything=\(everything))")
-                            Haptics.start()
-                            ContinuedBackup.start(everything: everything)
-                        }
-                        .listRowSeparator(.hidden)
-                        if paused {
-                            Label("Paused. Automatic backups won't run until you resume.", systemImage: "pause.circle")
-                                .font(.footnote).foregroundStyle(.orange)
-                        }
-                    } else if stats.retryable > 0 {
-                        PrimaryActionButton(title: stats.failureWords.retryLabel, symbol: "arrow.clockwise", style: .secondary) {
-                            Haptics.start()
-                            ToastCenter.shared.show(.info, "Retrying \(stats.retryable) failed")
-                            Task {
-                                await Task.detached { AppEnvironment.shared.engine.retryFailed() }.value
-                                ContinuedBackup.start()
-                            }
-                        }
-                        .listRowSeparator(.hidden)
                     } else if isSecondCopyRunningHero {
                         HStack(spacing: 10) {
                             PrimaryActionButton(title: "Pause copying", symbol: "pause.fill", style: .destructive) {
@@ -459,6 +438,33 @@ struct BackupDashboardView: View {
                     } else if isSecondCopyStartingHero {
                         PrimaryActionButton(title: "Starting copy…", style: .prominent, busy: true) {}
                             .listRowSeparator(.hidden)
+                    } else if stats.pending > 0 || stats.notQueued > 0 {
+                        let hasStopAction = activity.lastSummary?.stopCause?.actionLabel(for: StorageWords.current.kind) != nil
+                        PrimaryActionButton(
+                            title: paused ? "Resume backup" : "Back up now",
+                            symbol: "icloud.and.arrow.up",
+                            style: hasStopAction ? .secondary : .prominent
+                        ) {
+                            let everything = stats.pending == 0
+                            debugLog("UI tap: \(paused ? "Resume backup" : "Back up now") (everything=\(everything))")
+                            Haptics.start()
+                            ContinuedBackup.start(everything: everything)
+                        }
+                        .listRowSeparator(.hidden)
+                        if paused {
+                            Label("Paused. Automatic backups won't run until you resume.", systemImage: "pause.circle")
+                                .font(.footnote).foregroundStyle(.orange)
+                        }
+                    } else if stats.retryable > 0 {
+                        PrimaryActionButton(title: stats.failureWords.retryLabel, symbol: "arrow.clockwise", style: .secondary) {
+                            Haptics.start()
+                            ToastCenter.shared.show(.info, "Retrying \(stats.retryable) failed")
+                            Task {
+                                await Task.detached { AppEnvironment.shared.engine.retryFailed() }.value
+                                ContinuedBackup.start()
+                            }
+                        }
+                        .listRowSeparator(.hidden)
                     } else if isSecondCopyPendingHero {
                         PrimaryActionButton(
                             title: multiCopy.isPausedByUser ? "Resume copying" : "Copy to \(multiCopy.secondaryProviderName)",

@@ -448,6 +448,14 @@ enum ContinuedBackup {
         guard mc.hasActiveSecondCopy, !mc.isRepairing, !mc.isStartingCopy else { return }
         guard !BackupActivity.shared.isRunning, !BackupActivity.shared.isStarting else { return }
         if !userStarted && mc.isPausedByUser { return }
+        mc.markStartingCopy(true)
+        Task { @MainActor in
+            // Safety fallback: never leave the button stuck if iOS refuses the task unexpectedly.
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            if !MultiCopyService.shared.isRepairing && !MultiCopyService.shared.isAuditing {
+                MultiCopyService.shared.markStartingCopy(false)
+            }
+        }
         pendingMode = .secondCopy(userStarted: userStarted)
         #if os(iOS) && !targetEnvironment(macCatalyst)
         if #available(iOS 26.0, *) {

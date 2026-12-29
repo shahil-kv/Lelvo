@@ -162,7 +162,9 @@ final class MultiCopyService: ObservableObject {
         Prefs.defaults.set(paused, forKey: Self.pausedPrefix + currentPrimaryKey)
     }
 
-    private func setStartingCopy(_ starting: Bool) {
+    /// Called by `ContinuedBackup.startSecondCopy` immediately on tap so the UI switches to "Starting copy…"
+    /// before iOS finishes handing off `BGContinuedProcessingTask`.
+    func markStartingCopy(_ starting: Bool) {
         isStartingCopy = starting
     }
 
@@ -958,11 +960,11 @@ final class MultiCopyService: ObservableObject {
             return (0, 0, 0, nil)
         }
         guard !isRepairing else { return (0, runRemaining, failedInRun, nil) }
-        setStartingCopy(true)
+        markStartingCopy(true)
         if isAuditing {
             for _ in 0..<40 where isAuditing {
                 if callerCancelled() {
-                    setStartingCopy(false)
+                    markStartingCopy(false)
                     return (0, 0, 0, nil)
                 }
                 try? await Task.sleep(nanoseconds: 100_000_000)
@@ -970,15 +972,15 @@ final class MultiCopyService: ObservableObject {
         }
         await runIntegrityAudit()
         if callerCancelled() {
-            setStartingCopy(false)
+            markStartingCopy(false)
             return (0, lastAuditReport?.repairActions.count ?? 0, 0, nil)
         }
         guard let report = lastAuditReport, !report.repairActions.isEmpty else {
-            setStartingCopy(false)
+            markStartingCopy(false)
             return (0, 0, 0, errorMessage)
         }
         let result = await repairMissingParts(userStarted: userStarted, isCancelled: callerCancelled)
-        setStartingCopy(false)
+        markStartingCopy(false)
         return result
     }
 
