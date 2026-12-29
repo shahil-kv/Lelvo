@@ -111,4 +111,32 @@ struct LocalMirrorHandoffTests {
         LocalMirrorHandoff.clearAll(in: staging)
         #expect(LocalMirrorHandoff.currentBytes(in: staging) == 0)
     }
+
+    @Test func skipsOversizedSinglePartAndLowFreeSpaceWithoutTouchingSource() throws {
+        let staging = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: staging) }
+
+        let src = staging.appendingPathComponent("huge.cgfe")
+        try Data(repeating: 7, count: 2048).write(to: src)
+
+        // Larger than maxSinglePartBytes: must skip staging cleanly and leave source intact for caller cleanup.
+        let oversized = LocalMirrorHandoff.stage(
+            from: src, itemId: "huge-video", role: "o", partIndex: 0,
+            expectedSize: 2048, in: staging,
+            maxTotalBytes: 4096, maxSinglePartBytes: 1024, minFreeSpaceBytes: 0
+        )
+        #expect(oversized == false)
+        #expect(FileManager.default.fileExists(atPath: src.path))
+        #expect(LocalMirrorHandoff.currentBytes(in: staging) == 0)
+
+        // Impossible free-space requirement (Int64.max / 2): must skip staging cleanly so low-storage devices never fill up.
+        let lowSpace = LocalMirrorHandoff.stage(
+            from: src, itemId: "huge-video", role: "o", partIndex: 0,
+            expectedSize: 2048, in: staging,
+            maxTotalBytes: 4096, maxSinglePartBytes: 4096, minFreeSpaceBytes: Int64.max / 2
+        )
+        #expect(lowSpace == false)
+        #expect(FileManager.default.fileExists(atPath: src.path))
+        #expect(LocalMirrorHandoff.currentBytes(in: staging) == 0)
+    }
 }

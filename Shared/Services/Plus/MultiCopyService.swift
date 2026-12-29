@@ -66,16 +66,29 @@ final class MultiCopyService: ObservableObject {
     private nonisolated static let pausedPrefix = "multiCopy.paused."
     private nonisolated static let repairingFlag = OSAllocatedUnfairLock(initialState: false)
     private nonisolated static let pipelineEnabledFlag = OSAllocatedUnfairLock(initialState: false)
+    private nonisolated static let secondaryIncludesSPFlag = OSAllocatedUnfairLock(initialState: false)
     nonisolated static var isMirroringSnapshot: Bool { repairingFlag.withLock { $0 } }
     /// True ONLY when an active, unpaused second copy is attached (always `false` for 1-cloud users).
     /// Checked lock-free by `CloudUploader` and `BackupEngine` so single-cloud backups do zero extra work.
     nonisolated static var isSecondCopyPipelineEnabledSnapshot: Bool { pipelineEnabledFlag.withLock { $0 } }
+
+    /// Whether `CloudUploader` should keep an encrypted `.cgfe` part in `LocalMirrorHandoff` for Copy 2.
+    /// Skips optional `"sp"` fast video copies when the secondary cloud has Fast video copies turned off,
+    /// keeping 100% of the 500 MB handoff buffer available for originals and edits Copy 2 actually needs.
+    nonisolated static func shouldStageRoleForHandoff(_ role: String) -> Bool {
+        guard isSecondCopyPipelineEnabledSnapshot else { return false }
+        if role == CaptionMeta.Role.smoothPreview.rawValue {
+            return secondaryIncludesSPFlag.withLock { $0 }
+        }
+        return true
+    }
 
     private var cancelCurrentMirror: (() -> Void)?
     private var activeWorkQueue: MirrorWorkQueue?
     private var activeMirrorTask: Task<(copied: Int, remaining: Int, failed: Int, error: String?), Never>?
     private var reloadGeneration: UInt64 = 0
     private var saveTask: Task<Void, Never>?
+    private var pendingLedgerSave: Task<Void, Never>?
     private var rates: [String: (name: String, rate: TransferRate)] = [:]
     private var estimator: BackupTimeEstimator?
     private var lastLanePublish: [String: CFAbsoluteTime] = [:]
@@ -84,7 +97,9 @@ final class MultiCopyService: ObservableObject {
     private func refreshPipelineSnapshot() {
         let enabled = hasActiveSecondCopy && !isPausedByUser
             && (secondaryDestination?.state == .active || secondaryDestination?.state == .syncing)
+        let includeSP = secondaryDestination.map { Prefs.streamingCopies(for: $0.location.kind) } ?? false
         Self.pipelineEnabledFlag.withLock { $0 = enabled }
+        Self.secondaryIncludesSPFlag.withLock { $0 = includeSP }
     }
 
     /// Total items handled in the active copy run.
@@ -413,6 +428,8 @@ final class MultiCopyService: ObservableObject {
     func resetAllLocalData() {
         cancelCurrentMirror?()
         cancelCurrentMirror = nil
+        pendingLedgerSave?.cancel()
+        pendingLedgerSave = nil
         saveTask?.cancel()
         saveTask = nil
         isRepairing = false
@@ -656,6 +673,7 @@ final class MultiCopyService: ObservableObject {
 
     /// Recomputes verified counts when the secondary provider's Fast video copies toggle changes.
     func refreshVerifiedCount() {
+        refreshPipelineSnapshot()
         guard let secondary = secondaryDestination else { return }
         let store = AppEnvironment.shared.store
         let libEncrypted = AppEnvironment.shared.library.isEncrypted
@@ -824,6 +842,8 @@ final class MultiCopyService: ObservableObject {
     func disconnectSecondary() {
         cancelCurrentMirror?()
         cancelCurrentMirror = nil
+        pendingLedgerSave?.cancel()
+        pendingLedgerSave = nil
         saveTask?.cancel()
         saveTask = nil
         isRepairing = false
@@ -852,6 +872,7 @@ final class MultiCopyService: ObservableObject {
     func stopMirroring(userInitiated: Bool = true) {
         if userInitiated {
             setPausedByUser(true)
+            flushLedgerSaveNow(for: currentPrimaryKey)
             let staging = AppEnvironment.shared.stagingDirectory
             Task.detached(priority: .utility) { LocalMirrorHandoff.clearAll(in: staging) }
         }
@@ -1229,6 +1250,7 @@ final class MultiCopyService: ObservableObject {
                 self.cancelCurrentMirror = nil
                 self.activeWorkQueue = nil
                 self.activeMirrorTask = nil
+                self.flushLedgerSaveNow(for: primaryKey)
                 self.isRepairing = false
                 self.isStartingCopy = false
                 self.lanes = [:]
@@ -1293,6 +1315,17 @@ final class MultiCopyService: ObservableObject {
 
                             for idx in action.missingPartIndices {
                                 if shouldStop() { break }
+                                // Thermal protection: pause gently if the device hits critical heat on huge runs.
+                                if ProcessInfo.processInfo.thermalState == .critical {
+                                    await MainActor.run { self?.notice = "Device is warm. Pausing briefly to cool down…" }
+                                    while !shouldStop() && ProcessInfo.processInfo.thermalState == .critical {
+                                        try? await Task.sleep(nanoseconds: 3_000_000_000)
+                                    }
+                                    await MainActor.run {
+                                        if self?.notice?.contains("warm") == true { self?.notice = nil }
+                                    }
+                                    if shouldStop() { break }
+                                }
                                 await floodGate.waitIfNeeded(isCancelled: shouldStop)
                                 if shouldStop() { break }
                                 guard idx < mirrorPlans.count else { continue }
@@ -1303,8 +1336,9 @@ final class MultiCopyService: ObservableObject {
 
                                 do {
                                     // Phase 1: Reuse the exact just-encrypted `.cgfe` part from LocalMirrorHandoff when
-                                    // available (zero download from primary); otherwise download the encrypted blob from primary.
-                                    let usedLocalHandoff = LocalMirrorHandoff.take(
+                                    // available (zero download from primary); otherwise check free space and download
+                                    // the encrypted blob directly from primary.
+                                    var usedLocalHandoff = LocalMirrorHandoff.take(
                                         itemId: item.id,
                                         role: plan.role.rawValue,
                                         partIndex: plan.partIndexInRole,
@@ -1312,14 +1346,35 @@ final class MultiCopyService: ObservableObject {
                                         to: tempURL,
                                         in: staging
                                     )
-                                    if !usedLocalHandoff {
+                                    func downloadFromPrimarySafely() async throws {
+                                        try? FileManager.default.removeItem(at: tempURL)
+                                        let required = part.size + CloudUploader.spaceMargin
+                                        if let free = CloudUploader.freeSpace(at: staging), free < required {
+                                            // Reclaim any waiting handoff cache before deciding the device is out of space.
+                                            LocalMirrorHandoff.clearAll(in: staging)
+                                            if let freeAfter = CloudUploader.freeSpace(at: staging), freeAfter < required {
+                                                throw NotEnoughSpaceError(needed: required - freeAfter)
+                                            }
+                                        }
                                         try await primaryProvider.download(part.ref, to: tempURL) { _ in }
+                                    }
+                                    if !usedLocalHandoff {
+                                        try await downloadFromPrimarySafely()
                                     }
                                     if shouldStop() { break }
 
-                                    let (byteSize, sha256) = try await Task.detached(priority: .utility) {
+                                    var (byteSize, sha256) = try await Task.detached(priority: .utility) {
                                         try Self.fileSizeAndSHA256(at: tempURL)
                                     }.value
+                                    // If a local handoff file ever fails size validation, fall back to primary cloud immediately.
+                                    if byteSize != part.size && usedLocalHandoff {
+                                        usedLocalHandoff = false
+                                        try await downloadFromPrimarySafely()
+                                        if shouldStop() { break }
+                                        (byteSize, sha256) = try await Task.detached(priority: .utility) {
+                                            try Self.fileSizeAndSHA256(at: tempURL)
+                                        }.value
+                                    }
                                     guard byteSize == part.size else {
                                         throw StorageError.integrityMismatch
                                     }
@@ -1328,49 +1383,65 @@ final class MultiCopyService: ObservableObject {
                                     guard encodedCaption.hasPrefix(CaptionCodec.encryptedPrefix) else {
                                         throw StorageError.integrityMismatch
                                     }
-                                    let opaqueName = KeptPart.opaqueName()
-                                    let outgoing = OutgoingObject(
-                                        name: opaqueName,
-                                        file: tempURL,
-                                        size: byteSize,
-                                        meta: .caption(encodedCaption),
-                                        sha256: sha256
-                                    )
-
-                                    // Phase 2: Upload to secondary cloud with live byte progress (throttled to 200ms).
-                                    await MainActor.run {
-                                        guard let self else { return }
-                                        self.lastLanePublish[laneKey] = CFAbsoluteTimeGetCurrent()
-                                        self.lanes[laneKey] = BackupActivity.LaneProgress(
-                                            name: item.filename,
-                                            sent: 0,
-                                            total: byteSize,
-                                            stage: "uploading",
-                                            itemBytes: byteSize
+                                    func uploadPart(size: Int64, hash: String) async throws -> StoredObject {
+                                        let opaqueName = KeptPart.opaqueName()
+                                        let outgoing = OutgoingObject(
+                                            name: opaqueName,
+                                            file: tempURL,
+                                            size: size,
+                                            meta: .caption(encodedCaption),
+                                            sha256: hash
                                         )
-                                    }
-                                    let stored = try await secondaryProvider.put(outgoing) { sent in
-                                        Task { @MainActor [weak self] in
-                                            guard let self, self.isRepairing else { return }
-                                            let now = CFAbsoluteTimeGetCurrent()
-                                            let last = self.lastLanePublish[laneKey] ?? 0
-                                            guard sent >= byteSize || now - last >= 0.2 else { return }
-                                            self.lastLanePublish[laneKey] = now
+                                        await MainActor.run {
+                                            guard let self else { return }
+                                            self.lastLanePublish[laneKey] = CFAbsoluteTimeGetCurrent()
                                             self.lanes[laneKey] = BackupActivity.LaneProgress(
                                                 name: item.filename,
-                                                sent: min(sent, byteSize),
-                                                total: byteSize,
+                                                sent: 0,
+                                                total: size,
                                                 stage: "uploading",
-                                                itemBytes: byteSize
+                                                itemBytes: size
                                             )
                                         }
+                                        let result = try await secondaryProvider.put(outgoing) { sent in
+                                            Task { @MainActor [weak self] in
+                                                guard let self, self.isRepairing else { return }
+                                                let now = CFAbsoluteTimeGetCurrent()
+                                                let last = self.lastLanePublish[laneKey] ?? 0
+                                                guard sent >= size || now - last >= 0.2 else { return }
+                                                self.lastLanePublish[laneKey] = now
+                                                self.lanes[laneKey] = BackupActivity.LaneProgress(
+                                                    name: item.filename,
+                                                    sent: min(sent, size),
+                                                    total: size,
+                                                    stage: "uploading",
+                                                    itemBytes: size
+                                                )
+                                            }
+                                        }
+                                        guard StorageConfirmation.confirms(
+                                            result,
+                                            sent: outgoing,
+                                            requireChecksum: secondaryProvider.limits.requiresChecksum
+                                        ) else {
+                                            throw StorageError.integrityMismatch
+                                        }
+                                        return result
                                     }
-                                    guard StorageConfirmation.confirms(
-                                        stored,
-                                        sent: outgoing,
-                                        requireChecksum: secondaryProvider.limits.requiresChecksum
-                                    ) else {
-                                        throw StorageError.integrityMismatch
+
+                                    let stored: StoredObject
+                                    do {
+                                        stored = try await uploadPart(size: byteSize, hash: sha256)
+                                    } catch StorageError.integrityMismatch where usedLocalHandoff {
+                                        // Handoff cache failed integrity check on upload: retry once straight from primary cloud.
+                                        usedLocalHandoff = false
+                                        try await downloadFromPrimarySafely()
+                                        if shouldStop() { break }
+                                        (byteSize, sha256) = try await Task.detached(priority: .utility) {
+                                            try Self.fileSizeAndSHA256(at: tempURL)
+                                        }.value
+                                        guard byteSize == part.size else { throw StorageError.integrityMismatch }
+                                        stored = try await uploadPart(size: byteSize, hash: sha256)
                                     }
                                     itemConfirmed.removeAll { $0.partIndex == idx }
                                     itemConfirmed.append(ConfirmedSecondaryPart(
@@ -1391,6 +1462,12 @@ final class MultiCopyService: ObservableObject {
                                     if destKind == .telegram && !shouldStop() {
                                         try? await Task.sleep(nanoseconds: 350_000_000)
                                     }
+                                } catch let spaceErr as NotEnoughSpaceError {
+                                    let msg = spaceErr.localizedDescription
+                                    stateLock.withLock { $0.stopped = true; $0.error = msg }
+                                    await MainActor.run { self?.errorMessage = msg }
+                                    itemFailed = true
+                                    break
                                 } catch StorageError.authExpired, StorageError.authRevoked {
                                     let msg = "\(secondaryName) access expired. Reconnect to continue copying."
                                     stateLock.withLock { $0.stopped = true; $0.error = msg }
@@ -1485,6 +1562,11 @@ final class MultiCopyService: ObservableObject {
                                     }
                                 }
                             }
+                            // Keep TDLib's internal cache bounded during huge multi-thousand-item copy runs on 4–6 GB iPhones.
+                            let copiedSoFar = await MainActor.run { completed }
+                            if destKind == .telegram && copiedSoFar > 0 && copiedSoFar % 40 == 0 && AppMemory.footprintMB() >= 250 {
+                                await AppEnvironment.shared.td.optimizeStorage(maxBytes: Prefs.mediaCacheBytes)
+                            }
                         }
                         await MainActor.run {
                             self?.lanes[laneKey] = nil
@@ -1571,9 +1653,25 @@ final class MultiCopyService: ObservableObject {
         }
     }
 
-    /// Serializes ledger JSON writes off the main actor (AGENTS.md Rule 5).
+    /// Coalesces and serializes ledger JSON writes off the main actor (AGENTS.md Rule 5) so 25k-item copy runs
+    /// don't rewrite a multi-megabyte JSON file on every single photo; always flushed immediately on pause/finish.
     private func scheduleSaveLedger(_ ledger: [String: [ConfirmedSecondaryPart]], for primaryKey: String) {
+        pendingLedgerSave?.cancel()
         let snapshot = ledger
+        pendingLedgerSave = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.enqueueLedgerWrite(snapshot, for: primaryKey)
+        }
+    }
+
+    private func flushLedgerSaveNow(for primaryKey: String) {
+        pendingLedgerSave?.cancel()
+        pendingLedgerSave = nil
+        enqueueLedgerWrite(confirmedPartsByItem, for: primaryKey)
+    }
+
+    private func enqueueLedgerWrite(_ snapshot: [String: [ConfirmedSecondaryPart]], for primaryKey: String) {
         let previous = saveTask
         saveTask = Task.detached(priority: .utility) {
             _ = await previous?.value

@@ -214,7 +214,7 @@ final class CloudUploader: @unchecked Sendable {
             // so Step 2 uploads it directly without re-downloading from the primary cloud.
             // 1-cloud users skip this completely (`isSecondCopyPipelineEnabledSnapshot == false`).
             var stagedForMirror = false
-            if encrypted && MultiCopyService.isSecondCopyPipelineEnabledSnapshot {
+            if encrypted && MultiCopyService.shouldStageRoleForHandoff(resource.role) {
                 stagedForMirror = LocalMirrorHandoff.stage(
                     from: partURL,
                     itemId: itemId,
