@@ -1059,19 +1059,31 @@ final class BackupEngine: @unchecked Sendable {
         }
 
         let onlyChosen = !includeNew && !Prefs.autoBackup
-        let runnable = runnableItems(now: Date(), onlyChosen: onlyChosen)
         // Videos wait for Wi-Fi when only photos may use mobile data. Same filter as a short run (photos only).
         let photosOnly = shortRun || networkAllowance() == .photosOnly
         if photosOnly, !shortRun { appLog("On mobile data: photos only, videos wait for Wi-Fi") }
-        // Ids only. Each upload reads its own row, so a long run doesn't keep every queued photo in memory.
-        let selected = photosOnly ? UploadOrder.forShortRun(runnable) : runnable
-        let initialDeferredVideos = photosOnly && !shortRun ? max(0, runnable.count - selected.count) : 0
-        let queue = JobQueue(ids: selected.map(\.id), photosOnly: photosOnly)
+        // Scope `runnable`, `selected`, and `videoItems` tightly so tens of thousands of full `MediaItem` structs
+        // are released immediately instead of staying pinned in RAM for the entire backup run.
+        let plan: (ids: [String], initialDeferredVideos: Int, photoCount: Int, videoCount: Int, videoSeconds: Double) = {
+            let runnable = runnableItems(now: Date(), onlyChosen: onlyChosen)
+            let selected = photosOnly ? UploadOrder.forShortRun(runnable) : runnable
+            let deferred = photosOnly && !shortRun ? max(0, runnable.count - selected.count) : 0
+            var photos = 0, videos = 0
+            var seconds = 0.0
+            for item in selected {
+                if item.kind == .video {
+                    videos += 1
+                    seconds += max(item.duration ?? BackupTimeEstimator.fallbackVideoDuration, 1)
+                } else {
+                    photos += 1
+                }
+            }
+            return (selected.map(\.id), deferred, photos, videos, seconds)
+        }()
+        let initialDeferredVideos = plan.initialDeferredVideos
+        let queue = JobQueue(ids: plan.ids, photosOnly: photosOnly)
         gate.withLock { activeQueue = queue }
         let total = await queue.count
-        let photoCount = selected.filter { $0.kind != .video }.count
-        let videoItems = selected.filter { $0.kind == .video }
-        let videoSeconds = videoItems.reduce(0.0) { $0 + max($1.duration ?? BackupTimeEstimator.fallbackVideoDuration, 1) }
         await publish { a in
             a.done = 0
             a.total = total
@@ -1082,7 +1094,7 @@ final class BackupEngine: @unchecked Sendable {
             a.lanes = [:]
             a.uploaded = 0
             a.failed = 0
-            a.beginEstimate(photos: photoCount, videos: videoItems.count, videoSeconds: videoSeconds)
+            a.beginEstimate(photos: plan.photoCount, videos: plan.videoCount, videoSeconds: plan.videoSeconds)
         }
         let startMB = AppMemory.footprintMB()
         _ = peakRAM.record(startMB)

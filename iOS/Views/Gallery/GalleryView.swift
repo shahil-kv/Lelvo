@@ -69,7 +69,7 @@ struct GalleryView: View {
     @State private var playingAlbum: MemoriesModel.Card?
     @State private var showingAlbumMap = false
 
-    private struct FilterKey: Equatable { let revision: Int; let grouping: GalleryModel.Grouping; let size: Int; let takenOut: Int; let menu: GalleryFilter?; let oldestFirst: Bool }
+    private struct FilterKey: Equatable { let revision: Int; let grouping: GalleryModel.Grouping; let size: Int; let takenOut: Int; let menu: GalleryFilter?; let oldestFirst: Bool; let selecting: Bool }
     /// Entries taken out of this album here. The album filter holds the Photos ids it opened with, so without this
     /// they would stay on screen until the album is opened again.
     @State private var takenOut: Set<String> = []
@@ -184,8 +184,14 @@ struct GalleryView: View {
             }
         }
         .task { if !model.loaded { await model.reload() } }
-        .task(id: FilterKey(revision: model.revision, grouping: grouping, size: filterSize, takenOut: takenOut.count, menu: menuFilter, oldestFirst: oldestFirst)) {
+        .task(id: FilterKey(revision: model.revision, grouping: grouping, size: filterSize, takenOut: takenOut.count, menu: menuFilter, oldestFirst: oldestFirst, selecting: selecting)) {
             let filter = self.activeFilter
+            // Fast path for the main unfiltered Photos tab: skip rebuilding a 27k-entry `entryById` dictionary on
+            // every incremental backup tick when the user isn't actively selecting items.
+            if filter == nil && !oldestFirst && !selecting && selection.isEmpty {
+                if !entryById.isEmpty { entryById = [:] }
+                return
+            }
             let folder = LockedFolderStore.shared
             let source: [GalleryEntry] = {
                 if filter?.needsAllEntries == true {

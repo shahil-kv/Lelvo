@@ -245,21 +245,40 @@ final class PhotoLibraryService: @unchecked Sendable {
         PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject
     }
 
-    /// Assets by local identifier, fetched in one go (missing ones are left out).
+    /// Assets by local identifier, fetched in bounded batches inside `autoreleasepool` so 25k-item lookups never
+    /// pin hundreds of megabytes of autoreleased Obj-C `PHAsset`s on Swift cooperative worker threads.
     func assets(localIdentifiers ids: [String]) -> [String: PHAsset] {
         guard !ids.isEmpty else { return [:] }
         var found: [String: PHAsset] = [:]
-        PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil).enumerateObjects { a, _, _ in found[a.localIdentifier] = a }
+        found.reserveCapacity(ids.count)
+        let batchSize = 2_000
+        for start in stride(from: 0, to: ids.count, by: batchSize) {
+            autoreleasepool {
+                let slice = Array(ids[start..<min(start + batchSize, ids.count)])
+                PHAsset.fetchAssets(withLocalIdentifiers: slice, options: nil).enumerateObjects { a, _, _ in
+                    found[a.localIdentifier] = a
+                }
+            }
+        }
         return found
     }
 
     func existingIdentifiers(_ ids: [String]) -> Set<String> {
         guard !ids.isEmpty else { return [] }
         // Hidden photos are still in Photos; without this PhotoKit omits them and Save All would duplicate them.
-        let options = PHFetchOptions()
-        options.includeHiddenAssets = true
         var found = Set<String>()
-        PHAsset.fetchAssets(withLocalIdentifiers: ids, options: options).enumerateObjects { a, _, _ in found.insert(a.localIdentifier) }
+        found.reserveCapacity(ids.count)
+        let batchSize = 2_000
+        for start in stride(from: 0, to: ids.count, by: batchSize) {
+            autoreleasepool {
+                let options = PHFetchOptions()
+                options.includeHiddenAssets = true
+                let slice = Array(ids[start..<min(start + batchSize, ids.count)])
+                PHAsset.fetchAssets(withLocalIdentifiers: slice, options: options).enumerateObjects { a, _, _ in
+                    found.insert(a.localIdentifier)
+                }
+            }
+        }
         return found
     }
 
