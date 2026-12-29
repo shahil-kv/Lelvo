@@ -445,7 +445,9 @@ final class MultiCopyService: ObservableObject {
         case .telegram:
             let td = AppEnvironment.shared.td
             if !td.isReady {
-                td.start()
+                if td.auth == .closed || td.auth == .needsCredentials {
+                    td.start()
+                }
                 do {
                     try await td.waitUntilReady(timeout: 15)
                 } catch {
@@ -987,7 +989,7 @@ final class MultiCopyService: ObservableObject {
             return env.s3Provider()
         case .telegram(let chatId):
             guard TDCredentials.load() != nil else { return nil }
-            if !env.td.isReady && env.td.auth == .closed {
+            if !env.td.isReady && (env.td.auth == .closed || env.td.auth == .needsCredentials) {
                 env.td.start()
             }
             return env.telegramProvider(chatId: chatId)
