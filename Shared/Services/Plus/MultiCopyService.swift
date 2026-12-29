@@ -32,6 +32,9 @@ final class MultiCopyService: ObservableObject {
     @Published private(set) var confirmedPartsByItem: [String: [ConfirmedSecondaryPart]] = [:]
     /// Items whose secondary parts match EVERY expected primary part index and byte size.
     @Published private(set) var verifiedSecondaryItemCount: Int = 0
+    /// Total eligible backed-up primary items across the library (single source of truth so Backup hero card,
+    /// Photos tab pill, Dynamic Island, and Second Copy detail screen always display identical `X of Y` numbers).
+    @Published private(set) var totalEligibleItemCount: Int = 0
     @Published private(set) var lastAuditReport: IntegrityAuditReport?
     @Published private(set) var isConnecting = false
     @Published private(set) var isAuditing = false
@@ -108,6 +111,10 @@ final class MultiCopyService: ObservableObject {
     var runTotal: Int { mirrorProgress?.total ?? 0 }
     /// Remaining items in the active copy run.
     var runRemaining: Int { max(0, runTotal - runDone) }
+    /// Unified library-wide copied count shown identically across Backup hero, Photos pill, Dynamic Island, and Second Copy view.
+    var displayDone: Int { min(verifiedSecondaryItemCount, displayTotal) }
+    /// Unified library-wide total count shown identically across all copy surfaces.
+    var displayTotal: Int { max(totalEligibleItemCount, verifiedSecondaryItemCount, runTotal) }
 
     /// Coarse human-readable ETA for the whole copy run (matches `BackupActivity.overallTimeLeft`).
     var overallTimeLeft: String? {
@@ -392,6 +399,7 @@ final class MultiCopyService: ObservableObject {
         }
         confirmedPartsByItem = [:]
         verifiedSecondaryItemCount = 0
+        totalEligibleItemCount = 0
         lastAuditReport = nil
         isPausedByUser = Prefs.defaults.bool(forKey: Self.pausedPrefix + key)
         isStartingCopy = false
@@ -408,7 +416,7 @@ final class MultiCopyService: ObservableObject {
         let includeSmoothPreview = Prefs.streamingCopies(for: destKind)
         Task.detached(priority: .utility) {
             let loaded = Self.loadLedger(for: key)
-            let count = Self.countVerifiedCompleteItems(
+            let stats = Self.countVerifiedCompleteItems(
                 ledger: loaded,
                 store: store,
                 libraryEncrypted: libEncrypted,
@@ -418,7 +426,8 @@ final class MultiCopyService: ObservableObject {
             await MainActor.run {
                 guard self.reloadGeneration == gen else { return }
                 self.confirmedPartsByItem = loaded
-                self.verifiedSecondaryItemCount = count
+                self.verifiedSecondaryItemCount = stats.complete
+                self.totalEligibleItemCount = stats.eligible
             }
         }
     }
@@ -439,6 +448,7 @@ final class MultiCopyService: ObservableObject {
         secondaryDestination = nil
         confirmedPartsByItem = [:]
         verifiedSecondaryItemCount = 0
+        totalEligibleItemCount = 0
         lastAuditReport = nil
         isPausedByUser = false
         isStartingCopy = false
@@ -681,7 +691,7 @@ final class MultiCopyService: ObservableObject {
         let includeSmoothPreview = Prefs.streamingCopies(for: destKind)
         let ledger = confirmedPartsByItem
         Task.detached(priority: .utility) {
-            let count = Self.countVerifiedCompleteItems(
+            let stats = Self.countVerifiedCompleteItems(
                 ledger: ledger,
                 store: store,
                 libraryEncrypted: libEncrypted,
@@ -689,7 +699,8 @@ final class MultiCopyService: ObservableObject {
                 includeSmoothPreview: includeSmoothPreview
             )
             await MainActor.run {
-                self.verifiedSecondaryItemCount = count
+                self.verifiedSecondaryItemCount = stats.complete
+                self.totalEligibleItemCount = stats.eligible
             }
         }
     }
@@ -858,6 +869,7 @@ final class MultiCopyService: ObservableObject {
         secondaryDestination = nil
         confirmedPartsByItem = [:]
         verifiedSecondaryItemCount = 0
+        totalEligibleItemCount = 0
         lastAuditReport = nil
         isPausedByUser = false
         isStartingCopy = false
@@ -950,7 +962,7 @@ final class MultiCopyService: ObservableObject {
         let libEncrypted = AppEnvironment.shared.library.isEncrypted
         let destKind = secondary.location.kind
         let includeSmoothPreview = Prefs.streamingCopies(for: destKind)
-        let (report, verifiedCount): (IntegrityAuditReport, Int) = await Task.detached(priority: .utility) {
+        let (report, verifiedCount, eligibleCount): (IntegrityAuditReport, Int, Int) = await Task.detached(priority: .utility) {
             let backedUp = ((try? store.items(status: .backedUp)) ?? []).filter {
                 MultiCopyPlan.canMirrorItem($0, libraryEncrypted: libEncrypted, destinationKind: destKind)
             }
@@ -974,10 +986,11 @@ final class MultiCopyService: ObservableObject {
                 return ItemCopyRecord(itemId: item.id, expectedPartCount: expectedCount, confirmedParts: map)
             }
             let audit = MultiCopyPlan.audit(items: records, primaryKey: primary.id, secondaryKey: secondary.id)
-            return (audit, completeCount)
+            return (audit, completeCount, backedUp.count)
         }.value
 
         verifiedSecondaryItemCount = verifiedCount
+        totalEligibleItemCount = eligibleCount
         lastAuditReport = report
         Prefs.defaults.set(Date().timeIntervalSince1970, forKey: Self.lastAuditPrefix + primary.id)
         if report.isHealthy {
@@ -1022,6 +1035,7 @@ final class MultiCopyService: ObservableObject {
                 targetDestinationKey: destId,
                 missingPartIndices: missing
             )
+            self.totalEligibleItemCount = max(self.totalEligibleItemCount, self.verifiedSecondaryItemCount + 1)
             if let queue = self.activeWorkQueue {
                 let added = await queue.enqueue(action)
                 if added {
@@ -1746,12 +1760,14 @@ final class MultiCopyService: ObservableObject {
         libraryEncrypted: Bool,
         destinationKind: StorageKind,
         includeSmoothPreview: Bool
-    ) -> Int {
-        guard !ledger.isEmpty, let backedUp = try? store.items(status: .backedUp) else { return 0 }
+    ) -> (complete: Int, eligible: Int) {
+        guard let backedUp = try? store.items(status: .backedUp) else { return (0, 0) }
         var complete = 0
+        var eligible = 0
         for item in backedUp {
-            guard MultiCopyPlan.canMirrorItem(item, libraryEncrypted: libraryEncrypted, destinationKind: destinationKind),
-                  let confirmed = ledger[item.id], !confirmed.isEmpty else { continue }
+            guard MultiCopyPlan.canMirrorItem(item, libraryEncrypted: libraryEncrypted, destinationKind: destinationKind) else { continue }
+            eligible += 1
+            guard let confirmed = ledger[item.id], !confirmed.isEmpty else { continue }
             if isItemCompleteInLedger(
                 confirmed,
                 expectedPlans: MultiCopyPlan.mirrorParts(for: item, includeSmoothPreview: includeSmoothPreview)
@@ -1759,7 +1775,7 @@ final class MultiCopyService: ObservableObject {
                 complete += 1
             }
         }
-        return complete
+        return (complete, eligible)
     }
 
     nonisolated private static func fileSizeAndSHA256(at url: URL) throws -> (Int64, String) {

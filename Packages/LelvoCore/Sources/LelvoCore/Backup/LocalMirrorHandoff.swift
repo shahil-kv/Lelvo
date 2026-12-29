@@ -15,10 +15,11 @@ public enum LocalMirrorHandoff {
     public static let defaultMaxTotalBytes: Int64 = 300 << 20
     /// Tighter cap on 4 GB RAM or lower-free-space devices (150 MiB) so iPhone XS/11 never feel storage pressure.
     public static let lowMemoryMaxTotalBytes: Int64 = 150 << 20
-    /// Only stage photos and short clips locally (≤ 50 MiB on normal devices); large videos always stream from cloud.
-    public static let defaultMaxSinglePartBytes: Int64 = 50 << 20
-    /// Tighter per-part ceiling on ≤ 4 GB RAM / < 10 GB free devices (25 MiB) so big videos never sit in local staging.
-    public static let lowMemoryMaxSinglePartBytes: Int64 = 25 << 20
+    /// Stage photos (including 48 MP ProRAW DNGs) and short clips locally (≤ 80 MiB on 6+ GB devices);
+    /// larger videos always stream directly from the primary cloud.
+    public static let defaultMaxSinglePartBytes: Int64 = 80 << 20
+    /// Tighter per-part ceiling on ≤ 4 GB RAM / < 10 GB free devices (35 MiB) so large ProRAW/videos stay cloud-only.
+    public static let lowMemoryMaxSinglePartBytes: Int64 = 35 << 20
     /// Never write handoff files when device free space is below 2 GiB.
     public static let defaultMinFreeSpaceBytes: Int64 = 2 << 30
 

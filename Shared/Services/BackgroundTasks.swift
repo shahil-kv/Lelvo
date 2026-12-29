@@ -615,7 +615,7 @@ enum ContinuedBackup {
                         tracker = ContinuedTaskProgress()
                     }
                     let inFlight = mc.lanes.values.reduce(0.0) { $0 + ($1.total > 0 ? Double($1.sent) / Double($1.total) : 0) }
-                    let step = tracker.advance(done: mc.runDone, total: mc.runTotal, inFlightFraction: inFlight,
+                    let step = tracker.advance(done: mc.displayDone, total: mc.displayTotal, inFlightFraction: inFlight,
                                                active: mc.isRepairing || mc.isStartingCopy || mc.isAuditing || !mc.lanes.isEmpty)
                     if task.progress.totalUnitCount != step.total { task.progress.totalUnitCount = step.total }
                     if task.progress.completedUnitCount != step.completed { task.progress.completedUnitCount = step.completed }
@@ -623,10 +623,10 @@ enum ContinuedBackup {
                         : mc.lanes.values.map { $0.sent > 0 ? "copying" : "downloading" }.sorted().joined(separator: " + ")
                     note.report(step.completed, doing: doing)
                     let title = "Copying to \(mc.secondaryProviderName)"
-                    let subtitle = mc.runTotal > 0
+                    let subtitle = mc.displayTotal > 0
                         ? ContinuedTaskProgress.runningSubtitle(
-                            done: mc.runDone,
-                            total: mc.runTotal,
+                            done: mc.displayDone,
+                            total: mc.displayTotal,
                             failed: mc.failedInRun,
                             shortTimeLeft: mc.shortOverallTimeLeft,
                             notice: mc.notice

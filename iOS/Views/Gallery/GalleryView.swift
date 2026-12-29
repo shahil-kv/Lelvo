@@ -411,7 +411,12 @@ struct GalleryView: View {
                 .background(.bar)
                 .animation(Motion.standard, value: restore.showsBanner)
             } else if filter == nil {
-                GalleryBackupPill { app.selectedTab = .backup }
+                VStack(spacing: 4) {
+                    GallerySavePill()
+                    GalleryBackupPill { app.selectedTab = .backup }
+                }
+            } else {
+                GallerySavePill()
             }
         }
     }
@@ -726,8 +731,9 @@ struct GalleryView: View {
                 }
                 if !downloadable.isEmpty {
                     Button {
-                        busyTask?.cancel()
-                        busyTask = Task { await download(downloadable) }
+                        let items = downloadable.compactMap(\.item)
+                        endSelecting()
+                        CloudSaveActivity.shared.start(items: items)
                     } label: {
                         Label("Save \(downloadable.count.formatted()) to iPhone", systemImage: "square.and.arrow.down")
                     }
@@ -927,39 +933,6 @@ struct GalleryView: View {
             throw LocationStripError.failed
         }
         return destURL
-    }
-
-    private func download(_ entries: [GalleryEntry]) async {
-        busyMessage = "Saving 1 of \(entries.count)…"
-        defer { busyMessage = nil; busyTask = nil }
-        var saved = 0
-        var failures: [String] = []
-        for (i, entry) in entries.enumerated() {
-            if Task.isCancelled { break }
-            guard let item = entry.item else { continue }
-            busyMessage = "Saving \(i + 1) of \(entries.count)…"
-            do {
-                try await GalleryActions.saveToPhotos(item)
-                saved += 1
-            } catch is CancellationError {
-                break
-            } catch {
-                failures.append(error.localizedDescription)
-            }
-        }
-        selecting = false
-        selection.removeAll()
-        if Task.isCancelled {
-            if saved > 0 { alert = GalleryAlert(title: "Stopped", message: "Saved \(saved) item(s) to your photo library before stopping.") }
-            return
-        }
-        if failures.isEmpty {
-            Haptics.success()
-            alert = GalleryAlert(title: "Saved", message: "\(saved) item(s) saved to your photo library.")
-        } else {
-            Haptics.error()
-            alert = GalleryAlert(title: "Saved \(saved), \(failures.count) failed", message: failures.first ?? "")
-        }
     }
 
     private func backUp(_ chosen: [GalleryEntry]) {
@@ -1265,6 +1238,107 @@ private struct LibrarySkeleton: View {
     }
 }
 
+/// Non-blocking background manager for "Save N to iPhone" so saving cloud items never freezes the Photos grid
+/// and continues cleanly even while the user scrolls, opens photos, or switches tabs.
+@MainActor
+private final class CloudSaveActivity: ObservableObject {
+    static let shared = CloudSaveActivity()
+
+    @Published private(set) var isSaving = false
+    @Published private(set) var current = 0
+    @Published private(set) var total = 0
+    private var task: Task<Void, Never>?
+
+    func start(items: [MediaItem]) {
+        guard !items.isEmpty else { return }
+        task?.cancel()
+        isSaving = true
+        current = 1
+        total = items.count
+        task = Task { [weak self] in
+            var saved = 0
+            var firstError: String?
+            var failed = 0
+            for (index, item) in items.enumerated() {
+                if Task.isCancelled { break }
+                await MainActor.run {
+                    self?.current = index + 1
+                }
+                do {
+                    try await GalleryActions.saveToPhotos(item)
+                    saved += 1
+                } catch is CancellationError {
+                    break
+                } catch {
+                    failed += 1
+                    if firstError == nil { firstError = error.localizedDescription }
+                }
+            }
+            let cancelled = Task.isCancelled
+            await MainActor.run {
+                self?.isSaving = false
+                self?.current = 0
+                self?.total = 0
+                self?.task = nil
+                if cancelled {
+                    if saved > 0 {
+                        ToastCenter.shared.show(.info, "Saved \(saved) to Photos before stopping")
+                    }
+                } else if failed == 0 {
+                    Haptics.success()
+                    ToastCenter.shared.show(.success, "Saved \(saved) \(saved == 1 ? "item" : "items") to Photos")
+                } else if saved > 0 {
+                    Haptics.error()
+                    ToastCenter.shared.show(.failure, "Saved \(saved), \(failed) failed")
+                } else {
+                    Haptics.error()
+                    ToastCenter.shared.show(.failure, firstError ?? "Couldn't save to Photos")
+                }
+            }
+        }
+    }
+
+    func cancel() {
+        task?.cancel()
+    }
+}
+
+/// Non-blocking top status capsule shown while saving selected cloud items to this iPhone.
+private struct GallerySavePill: View {
+    @ObservedObject private var save = CloudSaveActivity.shared
+
+    var body: some View {
+        Group {
+            if save.isSaving && save.total > 0 {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.mini)
+                    Text("Saving \(save.current.formatted()) of \(save.total.formatted()) to iPhone")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .contentTransition(.numericText())
+                    Button {
+                        Haptics.selection()
+                        save.cancel()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Cancel saving to iPhone")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(.regularMaterial, in: Capsule())
+                .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
+                .padding(.top, 4)
+                .padding(.bottom, 2)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(Motion.standard, value: save.isSaving)
+    }
+}
+
 /// Isolated backup status capsule so high-frequency `BackupActivity` progress ticks (`lanes`, bytes sent)
 /// never re-evaluate `GalleryView.body` or `NativePhotoGrid.updateUIView` on a large library.
 private struct GalleryBackupPill: View {
@@ -1287,8 +1361,8 @@ private struct GalleryBackupPill: View {
             return base
         }
         let target = multiCopy.secondaryProviderName
-        if let p = multiCopy.mirrorProgress, p.total > 0 {
-            let base = "Copying to \(target) · \(p.done.formatted()) of \(p.total.formatted())"
+        if multiCopy.displayTotal > 0 {
+            let base = "Copying to \(target) · \(multiCopy.displayDone.formatted()) of \(multiCopy.displayTotal.formatted())"
             if let eta = multiCopy.shortOverallTimeLeft { return "\(base) · \(eta)" }
             return base
         }
