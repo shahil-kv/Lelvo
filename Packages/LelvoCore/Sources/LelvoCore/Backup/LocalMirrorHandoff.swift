@@ -11,7 +11,9 @@ import Foundation
 /// - Always consumes (moves) the file on `take(...)`, and `clearAll(in:)` wipes leftovers on app launch and sign-out.
 public enum LocalMirrorHandoff {
     public static let directoryName = "mc-handoff"
-    /// Hard cap for cached encrypted parts waiting to be copied to the second cloud on normal devices (300 MiB).
+    /// Generous cap on spacious modern devices (≥ 6 GB RAM and ≥ 25 GB free): 1 GiB (~300–400 photos/ProRAWs).
+    public static let highCapacityMaxTotalBytes: Int64 = 1024 << 20
+    /// Balanced cap on normal devices (≥ 6 GB RAM and 10–25 GB free): 300 MiB.
     public static let defaultMaxTotalBytes: Int64 = 300 << 20
     /// Tighter cap on 4 GB RAM or lower-free-space devices (150 MiB) so iPhone XS/11 never feel storage pressure.
     public static let lowMemoryMaxTotalBytes: Int64 = 150 << 20
@@ -23,12 +25,15 @@ public enum LocalMirrorHandoff {
     /// Never write handoff files when device free space is below 2 GiB.
     public static let defaultMinFreeSpaceBytes: Int64 = 2 << 30
 
-    /// Chooses conservative handoff disk caps based on device RAM and available storage.
+    /// Chooses handoff disk caps dynamically based on device RAM and available free storage.
     public static func adaptiveLimits(in staging: URL) -> (maxTotalBytes: Int64, maxSinglePartBytes: Int64) {
         let ram = ProcessInfo.processInfo.physicalMemory
         let free = availableSpace(at: staging) ?? 0
         if ram <= 4_500_000_000 || free < (10 << 30) {
             return (lowMemoryMaxTotalBytes, lowMemoryMaxSinglePartBytes)
+        }
+        if free >= (25 << 30) {
+            return (highCapacityMaxTotalBytes, defaultMaxSinglePartBytes)
         }
         return (defaultMaxTotalBytes, defaultMaxSinglePartBytes)
     }

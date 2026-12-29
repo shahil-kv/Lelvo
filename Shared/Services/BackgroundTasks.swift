@@ -403,6 +403,9 @@ enum ContinuedBackup {
         // ran the backup in the app.
         let activity = BackupActivity.shared
         guard !activity.isRunning, !activity.isStarting else { return }
+        // If the user previously tapped Pause while both primary & second copy were running, resuming backup
+        // resumes parallel second-copy mirroring cleanly too.
+        MultiCopyService.shared.resumeForPrimaryBackup()
         activity.isStarting = true
         Task { @MainActor in
             // Every path clears this; never leave the button stuck if one doesn't.

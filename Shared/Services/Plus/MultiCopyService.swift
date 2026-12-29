@@ -197,6 +197,12 @@ final class MultiCopyService: ObservableObject {
         refreshPipelineSnapshot()
     }
 
+    /// Clears user pause when the user taps "Back up now" or "Resume backup" so parallel Copy 2 resumes alongside Drive/primary.
+    func resumeForPrimaryBackup() {
+        guard hasActiveSecondCopy, isPausedByUser else { return }
+        setPausedByUser(false)
+    }
+
     /// Called by `ContinuedBackup.startSecondCopy` immediately on tap so the UI switches to "Starting copy…"
     /// before iOS finishes handing off `BGContinuedProcessingTask`.
     func markStartingCopy(_ starting: Bool) {
@@ -1294,6 +1300,10 @@ final class MultiCopyService: ObservableObject {
                 self.notice = nil
                 self.mirrorProgress = nil
                 self.currentItemName = nil
+                // Guarantee zero stale handoff files remain on disk once copying finishes while primary is idle.
+                if !BackupActivity.shared.isRunning {
+                    Task.detached(priority: .utility) { LocalMirrorHandoff.clearAll(in: staging) }
+                }
                 #if os(iOS)
                 IdleTimerHold.set("multicopy", false)
                 #else
@@ -1306,15 +1316,17 @@ final class MultiCopyService: ObservableObject {
                 Task.isCancelled || callerCancelled() || manualCancel.withLock { $0 } || stateLock.withLock { $0.stopped }
             }
 
+            let isLowMemoryDevice = ProcessInfo.processInfo.physicalMemory <= 4_500_000_000
+
             await withTaskGroup(of: Void.self) { group in
                 for laneIndex in 0..<laneCount {
                     let laneKey = "mc-\(laneIndex)"
                     group.addTask { [weak self] in
                         while !shouldStop() {
-                            // Adaptive parallel RAM guard: while primary backup (`BackupEngine`) is also active on
-                            // 4–6 GB devices, keep secondary to 1 gentle lane (`laneIndex == 0`) so total concurrent
-                            // pipelines stay bounded; extra lanes wake automatically the instant primary finishes.
-                            if laneIndex > 0 {
+                            // Adaptive parallel RAM guard: on ≤ 4 GB RAM devices (iPhone XS / 11), keep secondary to
+                            // 1 gentle lane while primary backup is also active; 6+ GB devices use full 2 Telegram lanes
+                            // immediately (still strictly obeying AGENTS.md Rule 3 and the 320 MB RAM guard below).
+                            if laneIndex > 0 && isLowMemoryDevice {
                                 var primaryActive = await MainActor.run { BackupActivity.shared.isRunning }
                                 while primaryActive && !shouldStop() {
                                     try? await Task.sleep(nanoseconds: 500_000_000)
@@ -1516,10 +1528,7 @@ final class MultiCopyService: ObservableObject {
                                         }
                                         if self.notice != nil { self.notice = nil }
                                     }
-                                    // AGENTS.md Rule 3: gentle pacing between Telegram uploads to prevent FLOOD_WAIT.
-                                    if destKind == .telegram && !shouldStop() {
-                                        try? await Task.sleep(nanoseconds: 350_000_000)
-                                    }
+                                    // TelegramProvider.put already enforces UploadPacer pacing & ≤ 2 slots (AGENTS.md Rule 3).
                                 } catch let spaceErr as NotEnoughSpaceError {
                                     let msg = spaceErr.localizedDescription
                                     stateLock.withLock { $0.stopped = true; $0.error = msg }
