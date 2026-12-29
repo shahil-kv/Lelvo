@@ -12,6 +12,10 @@ actor TelegramProvider: StorageProvider {
     nonisolated let limits: ProviderLimits
     /// The channel this provider acts on, fixed for its life: message ids only mean something in their own channel.
     nonisolated let chatId: Int64
+    /// When `true` (default, primary library), every call verifies `library.chatId == chatId` so a stale provider
+    /// refuses to act after a library switch. When `false`, this provider targets a secondary Multi-Copy channel
+    /// while the user's primary library is on another provider (e.g. Google Drive).
+    nonisolated let pinToCurrentLibrary: Bool
 
     private let td: TDService
     private let library: LibraryService
@@ -20,11 +24,12 @@ actor TelegramProvider: StorageProvider {
     private var fileIds: [Int64: Int] = [:]
 
     init(td: TDService, library: LibraryService, chatId: Int64, pacer: TelegramUploadPacer,
-         uploadLimit: Int64 = PartLayout.standardLimit) {
+         uploadLimit: Int64 = PartLayout.standardLimit, pinToCurrentLibrary: Bool = true) {
         self.td = td
         self.library = library
         self.chatId = chatId
         self.pacer = pacer
+        self.pinToCurrentLibrary = pinToCurrentLibrary
         limits = ProviderLimits(parallelUploads: TelegramUploadPacer.parallelUploads, maxObjectSize: uploadLimit, partSize: uploadLimit)
     }
 
@@ -59,11 +64,13 @@ actor TelegramProvider: StorageProvider {
         }
     }
 
-    /// The pinned channel, while it is still this device's library. After a switch, a caller that captured this
-    /// provider must not go on deleting by message id: those ids could be real photos in the new channel.
+    /// The pinned channel. Primary providers refuse to act after a library switch; secondary Multi-Copy providers
+    /// act on their dedicated copy channel while another provider is primary.
     private func chat() throws -> Int64 {
-        // Not `notFound`: that means "this object is gone", and no library must never read as a deleted photo.
-        guard library.chatId == chatId else { throw StorageError.noLibrary }
+        if pinToCurrentLibrary {
+            // Not `notFound`: that means "this object is gone", and no library must never read as a deleted photo.
+            guard library.chatId == chatId else { throw StorageError.noLibrary }
+        }
         return chatId
     }
 
@@ -81,7 +88,18 @@ actor TelegramProvider: StorageProvider {
         return try await mapped { try await library.readHeaderChecked(chatId: chatId).map { LibraryHeaderRecord(lines: [$0.line]) } }
     }
 
-    func title() async throws -> String { await library.title() }
+    func title() async throws -> String {
+        if pinToCurrentLibrary {
+            return await library.title()
+        }
+        let chatId = try chat()
+        return try await mapped {
+            try await td.waitUntilReady(timeout: 15)
+            await td.ensureChat(chatId)
+            let chat = try await td.api().getChat(chatId: chatId)
+            return chat.title
+        }
+    }
 
     // MARK: - Objects
 
@@ -159,6 +177,62 @@ actor TelegramProvider: StorageProvider {
         guard file.remote.isUploadingCompleted || !file.remote.id.isEmpty else { return nil }
         fileIds[id] = file.id
         return ObjectInfo(size: Int64(file.size), sha256: nil)
+    }
+
+    /// Batched Telegram verification (50 messages per call, respecting FLOOD_WAIT and spacing) so Multi-Copy
+    /// integrity audits and Free Up Space checks don't issue thousands of one-by-one `getMessage` calls.
+    func describeAll(_ refs: [ObjectRef]) async throws -> [ObjectRef: ObjectInfo] {
+        let chatId = try chat()
+        let unique = Array(Set(refs))
+        guard !unique.isEmpty else { return [:] }
+        var idToRef: [Int64: ObjectRef] = [:]
+        idToRef.reserveCapacity(unique.count)
+        for r in unique {
+            if let id = try? messageId(r) { idToRef[id] = r }
+        }
+        let sortedIds = idToRef.keys.sorted()
+        guard !sortedIds.isEmpty else { return [:] }
+
+        try await mapped { try await td.waitUntilReady(timeout: 15) }
+        await td.ensureChat(chatId)
+
+        var out: [ObjectRef: ObjectInfo] = [:]
+        out.reserveCapacity(sortedIds.count)
+        let batchSize = CloudTrash.maxMessagesPerDelete
+
+        for start in stride(from: 0, to: sortedIds.count, by: batchSize) {
+            if start > 0 { try await Task.sleep(nanoseconds: 200_000_000) }
+            let batch = Array(sortedIds[start..<min(start + batchSize, sortedIds.count)])
+            do {
+                let messages = try await mapped {
+                    try await td.api().getMessages(chatId: chatId, messageIds: batch)
+                }
+                for msg in messages.messages ?? [] {
+                    guard case .messageDocument(let doc) = msg.content else { continue }
+                    let file = doc.document.document
+                    guard file.remote.isUploadingCompleted || !file.remote.id.isEmpty else { continue }
+                    fileIds[msg.id] = file.id
+                    if let r = idToRef[msg.id] {
+                        out[r] = ObjectInfo(size: Int64(file.size), sha256: nil)
+                    }
+                }
+            } catch StorageError.rateLimited(let seconds) {
+                try await Task.sleep(nanoseconds: UInt64(max(seconds, 1)) * 1_000_000_000)
+                let messages = try await mapped {
+                    try await td.api().getMessages(chatId: chatId, messageIds: batch)
+                }
+                for msg in messages.messages ?? [] {
+                    guard case .messageDocument(let doc) = msg.content else { continue }
+                    let file = doc.document.document
+                    guard file.remote.isUploadingCompleted || !file.remote.id.isEmpty else { continue }
+                    fileIds[msg.id] = file.id
+                    if let r = idToRef[msg.id] {
+                        out[r] = ObjectInfo(size: Int64(file.size), sha256: nil)
+                    }
+                }
+            }
+        }
+        return out
     }
 
     func delete(_ refs: [ObjectRef]) async throws {

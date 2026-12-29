@@ -1561,18 +1561,24 @@ struct StorageSettingsView: View {
     @AppStorage(Prefs.Key.cacheCapMB) private var cacheCapMB = 1000
     @AppStorage(Prefs.Key.thumbnailCacheMB) private var thumbnailCacheMB = 300
     @State private var streamingCopies = Prefs.streamingCopies
+    @State private var secondaryStreamingCopies = true
     @State private var usage: CloudMediaService.CacheUsage?
     @ObservedObject private var models = SemanticModelManager.shared
     @ObservedObject private var plus = PlusStore.shared
+    @ObservedObject private var multiCopy = MultiCopyService.shared
     @State private var showSemanticPaywall = false
     @State private var aiModelBytes: Int64 = 0
     @State private var breakdown: CloudStorageBreakdown?
     @State private var clearing = false
     @State private var showFastCopyInfo = false
     @State private var confirmRemoveFastCopies = false
+    @State private var confirmRemoveSecondaryFastCopies = false
     @State private var cleanupTask: Task<Void, Never>?
     @State private var cleanupProgress: BackupEngine.FastVideoCleanupProgress?
     @State private var cleanupResult: BackupEngine.FastVideoCleanupResult?
+    @State private var secondaryCleanupTask: Task<Void, Never>?
+    @State private var secondaryCleanupProgress: BackupEngine.FastVideoCleanupProgress?
+    @State private var secondaryCleanupResult: BackupEngine.FastVideoCleanupResult?
     private var env: AppEnvironment { AppEnvironment.shared }
 
     private struct BreakdownRow: Identifiable {
@@ -1706,6 +1712,66 @@ struct StorageSettingsView: View {
                 } header: { Text("Video playback copies (\(StorageWords.current.name))") } footer: {
                     Text("Creates a small encrypted 720p copy (~3–5% extra space) for large videos so they start quickly on slow connections. Saved per storage—turn off anytime to upload originals only.")
                 }
+
+                if let secondary = multiCopy.secondaryDestination {
+                    let secUsage = multiCopy.secondaryFastVideoUsage
+                    Section {
+                        Toggle(isOn: $secondaryStreamingCopies) {
+                            HStack(spacing: 6) {
+                                Text("Fast video copies")
+                                Button {
+                                    showFastCopyInfo = true
+                                } label: {
+                                    Image(systemName: "info.circle")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("About fast video copies")
+                            }
+                        }
+                        .onChange(of: secondaryStreamingCopies) { _, enabled in
+                            Prefs.setStreamingCopies(enabled, for: secondary.location.kind)
+                            multiCopy.refreshVerifiedCount()
+                        }
+
+                        if secondaryCleanupTask != nil {
+                            VStack(alignment: .leading, spacing: 8) {
+                                let done = secondaryCleanupProgress?.done ?? 0
+                                let total = max(secondaryCleanupProgress?.total ?? secUsage.count, 1)
+                                ProgressView(value: Double(done), total: Double(total))
+                                HStack {
+                                    Text("Removing \(done) of \(total)").font(.subheadline.monospacedDigit())
+                                    Spacer()
+                                    if let freed = secondaryCleanupProgress?.freedBytes, freed > 0 {
+                                        Text("\(Format.bytes(freed)) freed").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                                    }
+                                }
+                            }
+                            Button("Stop", role: .destructive) { secondaryCleanupTask?.cancel() }
+                        } else if secUsage.count > 0 {
+                            Button(role: .destructive) {
+                                confirmRemoveSecondaryFastCopies = true
+                            } label: {
+                                Text("Remove fast copies from \(secondary.displayName) (free \(Format.bytes(secUsage.bytes)))")
+                            }
+                        }
+
+                        if let r = secondaryCleanupResult {
+                            if let stopReason = r.stopReason {
+                                Label(stopReason, systemImage: "exclamationmark.triangle.fill")
+                                    .font(.footnote).foregroundStyle(.orange)
+                            } else if r.stopped {
+                                Label("Stopped after removing \(r.removed) (\(Format.bytes(r.freedBytes)) freed). You can continue anytime.", systemImage: "pause.circle.fill")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            } else if r.removed > 0 {
+                                Label("Removed \(r.removed) fast \(r.removed == 1 ? "copy" : "copies") from \(secondary.displayName) (\(Format.bytes(r.freedBytes)) freed). Originals were not touched.", systemImage: "checkmark.circle.fill")
+                                    .font(.footnote).foregroundStyle(.green)
+                            }
+                        }
+                    } header: { Text("Second copy playback (\(secondary.displayName))") } footer: {
+                        Text("Turn off to mirror originals only to \(secondary.displayName) and save space there while keeping fast playback on \(StorageWords.current.name).")
+                    }
+                }
             }
             Section {
                 LabeledContent("Thumbnails", value: usage.map { Format.bytes($0.thumbnails) } ?? "…")
@@ -1824,9 +1890,15 @@ struct StorageSettingsView: View {
         .navigationTitle("Storage")
         .task {
             streamingCopies = Prefs.streamingCopies
+            if let secKind = multiCopy.secondaryDestination?.location.kind {
+                secondaryStreamingCopies = Prefs.streamingCopies(for: secKind)
+            }
             refresh()
         }
-        .onDisappear { cleanupTask?.cancel() }
+        .onDisappear {
+            cleanupTask?.cancel()
+            secondaryCleanupTask?.cancel()
+        }
         .onChange(of: cacheCapMB) { _, _ in Task { await env.enforceCacheLimits(); refresh() } }
         .onChange(of: thumbnailCacheMB) { _, _ in Task { await env.enforceCacheLimits(); refresh() } }
         .onChange(of: models.states[SemanticModelManager.mobileCLIP2Apple.id]) { _, newState in
@@ -1853,6 +1925,39 @@ struct StorageSettingsView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Frees about \(Format.bytes(breakdown?.fastVideoBytes ?? 0)) in \(StorageWords.current.yourLibrary). Your original videos are never changed or deleted. Large 4K videos may take longer to start on slow connections.")
+        }
+        .confirmationDialog("Remove fast copies from \(multiCopy.secondaryProviderName)?", isPresented: $confirmRemoveSecondaryFastCopies, titleVisibility: .visible) {
+            Button("Remove and turn off", role: .destructive) {
+                if let secKind = multiCopy.secondaryDestination?.location.kind {
+                    secondaryStreamingCopies = false
+                    Prefs.setStreamingCopies(false, for: secKind)
+                    multiCopy.refreshVerifiedCount()
+                }
+                startSecondaryFastCopyCleanup()
+            }
+            Button("Remove only", role: .destructive) {
+                startSecondaryFastCopyCleanup()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Frees about \(Format.bytes(multiCopy.secondaryFastVideoUsage.bytes)) in \(multiCopy.secondaryProviderName). Your original videos in both clouds are never changed or deleted.")
+        }
+    }
+
+    private func startSecondaryFastCopyCleanup() {
+        secondaryCleanupResult = nil
+        let total = multiCopy.secondaryFastVideoUsage.count
+        secondaryCleanupProgress = BackupEngine.FastVideoCleanupProgress(done: 0, total: total, freedBytes: 0, currentName: "", phase: "Starting…")
+        secondaryCleanupTask = Task {
+            let outcome = await multiCopy.removeSecondaryFastVideoCopies { p in
+                Task { @MainActor in secondaryCleanupProgress = p }
+            }
+            secondaryCleanupResult = outcome
+            secondaryCleanupTask = nil
+            secondaryCleanupProgress = nil
+            if outcome.stopReason == nil && !outcome.stopped && outcome.failed == 0 {
+                Haptics.success()
+            }
         }
     }
 

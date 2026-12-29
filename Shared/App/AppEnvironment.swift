@@ -59,6 +59,11 @@ final class AppEnvironment: @unchecked Sendable {
     /// library, use `storage`.
     func driveProvider(folderId: String) -> DriveProvider? { makeDriveProvider(folderId: folderId) }
 
+    /// A provider for a secondary Telegram copy channel (Multi-Copy when Google Drive is primary).
+    func telegramProvider(chatId: Int64) -> TelegramProvider {
+        TelegramProvider(td: td, library: library, chatId: chatId, pacer: uploadPacer, pinToCurrentLibrary: false)
+    }
+
     /// A ready-to-use S3-compatible `StorageProvider` (Cloudflare R2, Backblaze B2, AWS S3, Wasabi, MinIO)
     /// using `BackgroundS3Transport` so iOS uploads hand off to `nsurlsessiond`.
     func s3Provider() -> S3Provider? {

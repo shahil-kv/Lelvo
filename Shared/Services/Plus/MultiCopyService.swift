@@ -9,12 +9,17 @@ struct ConfirmedSecondaryPart: Codable, Equatable, Sendable {
     var ref: ObjectRef
     var size: Int64
     var sha256: String?
+    /// `CaptionMeta.Role.rawValue` (e.g. `"o"`, `"sp"`) recorded when mirrored, so optional fast video copies
+    /// (`"sp"`) can be safely identified and removed on the secondary cloud without ever touching originals.
+    var role: String?
 }
 
 /// Manages Multi-Copy Backup (second independent cloud copy) and copy verification on iOS and macOS.
-/// - Connects a secondary `StorageProvider` (Google Drive via `GoogleSignIn` + `DriveProvider.createLibrary`)
-///   carrying the same `LibraryHeader` so one recovery key unlocks both clouds.
-/// - Enforces D-010: only end-to-end encrypted items with encrypted `CG1E:` captions are ever uploaded to Drive.
+/// - Connects a secondary `StorageProvider` (Google Drive for Telegram primaries, or a private Telegram channel for
+///   Google Drive primaries) carrying the same `LibraryHeader` so one recovery key unlocks both clouds.
+/// - Enforces D-010: only end-to-end encrypted items with encrypted `CG1E:` captions are ever uploaded to Drive/S3.
+/// - Respects per-provider `Prefs.streamingCopies(for:)` so optional fast video copies (`sp`) are only mirrored when
+///   enabled for the secondary provider.
 /// - Transfers encrypted CGFE parts directly between providers and confirms every part via
 ///   `StorageConfirmation.confirms(...)` before recording it (AGENTS.md Rule 1).
 /// - Audits secondary health via `StorageProvider.describeAll(...)`, treating `authExpired`/`authRevoked`
@@ -82,10 +87,45 @@ final class MultiCopyService: ObservableObject {
         return MultiCopyPlan.supportsAutomaticSecondCopy(from: primary.location.kind)
     }
 
+    /// The provider kind offered when adding a second copy for the current primary library.
+    var targetSecondCopyKind: StorageKind? {
+        guard let primary = primaryDestination else { return nil }
+        return MultiCopyPlan.defaultSecondaryKind(for: primary.location.kind)
+    }
+
+    /// Human-readable name for the connected secondary destination (or target provider before connecting).
+    var secondaryProviderName: String {
+        if let dest = secondaryDestination { return dest.displayName }
+        switch targetSecondCopyKind {
+        case .drive: return "Google Drive"
+        case .telegram: return "Telegram"
+        default: return "Second cloud"
+        }
+    }
+
+    /// Count and byte total of optional fast video copies (`sp`) currently stored on the secondary cloud.
+    var secondaryFastVideoUsage: (count: Int, bytes: Int64) {
+        var count = 0
+        var bytes: Int64 = 0
+        for parts in confirmedPartsByItem.values {
+            for part in parts where part.role == CaptionMeta.Role.smoothPreview.rawValue {
+                count += 1
+                bytes += part.size
+            }
+        }
+        return (count, bytes)
+    }
+
+    /// Snapshot loaded once for a Free Up Space listing pass (AGENTS.md Rule 1).
+    struct SecondaryVerificationSnapshot: Sendable {
+        let sizesByItem: [String: [Int: Int64]]
+        let includeSmoothPreview: Bool
+    }
+
     /// Loads confirmed secondary part sizes by index once for a Free Up Space listing pass (AGENTS.md Rule 1).
     /// Returns `nil` when no active second copy is configured (so Free Up Space is not gated).
-    nonisolated static func activeSecondaryPartSizes(primaryKey: String, isPlus: Bool) -> [String: [Int: Int64]]? {
-        guard activeSecondaryDestination(primaryKey: primaryKey, isPlus: isPlus) != nil else { return nil }
+    nonisolated static func activeSecondarySnapshot(primaryKey: String, isPlus: Bool) -> SecondaryVerificationSnapshot? {
+        guard let dest = activeSecondaryDestination(primaryKey: primaryKey, isPlus: isPlus) else { return nil }
         let map = loadLedger(for: primaryKey)
         var sizesByItem: [String: [Int: Int64]] = [:]
         sizesByItem.reserveCapacity(map.count)
@@ -96,17 +136,20 @@ final class MultiCopyService: ObservableObject {
             }
             sizesByItem[itemId] = byIndex
         }
-        return sizesByItem
+        return SecondaryVerificationSnapshot(
+            sizesByItem: sizesByItem,
+            includeSmoothPreview: Prefs.streamingCopies(for: dest.location.kind)
+        )
     }
 
     /// Free Up Space safety gate for candidate listing: verifies every expected primary part index
     /// exists in the confirmed secondary ledger with the exact same byte size.
     nonisolated static func isItemProtectedOnSecondary(
         _ item: MediaItem,
-        secondarySizesByItem: [String: [Int: Int64]]
+        snapshot: SecondaryVerificationSnapshot
     ) -> Bool {
-        let expected = MultiCopyPlan.mirrorParts(for: item).map(\.file.size)
-        guard let confirmed = secondarySizesByItem[item.id] else { return false }
+        let expected = MultiCopyPlan.mirrorParts(for: item, includeSmoothPreview: snapshot.includeSmoothPreview).map(\.file.size)
+        guard let confirmed = snapshot.sizesByItem[item.id] else { return false }
         return MultiCopyPlan.arePartsVerified(confirmedSizeByIndex: confirmed, expectedSizes: expected)
     }
 
@@ -127,20 +170,23 @@ final class MultiCopyService: ObservableObject {
         guard let provider = resolveProvider(for: dest.location, env: env) else {
             throw TrashError.needsConnection
         }
+        let includeSmoothPreview = Prefs.streamingCopies(for: dest.location.kind)
         let ledger = loadLedger(for: primaryKey)
         var candidatePartsByItem: [String: (expectedSizes: [Int64], parts: [ConfirmedSecondaryPart])] = [:]
         var refsToCheck: [ObjectRef] = []
 
         for item in items {
-            let expectedSizes = MultiCopyPlan.mirrorParts(for: item).map(\.file.size)
+            let expectedPlans = MultiCopyPlan.mirrorParts(for: item, includeSmoothPreview: includeSmoothPreview)
+            let expectedSizes = expectedPlans.map(\.file.size)
             guard !expectedSizes.isEmpty, let confirmed = ledger[item.id], !confirmed.isEmpty else { continue }
             var byIndex: [Int: Int64] = [:]
             for part in confirmed { byIndex[part.partIndex] = part.size }
             guard MultiCopyPlan.arePartsVerified(confirmedSizeByIndex: byIndex, expectedSizes: expectedSizes) else {
                 continue
             }
-            candidatePartsByItem[item.id] = (expectedSizes, confirmed)
-            refsToCheck.append(contentsOf: confirmed.map(\.ref))
+            let requiredParts = confirmed.filter { $0.partIndex >= 0 && $0.partIndex < expectedPlans.count }
+            candidatePartsByItem[item.id] = (expectedSizes, requiredParts)
+            refsToCheck.append(contentsOf: requiredParts.map(\.ref))
         }
 
         guard !refsToCheck.isEmpty else { return [] }
@@ -191,13 +237,15 @@ final class MultiCopyService: ObservableObject {
         let store = AppEnvironment.shared.store
         let libEncrypted = AppEnvironment.shared.library.isEncrypted
         let destKind = secondaryDestination?.location.kind ?? .drive
+        let includeSmoothPreview = Prefs.streamingCopies(for: destKind)
         Task.detached(priority: .utility) {
             let loaded = Self.loadLedger(for: key)
             let count = Self.countVerifiedCompleteItems(
                 ledger: loaded,
                 store: store,
                 libraryEncrypted: libEncrypted,
-                destinationKind: destKind
+                destinationKind: destKind,
+                includeSmoothPreview: includeSmoothPreview
             )
             await MainActor.run {
                 guard self.reloadGeneration == gen else { return }
@@ -245,8 +293,8 @@ final class MultiCopyService: ObservableObject {
             errorMessage = "Set up a primary library before adding a second copy."
             return
         }
-        guard MultiCopyPlan.supportsAutomaticSecondCopy(from: primary.kind) else {
-            errorMessage = "Automatic second-copy mirroring currently supports Telegram libraries to Google Drive."
+        guard primary.kind == .telegram else {
+            errorMessage = "Google Drive second copy is for Telegram libraries."
             return
         }
         // D-010: Google Drive libraries are always end-to-end encrypted; never mirror an unencrypted Telegram library.
@@ -308,24 +356,279 @@ final class MultiCopyService: ObservableObject {
         }
     }
 
-    /// Re-authenticates Google Drive when the secondary destination is in `.needsReconnect`.
-    func reconnectSecondary() async {
+    /// Connects a secondary Telegram channel for a Google Drive primary library, copies the primary
+    /// `LibraryHeader` so one recovery key unlocks both clouds, and optionally starts auditing and mirroring.
+    func connectTelegramSecondCopy(startMirroring: Bool = true) async {
         errorMessage = nil
         statusMessage = nil
+        guard PlusStore.shared.isPlus else {
+            errorMessage = "Lelvo Plus is required to add a second copy."
+            return
+        }
+        guard let library = AppEnvironment.shared.library, let primary = library.location else {
+            errorMessage = "Set up a primary library before adding a second copy."
+            return
+        }
+        guard primary.kind == .drive else {
+            errorMessage = "Telegram second copy is for Google Drive libraries."
+            return
+        }
+        guard library.isEncrypted, library.isUnlocked, library.keys != nil, let header = library.header else {
+            errorMessage = "Unlock your encrypted library before adding a second copy."
+            return
+        }
+        guard TDCredentials.load() != nil else {
+            errorMessage = "Telegram API credentials are not configured in this build."
+            return
+        }
+        guard !isConnecting else { return }
+        isConnecting = true
+        defer { isConnecting = false }
+
         do {
-            _ = try await GoogleSignIn.shared.signIn()
+            let td = AppEnvironment.shared.td
+            if !td.isReady {
+                td.start()
+                try await td.waitUntilReady(timeout: 15)
+            }
+            let primaryTitle = (try? await AppEnvironment.shared.storage?.title()) ?? LibraryService.titleDefault
+            let chatId = try await library.createSecondaryTelegramChannel(
+                title: "\(LibraryNames.plain(primaryTitle)) (Copy 2)",
+                header: header
+            )
+            let location = LibraryLocation.telegram(chatId: chatId)
+            guard MultiCopyPlan.isEligibleSecondCopy(primary: primary, candidate: location) else {
+                errorMessage = "Choose a different cloud provider for your second copy."
+                return
+            }
+            let dest = CopyDestination(location: location, displayName: "Telegram", role: .secondary, state: .active)
+            persistDestination(dest, for: primary.key)
+            secondaryDestination = dest
+            statusMessage = "Telegram connected as your second copy."
+            AppLog.shared.log("MultiCopy: created and attached Telegram second copy")
+
+            if startMirroring {
+                Task { @MainActor in
+                    await self.runIntegrityAudit()
+                    if let report = self.lastAuditReport, !report.repairActions.isEmpty {
+                        await self.repairMissingParts()
+                    }
+                }
+            }
+        } catch {
+            errorMessage = (error as? LocalizedError)?.errorDescription ?? "Couldn't connect Telegram. Sign in to Telegram and try again."
+            AppLog.shared.warn("MultiCopy: failed to connect Telegram (\(error.localizedDescription))")
+        }
+    }
+
+    /// Re-authenticates the secondary provider when it is in `.needsReconnect`.
+    func reconnectSecondary() async {
+        guard let secondary = secondaryDestination else { return }
+        errorMessage = nil
+        statusMessage = nil
+        switch secondary.location.kind {
+        case .drive:
+            do {
+                _ = try await GoogleSignIn.shared.signIn()
+                if var dest = secondaryDestination {
+                    dest.state = .active
+                    persistDestination(dest, for: currentPrimaryKey)
+                    secondaryDestination = dest
+                }
+                statusMessage = "Google Drive reconnected."
+                await runIntegrityAudit()
+            } catch GoogleOAuth.SignInError.cancelled {
+                // Quiet
+            } catch {
+                errorMessage = (error as? LocalizedError)?.errorDescription ?? "Couldn't reconnect Google Drive. Try again."
+            }
+        case .telegram:
+            let td = AppEnvironment.shared.td
+            if !td.isReady {
+                td.start()
+                do {
+                    try await td.waitUntilReady(timeout: 15)
+                } catch {
+                    errorMessage = "Sign in to Telegram to reconnect your second copy."
+                    return
+                }
+            }
             if var dest = secondaryDestination {
                 dest.state = .active
                 persistDestination(dest, for: currentPrimaryKey)
                 secondaryDestination = dest
             }
-            statusMessage = "Google Drive reconnected."
+            statusMessage = "Telegram reconnected."
             await runIntegrityAudit()
-        } catch GoogleOAuth.SignInError.cancelled {
-            // Quiet
-        } catch {
-            errorMessage = (error as? LocalizedError)?.errorDescription ?? "Couldn't reconnect Google Drive. Try again."
+        default:
+            break
         }
+    }
+
+    /// Recomputes verified counts when the secondary provider's Fast video copies toggle changes.
+    func refreshVerifiedCount() {
+        guard let secondary = secondaryDestination else { return }
+        let store = AppEnvironment.shared.store
+        let libEncrypted = AppEnvironment.shared.library.isEncrypted
+        let destKind = secondary.location.kind
+        let includeSmoothPreview = Prefs.streamingCopies(for: destKind)
+        let ledger = confirmedPartsByItem
+        Task.detached(priority: .utility) {
+            let count = Self.countVerifiedCompleteItems(
+                ledger: ledger,
+                store: store,
+                libraryEncrypted: libEncrypted,
+                destinationKind: destKind,
+                includeSmoothPreview: includeSmoothPreview
+            )
+            await MainActor.run {
+                self.verifiedSecondaryItemCount = count
+            }
+        }
+    }
+
+    /// Safely deletes ONLY optional fast video copies (`sp`) from the secondary destination.
+    /// Originals, paired videos, edits, and thumbnails are NEVER touched; every item's original is verified
+    /// present in both primary and secondary before its secondary fast copy is deleted (AGENTS.md Rule 1).
+    func removeSecondaryFastVideoCopies(
+        progress: @escaping @Sendable (BackupEngine.FastVideoCleanupProgress) -> Void
+    ) async -> BackupEngine.FastVideoCleanupResult {
+        guard let secondary = secondaryDestination,
+              let provider = Self.resolveProvider(for: secondary.location, env: AppEnvironment.shared) else {
+            return BackupEngine.FastVideoCleanupResult(
+                removed: 0, freedBytes: 0, skipped: 0, failed: 0, stopped: false,
+                stopReason: "Reconnect \(secondaryProviderName) before removing fast copies."
+            )
+        }
+        guard !isRepairing, !isAuditing else {
+            return BackupEngine.FastVideoCleanupResult(
+                removed: 0, freedBytes: 0, skipped: 0, failed: 0, stopped: false,
+                stopReason: "Wait for copy verification to finish before removing fast copies."
+            )
+        }
+
+        let primaryKey = currentPrimaryKey
+        var ledger = confirmedPartsByItem
+        let store = AppEnvironment.shared.store
+
+        // 5-layer original-protection check before selecting any secondary `sp` ref for deletion.
+        var candidates: [(itemId: String, part: ConfirmedSecondaryPart)] = []
+        var skipped = 0
+        for (itemId, parts) in ledger {
+            let spParts = parts.filter { $0.role == CaptionMeta.Role.smoothPreview.rawValue }
+            guard !spParts.isEmpty else { continue }
+            let nonSpRefs = Set(parts.filter { $0.role != CaptionMeta.Role.smoothPreview.rawValue }.map(\.ref))
+            let hasOriginalOnSecondary = parts.contains { $0.partIndex == 0 && $0.role != CaptionMeta.Role.smoothPreview.rawValue && $0.size > 0 }
+            let primaryItem = try? store.item(id: itemId)
+            let hasOriginalOnPrimary = primaryItem?.status == .backedUp && !(primaryItem?.parts("o").isEmpty ?? true)
+            guard hasOriginalOnSecondary && hasOriginalOnPrimary else {
+                skipped += spParts.count
+                continue
+            }
+            for sp in spParts {
+                // Never delete a ref that could collide with any non-`sp` part.
+                guard !nonSpRefs.contains(sp.ref) else {
+                    skipped += 1
+                    continue
+                }
+                candidates.append((itemId, sp))
+            }
+        }
+
+        let total = candidates.count
+        guard total > 0 else {
+            return BackupEngine.FastVideoCleanupResult(removed: 0, freedBytes: 0, skipped: skipped, failed: 0, stopped: false, stopReason: nil)
+        }
+
+        var removed = 0
+        var freedBytes: Int64 = 0
+        var failed = 0
+        var stopped = false
+        var stopReason: String?
+
+        if secondary.location.kind == .telegram {
+            let batchSize = CloudTrash.maxMessagesPerDelete
+            for start in stride(from: 0, to: candidates.count, by: batchSize) {
+                if Task.isCancelled { stopped = true; break }
+                let batch = Array(candidates[start..<min(start + batchSize, candidates.count)])
+                progress(BackupEngine.FastVideoCleanupProgress(
+                    done: removed, total: total, freedBytes: freedBytes,
+                    currentName: "", phase: "Removing from Telegram"
+                ))
+                do {
+                    try await provider.delete(batch.map(\.part.ref))
+                    for entry in batch {
+                        ledger[entry.itemId]?.removeAll { $0.ref == entry.part.ref }
+                        removed += 1
+                        freedBytes += entry.part.size
+                    }
+                    confirmedPartsByItem = ledger
+                    scheduleSaveLedger(ledger, for: primaryKey)
+                    if start + batchSize < candidates.count {
+                        try? await Task.sleep(nanoseconds: 500_000_000)
+                    }
+                } catch StorageError.rateLimited(let seconds) {
+                    if seconds > 60 {
+                        stopReason = "Paused for Telegram rate limit (\(seconds) s). Try again shortly."
+                        stopped = true
+                        break
+                    }
+                    try? await Task.sleep(nanoseconds: UInt64(max(seconds, 1)) * 1_000_000_000)
+                    failed += batch.count
+                } catch StorageError.authExpired, StorageError.authRevoked {
+                    updateSecondaryState(.needsReconnect)
+                    stopReason = "Telegram session expired. Reconnect and try again."
+                    stopped = true
+                    break
+                } catch {
+                    failed += batch.count
+                }
+            }
+        } else {
+            for (index, entry) in candidates.enumerated() {
+                if Task.isCancelled { stopped = true; break }
+                progress(BackupEngine.FastVideoCleanupProgress(
+                    done: index, total: total, freedBytes: freedBytes,
+                    currentName: "", phase: "Removing from \(secondary.displayName)"
+                ))
+                do {
+                    try await provider.delete([entry.part.ref])
+                    ledger[entry.itemId]?.removeAll { $0.ref == entry.part.ref }
+                    removed += 1
+                    freedBytes += entry.part.size
+                    confirmedPartsByItem = ledger
+                    scheduleSaveLedger(ledger, for: primaryKey)
+                    if index + 1 < candidates.count {
+                        try? await Task.sleep(nanoseconds: 250_000_000)
+                    }
+                } catch StorageError.authExpired, StorageError.authRevoked {
+                    updateSecondaryState(.needsReconnect)
+                    stopReason = "\(secondary.displayName) access expired. Reconnect and try again."
+                    stopped = true
+                    break
+                } catch StorageError.rateLimited(let seconds) {
+                    if seconds > 60 {
+                        stopReason = "Paused for rate limit (\(seconds) s). Try again shortly."
+                        stopped = true
+                        break
+                    }
+                    try? await Task.sleep(nanoseconds: UInt64(max(seconds, 2)) * 1_000_000_000)
+                    failed += 1
+                } catch {
+                    failed += 1
+                }
+            }
+        }
+
+        progress(BackupEngine.FastVideoCleanupProgress(
+            done: removed, total: total, freedBytes: freedBytes,
+            currentName: "", phase: stopped ? "Stopped" : "Done"
+        ))
+        refreshVerifiedCount()
+        return BackupEngine.FastVideoCleanupResult(
+            removed: removed, freedBytes: freedBytes, skipped: skipped,
+            failed: failed, stopped: stopped, stopReason: stopReason
+        )
     }
 
     /// Disconnects the second-copy pairing without deleting any files from either cloud.
@@ -372,13 +675,14 @@ final class MultiCopyService: ObservableObject {
 
         let key = primary.id
         var ledger = confirmedPartsByItem
+        let secondaryName = secondary.displayName
         let secondaryProvider = Self.resolveProvider(for: secondary.location, env: AppEnvironment.shared)
 
         if let secondaryProvider {
             let allRefs = ledger.values.flatMap { $0.map(\.ref) }
             do {
                 if allRefs.isEmpty {
-                    // Verify the secondary folder is reachable and authorized before reporting ready items.
+                    // Verify the secondary destination is reachable and authorized before reporting ready items.
                     _ = try await secondaryProvider.title()
                 } else {
                     let remoteInfo = try await secondaryProvider.describeAll(allRefs)
@@ -401,15 +705,15 @@ final class MultiCopyService: ObservableObject {
                 updateSecondaryState(.active)
             } catch StorageError.authExpired, StorageError.authRevoked {
                 updateSecondaryState(.needsReconnect)
-                errorMessage = "Google Drive access expired. Reconnect to check your second copy."
+                errorMessage = "\(secondaryName) access expired. Reconnect to check your second copy."
                 return
             } catch {
-                errorMessage = (error as? LocalizedError)?.errorDescription ?? "Couldn't reach Google Drive right now. Try again."
+                errorMessage = (error as? LocalizedError)?.errorDescription ?? "Couldn't reach \(secondaryName) right now. Try again."
                 return
             }
         } else {
             updateSecondaryState(.needsReconnect)
-            errorMessage = "Reconnect Google Drive to check your second copy."
+            errorMessage = "Reconnect \(secondaryName) to check your second copy."
             return
         }
 
@@ -417,13 +721,14 @@ final class MultiCopyService: ObservableObject {
         let store = AppEnvironment.shared.store
         let libEncrypted = AppEnvironment.shared.library.isEncrypted
         let destKind = secondary.location.kind
+        let includeSmoothPreview = Prefs.streamingCopies(for: destKind)
         let (report, verifiedCount): (IntegrityAuditReport, Int) = await Task.detached(priority: .utility) {
             let backedUp = ((try? store.items(status: .backedUp)) ?? []).filter {
                 MultiCopyPlan.canMirrorItem($0, libraryEncrypted: libEncrypted, destinationKind: destKind)
             }
             var completeCount = 0
             let records = backedUp.map { item -> ItemCopyRecord in
-                let mirrorPlans = MultiCopyPlan.mirrorParts(for: item)
+                let mirrorPlans = MultiCopyPlan.mirrorParts(for: item, includeSmoothPreview: includeSmoothPreview)
                 let expectedCount = mirrorPlans.count
                 let primaryIndices = Set(0..<expectedCount)
                 // Only count secondary parts whose byte size matches the current primary part (catches edits).
@@ -487,16 +792,17 @@ final class MultiCopyService: ObservableObject {
         guard let report = lastAuditReport, !report.repairActions.isEmpty else { return }
         guard !isRepairing, !isAuditing else { return }
 
+        let secondaryName = secondary.displayName
         guard let library = AppEnvironment.shared.library else {
             errorMessage = "Primary storage is not connected."
             return
         }
         guard library.isEncrypted else {
-            errorMessage = "Google Drive copies are always end-to-end encrypted."
+            errorMessage = "Second-copy backups are always end-to-end encrypted."
             return
         }
         guard library.isUnlocked, let captionKey = library.keys?.captionKey else {
-            errorMessage = "Unlock your library before copying to Google Drive."
+            errorMessage = "Unlock your library before copying to \(secondaryName)."
             return
         }
         guard let primaryProvider = AppEnvironment.shared.storage else {
@@ -505,7 +811,7 @@ final class MultiCopyService: ObservableObject {
         }
         guard let secondaryProvider = Self.resolveProvider(for: secondary.location, env: AppEnvironment.shared) else {
             updateSecondaryState(.needsReconnect)
-            errorMessage = "Reconnect Google Drive before copying."
+            errorMessage = "Reconnect \(secondaryName) before copying."
             return
         }
 
@@ -523,6 +829,7 @@ final class MultiCopyService: ObservableObject {
         let staging = AppEnvironment.shared.stagingDirectory
         let deviceSrc = Device.isMac ? "mac" : "ios"
         let destKind = secondary.location.kind
+        let includeSmoothPreview = Prefs.streamingCopies(for: destKind)
 
         let task = Task { @MainActor in
             var stoppedForError = false
@@ -540,7 +847,7 @@ final class MultiCopyService: ObservableObject {
                 guard MultiCopyPlan.canMirrorItem(item, libraryEncrypted: true, destinationKind: destKind) else {
                     continue
                 }
-                let mirrorPlans = MultiCopyPlan.mirrorParts(for: item, src: deviceSrc)
+                let mirrorPlans = MultiCopyPlan.mirrorParts(for: item, src: deviceSrc, includeSmoothPreview: includeSmoothPreview)
                 guard !mirrorPlans.isEmpty else { continue }
 
                 var itemConfirmed = self.confirmedPartsByItem[item.id] ?? []
@@ -563,7 +870,7 @@ final class MultiCopyService: ObservableObject {
                         guard byteSize == part.size else {
                             throw StorageError.integrityMismatch
                         }
-                        // Standard Format-1 encrypted caption + opaque name so Drive Copy 2 restores natively.
+                        // Standard Format-1 encrypted caption + opaque name so Copy 2 restores natively.
                         let encodedCaption = try CaptionCodec.encode(plan.meta, captionKey: captionKey)
                         guard encodedCaption.hasPrefix(CaptionCodec.encryptedPrefix) else {
                             throw StorageError.integrityMismatch
@@ -585,19 +892,20 @@ final class MultiCopyService: ObservableObject {
                             partIndex: idx,
                             ref: stored.ref,
                             size: stored.size,
-                            sha256: stored.sha256 ?? sha256
+                            sha256: stored.sha256 ?? sha256,
+                            role: plan.role.rawValue
                         ))
                         if self.secondaryDestination?.state != .active {
                             self.updateSecondaryState(.active)
                         }
                     } catch StorageError.authExpired, StorageError.authRevoked {
                         self.updateSecondaryState(.needsReconnect)
-                        self.errorMessage = "Google Drive access expired. Reconnect to continue copying."
+                        self.errorMessage = "\(secondaryName) access expired. Reconnect to continue copying."
                         stoppedForError = true
                         return
                     } catch StorageError.quotaExceeded {
                         self.updateSecondaryState(.quotaFull)
-                        self.errorMessage = "Google Drive is full. Free up space there to continue copying."
+                        self.errorMessage = "\(secondaryName) is full. Free up space there to continue copying."
                         stoppedForError = true
                         return
                     } catch StorageError.rateLimited(let retryAfter) {
@@ -647,7 +955,7 @@ final class MultiCopyService: ObservableObject {
             await self.runIntegrityAudit()
             if completed > 0 {
                 Haptics.success()
-                self.statusMessage = "Verified and copied \(completed.formatted()) \(completed == 1 ? "item" : "items") to Google Drive."
+                self.statusMessage = "Verified and copied \(completed.formatted()) \(completed == 1 ? "item" : "items") to \(secondaryName)."
             }
         }
         repairTask = task
@@ -677,8 +985,12 @@ final class MultiCopyService: ObservableObject {
             return env.driveProvider(folderId: folderId)
         case .s3:
             return env.s3Provider()
-        case .telegram:
-            return nil
+        case .telegram(let chatId):
+            guard TDCredentials.load() != nil else { return nil }
+            if !env.td.isReady && env.td.auth == .closed {
+                env.td.start()
+            }
+            return env.telegramProvider(chatId: chatId)
         }
     }
 
@@ -719,14 +1031,18 @@ final class MultiCopyService: ObservableObject {
         ledger: [String: [ConfirmedSecondaryPart]],
         store: LibraryStore,
         libraryEncrypted: Bool,
-        destinationKind: StorageKind
+        destinationKind: StorageKind,
+        includeSmoothPreview: Bool
     ) -> Int {
         guard !ledger.isEmpty, let backedUp = try? store.items(status: .backedUp) else { return 0 }
         var complete = 0
         for item in backedUp {
             guard MultiCopyPlan.canMirrorItem(item, libraryEncrypted: libraryEncrypted, destinationKind: destinationKind),
                   let confirmed = ledger[item.id], !confirmed.isEmpty else { continue }
-            if isItemCompleteInLedger(confirmed, expectedPlans: MultiCopyPlan.mirrorParts(for: item)) {
+            if isItemCompleteInLedger(
+                confirmed,
+                expectedPlans: MultiCopyPlan.mirrorParts(for: item, includeSmoothPreview: includeSmoothPreview)
+            ) {
                 complete += 1
             }
         }

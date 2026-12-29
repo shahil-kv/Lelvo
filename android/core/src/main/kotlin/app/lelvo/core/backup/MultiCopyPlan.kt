@@ -203,7 +203,7 @@ object MultiCopyPlan {
 
     /** Whether this build supports setting up automatic second-copy cloud mirroring from [primaryKind]. */
     fun supportsAutomaticSecondCopy(primaryKind: StorageKind): Boolean =
-        primaryKind == StorageKind.Telegram
+        primaryKind == StorageKind.Telegram || primaryKind == StorageKind.OwnCloud
 
     /**
      * Enforces D-010 (end-to-end encryption on every non-Telegram provider) and prevents mirroring

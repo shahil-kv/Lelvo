@@ -113,7 +113,37 @@ final class MultiCopyPlanTests: XCTestCase {
 
     func testSupportsAutomaticSecondCopyMatchesImplementedProviders() {
         XCTAssertTrue(MultiCopyPlan.supportsAutomaticSecondCopy(from: .telegram))
-        XCTAssertFalse(MultiCopyPlan.supportsAutomaticSecondCopy(from: .drive))
+        XCTAssertTrue(MultiCopyPlan.supportsAutomaticSecondCopy(from: .drive))
+        XCTAssertEqual(MultiCopyPlan.defaultSecondaryKind(for: .telegram), .drive)
+        XCTAssertEqual(MultiCopyPlan.defaultSecondaryKind(for: .drive), .telegram)
+    }
+
+    func testMirrorPartsRespectsIncludeSmoothPreviewWithoutShiftingOriginalIndices() {
+        var video = MediaItem(
+            id: UUID().uuidString.lowercased(),
+            localIdentifier: "local-vid",
+            sha256: String(repeating: "a", count: 64),
+            filename: "IMG_4K.MOV",
+            kind: .video,
+            creationDate: Date(timeIntervalSince1970: 1_700_000_000),
+            fileSize: 80_000_000,
+            encrypted: true,
+            status: .backedUp
+        )
+        video.cloudParts = [
+            CaptionMeta.Role.original.rawValue: [RemoteFile(messageId: 1, fileId: "f1", fileUniqueId: "u1", size: 80_000_512)],
+            CaptionMeta.Role.thumbnail.rawValue: [RemoteFile(messageId: 2, fileId: "f2", fileUniqueId: "u2", size: 24_000)],
+            CaptionMeta.Role.adjustment.rawValue: [RemoteFile(messageId: 3, fileId: "f3", fileUniqueId: "u3", size: 1_200)],
+            CaptionMeta.Role.smoothPreview.rawValue: [RemoteFile(messageId: 4, fileId: "f4", fileUniqueId: "u4", size: 3_200_000)],
+        ]
+
+        let withFastCopy = MultiCopyPlan.mirrorParts(for: video, includeSmoothPreview: true)
+        let withoutFastCopy = MultiCopyPlan.mirrorParts(for: video, includeSmoothPreview: false)
+
+        XCTAssertEqual(withFastCopy.map(\.role), [.original, .thumbnail, .adjustment, .smoothPreview])
+        XCTAssertEqual(withoutFastCopy.map(\.role), [.original, .thumbnail, .adjustment])
+        // Indices of original, thumbnail, and adjustment stay identical when fast copy is toggled off.
+        XCTAssertEqual(withFastCopy.prefix(3).map(\.flatIndex), withoutFastCopy.map(\.flatIndex))
     }
 
     func testMirroredPartsDecodeIntoRestorableLibraryItem() throws {

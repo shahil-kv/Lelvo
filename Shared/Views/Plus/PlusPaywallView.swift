@@ -197,11 +197,11 @@ struct PlusPaywallView: View {
     private var heroSubtitle: String {
         if plus.isPlus {
             return PlusReleaseFlags.isWave1Launch
-                ? "Free Up Space, Locked Folder, App Lock and Multiple Libraries are active on this \(Device.name)."
+                ? "Second Cloud Copy, Free Up Space, Locked Folder, App Lock and Multiple Libraries are active on this \(Device.name)."
                 : "All Plus tools are active on this \(Device.name)."
         }
         if PlusReleaseFlags.isWave1Launch {
-            return context?.subtitle ?? "Backup, restore and encryption are always free. Plus adds Free Up Space, Locked Folder, App Lock and Multiple Libraries."
+            return context?.subtitle ?? "Backup, restore and encryption are always free. Plus adds Second Cloud Copy, Free Up Space, Locked Folder, App Lock and Multiple Libraries."
         }
         return context?.subtitle ?? "Backup, restore and encryption are always free. Plus adds extra copies, privacy tools and smarter search."
     }
@@ -298,6 +298,13 @@ struct PlusPaywallView: View {
             let secret = Device.isMac ? "Mac password" : "passcode"
             let lockPhrase = biometry == "Passcode" ? "your \(secret)" : "\(biometry) or your \(secret)"
             return [
+                BenefitRow(
+                    id: "multi-copy",
+                    symbol: "checkmark.shield.fill",
+                    title: "Second cloud copy",
+                    detail: "Back up to both Telegram and Google Drive, verify every part and repair missing files",
+                    highlight: !plus.isPlus && context == .multiCopy
+                ),
                 BenefitRow(
                     id: "free-up-space",
                     symbol: "internaldrive.fill",

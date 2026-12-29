@@ -86,7 +86,10 @@ struct MultiCopySectionView: View {
                         showPaywall = true
                     }
                 } label: {
-                    MultiCopyAddRow(showBadge: !plus.isPlus)
+                    MultiCopyAddRow(
+                        targetName: multiCopy.secondaryProviderName,
+                        showBadge: !plus.isPlus
+                    )
                 }
                 .buttonStyle(.plain)
             }
@@ -211,7 +214,10 @@ struct MultiCopyDestinationsCard: View {
                                 showPaywall = true
                             }
                         } label: {
-                            MultiCopyAddRow(showBadge: !plus.isPlus)
+                            MultiCopyAddRow(
+                                targetName: multiCopy.secondaryProviderName,
+                                showBadge: !plus.isPlus
+                            )
                                 .padding(.horizontal, DS.Spacing.md)
                                 .padding(.vertical, DS.Spacing.sm)
                                 .contentShape(Rectangle())
@@ -242,14 +248,15 @@ struct MultiCopyDestinationsCard: View {
 
 private enum MultiCopyCopy {
     @MainActor static func auditSubtitle(multiCopy: MultiCopyService) -> String {
+        let name = multiCopy.secondaryProviderName
         if multiCopy.isRepairing, let p = multiCopy.mirrorProgress, p.total > 0 {
             return "Copying \(p.done.formatted()) of \(p.total.formatted())…"
         }
         if multiCopy.secondaryDestination?.state == .needsReconnect {
-            return "Google Drive needs reconnecting"
+            return "\(name) needs reconnecting"
         }
         if multiCopy.secondaryDestination?.state == .quotaFull {
-            return "Google Drive storage is full"
+            return "\(name) storage is full"
         }
         if let report = multiCopy.lastAuditReport {
             if report.isHealthy {
@@ -271,7 +278,7 @@ private enum MultiCopyCopy {
         if multiCopy.canAddSecondCopy {
             return "Your primary library stays free. Add a second cloud copy for extra protection."
         }
-        return "Automatic second-copy mirroring currently supports Telegram libraries to Google Drive."
+        return "Automatic second-copy mirroring supports Telegram and Google Drive libraries."
     }
 
     static func icon(for location: LibraryLocation) -> String {
@@ -407,6 +414,7 @@ private struct MultiCopyVerifyRow: View {
 }
 
 private struct MultiCopyAddRow: View {
+    let targetName: String
     let showBadge: Bool
 
     var body: some View {
@@ -423,7 +431,7 @@ private struct MultiCopyAddRow: View {
                         .foregroundStyle(.primary)
                     if showBadge { PlusBadge() }
                 }
-                Text("Keep a second encrypted copy in Google Drive")
+                Text("Keep a second encrypted copy in \(targetName)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -436,15 +444,35 @@ private struct MultiCopyAddRow: View {
     }
 }
 
-/// Setup sheet to attach Google Drive as a second encrypted cloud destination.
+/// Setup sheet to attach Google Drive (from Telegram primary) or Telegram (from Google Drive primary)
+/// as a second encrypted cloud destination.
 struct AddSecondCopySheet: View {
     @ObservedObject private var multiCopy = MultiCopyService.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
+    @State private var tdAuth: TDService.AuthStep = AppEnvironment.shared.td.auth
+    @State private var authObserverId: UUID?
+    @State private var phoneInput = Countries.defaultDialCode + " "
+    @State private var codeInput = ""
+    @State private var passwordInput = ""
+    @State private var authBusy = false
+    @State private var authError: String?
+
+    private var targetKind: StorageKind { multiCopy.targetSecondCopyKind ?? .drive }
+    private var isTelegramTarget: Bool { targetKind == .telegram }
     private var libraryIsEncrypted: Bool { AppEnvironment.shared.library.isEncrypted }
+
+    private var providerAvailable: Bool {
+        isTelegramTarget ? (TDCredentials.load() != nil) : (GoogleSignIn.oauth != nil)
+    }
+
+    private var telegramSignedIn: Bool { tdAuth == .ready }
+
     private var canConnect: Bool {
-        libraryIsEncrypted && GoogleSignIn.oauth != nil && !multiCopy.isConnecting
+        guard libraryIsEncrypted && providerAvailable && !multiCopy.isConnecting && !authBusy else { return false }
+        if isTelegramTarget { return telegramSignedIn }
+        return true
     }
 
     var body: some View {
@@ -453,22 +481,24 @@ struct AddSecondCopySheet: View {
                 VStack(alignment: .leading, spacing: DS.Spacing.lg) {
                     SurfaceCard {
                         HStack(spacing: DS.Spacing.sm) {
-                            Image(systemName: "externaldrive.fill.badge.icloud")
+                            Image(systemName: isTelegramTarget ? "paperplane.fill" : "externaldrive.fill.badge.icloud")
                                 .font(.title3)
                                 .foregroundStyle(DS.ColorToken.brand)
                                 .frame(width: 36, height: 36)
                                 .background(DS.ColorToken.brandSoft, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Google Drive").font(.headline)
-                                Text("Lelvo only accesses the encrypted folder it creates in your Google Drive.")
+                                Text(isTelegramTarget ? "Telegram" : "Google Drive").font(.headline)
+                                Text(isTelegramTarget
+                                     ? "Lelvo creates a separate private channel in your Telegram account for Copy 2."
+                                     : "Lelvo only accesses the encrypted folder it creates in your Google Drive.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 0)
                             StatusPill(
-                                text: GoogleSignIn.oauth != nil ? "Ready" : "Unavailable",
-                                symbol: GoogleSignIn.oauth != nil ? "checkmark.circle.fill" : "exclamationmark.circle",
-                                tint: GoogleSignIn.oauth != nil ? DS.ColorToken.verified : .secondary
+                                text: statusPillTitle,
+                                symbol: statusPillSymbol,
+                                tint: statusPillTint
                             )
                         }
                     }
@@ -478,12 +508,16 @@ struct AddSecondCopySheet: View {
                             HStack(alignment: .top, spacing: DS.Spacing.sm) {
                                 Image(systemName: "lock.trianglebadge.exclamationmark")
                                     .foregroundStyle(DS.ColorToken.attention)
-                                Text("Google Drive copies are always end-to-end encrypted. Switch to an encrypted library to add a second copy.")
+                                Text("Second-copy backups are always end-to-end encrypted. Switch to an encrypted library to add a second copy.")
                                     .font(.footnote)
                                     .foregroundStyle(.primary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
+                    }
+
+                    if isTelegramTarget && libraryIsEncrypted && providerAvailable && !telegramSignedIn {
+                        telegramSignInCard
                     }
 
                     SectionHeading(title: "How two-copy backup works")
@@ -498,13 +532,17 @@ struct AddSecondCopySheet: View {
                         }
                     }
 
-                    if let err = multiCopy.errorMessage {
+                    if let err = authError ?? multiCopy.errorMessage {
                         Text(err).font(.footnote).foregroundStyle(DS.ColorToken.destructive)
                     }
 
                     Button {
                         Task {
-                            await multiCopy.connectGoogleDriveSecondCopy(startMirroring: true)
+                            if isTelegramTarget {
+                                await multiCopy.connectTelegramSecondCopy(startMirroring: true)
+                            } else {
+                                await multiCopy.connectGoogleDriveSecondCopy(startMirroring: true)
+                            }
                             if multiCopy.secondaryDestination != nil {
                                 Haptics.success()
                                 dismiss()
@@ -518,7 +556,7 @@ struct AddSecondCopySheet: View {
                                     .controlSize(.small)
                                     .tint(.white)
                             }
-                            Text(multiCopy.isConnecting ? "Connecting Google Drive…" : "Connect Google Drive & Start Copying")
+                            Text(connectButtonTitle)
                                 .font(.headline)
                         }
                         .frame(maxWidth: .infinity)
@@ -542,12 +580,210 @@ struct AddSecondCopySheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", role: .cancel) { dismiss() }
-                        .disabled(multiCopy.isConnecting)
+                        .disabled(multiCopy.isConnecting || authBusy)
+                }
+            }
+            .onAppear {
+                guard isTelegramTarget && TDCredentials.load() != nil else { return }
+                let td = AppEnvironment.shared.td
+                authObserverId = td.observeAuth { step in
+                    Task { @MainActor in
+                        tdAuth = step
+                        if step == .ready { authError = nil }
+                    }
+                }
+                if !td.isReady && td.auth == .closed {
+                    td.start()
+                }
+            }
+            .onDisappear {
+                if let id = authObserverId {
+                    AppEnvironment.shared.td.removeObserver(id)
+                    authObserverId = nil
                 }
             }
         }
-        .interactiveDismissDisabled(multiCopy.isConnecting)
-        .macSheetSize(width: 460, height: 520)
+        .interactiveDismissDisabled(multiCopy.isConnecting || authBusy)
+        .macSheetSize(width: 460, height: 560)
+    }
+
+    private var statusPillTitle: String {
+        guard providerAvailable else { return "Unavailable" }
+        if isTelegramTarget {
+            return telegramSignedIn ? "Signed in" : "Sign in"
+        }
+        return "Ready"
+    }
+
+    private var statusPillSymbol: String {
+        guard providerAvailable else { return "exclamationmark.circle" }
+        if isTelegramTarget {
+            return telegramSignedIn ? "checkmark.circle.fill" : "person.crop.circle"
+        }
+        return "checkmark.circle.fill"
+    }
+
+    private var statusPillTint: Color {
+        guard providerAvailable else { return .secondary }
+        if isTelegramTarget {
+            return telegramSignedIn ? DS.ColorToken.verified : DS.ColorToken.brand
+        }
+        return DS.ColorToken.verified
+    }
+
+    private var connectButtonTitle: String {
+        if multiCopy.isConnecting {
+            return isTelegramTarget ? "Connecting Telegram…" : "Connecting Google Drive…"
+        }
+        if isTelegramTarget {
+            return telegramSignedIn ? "Connect Telegram & Start Copying" : "Sign in to Telegram above first"
+        }
+        return "Connect Google Drive & Start Copying"
+    }
+
+    @ViewBuilder
+    private var telegramSignInCard: some View {
+        SurfaceCard {
+            VStack(alignment: .leading, spacing: DS.Spacing.sm) {
+                Text("Sign in to Telegram").font(.subheadline.weight(.semibold))
+                switch tdAuth {
+                case .starting, .closed, .loggingOut:
+                    HStack(spacing: DS.Spacing.sm) {
+                        ProgressView().controlSize(.small)
+                        Text("Connecting to Telegram…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                case .waitPhone:
+                    Text("Enter your phone number with country code (for example +1 555 123 4567).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("+1 555 123 4567", text: $phoneInput)
+                        #if os(iOS)
+                        .keyboardType(.phonePad)
+                        .textContentType(.telephoneNumber)
+                        #endif
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(authBusy)
+                    Button {
+                        submitTelegramPhone()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if authBusy { ProgressView().controlSize(.small) }
+                            Text(authBusy ? "Sending code…" : "Send login code")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(DS.ColorToken.brand)
+                    .disabled(authBusy || phoneInput.trimmingCharacters(in: .whitespacesAndNewlines).count < 6)
+                case .waitCode(let info, _, _, let resend):
+                    Text(info.isEmpty ? "Enter the login code Telegram sent you." : info)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("Login code", text: $codeInput)
+                        #if os(iOS)
+                        .keyboardType(.numberPad)
+                        .textContentType(.oneTimeCode)
+                        #endif
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(authBusy)
+                    HStack {
+                        Button {
+                            submitTelegramCode()
+                        } label: {
+                            HStack(spacing: 6) {
+                                if authBusy { ProgressView().controlSize(.small) }
+                                Text(authBusy ? "Checking…" : "Verify code")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(DS.ColorToken.brand)
+                        .disabled(authBusy || codeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                        if let resend {
+                            Button(resend.label) {
+                                Task { try? await AppEnvironment.shared.td.resendCode() }
+                            }
+                            .font(.caption.weight(.semibold))
+                            .disabled(authBusy)
+                        }
+                    }
+                case .waitPassword(let hint):
+                    Text(hint.isEmpty ? "Enter your Telegram two-step verification password." : "Hint: \(hint)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    SecureField("Two-step password", text: $passwordInput)
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(authBusy)
+                    Button {
+                        submitTelegramPassword()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if authBusy { ProgressView().controlSize(.small) }
+                            Text(authBusy ? "Signing in…" : "Continue")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(DS.ColorToken.brand)
+                    .disabled(authBusy || passwordInput.isEmpty)
+                default:
+                    Text("Finish signing in to Telegram to attach Copy 2.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func submitTelegramPhone() {
+        let phone = phoneInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !phone.isEmpty else { return }
+        authBusy = true
+        authError = nil
+        Task {
+            defer { authBusy = false }
+            do {
+                try await AppEnvironment.shared.td.submitPhone(phone)
+            } catch {
+                authError = (error as? LocalizedError)?.errorDescription ?? "Couldn't send the code. Check the number and try again."
+            }
+        }
+    }
+
+    private func submitTelegramCode() {
+        let code = codeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !code.isEmpty else { return }
+        authBusy = true
+        authError = nil
+        Task {
+            defer { authBusy = false }
+            do {
+                try await AppEnvironment.shared.td.submitCode(code)
+            } catch {
+                authError = (error as? LocalizedError)?.errorDescription ?? "That code wasn't accepted. Try again."
+            }
+        }
+    }
+
+    private func submitTelegramPassword() {
+        let pwd = passwordInput
+        guard !pwd.isEmpty else { return }
+        authBusy = true
+        authError = nil
+        Task {
+            defer { authBusy = false }
+            do {
+                try await AppEnvironment.shared.td.submitPassword(pwd)
+            } catch {
+                authError = (error as? LocalizedError)?.errorDescription ?? "That password wasn't accepted. Try again."
+            }
+        }
     }
 
     private func infoRow(_ symbol: String, _ title: String, _ subtitle: String) -> some View {
@@ -595,6 +831,7 @@ struct IntegrityAuditSheet: View {
                     let fill = MultiCopyCopy.ctaFillColor(for: colorScheme)
 
                     if needsReconnect {
+                        let name = multiCopy.secondaryProviderName
                         SurfaceCard {
                             VStack(alignment: .leading, spacing: DS.Spacing.sm) {
                                 HStack(spacing: DS.Spacing.sm) {
@@ -602,7 +839,7 @@ struct IntegrityAuditSheet: View {
                                         .font(.title2)
                                         .foregroundStyle(DS.ColorToken.attention)
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text("Reconnect Google Drive").font(.headline)
+                                        Text("Reconnect \(name)").font(.headline)
                                         Text("Sign in again so Lelvo can verify and copy files to your second cloud.")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
@@ -612,7 +849,7 @@ struct IntegrityAuditSheet: View {
                                 Button {
                                     Task { await multiCopy.reconnectSecondary() }
                                 } label: {
-                                    Text("Reconnect Google Drive")
+                                    Text("Reconnect \(name)")
                                         .font(.subheadline.weight(.semibold))
                                         .frame(maxWidth: .infinity)
                                         .frame(minHeight: 44)
@@ -623,14 +860,15 @@ struct IntegrityAuditSheet: View {
                             }
                         }
                     } else if quotaFull {
+                        let name = multiCopy.secondaryProviderName
                         SurfaceCard {
                             HStack(alignment: .top, spacing: DS.Spacing.sm) {
                                 Image(systemName: "externaldrive.badge.exclamationmark")
                                     .font(.title3)
                                     .foregroundStyle(DS.ColorToken.destructive)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("Google Drive is full").font(.headline)
-                                    Text("Free up space in Google Drive, then verify again to resume copying.")
+                                    Text("\(name) is full").font(.headline)
+                                    Text("Free up space in \(name), then verify again to resume copying.")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }

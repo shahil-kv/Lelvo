@@ -159,19 +159,28 @@ public struct MirrorPartPlan: Equatable, Sendable {
 /// Mirrors `app.lelvo.core.backup.MultiCopyPlan` on Android.
 public enum MultiCopyPlan {
     /// Stable role ordering used when enumerating parts to mirror and verify.
+    /// `.smoothPreview` (`sp`) is intentionally last so toggling per-provider Fast video copies on or off
+    /// never shifts indices of originals, edits, thumbnails, or metadata in existing confirmation ledgers.
     public static let mirrorRoleOrder: [CaptionMeta.Role] = [
         .original, .pairedVideo, .edited, .thumbnail, .screenCopy,
-        .smoothPreview, .adjustment, .adjustmentSecondary, .rawAlternate, .editedPairedVideo, .metadata,
+        .adjustment, .adjustmentSecondary, .rawAlternate, .editedPairedVideo, .metadata,
+        .smoothPreview,
     ]
 
     /// Builds the ordered list of parts + standard Format-1 `CaptionMeta` to mirror `item` to a secondary cloud
-    /// (e.g. Google Drive Copy 2) so the secondary folder restores identically through `LibraryIndexer`.
-    public static func mirrorParts(for item: MediaItem, src: String = "ios") -> [MirrorPartPlan] {
+    /// (e.g. Google Drive Copy 2 or Telegram Copy 2) so the secondary library restores identically through `LibraryIndexer`.
+    /// Set `includeSmoothPreview` to `false` when the user turned Fast video copies off for the secondary provider.
+    public static func mirrorParts(
+        for item: MediaItem,
+        src: String = "ios",
+        includeSmoothPreview: Bool = true
+    ) -> [MirrorPartPlan] {
         let kind: CaptionMeta.Kind = item.kind == .livePhoto ? .live : (item.kind == .video ? .video : .photo)
         var out: [MirrorPartPlan] = []
         var flatIndex = 0
 
         for role in mirrorRoleOrder {
+            if role == .smoothPreview && !includeSmoothPreview { continue }
             let roleParts: [RemoteFile]
             if item.cloudParts != nil {
                 roleParts = item.parts(role.rawValue)
@@ -268,9 +277,18 @@ public enum MultiCopyPlan {
     }
 
     /// Whether this build can set up automatic second-copy cloud mirroring from `primaryKind`.
-    /// Currently Telegram primary libraries can mirror to Google Drive.
+    /// Supports both Telegram <-> Google Drive bidirectional mirroring.
     public static func supportsAutomaticSecondCopy(from primaryKind: StorageKind) -> Bool {
-        primaryKind == .telegram
+        primaryKind == .telegram || primaryKind == .drive
+    }
+
+    /// Default secondary provider paired with `primaryKind` for automatic two-copy backup.
+    public static func defaultSecondaryKind(for primaryKind: StorageKind) -> StorageKind? {
+        switch primaryKind {
+        case .telegram: return .drive
+        case .drive: return .telegram
+        default: return nil
+        }
     }
 
     /// Enforces D-010 (end-to-end encryption on every non-Telegram provider) and prevents mirroring

@@ -35,7 +35,7 @@ object PlusReleaseFlags {
     const val LOCKED_FOLDER = true
     const val FREE_UP_SPACE = true
     const val MULTIPLE_LIBRARIES = true
-    const val MULTI_COPY = false
+    const val MULTI_COPY = true
     const val S3_STORAGE = false
     const val ENCRYPTED_SHARING = false
     const val SMART_SEARCH = false
@@ -48,8 +48,8 @@ object PlusReleaseFlags {
     const val RECOVERY_KEY_DRILL = false
 
     val isWave1Launch: Boolean
-        get() = LOCKED_FOLDER && FREE_UP_SPACE && MULTIPLE_LIBRARIES
-            && !MULTI_COPY && !S3_STORAGE && !ENCRYPTED_SHARING
+        get() = LOCKED_FOLDER && FREE_UP_SPACE && MULTIPLE_LIBRARIES && MULTI_COPY
+            && !S3_STORAGE && !ENCRYPTED_SHARING
             && !SMART_SEARCH && !SMART_CLEANUP && !PEOPLE && !MEMORIES_THEMES
             && !SELECTIVE_BACKUP && !OFFLINE_TRAVEL_AND_INSIGHTS
             && !METADATA_EDITOR && !RECOVERY_KEY_DRILL

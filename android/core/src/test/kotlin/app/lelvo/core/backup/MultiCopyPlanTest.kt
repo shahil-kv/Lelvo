@@ -128,7 +128,7 @@ class MultiCopyPlanTest {
     @Test
     fun supportsAutomaticSecondCopyMatchesImplementedProviders() {
         assertTrue(MultiCopyPlan.supportsAutomaticSecondCopy(StorageKind.Telegram))
-        assertFalse(MultiCopyPlan.supportsAutomaticSecondCopy(StorageKind.OwnCloud))
+        assertTrue(MultiCopyPlan.supportsAutomaticSecondCopy(StorageKind.OwnCloud))
     }
 
     @Test

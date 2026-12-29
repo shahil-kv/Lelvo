@@ -467,6 +467,34 @@ final class LibraryService: @unchecked Sendable {
         return (chat.id, recovery)
     }
 
+    /// Creates a private Telegram channel carrying an existing `LibraryHeader` for Multi-Copy Backup (Copy 2),
+    /// without changing or forgetting the active primary library (e.g. Google Drive).
+    func createSecondaryTelegramChannel(title: String, header: LibraryHeader) async throws -> Int64 {
+        try await td.waitUntilReady(timeout: 15)
+        let api = try td.api()
+        let chat: Chat
+        do {
+            chat = try await api.createNewSupergroupChat(
+                description: "Lelvo Library · do not edit\n" + header.line,
+                forImport: false,
+                isChannel: true,
+                isForum: false,
+                location: nil,
+                messageAutoDeleteTime: 0,
+                title: LibraryNames.channelTitle(title)
+            )
+        } catch { throw error.asTD }
+        let headerMessage = try await td.sendText(chatId: chat.id, text: header.messageText)
+        do {
+            _ = try await api.pinChatMessage(chatId: chat.id, disableNotification: true, messageId: headerMessage.id, onlyForSelf: false)
+        } catch {
+            AppLog.shared.warn("Pinning the second-copy library header failed: \(error.asTD.localizedDescription)")
+        }
+        await decorate(chatId: chat.id)
+        appLog("Created Telegram second-copy channel (E2E, header format \(header.version))")
+        return chat.id
+    }
+
     /// Gives a new library the Lelvo logo and pins it to the top of the Telegram chat list, so it's easy to find and
     /// hard to mistake for a chat to clear out. Both are extras: the library works without them.
     private func decorate(chatId: Int64) async {
