@@ -218,15 +218,17 @@ final class CloudVideoSession: ObservableObject {
         verifyShape(of: nextItem)
     }
 
-    /// Once half a second is buffered, start instead of waiting for AVPlayer's larger "won't stall" buffer: measured
-    /// speeds deliver the fast version two to four times faster than it plays, so it keeps ahead. Stalls later are still handled by AVPlayer.
+    /// Starts playback early once enough buffer is ready: 0.5 s for fast versions and Telegram, or 1.5 s for
+    /// unoptimized Google Drive originals so playback doesn't burn through 0.5 s and stall at second 1–3 waiting on
+    /// Drive's next ~1.5 s Range request.
     private func startSoon() {
         guard startTask == nil else { return }
+        let minBuffer: Double = (!AppEnvironment.shared.usesTelegram && quality == .original) ? 1.5 : 0.5
         startTask = Task { [weak self] in
             while let self, !Task.isCancelled, !self.held, self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
                 let reason = self.player.reasonForWaitingToPlay
                 if reason == .toMinimizeStalls || reason == .evaluatingBufferingRate, let item = self.player.currentItem,
-                   item.bufferedAhead >= 0.5 {
+                   item.bufferedAhead >= minBuffer {
                     self.player.playImmediately(atRate: self.player.defaultRate > 0 ? self.player.defaultRate : 1)
                     break
                 }
@@ -588,6 +590,7 @@ final class VisibleVideoPreloader {
     func setViewerOpen(_ open: Bool) {
         viewerOpen = open
         if open { cancel() }
+        AppEnvironment.shared.search.setViewerOpen(open)
     }
 
     /// Keep preloading modest (2 on iPhone for RAM/cellular headroom, 3 on Mac) so grid warm-ups never starve

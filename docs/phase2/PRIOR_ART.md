@@ -130,7 +130,13 @@ stands on each. Status marks match [EDGE_CASES.md](EDGE_CASES.md): ✅ proven, �
 | Log out before resetting the local database (Immich #32928). | 🧩 `AppEnvironment.reset`: engine stopped, then TDLib log out, then wipe. |
 | Server addresses in upload error logs (Immich #32550). | ✅ `AppLog` redaction (rule 4). |
 
-### Sources (read 2026-12-01)
+### Albums, folders and hierarchy (read 2026-12-29)
+
+| Lesson | Lelvo |
+|---|---|
+| Nested albums/folders marked **unplanned** after a 1-month prototype ([Ente #552](https://github.com/ente/ente/discussions/552), 271 upvotes): Ente's `Collection` couples UI organization, per-album E2E encryption keys, and multi-user sharing permissions into one flat object across server + 5 clients, so nesting requires a >1-quarter infrastructure overhaul. | ✅ Media blobs are immutable and library-keyed; nested folders are pure metadata encoded as backward-compatible breadcrumb paths (`"2017 › chicago"`) in `AlbumFolderTree` (Format 1 unchanged). iOS and macOS render the full folder tree; older clients (and Android today) degrade cleanly to readable flat names. **Rule 9 (`AGENTS.md`):** if Lelvo adds a server or sharing (Phase 8+), keep sharing/key boundaries flat and explicit and folders as an optional metadata layer so legacy clients never break. |
+
+### Sources (read 2026-12-01, updated 2026-12-29)
 
 - Immich: [releases](https://github.com/immich-app/immich/releases) (pages 1–2), [mobile backup docs](https://docs.immich.app/features/mobile-backup),
   [#4750](https://github.com/immich-app/immich/discussions/4750), [#9129](https://github.com/immich-app/immich/issues/9129),
@@ -138,7 +144,7 @@ stands on each. Status marks match [EDGE_CASES.md](EDGE_CASES.md): ✅ proven, �
   [#24380](https://github.com/immich-app/immich/issues/24380), [#32058](https://github.com/immich-app/immich/issues/32058).
 - Ente: [changelog](https://ente.com/help/photos/changelog), [backup and sync FAQ](https://github.com/ente/ente/blob/main/docs/docs/photos/faq/backup-and-sync.md),
   [troubleshooting](https://github.com/ente/ente/blob/main/docs/docs/photos/faq/troubleshooting.md), [#10851](https://github.com/ente/ente/issues/10851),
-  [#12431](https://github.com/ente/ente/issues/12431), [linter post (v0.8.13)](https://ente.com/blog/tech/importance-of-linter-rules/).
+  [#12431](https://github.com/ente/ente/issues/12431), [discussion #552](https://github.com/ente/ente/discussions/552), [linter post (v0.8.13)](https://ente.com/blog/tech/importance-of-linter-rules/).
 - Apple: [forum thread 819034](https://developer.apple.com/forums/thread/819034).
 
 Parts of the Immich release pages and the tails of Ente's two FAQ pages came back summarised, not word for word;

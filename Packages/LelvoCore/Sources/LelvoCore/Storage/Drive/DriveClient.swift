@@ -27,6 +27,9 @@ public protocol DriveTransport: Sendable {
     /// A ranged GET. When the server ignores `Range` and answers 200 with the whole file, only the bytes of `range`
     /// are kept and the rest is never held (EDGE_CASES F7: a part can be 2 GB); any other answer comes as it is.
     func receive(_ request: URLRequest, keeping range: Range<Int64>) async throws -> DriveHTTPResponse
+    /// Same as `receive(_:keeping:)` with an HTTP/2 `URLSessionTask` priority (`0...1`), so urgent viewer reads
+    /// preempt background thumbnails and prefetches on the same connection.
+    func receive(_ request: URLRequest, keeping range: Range<Int64>, priority: Float) async throws -> DriveHTTPResponse
 }
 
 extension DriveTransport {
@@ -39,6 +42,10 @@ extension DriveTransport {
         var r = try await send(request, body: nil)
         if r.status == 200 { r.body = DriveClient.window(r.body, range) }
         return r
+    }
+
+    public func receive(_ request: URLRequest, keeping range: Range<Int64>, priority: Float) async throws -> DriveHTTPResponse {
+        try await receive(request, keeping: range)
     }
 }
 
@@ -339,11 +346,12 @@ public struct DriveClient: Sendable {
         }
     }
 
-    public func read(_ id: String, range: Range<Int64>) async throws -> Data {
+    public func read(_ id: String, range: Range<Int64>, priority: Float = URLSessionTask.defaultPriority) async throws -> Data {
         guard !range.isEmpty else { return Data() }
         // A 200 means Drive ignored the range and sent the whole file: the transport keeps only `range` of it.
         let r = try await call("GET", "/drive/v3/files/\(Self.pathSafe(id))", query: ["alt": "media"],
-                               headers: ["Range": "bytes=\(range.lowerBound)-\(range.upperBound - 1)"], keeping: range)
+                               headers: ["Range": "bytes=\(range.lowerBound)-\(range.upperBound - 1)"],
+                               keeping: range, priority: priority)
         guard r.body.count == range.count else { throw StorageError.integrityMismatch }
         return r.body
     }
@@ -380,8 +388,8 @@ public struct DriveClient: Sendable {
                     progress(size)
                     return f
                 case .at(let at):
-                    offset = at
-                    progress(at)
+                    offset = min(max(at, 0), size)
+                    progress(offset)
                 case .expired:
                     sessionKey.map { sessions?.clear($0) }
                     uri = nil
@@ -410,7 +418,7 @@ public struct DriveClient: Sendable {
     enum DriveUploadRestart: Error {
         case restart
         /// A chunk got no clear answer: ask the session how much arrived before sending more.
-        case reprobe
+        case reprobe(attempt: Int)
     }
 
     private func uploadMultipart(file: URL, size: Int64, name: String, description: String?, parent: String,
@@ -489,14 +497,25 @@ public struct DriveClient: Sendable {
                       progress: @escaping @Sendable (Int64) -> Void) async throws -> DriveFile {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
-        var offset = start
+        var offset = min(max(start, 0), size)
         var stalls = 0
+        var attempt = 0
         if size == 0 {
             let r = try await sessionCall(session, body: Data(), headers: ["Content-Range": "bytes */0"], allow308: false)
             return try Self.file(Self.object(r.body))
         }
         while true {
             try Task.checkCancellation()
+            if offset >= size {
+                switch try await probe(session, size: size) {
+                case .finished(let f): progress(size); return f
+                case .at(let at) where at >= 0 && at < size:
+                    offset = at
+                    progress(offset)
+                default:
+                    throw DriveUploadRestart.restart
+                }
+            }
             let length = Int(min(Int64(chunkSize), size - offset))
             let chunk: Data = try autoreleasepool {
                 try handle.seek(toOffset: UInt64(offset))
@@ -508,16 +527,25 @@ public struct DriveClient: Sendable {
             let r: DriveHTTPResponse
             do {
                 r = try await sessionCall(session, body: chunk, headers: ["Content-Range": "bytes \(offset)-\(end)/\(size)"],
-                                          allow308: true) { sentInChunk in
+                                          allow308: true, initialAttempt: attempt) { sentInChunk in
                     // Cap 1 byte shy of chunk end until Drive confirms 200/308, so the bar glides smoothly without claiming done early.
                     let live = min(chunkOffset + sentInChunk, min(chunkOffset + Int64(length), size))
                     if live > chunkOffset { progress(live) }
                 }
-            } catch DriveUploadRestart.reprobe {
+            } catch DriveUploadRestart.reprobe(let nextAttempt) {
+                attempt = nextAttempt
                 // Drive may have kept some of the chunk: go on from what it has, never resend a stale range.
                 switch try await probe(session, size: size) {
                 case .finished(let f): progress(size); return f
-                case .at(let at): offset = min(max(at, 0), size); progress(offset); continue
+                case .at(let at):
+                    let next = min(max(at, 0), size)
+                    if next > offset {
+                        attempt = 0
+                        stalls = 0
+                    }
+                    offset = next
+                    progress(offset)
+                    continue
                 case .expired: throw DriveUploadRestart.restart
                 }
             }
@@ -535,6 +563,7 @@ public struct DriveClient: Sendable {
                     continue
                 }
                 stalls = 0
+                attempt = 0
                 offset = min(got, size)
                 progress(offset)
             case 404, 410:
@@ -548,9 +577,10 @@ public struct DriveClient: Sendable {
     /// One call to a session URI, with the same backoff as other calls. A passing failure mid-upload asks the session
     /// where it got to before going on (Drive "resume an interrupted upload"). Other 4xx start the upload over.
     private func sessionCall(_ session: String, body: Data?, headers: [String: String], allow308: Bool,
+                             initialAttempt: Int = 0,
                              onSendProgress: (@Sendable (Int64) -> Void)? = nil) async throws -> DriveHTTPResponse {
         guard isAllowedSessionURL(session), let url = URL(string: session) else { throw DriveUploadRestart.restart }
-        var attempt = 0
+        var attempt = initialAttempt
         var refreshed = false
         while true {
             try Task.checkCancellation()
@@ -566,7 +596,7 @@ public struct DriveClient: Sendable {
                 throw StorageError.cancelled
             } catch {
                 attempt = try await backoff(.networkUnavailable, attempt: attempt)
-                if body != nil { throw DriveUploadRestart.reprobe }
+                if body != nil { throw DriveUploadRestart.reprobe(attempt: attempt) }
                 continue
             }
             if (200...201).contains(r.status) || (allow308 && r.status == 308) || r.status == 404 || r.status == 410 { return r }
@@ -575,7 +605,7 @@ public struct DriveClient: Sendable {
             if (400...499).contains(r.status), Self.restartsUpload(err) { throw DriveUploadRestart.restart }
             attempt = try await backoff(err, attempt: attempt)
             // A 5xx or rate limit on a chunk: Drive may still have kept part of it.
-            if body != nil { throw DriveUploadRestart.reprobe }
+            if body != nil { throw DriveUploadRestart.reprobe(attempt: attempt) }
         }
     }
 
@@ -591,7 +621,8 @@ public struct DriveClient: Sendable {
     /// One API call with Drive's retry rules: one token refresh on `401`; `min(2^n + jitter, 64)` s on 403 rate
     /// limits, `429`, `5xx` and no answer; anything else throws at once as a canonical error.
     func call(_ method: String, _ path: String, query: [String: String] = [:], body: Data? = nil,
-              contentType: String? = nil, headers: [String: String] = [:], keeping range: Range<Int64>? = nil) async throws -> DriveHTTPResponse {
+              contentType: String? = nil, headers: [String: String] = [:], keeping range: Range<Int64>? = nil,
+              priority: Float = URLSessionTask.defaultPriority) async throws -> DriveHTTPResponse {
         var c = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty {
             c.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
@@ -611,7 +642,11 @@ public struct DriveClient: Sendable {
             for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
             let r: DriveHTTPResponse
             do {
-                if let range { r = try await transport.receive(req, keeping: range) } else { r = try await transport.send(req, body: body) }
+                if let range {
+                    r = try await transport.receive(req, keeping: range, priority: priority)
+                } else {
+                    r = try await transport.send(req, body: body)
+                }
             } catch let e as StorageError { throw e } catch is CancellationError {
                 throw StorageError.cancelled
             } catch {
@@ -672,7 +707,13 @@ public struct DriveClient: Sendable {
     }
 
     static func received(_ range: String?) -> Int64 {
-        guard let range, let dash = range.lastIndex(of: "-"), let last = Int64(range[range.index(after: dash)...]) else { return 0 }
+        guard let range, let eq = range.firstIndex(of: "=") else { return 0 }
+        let span = range[range.index(after: eq)...]
+        guard let dash = span.firstIndex(of: "-"),
+              dash > span.startIndex,
+              let first = Int64(span[..<dash]), first >= 0,
+              let last = Int64(span[span.index(after: dash)...]),
+              last >= first, last < Int64.max else { return 0 }
         return last + 1
     }
 
@@ -742,8 +783,13 @@ public final class URLSessionDriveTransport: DriveTransport, @unchecked Sendable
     }
 
     public func receive(_ request: URLRequest, keeping range: Range<Int64>) async throws -> DriveHTTPResponse {
+        try await receive(request, keeping: range, priority: URLSessionTask.defaultPriority)
+    }
+
+    public func receive(_ request: URLRequest, keeping range: Range<Int64>, priority: Float) async throws -> DriveHTTPResponse {
         let keeper = RangeKeeper(range: range)
         let task = session.dataTask(with: request)
+        task.priority = min(max(priority, 0), 1)
         task.delegate = keeper
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { c in

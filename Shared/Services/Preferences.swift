@@ -136,8 +136,30 @@ enum Prefs {
     /// Off (default): nothing is queued on its own. "Back up now" queues everything not yet in the cloud;
     /// "Back up" on chosen photos queues just those.
     static var autoBackup: Bool { defaults.bool(forKey: Key.autoBackup) }
+    /// Per-provider UserDefaults key so users can keep fast video copies on for Telegram while turning them off on
+    /// Google Drive (or other BYOS providers), falling back to the legacy global `streamingCopies` default (`true`).
+    static func streamingCopiesKey(for kind: StorageKind?) -> String {
+        guard let kind else { return Key.streamingCopies }
+        return "\(Key.streamingCopies).\(kind.rawValue)"
+    }
+
+    static func streamingCopies(for kind: StorageKind?) -> Bool {
+        let key = streamingCopiesKey(for: kind)
+        if defaults.object(forKey: key) != nil { return defaults.bool(forKey: key) }
+        return defaults.bool(forKey: Key.streamingCopies)
+    }
+
+    static func setStreamingCopies(_ value: Bool, for kind: StorageKind?) {
+        let key = streamingCopiesKey(for: kind)
+        defaults.set(value, forKey: key)
+        if kind == nil { defaults.set(value, forKey: Key.streamingCopies) }
+    }
+
     /// Make a small fast version of each video while backing it up, so it plays at once from the cloud (role `sp`).
-    static var streamingCopies: Bool { defaults.bool(forKey: Key.streamingCopies) }
+    /// Reads the active storage provider's preference (defaulting to `true` until turned off manually).
+    static var streamingCopies: Bool {
+        streamingCopies(for: StorageWords.current.kind)
+    }
     static var loopVideos: Bool { defaults.bool(forKey: Key.loopVideos) }
     static var videoQuality: VideoQualityPreference {
         VideoQualityPreference(rawValue: defaults.string(forKey: Key.videoQuality) ?? "") ?? .automatic

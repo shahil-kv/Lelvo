@@ -1707,21 +1707,97 @@ final class BackupEngine: @unchecked Sendable {
         let aliases = (try? env.store.aliases()) ?? []
         let present = env.photos.existingIdentifiers(aliases.map(\.localIdentifier))
         let byItem = Dictionary(grouping: aliases.filter { present.contains($0.localIdentifier) }, by: \.itemId)
-        let items = Dictionary(((try? env.store.items(ids: byItem.keys)) ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let items = Dictionary(((try? env.store.items(ids: byItem.keys)) ?? [])
+            .filter { $0.status == .backedUp }
+            .map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let originals = env.photos.existingIdentifiers(items.values.compactMap(\.localIdentifier))
+        let aliasAssets = env.photos.assets(localIdentifiers: Array(present))
         return byItem.compactMap { itemId, rows in
             guard let item = items[itemId] else { return nil }
+            let safeCopies = rows.map(\.localIdentifier).filter { id in
+                guard let asset = aliasAssets[id] else { return false }
+                return !env.freeUpSpace.hasUnbackedChanges(item, asset: asset)
+            }
+            guard !safeCopies.isEmpty else { return nil }
             let original = item.localIdentifier.flatMap { originals.contains($0) ? $0 : nil }
-            return PhoneDuplicateGroup(item: item, original: original, copies: rows.map(\.localIdentifier))
+            return PhoneDuplicateGroup(item: item, original: original, copies: safeCopies)
         }
         .sorted { ($0.item.creationDate ?? .distantPast) > ($1.item.creationDate ?? .distantPast) }
     }
 
     /// Deletes duplicate copies from the photo library (iOS asks to confirm) and forgets their aliases.
+    /// Any alias whose canonical original is no longer on this device is verified against cloud storage first.
     func deletePhoneCopies(_ localIdentifiers: [String]) async throws -> Int {
-        try await env.photos.deleteAssets(localIdentifiers)
-        let still = env.photos.existingIdentifiers(localIdentifiers)
-        let gone = localIdentifiers.filter { !still.contains($0) }
+        guard !localIdentifiers.isEmpty else { return 0 }
+        let requested = Set(localIdentifiers)
+        let aliases = ((try? env.store.aliases()) ?? []).filter { requested.contains($0.localIdentifier) }
+        let itemIdByAlias = Dictionary(aliases.map { ($0.localIdentifier, $0.itemId) }, uniquingKeysWith: { a, _ in a })
+        let initialItems = Dictionary(((try? env.store.items(ids: Set(itemIdByAlias.values))) ?? [])
+            .map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let existingOriginals = env.photos.existingIdentifiers(initialItems.values.compactMap(\.localIdentifier))
+        let aliasAssets = env.photos.assets(localIdentifiers: localIdentifiers)
+
+        var needsCloudCheck: [String] = []
+        var safeWithOriginal: [String] = []
+        for id in localIdentifiers {
+            guard let itemId = itemIdByAlias[id],
+                  let item = initialItems[itemId],
+                  item.status == .backedUp,
+                  let asset = aliasAssets[id],
+                  !env.freeUpSpace.hasUnbackedChanges(item, asset: asset) else { continue }
+            if let orig = item.localIdentifier, existingOriginals.contains(orig) {
+                safeWithOriginal.append(id)
+            } else {
+                needsCloudCheck.append(id)
+            }
+        }
+
+        var safeIds = safeWithOriginal
+        if !needsCloudCheck.isEmpty {
+            // Canonical original left the device: confirm the cloud copy is intact before deleting the last local copy.
+            var caughtUp = false
+            if env.library.isUnlocked {
+                do {
+                    try await env.library.catchUp()
+                    caughtUp = !env.library.needsRepairScan
+                } catch {
+                    AppLog.shared.warn("Delete phone copies: couldn't check \(StorageWords.current.yourLibrary); keeping \(needsCloudCheck.count) item(s)")
+                }
+            }
+            if caughtUp {
+                let checkItemIds = Set(needsCloudCheck.compactMap { itemIdByAlias[$0] })
+                let refreshed = Dictionary(((try? env.store.items(ids: checkItemIds)) ?? [])
+                    .map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                let verifiedItems = refreshed.values.filter { $0.status == .backedUp }
+                let known = try? await env.freeUpSpace.describeParts(of: Array(verifiedItems), skippingFresh: false)
+                var verifiedCache: [String: Bool] = [:]
+                for id in needsCloudCheck {
+                    guard let itemId = itemIdByAlias[id],
+                          let item = refreshed[itemId],
+                          item.status == .backedUp,
+                          let asset = aliasAssets[id],
+                          !env.freeUpSpace.hasUnbackedChanges(item, asset: asset) else { continue }
+                    let ok: Bool
+                    if let cached = verifiedCache[itemId] {
+                        ok = cached
+                    } else {
+                        let result = await env.freeUpSpace.verify(item, known: known)
+                        verifiedCache[itemId] = result
+                        ok = result
+                    }
+                    if ok {
+                        safeIds.append(id)
+                    } else {
+                        AppLog.shared.warn("Delete phone copies: kept \(item.filename), it couldn't be confirmed in \(StorageWords.current.name)")
+                    }
+                }
+            }
+        }
+
+        guard !safeIds.isEmpty else { return 0 }
+        try await env.photos.deleteAssets(safeIds)
+        let still = env.photos.existingIdentifiers(safeIds)
+        let gone = safeIds.filter { !still.contains($0) }
         for id in gone { try? env.store.removeAlias(localIdentifier: id) }
         return gone.count
     }
@@ -2326,6 +2402,197 @@ final class BackupEngine: @unchecked Sendable {
         progress(LargePhotoOptimizationProgress(done: done, total: total, currentName: "", phase: ""))
         appLog("Library optimization finished: \(created) photos, \(videosCreated) videos, \(removed) removed, \(skipped) skipped, \(failed) failed\(stopped ? ", stopped" : "")")
         return LargePhotoOptimizationResult(created: created, videosCreated: videosCreated, removed: removed, skipped: skipped, failed: failed, stopped: stopped, stopReason: stopReason)
+    }
+
+    struct FastVideoCleanupProgress: Sendable {
+        let done: Int
+        let total: Int
+        let freedBytes: Int64
+        let currentName: String
+        let phase: String
+    }
+
+    struct FastVideoCleanupResult: Sendable {
+        let removed: Int
+        let freedBytes: Int64
+        let skipped: Int
+        let failed: Int
+        let stopped: Bool
+        let stopReason: String?
+    }
+
+    /// Safely removes optional `sp` fast video copies from the connected cloud library to reclaim storage space.
+    /// Enforces `FastCopyCleanupPlanner.removableRefs(for:)` on a fresh SQLite read right before every delete so
+    /// original videos (`o`), edits (`e`), Live Photos (`pv`), thumbnails (`t`), and screen copies (`d`) can never be
+    /// touched. Paces deletes per provider (batched on Telegram with FLOOD_WAIT, ~3-4 req/s on Drive).
+    func removeFastVideoCopies(progress: @escaping @Sendable (FastVideoCleanupProgress) -> Void) async -> FastVideoCleanupResult {
+        guard !DemoMode.isActive, let loc = env.library.location else {
+            return FastVideoCleanupResult(removed: 0, freedBytes: 0, skipped: 0, failed: 0, stopped: false, stopReason: LibraryError.noLibrary.localizedDescription)
+        }
+        guard env.library.isUnlocked else {
+            return FastVideoCleanupResult(removed: 0, freedBytes: 0, skipped: 0, failed: 0, stopped: false, stopReason: LibraryError.locked.localizedDescription)
+        }
+        guard !isRunning else {
+            return FastVideoCleanupResult(removed: 0, freedBytes: 0, skipped: 0, failed: 0, stopped: false, stopReason: "Pause the current backup before removing fast video copies.")
+        }
+        guard NetworkStatus.shared.isOnline else {
+            return FastVideoCleanupResult(removed: 0, freedBytes: 0, skipped: 0, failed: 0, stopped: false, stopReason: "Connect to the internet to remove fast video copies.")
+        }
+
+        let candidates = ((try? env.store.items(status: .backedUp)) ?? [])
+            .filter { !FastCopyCleanupPlanner.removableRefs(for: $0).isEmpty }
+        let total = candidates.count
+        guard total > 0 else {
+            return FastVideoCleanupResult(removed: 0, freedBytes: 0, skipped: 0, failed: 0, stopped: false, stopReason: nil)
+        }
+
+        var done = 0
+        var removed = 0
+        var freedBytes: Int64 = 0
+        var skipped = 0
+        var failed = 0
+        var stopped = false
+        var stopReason: String?
+
+        await BackupRun.$location.withValue(loc) {
+            guard let storage = runStorage() else {
+                stopReason = LibraryError.noLibrary.localizedDescription
+                return
+            }
+
+            if storage.kind == .telegram {
+                // Batch up to 50 `sp` refs per Telegram `deleteMessages` call so 1,000 videos take ~20 gentle calls.
+                var idx = 0
+                while idx < candidates.count {
+                    if Task.isCancelled { stopped = true; break }
+                    await waitForFloodPause(isCancelled: { Task.isCancelled })
+                    if Task.isCancelled { stopped = true; break }
+                    await paceUploadStart()
+
+                    var batchItems: [(item: MediaItem, refs: [ObjectRef], bytes: Int64)] = []
+                    var batchRefs: [ObjectRef] = []
+                    while idx < candidates.count, batchRefs.count < 50 {
+                        let cand = candidates[idx]
+                        idx += 1
+                        guard let latest = try? env.store.item(id: cand.id) else {
+                            skipped += 1; done += 1; continue
+                        }
+                        let refs = FastCopyCleanupPlanner.removableRefs(for: latest)
+                        guard !refs.isEmpty else {
+                            skipped += 1; done += 1; continue
+                        }
+                        if !batchRefs.isEmpty, batchRefs.count + refs.count > 50 {
+                            idx -= 1
+                            break
+                        }
+                        batchRefs.append(contentsOf: refs)
+                        batchItems.append((latest, refs, FastCopyCleanupPlanner.removableBytes(for: latest)))
+                    }
+                    guard !batchItems.isEmpty else { continue }
+                    progress(FastVideoCleanupProgress(done: done, total: total, freedBytes: freedBytes,
+                                                      currentName: batchItems[0].item.filename, phase: "Removing fast copies…"))
+
+                    var floodRetries = 0
+                    batchLoop: while true {
+                        if Task.isCancelled { stopped = true; break batchLoop }
+                        do {
+                            try await storage.delete(batchRefs)
+                            for entry in batchItems {
+                                _ = try? env.store.update(id: entry.item.id) {
+                                    $0.cloudParts?["sp"] = nil
+                                    $0.expectedParts?["sp"] = nil
+                                    $0.roleHashes?["sp"] = nil
+                                }
+                                env.reader.forget(entry.item, role: "sp")
+                                removed += 1
+                                freedBytes += entry.bytes
+                                done += 1
+                            }
+                            break batchLoop
+                        } catch {
+                            if Self.isCancellation(error) || Task.isCancelled { stopped = true; break batchLoop }
+                            if case .floodWait(let s)? = error.backupKind, floodRetries < 2 {
+                                floodRetries += 1
+                                let wait = max(1, s)
+                                holdForFlood(wait)
+                                progress(FastVideoCleanupProgress(done: done, total: total, freedBytes: freedBytes,
+                                                                  currentName: batchItems[0].item.filename,
+                                                                  phase: "Waiting \(wait) s for \(StorageWords.current.name)…"))
+                                try? await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000_000)
+                                continue batchLoop
+                            }
+                            if let se = error as? StorageError, se == .authExpired || se == .authRevoked {
+                                stopReason = error.localizedDescription
+                                break batchLoop
+                            }
+                            failed += batchItems.count
+                            done += batchItems.count
+                            AppLog.shared.warn("Fast video copy cleanup batch failed: \(error.localizedDescription)")
+                            break batchLoop
+                        }
+                    }
+                    if stopped || stopReason != nil { break }
+                }
+            } else {
+                // Google Drive and other HTTP providers: 1 item at a time with gentle ~250 ms pacing (~3-4 req/s max).
+                for cand in candidates {
+                    if Task.isCancelled { stopped = true; break }
+                    progress(FastVideoCleanupProgress(done: done, total: total, freedBytes: freedBytes,
+                                                      currentName: cand.filename, phase: "Removing fast copy…"))
+
+                    guard let latest = try? env.store.item(id: cand.id) else {
+                        skipped += 1; done += 1; continue
+                    }
+                    let refs = FastCopyCleanupPlanner.removableRefs(for: latest)
+                    let bytes = FastCopyCleanupPlanner.removableBytes(for: latest)
+                    guard !refs.isEmpty else {
+                        skipped += 1; done += 1; continue
+                    }
+
+                    var retries = 0
+                    itemLoop: while true {
+                        if Task.isCancelled { stopped = true; break itemLoop }
+                        do {
+                            try await storage.delete(refs)
+                            _ = try? env.store.update(id: latest.id) {
+                                $0.cloudParts?["sp"] = nil
+                                $0.expectedParts?["sp"] = nil
+                                $0.roleHashes?["sp"] = nil
+                            }
+                            env.reader.forget(latest, role: "sp")
+                            removed += 1
+                            freedBytes += bytes
+                            break itemLoop
+                        } catch {
+                            if Self.isCancellation(error) || Task.isCancelled { stopped = true; break itemLoop }
+                            if case .floodWait(let s)? = error.backupKind, retries < 2 {
+                                retries += 1
+                                let wait = max(1, s)
+                                progress(FastVideoCleanupProgress(done: done, total: total, freedBytes: freedBytes,
+                                                                  currentName: latest.filename,
+                                                                  phase: "Waiting \(wait) s for \(StorageWords.current.name)…"))
+                                try? await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000_000)
+                                continue itemLoop
+                            }
+                            if let se = error as? StorageError, se == .authExpired || se == .authRevoked {
+                                stopReason = error.localizedDescription
+                                break itemLoop
+                            }
+                            failed += 1
+                            AppLog.shared.warn("Fast video copy cleanup failed for \(latest.filename): \(error.localizedDescription)")
+                            break itemLoop
+                        }
+                    }
+                    if stopped || stopReason != nil { break }
+                    done += 1
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                }
+            }
+        }
+
+        progress(FastVideoCleanupProgress(done: done, total: total, freedBytes: freedBytes, currentName: "", phase: ""))
+        appLog("Fast video copy cleanup finished: \(removed) removed (\(Format.bytes(freedBytes)) freed), \(skipped) skipped, \(failed) failed\(stopped ? ", stopped" : "")")
+        return FastVideoCleanupResult(removed: removed, freedBytes: freedBytes, skipped: skipped, failed: failed, stopped: stopped, stopReason: stopReason)
     }
 
     /// Self-heals an older cloud-only big photo (e.g. a 31 MB DNG) that had no `d` screen copy yet: once the viewer

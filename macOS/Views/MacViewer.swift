@@ -74,6 +74,7 @@ struct MacViewer: View {
     @State private var viewerWidth: CGFloat = 0
     @StateObject private var videos = ViewerVideoSessions()
     @State private var prefetcher = NeighbourPrefetcher()
+    @State private var photoPrefetchTask: Task<Void, Never>?
     @FocusState private var focused: Bool
 
     struct Hero {
@@ -166,6 +167,9 @@ struct MacViewer: View {
             installSwipeMonitor()
         }
         .onDisappear {
+            prefetcher.cancel()
+            photoPrefetchTask?.cancel()
+            photoPrefetchTask = nil
             removeSwipeMonitor()
             videos.closeAll()
             VisibleVideoPreloader.shared.setViewerOpen(false)
@@ -285,23 +289,50 @@ struct MacViewer: View {
         swipeMonitor = nil
     }
 
-    /// Decodes the neighbours' full images, and fetches the start of adjacent cloud videos once the one on screen
-    /// plays smoothly (so they never slow it down).
+    /// Decodes the neighbours' full images, and fetches the start of adjacent cloud videos once the item on screen
+    /// is ready (so neighbours never steal bandwidth from the photo or video the user just opened).
     private func prefetchNeighbours() {
+        photoPrefetchTask?.cancel()
+        photoPrefetchTask = nil
         guard let i = index else { prefetcher.cancel(); return }
         let screen = NSScreen.main.map { CGSize(width: $0.frame.width * $0.backingScaleFactor * 1.5, height: $0.frame.height * $0.backingScaleFactor * 1.5) }
             ?? CGSize(width: 4096, height: 4096)
+        let cur = entries[i]
+        let videos = self.videos
+        var photoNeighbours: [GalleryEntry] = []
         var videoItems: [MediaItem] = []
         for j in [i + 1, i - 1, i + 2] where entries.indices.contains(j) {
             let e = entries[j]
-            ViewerImageCache.shared.preload(e, target: screen)
-            if let item = e.item, e.isCloudOnly, item.kind == .video, item.isViewableFromCloud { videoItems.append(item) }
+            if e.isVideo {
+                if let item = e.item, e.isCloudOnly, item.isViewableFromCloud { videoItems.append(item) }
+            } else {
+                photoNeighbours.append(e)
+            }
         }
-        let current = entries[i]
-        let videos = self.videos
+        if !photoNeighbours.isEmpty {
+            photoPrefetchTask = Task { @MainActor in
+                if cur.isCloudOnly {
+                    let deadline = Date().addingTimeInterval(8)
+                    while Date() < deadline {
+                        if Task.isCancelled { return }
+                        if cur.isVideo {
+                            if videos.sessions[cur.id]?.player.currentItem?.hasPlentyBuffered == true { break }
+                        } else if ViewerImageCache.shared.image(for: cur.id) != nil {
+                            break
+                        }
+                        try? await Task.sleep(nanoseconds: 50_000_000)
+                    }
+                }
+                for e in photoNeighbours {
+                    if Task.isCancelled { return }
+                    ViewerImageCache.shared.preload(e, target: screen)
+                }
+            }
+        }
         prefetcher.schedule(videoItems) {
-            guard current.isCloudOnly, current.isVideo else { return true }
-            return videos.sessions[current.id]?.player.currentItem?.hasPlentyBuffered == true
+            guard cur.isCloudOnly else { return true }
+            if cur.isVideo { return videos.sessions[cur.id]?.player.currentItem?.hasPlentyBuffered == true }
+            return ViewerImageCache.shared.image(for: cur.id) != nil
         }
     }
 }
@@ -598,10 +629,14 @@ struct MacViewerPage: View {
                 // The screen copy shows at once; the Live Photo itself needs the original still and its video.
                 if item.hasScreenCopy, let first = try? await env.media.shownFirst(for: item, priority: 32), first.isScreenCopy,
                    let image = await Self.decode(first.url, maxPixel: max(target.width, target.height)) {
+                    ViewerImageCache.shared.store(image, for: entry.id)
                     content = .image(image)
                 }
                 let url = try await env.media.displayed(for: item, priority: 32)
-                if let image = await Self.decode(url, maxPixel: max(target.width, target.height)) { content = .image(image) }
+                if let image = await Self.decode(url, maxPixel: max(target.width, target.height)) {
+                    ViewerImageCache.shared.store(image, for: entry.id)
+                    content = .image(image)
+                }
                 if let video = try? await env.media.original(for: item, role: .pairedVideo, priority: 32),
                    let live = await Self.livePhoto(urls: [url, video]) {
                     zoomed = false
@@ -611,20 +646,18 @@ struct MacViewerPage: View {
                     content = .unavailable("This file format can't be previewed. Use Export to open it in another app.", thumb)
                 }
             case .photo:
-                let opened = Date(), cached = env.media.hasDisplayed(item) || env.media.hasCachedScreenCopy(item)
-                let first = try await env.media.shownFirst(for: item)
-                if let image = await Self.decode(first.url, maxPixel: max(target.width, target.height)) {
-                    content = .image(image)
-                    CloudMediaService.logPhotoTiming(item, opened: opened, wasCached: cached, screenCopy: first.isScreenCopy)
-                    if !first.isScreenCopy { env.engine.healScreenCopyIfNeeded(for: item, source: first.url) }
+                if let loaded = try await env.media.loadPhotoForViewer(item, maxPixel: max(target.width, target.height), priority: 32) {
+                    content = .image(loaded.image)
+                    if !loaded.isScreenCopy, let url = loaded.url { env.engine.healScreenCopyIfNeeded(for: item, source: url) }
                     // Showing the screen copy: the original follows in the background, so zooming in on a Mac stays sharp.
-                    if first.isScreenCopy {
+                    if loaded.isScreenCopy {
+                        ViewerImageCache.shared.store(loaded.image, for: entry.id)
                         let url = try await env.media.displayed(for: item)
                         guard !Task.isCancelled, let full = await Self.decode(url, maxPixel: max(target.width, target.height)) else { return }
                         content = .image(full)
                         ViewerImageCache.shared.store(full, for: entry.id)
                     } else {
-                        ViewerImageCache.shared.store(image, for: entry.id)
+                        ViewerImageCache.shared.store(loaded.image, for: entry.id)
                     }
                 } else {
                     content = .unavailable("This file format can't be previewed. Use Export to open it in another app.", thumb)

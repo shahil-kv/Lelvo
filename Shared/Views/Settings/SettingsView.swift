@@ -127,7 +127,7 @@ struct SettingsView: View {
                             Text(usage.map { Format.bytes($0.thumbnails + $0.originals + $0.telegram) } ?? "…")
                                 .monospacedDigit()
                         } label: {
-                            ToolLabel("Storage on this \(Device.name)", symbol: "internaldrive", tint: .gray)
+                            ToolLabel("Storage", symbol: "internaldrive", tint: .gray)
                         }
                     }
                     if app.onboardingComplete {
@@ -1269,7 +1269,7 @@ struct MoreBackupOptionsView: View {
     @AppStorage(Prefs.Key.includeHidden) private var includeHidden = false
     @AppStorage(Prefs.Key.dateFromEnabled) private var dateFromEnabled = false
     @AppStorage(Prefs.Key.dateFrom) private var dateFrom: Double = Date().addingTimeInterval(-365 * 86400).timeIntervalSince1970
-    @AppStorage(Prefs.Key.streamingCopies) private var streamingCopies = true
+    @State private var streamingCopies = Prefs.streamingCopies
     @AppStorage(Prefs.Key.videoQuality) private var videoQuality = VideoQualityPreference.automatic.rawValue
     @AppStorage(Prefs.Key.loopVideos) private var loopVideos = false
 
@@ -1295,6 +1295,9 @@ struct MoreBackupOptionsView: View {
 
             Section {
                 Toggle("Make fast versions of videos", isOn: $streamingCopies)
+                    .onChange(of: streamingCopies) { _, enabled in
+                        Prefs.setStreamingCopies(enabled, for: StorageWords.current.kind)
+                    }
                 Picker("Play cloud videos", selection: $videoQuality) {
                     Text("Automatic").tag(VideoQualityPreference.automatic.rawValue)
                     Text("Original Quality").tag(VideoQualityPreference.original.rawValue)
@@ -1305,49 +1308,76 @@ struct MoreBackupOptionsView: View {
             }
         }
         .navigationTitle("More options")
+        .onAppear { streamingCopies = Prefs.streamingCopies }
     }
 }
 
-/// Cache sizes and clearing (moved off the main Settings page).
+/// Cache sizes, cloud library breakdown, fast video copy controls, and clearing (shared by iOS and macOS).
 struct StorageSettingsView: View {
     @AppStorage(Prefs.Key.cacheCapMB) private var cacheCapMB = 1000
     @AppStorage(Prefs.Key.thumbnailCacheMB) private var thumbnailCacheMB = 300
+    @State private var streamingCopies = Prefs.streamingCopies
     @State private var usage: CloudMediaService.CacheUsage?
-    @State private var mediaBreakdown: MediaBreakdown?
+    @State private var breakdown: CloudStorageBreakdown?
     @State private var clearing = false
+    @State private var showFastCopyInfo = false
+    @State private var confirmRemoveFastCopies = false
+    @State private var cleanupTask: Task<Void, Never>?
+    @State private var cleanupProgress: BackupEngine.FastVideoCleanupProgress?
+    @State private var cleanupResult: BackupEngine.FastVideoCleanupResult?
     private var env: AppEnvironment { AppEnvironment.shared }
 
-    private struct MediaBreakdown {
-        let photoBytes: Int64
-        let videoBytes: Int64
-        let liveBytes: Int64
-        let photoCount: Int
-        let videoCount: Int
-        let liveCount: Int
-        var total: Int64 { max(photoBytes + videoBytes + liveBytes, 1) }
+    private struct BreakdownRow: Identifiable {
+        let id: String
+        let title: String
+        let detail: String
+        let bytes: Int64
+        let color: Color
+    }
+
+    private func sortedBreakdownRows(_ mb: CloudStorageBreakdown) -> [BreakdownRow] {
+        var rows: [BreakdownRow] = []
+        if mb.videoCount > 0 {
+            rows.append(BreakdownRow(id: "videos", title: "Videos",
+                                     detail: "\(mb.videoCount.formatted()) · \(Format.bytes(mb.videoBytes))",
+                                     bytes: mb.videoBytes, color: DS.ColorToken.brand))
+        }
+        if mb.photoCount > 0 {
+            rows.append(BreakdownRow(id: "photos", title: "Photos",
+                                     detail: "\(mb.photoCount.formatted()) · \(Format.bytes(mb.photoBytes))",
+                                     bytes: mb.photoBytes, color: .teal))
+        }
+        if mb.liveCount > 0 {
+            rows.append(BreakdownRow(id: "live", title: "Live Photos",
+                                     detail: "\(mb.liveCount.formatted()) · \(Format.bytes(mb.liveBytes))",
+                                     bytes: mb.liveBytes, color: DS.ColorToken.attention))
+        }
+        if mb.fastVideoCount > 0 {
+            rows.append(BreakdownRow(id: "fast", title: "Fast video copies",
+                                     detail: "\(mb.fastVideoCount.formatted()) · \(Format.bytes(mb.fastVideoBytes))",
+                                     bytes: mb.fastVideoBytes, color: .purple))
+        }
+        if mb.previewBytes > 0 {
+            rows.append(BreakdownRow(id: "previews", title: "Thumbnails & previews",
+                                     detail: Format.bytes(mb.previewBytes),
+                                     bytes: mb.previewBytes, color: Color.secondary.opacity(0.5)))
+        }
+        return rows.sorted { $0.bytes > $1.bytes }
     }
 
     var body: some View {
         Form {
-            if let mb = mediaBreakdown, (mb.photoCount + mb.videoCount + mb.liveCount) > 0 {
+            if let mb = breakdown, (mb.photoCount + mb.videoCount + mb.liveCount) > 0 {
+                let rows = sortedBreakdownRows(mb)
+                let segments = rows.filter { $0.bytes > 0 }
                 Section {
                     GeometryReader { geo in
-                        let w = max(geo.size.width, 1)
+                        let usable = max(geo.size.width - CGFloat(max(segments.count - 1, 0)) * 2, 1)
                         HStack(spacing: 2) {
-                            if mb.videoBytes > 0 {
+                            ForEach(segments) { row in
                                 Rectangle()
-                                    .fill(DS.ColorToken.brand)
-                                    .frame(width: max(6, w * CGFloat(mb.videoBytes) / CGFloat(mb.total)))
-                            }
-                            if mb.photoBytes > 0 {
-                                Rectangle()
-                                    .fill(Color.teal)
-                                    .frame(width: max(6, w * CGFloat(mb.photoBytes) / CGFloat(mb.total)))
-                            }
-                            if mb.liveBytes > 0 {
-                                Rectangle()
-                                    .fill(DS.ColorToken.attention)
-                                    .frame(width: max(6, w * CGFloat(mb.liveBytes) / CGFloat(mb.total)))
+                                    .fill(row.color)
+                                    .frame(width: max(4, usable * CGFloat(row.bytes) / CGFloat(mb.total)))
                             }
                         }
                         .clipShape(Capsule())
@@ -1355,34 +1385,78 @@ struct StorageSettingsView: View {
                     .frame(height: 12)
                     .padding(.vertical, 4)
 
-                    LabeledContent {
-                        Text("\(mb.videoCount.formatted()) · \(Format.bytes(mb.videoBytes))").monospacedDigit().foregroundStyle(.secondary)
-                    } label: {
-                        HStack(spacing: 8) {
-                            Circle().fill(DS.ColorToken.brand).frame(width: 9, height: 9)
-                            Text("Videos")
-                        }
-                    }
-                    LabeledContent {
-                        Text("\(mb.photoCount.formatted()) · \(Format.bytes(mb.photoBytes))").monospacedDigit().foregroundStyle(.secondary)
-                    } label: {
-                        HStack(spacing: 8) {
-                            Circle().fill(Color.teal).frame(width: 9, height: 9)
-                            Text("Photos")
-                        }
-                    }
-                    if mb.liveCount > 0 {
+                    ForEach(rows) { row in
                         LabeledContent {
-                            Text("\(mb.liveCount.formatted()) · \(Format.bytes(mb.liveBytes))").monospacedDigit().foregroundStyle(.secondary)
+                            Text(row.detail).monospacedDigit().foregroundStyle(.secondary)
                         } label: {
                             HStack(spacing: 8) {
-                                Circle().fill(DS.ColorToken.attention).frame(width: 9, height: 9)
-                                Text("Live Photos")
+                                Circle().fill(row.color).frame(width: 9, height: 9)
+                                Text(row.title)
                             }
                         }
                     }
                 } header: { Text("Backed-up library breakdown") } footer: {
-                    Text("Total original size of items verified in \(StorageWords.current.yourLibrary).")
+                    Text("Verified files in \(StorageWords.current.yourLibrary), sorted by space used. Original photos and videos are never compressed.")
+                }
+
+                Section {
+                    Toggle(isOn: $streamingCopies) {
+                        HStack(spacing: 6) {
+                            Text("Fast video copies")
+                            Button {
+                                showFastCopyInfo = true
+                            } label: {
+                                Image(systemName: "info.circle")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("About fast video copies")
+                        }
+                    }
+                    .onChange(of: streamingCopies) { _, enabled in
+                        Prefs.setStreamingCopies(enabled, for: StorageWords.current.kind)
+                    }
+
+                    if cleanupTask != nil {
+                        VStack(alignment: .leading, spacing: 8) {
+                            let done = cleanupProgress?.done ?? 0
+                            let total = max(cleanupProgress?.total ?? mb.fastVideoCount, 1)
+                            ProgressView(value: Double(done), total: Double(total))
+                            HStack {
+                                Text("Removing \(done) of \(total)").font(.subheadline.monospacedDigit())
+                                Spacer()
+                                if let freed = cleanupProgress?.freedBytes, freed > 0 {
+                                    Text("\(Format.bytes(freed)) freed").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                                }
+                            }
+                            if let p = cleanupProgress, !p.phase.isEmpty {
+                                Text(p.currentName.isEmpty ? p.phase : "\(p.phase) \(p.currentName)")
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            }
+                        }
+                        Button("Stop", role: .destructive) { cleanupTask?.cancel() }
+                    } else if mb.fastVideoCount > 0 {
+                        Button(role: .destructive) {
+                            confirmRemoveFastCopies = true
+                        } label: {
+                            Text("Remove fast video copies (free \(Format.bytes(mb.fastVideoBytes)))")
+                        }
+                    }
+
+                    if let r = cleanupResult {
+                        if let stopReason = r.stopReason {
+                            Label(stopReason, systemImage: "exclamationmark.triangle.fill")
+                                .font(.footnote).foregroundStyle(.orange)
+                        } else if r.stopped {
+                            Label("Stopped after removing \(r.removed) (\(Format.bytes(r.freedBytes)) freed). You can continue anytime.", systemImage: "pause.circle.fill")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        } else if r.removed > 0 {
+                            Label("Removed \(r.removed) fast \(r.removed == 1 ? "copy" : "copies") (\(Format.bytes(r.freedBytes)) freed). Your originals were not touched.", systemImage: "checkmark.circle.fill")
+                                .font(.footnote).foregroundStyle(.green)
+                        }
+                    }
+                } header: { Text("Video playback copies (\(StorageWords.current.name))") } footer: {
+                    Text("Creates a small encrypted 720p copy (~3–5% extra space) for large videos so they start quickly on slow connections. Saved per storage—turn off anytime to upload originals only.")
                 }
             }
             Section {
@@ -1418,34 +1492,114 @@ struct StorageSettingsView: View {
             }
         }
         .navigationTitle("Storage")
-        .task { refresh() }
+        .task {
+            streamingCopies = Prefs.streamingCopies
+            refresh()
+        }
+        .onDisappear { cleanupTask?.cancel() }
         .onChange(of: cacheCapMB) { _, _ in Task { await env.enforceCacheLimits(); refresh() } }
         .onChange(of: thumbnailCacheMB) { _, _ in Task { await env.enforceCacheLimits(); refresh() } }
+        .sheet(isPresented: $showFastCopyInfo) {
+            FastVideoCopiesInfoSheet()
+        }
+        .confirmationDialog("Remove fast video copies?", isPresented: $confirmRemoveFastCopies, titleVisibility: .visible) {
+            Button("Remove and turn off", role: .destructive) {
+                streamingCopies = false
+                Prefs.setStreamingCopies(false, for: StorageWords.current.kind)
+                startFastCopyCleanup()
+            }
+            Button("Remove only", role: .destructive) {
+                startFastCopyCleanup()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Frees about \(Format.bytes(breakdown?.fastVideoBytes ?? 0)) in \(StorageWords.current.yourLibrary). Your original videos are never changed or deleted. Large 4K videos may take longer to start on slow connections.")
+        }
+    }
+
+    private func startFastCopyCleanup() {
+        cleanupResult = nil
+        let total = breakdown?.fastVideoCount ?? 0
+        cleanupProgress = BackupEngine.FastVideoCleanupProgress(done: 0, total: total, freedBytes: 0, currentName: "", phase: "Starting…")
+        cleanupTask = Task {
+            #if os(iOS)
+            IdleTimerHold.set("fastCopyCleanup", true)
+            defer { IdleTimerHold.set("fastCopyCleanup", false) }
+            #else
+            let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Removing fast video copies")
+            defer { ProcessInfo.processInfo.endActivity(activity) }
+            #endif
+            let outcome = await Task.detached(priority: .utility) {
+                await AppEnvironment.shared.engine.removeFastVideoCopies { p in
+                    Task { @MainActor in cleanupProgress = p }
+                }
+            }.value
+            cleanupResult = outcome
+            cleanupTask = nil
+            cleanupProgress = nil
+            refresh()
+            if outcome.stopReason == nil && !outcome.stopped && outcome.failed == 0 {
+                Haptics.success()
+            }
+        }
     }
 
     private func refresh() {
         Task.detached {
             let u = AppEnvironment.shared.media.cacheUsage
             let items = (try? AppEnvironment.shared.store.items(status: .backedUp)) ?? []
-            var pBytes: Int64 = 0, vBytes: Int64 = 0, lBytes: Int64 = 0
-            var pCount = 0, vCount = 0, lCount = 0
-            for item in items {
-                let sz = item.fileSize + (item.pairedVideoSize ?? 0)
-                if (item.duration ?? 0) > 0 && item.pairedVideoSize == nil {
-                    vBytes += sz; vCount += 1
-                } else if item.pairedVideoSize != nil {
-                    lBytes += sz; lCount += 1
-                } else {
-                    pBytes += sz; pCount += 1
-                }
-            }
-            let breakdown = MediaBreakdown(
-                photoBytes: pBytes, videoBytes: vBytes, liveBytes: lBytes,
-                photoCount: pCount, videoCount: vCount, liveCount: lCount
-            )
+            let computed = CloudStorageBreakdown.compute(from: items)
             await MainActor.run {
                 usage = u
-                mediaBreakdown = breakdown
+                breakdown = computed
+            }
+        }
+    }
+}
+
+/// Plain-English explanation of why fast video copies exist, how little space they use, and how to manage them across
+/// Telegram, Google Drive, and other storage providers.
+private struct FastVideoCopiesInfoSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Label("Lelvo is end-to-end encrypted with no servers. Your storage provider only ever sees encrypted files, so no server can read your videos to transcode 480p or 720p streams on the fly.", systemImage: "lock.shield")
+                    Label("Instead, Lelvo creates one compact encrypted 720p copy (~3–5% of a 4K video's size) on your device, giving you fast startup and smooth playback without giving up privacy.", systemImage: "bolt.fill")
+                    Label("Your original video is always kept untouched. Saving, sharing, and restoring always use the full original file.", systemImage: "checkmark.shield")
+                } header: { Text("Why Lelvo uses fast copies") }
+
+                Section {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Telegram").font(.headline)
+                        Text("Recommended on. No per-GB storage bill, and helps large videos play smoothly.").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Google Drive").font(.headline)
+                        Text("Recommended on for 4K and large videos (~3–5% extra space) so playback doesn't stall on mobile data or slower connections. Turn off anytime to save Drive space.").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Bring Your Own Storage (S3, R2, NAS, WebDAV)").font(.headline)
+                        Text("Each storage remembers its own setting. Fast self-managed storage can stream 4K originals directly with this off, or keep it on for smooth 4G playback.").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                } header: { Text("Per-storage control") }
+
+                Section {
+                    Text("Turning off Fast video copies stops Lelvo from creating new copies on future uploads for this storage. To reclaim space from older uploads, tap Remove fast video copies on the Storage screen. Every removal verifies that your original video is complete first.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } header: { Text("Turning off or removing copies") }
+            }
+            .navigationTitle("Fast video copies")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
             }
         }
     }

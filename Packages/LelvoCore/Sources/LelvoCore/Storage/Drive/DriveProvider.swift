@@ -119,20 +119,27 @@ public actor DriveProvider: StorageProvider {
     }
 
     /// Replaces an existing library header (Change Passphrase / New Recovery Key): uploads the new `library.cg` first
-    /// so the folder is never left without a header, updates the `appProperties` copy, then deletes the old file(s).
+    /// so the folder is never left without a header, deletes the old file(s), then updates the `appProperties` copy.
+    /// If deleting an old file fails, removes the newly uploaded file so `library.cg` and `appProperties` stay aligned.
     public func replaceHeader(_ lines: [String], staging: URL) async throws {
         try await ensureFolderUsable()
         let tagged = try await client.tagged(DriveFormat.Tag.kind, DriveFormat.Tag.header, in: folderId)
         let existing = tagged.isEmpty ? try await client.files(named: Self.headerName, in: folderId) : tagged
         let oldIds = existing.map(\.id)
-        try await uploadHeaderFile(lines, staging: staging)
+        let newId = try await uploadHeaderFile(lines, staging: staging)
+        do {
+            for id in oldIds { try await client.delete(id) }
+        } catch {
+            try? await client.delete(newId)
+            throw error
+        }
         if let tags = DriveFormat.HeaderCopy.tags(lines) { try? await client.setAppProperties(folderId, tags) }
-        for id in oldIds { try await client.delete(id) }
     }
 
     /// Puts back whichever header copy is missing (§10.1): `library.cg` deleted or trashed in Drive, or a folder made
     /// before the copy existed. `lines` is the header this device unlocked the library with. Never replaces a
-    /// `library.cg` that is there, and never writes a header that differs from the one Drive still holds.
+    /// `library.cg` that is there, never overwrites an intact `appProperties` spare copy with a corrupted file, and
+    /// never writes a header that differs from the one Drive still holds.
     @discardableResult
     public func repairHeader(_ lines: [String], staging: URL) async throws -> HeaderRepair {
         guard !lines.isEmpty else { return [] }
@@ -149,7 +156,14 @@ public actor DriveProvider: StorageProvider {
             try await uploadHeaderFile(file, staging: staging)
             done.insert(.file)
         }
-        if copy != file, let tags = DriveFormat.HeaderCopy.tags(file) {
+        let fileResult = LibraryHeader.parseResult(file.joined(separator: "\n"))
+        let canWriteCopy: Bool
+        if case .found = fileResult {
+            canWriteCopy = Self.sameHeader(file, lines)
+        } else {
+            canWriteCopy = copy.isEmpty && file == lines
+        }
+        if canWriteCopy, copy != file, let tags = DriveFormat.HeaderCopy.tags(file) {
             try await client.setAppProperties(folderId, tags)
             done.insert(.copy)
         }
@@ -169,7 +183,8 @@ public actor DriveProvider: StorageProvider {
         public static let copy = HeaderRepair(rawValue: 2)
     }
 
-    private func uploadHeaderFile(_ lines: [String], staging: URL) async throws {
+    @discardableResult
+    private func uploadHeaderFile(_ lines: [String], staging: URL) async throws -> String {
         let data = DriveFormat.headerData(lines)
         let file = staging.appendingPathComponent("header-\(UUID().uuidString).cg")
         try data.write(to: file)
@@ -183,6 +198,7 @@ public actor DriveProvider: StorageProvider {
             try? await client.delete(stored.id)
             throw StorageError.integrityMismatch
         }
+        return stored.id
     }
 
     /// Throws `libraryUnavailable` when the folder is gone or in Drive's trash: anything uploaded there would be purged
@@ -197,8 +213,23 @@ public actor DriveProvider: StorageProvider {
 
     public func readHeader() async throws -> LibraryHeaderRecord? {
         let file = try await headerFileLines()
-        // `library.cg` wins; the folder's copy is read only when the file is gone (§10.1).
-        let copy = file.isEmpty ? DriveFormat.HeaderCopy.lines(try await client.file(folderId)?.appProperties ?? [:]) : []
+        if !file.isEmpty {
+            switch LibraryHeader.parseResult(file.joined(separator: "\n")) {
+            case .found, .newer:
+                return LibraryHeaderRecord(lines: file)
+            case .missing, .damaged:
+                let copy = DriveFormat.HeaderCopy.lines(try await client.file(folderId)?.appProperties ?? [:])
+                if !copy.isEmpty {
+                    switch LibraryHeader.parseResult(copy.joined(separator: "\n")) {
+                    case .found, .newer: return LibraryHeaderRecord(lines: copy)
+                    case .missing, .damaged: break
+                    }
+                }
+                return LibraryHeaderRecord(lines: file)
+            }
+        }
+        // `library.cg` wins; the folder's copy is read when the file is gone or damaged (§10.1).
+        let copy = DriveFormat.HeaderCopy.lines(try await client.file(folderId)?.appProperties ?? [:])
         let lines = DriveFormat.chosenHeader(file: file, copy: copy)
         return lines.isEmpty ? nil : LibraryHeaderRecord(lines: lines)
     }
@@ -265,27 +296,46 @@ public actor DriveProvider: StorageProvider {
         return ObjectPage(objects: objects, next: page.nextPageToken.map(ListCursor.init))
     }
 
+    /// Maps Lelvo's `1...32` read priority to `URLSessionTask.priority` (`0...1`) so urgent viewer photos and active
+    /// video playback preempt background thumbnails and neighbour prefetches on HTTP/2.
+    public static func taskPriority(for priority: Int) -> Float {
+        switch priority {
+        case 28...: return 0.95
+        case 18..<28: return 0.70
+        case 12..<18: return 0.40
+        default: return 0.20
+        }
+    }
+
     public func read(_ ref: ObjectRef, range: Range<Int64>, priority: Int) async throws -> Data {
-        try await client.read(try fileId(ref), range: range)
+        try await client.read(try fileId(ref), range: range, priority: Self.taskPriority(for: priority))
     }
 
     public func download(_ ref: ObjectRef, to url: URL, progress: @escaping @Sendable (Int64) -> Void) async throws {
         let id = try fileId(ref)
         guard let info = try await client.file(id), let size = info.size else { throw StorageError.notFound }
         let fm = FileManager.default
-        try? fm.removeItem(at: url)
-        fm.createFile(atPath: url.path, contents: nil)
-        let out = try FileHandle(forWritingTo: url)
-        defer { try? out.close() }
-        // Ranged reads, so a big video comes down in pieces with the same retry rules, and memory stays flat.
-        var offset: Int64 = 0
-        while offset < size {
-            try Task.checkCancellation()
-            let end = min(size, offset + Int64(DriveClient.chunkSize))
-            let data = try await client.read(id, range: offset..<end)
-            try out.write(contentsOf: data)
-            offset = end
-            progress(offset)
+        let staging = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).part")
+        fm.createFile(atPath: staging.path, contents: nil)
+        do {
+            let out = try FileHandle(forWritingTo: staging)
+            defer { try? out.close() }
+            // Ranged reads, so a big video comes down in pieces with the same retry rules, and memory stays flat.
+            var offset: Int64 = 0
+            while offset < size {
+                try Task.checkCancellation()
+                let end = min(size, offset + Int64(DriveClient.chunkSize))
+                let data = try await client.read(id, range: offset..<end)
+                try out.write(contentsOf: data)
+                offset = end
+                progress(offset)
+            }
+            try out.close()
+            try? fm.removeItem(at: url)
+            try fm.moveItem(at: staging, to: url)
+        } catch {
+            try? fm.removeItem(at: staging)
+            throw error
         }
     }
 
@@ -294,8 +344,30 @@ public actor DriveProvider: StorageProvider {
         if mine.count >= Self.listInsteadFrom {
             return Set(try await describeAll(mine).keys)
         }
+        if mine.count <= 1 {
+            guard let first = mine.first else { return [] }
+            return try await client.file(first.id) != nil ? [first] : []
+        }
+        // Check small batches concurrently (up to 6 in flight, under Drive's ~10 req/s limit) so 8 Recently Deleted
+        // notes confirm in ~0.5 s instead of ~4.0 s sequentially.
         var out = Set<ObjectRef>()
-        for ref in mine where try await client.file(ref.id) != nil { out.insert(ref) }
+        try await withThrowingTaskGroup(of: ObjectRef?.self) { group in
+            var next = 0
+            let maxInFlight = 6
+            while next < min(maxInFlight, mine.count) {
+                let ref = mine[next]
+                next += 1
+                group.addTask { try await self.client.file(ref.id) != nil ? ref : nil }
+            }
+            while let found = try await group.next() {
+                if let found { out.insert(found) }
+                if next < mine.count {
+                    let ref = mine[next]
+                    next += 1
+                    group.addTask { try await self.client.file(ref.id) != nil ? ref : nil }
+                }
+            }
+        }
         return out
     }
 

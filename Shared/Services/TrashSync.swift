@@ -91,9 +91,10 @@ final class TrashSync: @unchecked Sendable {
 
     /// When the app opens or regains focus: runs a lightweight delta catch-up (throttled to every 15 s) so new photos
     /// from other devices appear promptly, and runs the heavier note/favorite/30-day pass every 5 minutes (or immediately
-    /// when `force` is true, e.g. pull-to-refresh or ⌘R). When `force` is true, waits for any in-flight sync instead of
-    /// silently dropping the manual refresh.
-    func onOpen(force: Bool = false) async {
+    /// when `force` is true, e.g. pull-to-refresh or ⌘R). When `backgroundHousekeeping` is true (pull-to-refresh),
+    /// returns right after `catchUp()` + relink so the spinner ends in < 1 s while note/trash housekeeping runs cleanly
+    /// in the background.
+    func onOpen(force: Bool = false, backgroundHousekeeping: Bool = false) async {
         guard !DemoMode.isActive else { await GalleryActions.emptyExpiredTrash(); return }
         guard env.isConfigured, env.library.isUnlocked else { return }
         let fullGap = min(5 * 60, CloudTrash.retention)
@@ -129,7 +130,13 @@ final class TrashSync: @unchecked Sendable {
             if runFull { lastOpenCheck = finished }
         }
         if runFull {
-            await afterCatchUp()
+            if backgroundHousekeeping {
+                Task.detached(priority: .utility) { [self] in
+                    await self.afterCatchUp()
+                }
+            } else {
+                await afterCatchUp()
+            }
         }
     }
 

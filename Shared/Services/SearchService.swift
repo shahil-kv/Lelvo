@@ -226,6 +226,9 @@ final class SearchService: @unchecked Sendable {
     /// Which `indexInForeground` call owns `foreground`, so an older pass ending can't clear a newer one.
     private var foregroundToken = UUID()
     private var rerun = false
+    /// Pauses background Vision indexing & thumbnail fetches while the user is actively viewing photos or videos.
+    private var viewerOpen = false
+    private var resumeAfterViewer = false
 
     private static var isTooHot: Bool {
         let state = ProcessInfo.processInfo.thermalState
@@ -236,11 +239,38 @@ final class SearchService: @unchecked Sendable {
         AppEnvironment.shared.engine.isRunning
     }
 
+    private var isViewerOpen: Bool {
+        lock.withLock { viewerOpen }
+    }
+
+    func setViewerOpen(_ open: Bool) {
+        if open {
+            let hadActive: Bool = lock.withLock {
+                viewerOpen = true
+                let active = foreground != nil || running || rerun
+                if active { resumeAfterViewer = true }
+                return active
+            }
+            if hadActive { stopForeground() }
+        } else {
+            let shouldResume: Bool = lock.withLock {
+                viewerOpen = false
+                let resume = resumeAfterViewer
+                resumeAfterViewer = false
+                return resume
+            }
+            if shouldResume { indexInForeground(delay: 2) }
+        }
+    }
+
     /// While the app is open, as Ente and Immich read photos for search: at low priority, a short pause between photos
-    /// when not charging, and not at all in Low Power Mode, when the device is hot, or while a backup run is actively
-    /// uploading (avoids stacking Neural Engine ML on top of encryption + video transcoding + radio heat).
+    /// when not charging, and not at all in Low Power Mode, when the device is hot, while the viewer is open, or while
+    /// a backup run is actively uploading (avoids competing for CPU and Drive connections).
     func indexInForeground(delay: TimeInterval = 0) {
-        guard !ProcessInfo.processInfo.isLowPowerModeEnabled, !Self.isTooHot, !Self.isBackupBusy else { return }
+        guard !ProcessInfo.processInfo.isLowPowerModeEnabled, !Self.isTooHot, !Self.isBackupBusy, !isViewerOpen else {
+            if isViewerOpen { lock.withLock { resumeAfterViewer = true } }
+            return
+        }
         lock.withLock {
             // A pass is already running (e.g. phone photos before sign-in): run one more pass after it ends so newly
             // restored cloud items are picked up without restarting the app.
@@ -255,10 +285,10 @@ final class SearchService: @unchecked Sendable {
                         return
                     }
                 }
-                await index(isCancelled: { ProcessInfo.processInfo.isLowPowerModeEnabled || Self.isTooHot || Self.isBackupBusy })
+                await index(isCancelled: { ProcessInfo.processInfo.isLowPowerModeEnabled || Self.isTooHot || Self.isBackupBusy || self.isViewerOpen })
                 let again: Bool = lock.withLock {
                     if foregroundToken == token { foreground = nil }
-                    guard foreground == nil, rerun else { return false }
+                    guard foreground == nil, rerun, !viewerOpen else { return false }
                     rerun = false
                     return true
                 }
