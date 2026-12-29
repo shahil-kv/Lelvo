@@ -2,9 +2,10 @@ import SwiftUI
 
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var activity: BackupActivity
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(Prefs.Key.keepAwakeDuringBackup) private var keepAwake = true
+    @State private var backupRunning = BackupActivity.shared.isRunning
+    @State private var backupBusy = BackupActivity.shared.isRunning || BackupActivity.shared.isStarting
     @StateObject private var gallery = GalleryModel()
     @StateObject private var memories = MemoriesModel()
     @StateObject private var collections = CollectionsModel()
@@ -57,7 +58,7 @@ struct RootView: View {
                     gallery.setTimelineVisible(model.selectedTab != .backup && phase == .active)
                     if phase == .background, model.selectedTab != .search { search.trimMemory() }
                 }
-                .onChange(of: activity.isRunning || activity.isStarting, initial: true) { _, busy in
+                .onChange(of: backupBusy, initial: true) { _, busy in
                     gallery.setBackupActive(busy)
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
@@ -75,7 +76,7 @@ struct RootView: View {
                         _ = await (m, c)
                     }
                 }
-                .task(id: DerivedRefreshKey(revision: gallery.revision, tab: model.selectedTab, backupActive: activity.isRunning || activity.isStarting)) {
+                .task(id: DerivedRefreshKey(revision: gallery.revision, tab: model.selectedTab, backupActive: backupBusy)) {
                     guard gallery.loaded else { return }
                     let tab = model.selectedTab
                     let entries = gallery.entries, rev = gallery.revision
@@ -145,8 +146,9 @@ struct RootView: View {
 
         // Keep the screen awake anywhere in the app while a backup is actively running; when paused or finished,
         // the iPhone returns to its normal auto-lock setting.
-        .onChange(of: activity.isRunning, initial: true) { _, running in IdleTimerHold.set("backup", running && keepAwake) }
-        .onChange(of: keepAwake) { _, on in IdleTimerHold.set("backup", on && activity.isRunning) }
+        .background(BackupActivityRootBridge(isRunning: $backupRunning, isBusy: $backupBusy))
+        .onChange(of: backupRunning, initial: true) { _, running in IdleTimerHold.set("backup", running && keepAwake) }
+        .onChange(of: keepAwake) { _, on in IdleTimerHold.set("backup", on && backupRunning) }
         .onChange(of: scenePhase) { _, phase in
             debugLog("App lifecycle: scenePhase=\(phase)")
             if phase == .active { IdleTimerHold.reapply() }
@@ -162,6 +164,27 @@ private struct DerivedRefreshKey: Equatable {
     let revision: Int
     let tab: AppModel.Tab
     let backupActive: Bool
+}
+
+/// Isolates high-frequency `BackupActivity` progress ticks (`lanes`, bytes sent) from `RootView` so the
+/// root `TabView` and all 4 tabs do not re-render 10–20 times/sec during a large backup.
+private struct BackupActivityRootBridge: View {
+    @EnvironmentObject private var activity: BackupActivity
+    @Binding var isRunning: Bool
+    @Binding var isBusy: Bool
+
+    var body: some View {
+        let running = activity.isRunning
+        let busy = activity.isRunning || activity.isStarting
+        Color.clear
+            .frame(width: 0, height: 0)
+            .onChange(of: running, initial: true) { _, newValue in
+                if isRunning != newValue { isRunning = newValue }
+            }
+            .onChange(of: busy, initial: true) { _, newValue in
+                if isBusy != newValue { isBusy = newValue }
+            }
+    }
 }
 
 private extension View {

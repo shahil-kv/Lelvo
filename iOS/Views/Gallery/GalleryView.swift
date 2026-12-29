@@ -16,7 +16,6 @@ struct GalleryView: View {
     @EnvironmentObject private var model: GalleryModel
     @EnvironmentObject private var app: AppModel
     @ObservedObject private var restore = RestoreActivity.shared
-    @ObservedObject private var backup = BackupActivity.shared
     @AppStorage(Prefs.Key.gridColumns) private var columns = 4
     @State private var selecting = false
     @State private var selection = Set<String>()
@@ -403,34 +402,10 @@ struct GalleryView: View {
                 .padding(.vertical, 6)
                 .background(.bar)
                 .animation(Motion.standard, value: restore.showsBanner)
-            } else if filter == nil && backup.isRunning {
-                Button {
-                    app.selectedTab = .backup
-                } label: {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.mini)
-                        Text(backupPillText)
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(.regularMaterial, in: Capsule())
-                    .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
-                }
-                .buttonStyle(.plain)
-                .padding(.top, 4)
-                .padding(.bottom, 6)
-                .transition(.move(edge: .top).combined(with: .opacity))
-                .animation(Motion.standard, value: backup.isRunning)
-                .accessibilityLabel(backupPillText)
-                .accessibilityHint("Opens the Backup tab")
+            } else if filter == nil {
+                GalleryBackupPill { app.selectedTab = .backup }
             }
         }
-    }
-
-    private var backupPillText: String {
-        guard backup.total > 0 else { return "Backing up…" }
-        return "Backing up · \(backup.done.formatted()) of \(backup.total.formatted())"
     }
 
     private var albumHeader: AnyView? {
@@ -1279,6 +1254,43 @@ private struct LibrarySkeleton: View {
         }
         .accessibilityElement()
         .accessibilityLabel("Loading your library")
+    }
+}
+
+/// Isolated backup status capsule so high-frequency `BackupActivity` progress ticks (`lanes`, bytes sent)
+/// never re-evaluate `GalleryView.body` or `NativePhotoGrid.updateUIView` on a large library.
+private struct GalleryBackupPill: View {
+    @ObservedObject private var backup = BackupActivity.shared
+    let onTap: () -> Void
+
+    private var pillText: String {
+        guard backup.total > 0 else { return "Backing up…" }
+        return "Backing up · \(backup.done.formatted()) of \(backup.total.formatted())"
+    }
+
+    var body: some View {
+        Group {
+            if backup.isRunning {
+                Button(action: onTap) {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text(pillText)
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.regularMaterial, in: Capsule())
+                    .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+                .padding(.bottom, 6)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .accessibilityLabel(pillText)
+                .accessibilityHint("Opens the Backup tab")
+            }
+        }
+        .animation(Motion.standard, value: backup.isRunning)
     }
 }
 

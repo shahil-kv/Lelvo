@@ -13,6 +13,9 @@ final class OnboardingModel: ObservableObject {
     var storageKind: StorageKind = .telegram
     /// Closes sign-in from its first step; nil where there's nothing to go back to.
     var leaveSignIn: (() -> Void)?
+    /// When set, stops right after Telegram/Google authentication succeeds instead of opening/switching the primary library
+    /// (used when signing into a second cloud for Multi-Copy Backup).
+    var onAuthenticated: (() -> Void)?
     /// Page of the intro, kept so Back from sign-in returns to where the user left it.
     @Published var introPage = 0
     /// Items found when an existing library was restored, for the welcome-back ending.
@@ -164,7 +167,10 @@ final class OnboardingModel: ObservableObject {
         }
         let previousStep = step
         switch auth {
-        case .needsCredentials: if step != .credentials { step = .credentials }
+        case .needsCredentials:
+            if TDCredentials.load() == nil || step == .credentials {
+                if step != .credentials { step = .credentials }
+            }
         case .starting, .loggingOut, .closed: break
         case .waitPhone: editingNumber = false; step = .phone
         case .waitCode(let info, let length, let delivery, let resend):
@@ -398,6 +404,10 @@ final class OnboardingModel: ObservableObject {
 
     func goToLibrary() {
         clearPassphraseDraft()
+        if let onAuthenticated {
+            onAuthenticated()
+            return
+        }
         if env.library.isConfigured {
             step = env.library.isUnlocked ? .scanning : .unlock
             if step == .scanning { scan() }
@@ -603,11 +613,19 @@ struct OnboardingView: View {
     var forcedStorageKind: StorageKind?
     /// Back from the first sign-in step; nil hides that Back.
     var onLeave: (() -> Void)?
+    /// When set, returns immediately after authentication succeeds without touching the primary library.
+    var onAuthenticated: (() -> Void)?
 
-    init(signInOnly: Bool = false, forcedStorageKind: StorageKind? = nil, onLeave: (() -> Void)? = nil) {
+    init(
+        signInOnly: Bool = false,
+        forcedStorageKind: StorageKind? = nil,
+        onLeave: (() -> Void)? = nil,
+        onAuthenticated: (() -> Void)? = nil
+    ) {
         self.signInOnly = signInOnly
         self.forcedStorageKind = forcedStorageKind
         self.onLeave = onLeave
+        self.onAuthenticated = onAuthenticated
         _m = StateObject(wrappedValue: OnboardingModel(deferConnect: signInOnly))
     }
 
@@ -624,6 +642,7 @@ struct OnboardingView: View {
                                 m.storageKind = forcedStorageKind ?? app.chosenStorage
                                 m.signInOnly = true
                                 m.leaveSignIn = onLeave
+                                m.onAuthenticated = onAuthenticated
                                 m.start()
                             }
                     } else {

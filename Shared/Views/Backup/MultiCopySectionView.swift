@@ -2,14 +2,16 @@ import SwiftUI
 import LelvoCore
 
 /// Destinations & Second Cloud Copy section embedded inside `BackupDashboardView` (iOS).
+/// Sheet presentation bindings are owned by the parent `BackupDashboardView` (outside the `List`) so SwiftUI `List`
+/// diffing during active backup ticks never tears down an open sheet.
 struct MultiCopySectionView: View {
     let backedUpCount: Int
+    @Binding var showPaywall: Bool
+    @Binding var showAddSecondCopy: Bool
+    @Binding var showAuditSheet: Bool
 
     @ObservedObject private var multiCopy = MultiCopyService.shared
     @ObservedObject private var plus = PlusStore.shared
-    @State private var showPaywall = false
-    @State private var showAddSecondCopy = false
-    @State private var showAuditSheet = false
 
     var body: some View {
         Section {
@@ -97,15 +99,6 @@ struct MultiCopySectionView: View {
             if let footer = MultiCopyCopy.footer(multiCopy: multiCopy) {
                 Text(footer)
             }
-        }
-        .sheet(isPresented: $showPaywall) {
-            PlusPaywallView(context: .multiCopy)
-        }
-        .sheet(isPresented: $showAddSecondCopy) {
-            AddSecondCopySheet()
-        }
-        .sheet(isPresented: $showAuditSheet) {
-            IntegrityAuditSheet()
         }
     }
 }
@@ -447,16 +440,17 @@ private struct MultiCopyAddRow: View {
 }
 
 /// Native grouped setup sheet showing both the connected primary cloud and the second copy being added.
-/// When Telegram sign-in is needed, pushes a dedicated Apple-native sign-in screen instead of cramming raw inputs
-/// into the overview sheet.
+/// When the second cloud isn't signed in yet, opens the exact same `OnboardingView` sign-in flow used at initial
+/// backup setup (Telegram phone/code/2FA or Google Sign-In), then immediately attaches Copy 2 once authenticated.
 struct AddSecondCopySheet: View {
     @ObservedObject private var multiCopy = MultiCopyService.shared
+    @EnvironmentObject private var app: AppModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var tdAuth: TDService.AuthStep = AppEnvironment.shared.td.auth
     @State private var authObserverId: UUID?
-    @State private var showTelegramSignIn = false
+    @State private var showProviderSignIn = false
 
     private var primaryKind: StorageKind { multiCopy.primaryDestination?.location.kind ?? .telegram }
     private var primaryName: String {
@@ -474,7 +468,9 @@ struct AddSecondCopySheet: View {
         isTelegramTarget ? (TDCredentials.load() != nil) : (GoogleSignIn.oauth != nil)
     }
 
-    private var telegramSignedIn: Bool { tdAuth == .ready }
+    private var targetSignedIn: Bool {
+        isTelegramTarget ? (tdAuth == .ready) : GoogleSignIn.isSignedIn
+    }
 
     private var primaryButtonEnabled: Bool {
         libraryIsEncrypted && providerAvailable && !multiCopy.isConnecting
@@ -499,7 +495,7 @@ struct AddSecondCopySheet: View {
                         subtitle: "Second copy",
                         status: targetStatusText,
                         statusTint: targetStatusTint,
-                        connected: isTelegramTarget ? telegramSignedIn : GoogleSignIn.isSignedIn
+                        connected: targetSignedIn
                     )
                 } header: {
                     Text("Backup destinations")
@@ -548,15 +544,15 @@ struct AddSecondCopySheet: View {
                         .disabled(multiCopy.isConnecting)
                 }
             }
-            .navigationDestination(isPresented: $showTelegramSignIn) {
-                TelegramSecondCopySignInView {
-                    await multiCopy.connectTelegramSecondCopy(startMirroring: true)
-                    if multiCopy.secondaryDestination != nil {
-                        Haptics.success()
-                        dismiss()
-                    }
-                }
+            #if os(iOS)
+            .fullScreenCover(isPresented: $showProviderSignIn) {
+                providerSignInFlow
             }
+            #else
+            .sheet(isPresented: $showProviderSignIn) {
+                providerSignInFlow
+            }
+            #endif
             .onAppear {
                 multiCopy.errorMessage = nil
                 guard isTelegramTarget && TDCredentials.load() != nil else { return }
@@ -579,6 +575,31 @@ struct AddSecondCopySheet: View {
         .macSheetSize(width: 460, height: 540)
     }
 
+    private var providerSignInFlow: some View {
+        OnboardingView(
+            signInOnly: true,
+            forcedStorageKind: targetKind,
+            onLeave: { showProviderSignIn = false },
+            onAuthenticated: {
+                showProviderSignIn = false
+                Task { await connectTargetAndFinish() }
+            }
+        )
+        .environmentObject(app)
+    }
+
+    private func connectTargetAndFinish() async {
+        if isTelegramTarget {
+            await multiCopy.connectTelegramSecondCopy(startMirroring: true)
+        } else {
+            await multiCopy.connectGoogleDriveSecondCopy(startMirroring: true)
+        }
+        if multiCopy.secondaryDestination != nil {
+            Haptics.success()
+            dismiss()
+        }
+    }
+
     private var targetStatusText: String {
         guard providerAvailable else { return "Unavailable" }
         if isTelegramTarget {
@@ -588,15 +609,12 @@ struct AddSecondCopySheet: View {
             default: return "Not signed in"
             }
         }
-        return GoogleSignIn.isSignedIn ? "Signed in" : "Not connected"
+        return GoogleSignIn.isSignedIn ? "Signed in" : "Not signed in"
     }
 
     private var targetStatusTint: Color {
         guard providerAvailable else { return .secondary }
-        if isTelegramTarget {
-            return telegramSignedIn ? DS.ColorToken.verified : .secondary
-        }
-        return GoogleSignIn.isSignedIn ? DS.ColorToken.verified : .secondary
+        return targetSignedIn ? DS.ColorToken.verified : .secondary
     }
 
     private var primaryButtonTitle: String {
@@ -604,9 +622,9 @@ struct AddSecondCopySheet: View {
             return isTelegramTarget ? "Connecting Telegram…" : "Connecting Google Drive…"
         }
         if isTelegramTarget {
-            return telegramSignedIn ? "Connect Telegram & Start Copying" : "Sign in to Telegram"
+            return targetSignedIn ? "Connect Telegram & Start Copying" : "Sign in to Telegram"
         }
-        return GoogleSignIn.isSignedIn ? "Connect Google Drive & Start Copying" : "Sign in to Google Drive"
+        return targetSignedIn ? "Connect Google Drive & Start Copying" : "Sign in to Google Drive"
     }
 
     private var bottomBar: some View {
@@ -614,20 +632,10 @@ struct AddSecondCopySheet: View {
             Divider()
             Button {
                 Haptics.selection()
-                if isTelegramTarget && !telegramSignedIn {
-                    showTelegramSignIn = true
+                if !targetSignedIn {
+                    showProviderSignIn = true
                 } else {
-                    Task {
-                        if isTelegramTarget {
-                            await multiCopy.connectTelegramSecondCopy(startMirroring: true)
-                        } else {
-                            await multiCopy.connectGoogleDriveSecondCopy(startMirroring: true)
-                        }
-                        if multiCopy.secondaryDestination != nil {
-                            Haptics.success()
-                            dismiss()
-                        }
-                    }
+                    Task { await connectTargetAndFinish() }
                 }
             } label: {
                 let fill = MultiCopyCopy.ctaFillColor(for: colorScheme)
@@ -712,308 +720,16 @@ struct AddSecondCopySheet: View {
     }
 }
 
-/// Dedicated native Apple sign-in screen pushed from `AddSecondCopySheet` or `IntegrityAuditSheet` when the user
-/// wants to attach or reconnect Telegram as Copy 2 while Google Drive is their primary library.
-private struct TelegramSecondCopySignInView: View {
-    let onReady: () async -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var tdAuth: TDService.AuthStep = AppEnvironment.shared.td.auth
-    @State private var authObserverId: UUID?
-    @State private var dialCode = Countries.defaultDialCode
-    @State private var nationalNumber = ""
-    @State private var codeInput = ""
-    @State private var passwordInput = ""
-    @State private var busy = false
-    @State private var finishing = false
-    @State private var errorMessage: String?
-    @FocusState private var focusedField: Field?
-
-    private enum Field { case phone, code, password }
-
-    private var fullPhone: String {
-        let digits = nationalNumber.filter { $0.isNumber }
-        let prefix = dialCode.hasPrefix("+") ? dialCode : "+\(dialCode)"
-        return "\(prefix)\(digits)"
-    }
-
-    var body: some View {
-        Form {
-            switch tdAuth {
-            case .ready:
-                Section {
-                    HStack(spacing: DS.Spacing.sm) {
-                        ProgressView()
-                        Text("Creating Telegram second copy…")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 4)
-                }
-
-            case .starting, .closed, .needsCredentials, .loggingOut:
-                Section {
-                    HStack(spacing: DS.Spacing.sm) {
-                        ProgressView()
-                        Text("Connecting to Telegram…")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 4)
-                }
-
-            case .waitPhone:
-                Section {
-                    HStack(spacing: DS.Spacing.sm) {
-                        TextField("+1", text: $dialCode)
-                            #if os(iOS)
-                            .keyboardType(.phonePad)
-                            #endif
-                            .frame(width: 64)
-                            .multilineTextAlignment(.center)
-                            .disabled(busy)
-                        Divider()
-                        TextField("Phone number", text: $nationalNumber)
-                            #if os(iOS)
-                            .keyboardType(.phonePad)
-                            .textContentType(.telephoneNumber)
-                            #endif
-                            .focused($focusedField, equals: .phone)
-                            .disabled(busy)
-                            .onSubmit { submitPhone() }
-                    }
-                } header: {
-                    Text("Telegram phone number")
-                } footer: {
-                    Text("Telegram will send a login code to your Telegram app or via SMS.")
-                }
-
-            case .waitCode(let info, _, _, let resend):
-                Section {
-                    TextField("Login code", text: $codeInput)
-                        #if os(iOS)
-                        .keyboardType(.numberPad)
-                        .textContentType(.oneTimeCode)
-                        #endif
-                        .focused($focusedField, equals: .code)
-                        .disabled(busy)
-                        .onSubmit { submitCode() }
-
-                    if let resend {
-                        Button(resend.label) {
-                            Task {
-                                errorMessage = nil
-                                do { try await AppEnvironment.shared.td.resendCode() }
-                                catch { errorMessage = (error as? LocalizedError)?.errorDescription ?? "Couldn't resend code." }
-                            }
-                        }
-                        .disabled(busy)
-                    }
-                } header: {
-                    Text("Verification code")
-                } footer: {
-                    Text(info.isEmpty ? "Enter the code Telegram sent to \(fullPhone)." : info)
-                }
-
-            case .waitPassword(let hint):
-                Section {
-                    SecureField("Two-step password", text: $passwordInput)
-                        .focused($focusedField, equals: .password)
-                        .disabled(busy)
-                        .onSubmit { submitPassword() }
-                } header: {
-                    Text("Two-step verification")
-                } footer: {
-                    Text(hint.isEmpty ? "Enter your Telegram cloud password." : "Hint: \(hint)")
-                }
-
-            case .waitOtherDevice(let link):
-                Section("Confirm on another device") {
-                    Text("Open Telegram on a device where you're signed in and approve this login.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    if !link.isEmpty {
-                        Text(link).font(.caption.monospaced()).textSelection(.enabled)
-                    }
-                }
-
-            default:
-                Section {
-                    Text("Open the Telegram app to finish setting up your account, then try again.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            if let errorMessage {
-                Section {
-                    Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                        .font(.footnote)
-                        .foregroundStyle(DS.ColorToken.destructive)
-                }
-            }
-        }
-        #if os(macOS)
-        .formStyle(.grouped)
-        #endif
-        .navigationTitle("Sign in to Telegram")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .safeAreaInset(edge: .bottom) {
-            if let action = currentAction {
-                VStack(spacing: 0) {
-                    Divider()
-                    Button(action: action.run) {
-                        let fill = MultiCopyCopy.ctaFillColor(for: colorScheme)
-                        HStack(spacing: DS.Spacing.xs) {
-                            if busy { ProgressView().controlSize(.small).tint(.white) }
-                            Text(busy ? action.busyTitle : action.title)
-                                .font(.headline)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: 50)
-                        .foregroundStyle(.white)
-                        .background(
-                            action.enabled && !busy ? fill : fill.opacity(0.45),
-                            in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!action.enabled || busy)
-                    .padding(.horizontal, DS.Spacing.lg)
-                    .padding(.vertical, DS.Spacing.md)
-                }
-                .background(.bar)
-            }
-        }
-        .onAppear {
-            let td = AppEnvironment.shared.td
-            authObserverId = td.observeAuth { step in
-                Task { @MainActor in
-                    tdAuth = step
-                    switch step {
-                    case .waitPhone: focusedField = .phone
-                    case .waitCode: focusedField = .code
-                    case .waitPassword: focusedField = .password
-                    case .ready: triggerFinishIfNeeded()
-                    default: break
-                    }
-                }
-            }
-            if !td.isReady && (td.auth == .closed || td.auth == .needsCredentials) {
-                td.start()
-            } else if td.isReady {
-                triggerFinishIfNeeded()
-            }
-        }
-        .onDisappear {
-            if let id = authObserverId {
-                AppEnvironment.shared.td.removeObserver(id)
-                authObserverId = nil
-            }
-        }
-    }
-
-    private struct StepAction {
-        let title: String
-        let busyTitle: String
-        let enabled: Bool
-        let run: () -> Void
-    }
-
-    private var currentAction: StepAction? {
-        switch tdAuth {
-        case .waitPhone:
-            return StepAction(
-                title: "Send code",
-                busyTitle: "Sending code…",
-                enabled: nationalNumber.filter(\.isNumber).count >= 5,
-                run: submitPhone
-            )
-        case .waitCode:
-            return StepAction(
-                title: "Verify code",
-                busyTitle: "Checking code…",
-                enabled: !codeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                run: submitCode
-            )
-        case .waitPassword:
-            return StepAction(
-                title: "Continue",
-                busyTitle: "Signing in…",
-                enabled: !passwordInput.isEmpty,
-                run: submitPassword
-            )
-        default:
-            return nil
-        }
-    }
-
-    private func triggerFinishIfNeeded() {
-        guard !finishing else { return }
-        finishing = true
-        Task {
-            await onReady()
-            finishing = false
-        }
-    }
-
-    private func submitPhone() {
-        let phone = fullPhone
-        guard nationalNumber.filter(\.isNumber).count >= 5 else { return }
-        busy = true
-        errorMessage = nil
-        Task {
-            defer { busy = false }
-            do {
-                try await AppEnvironment.shared.td.submitPhone(phone)
-            } catch {
-                errorMessage = (error as? LocalizedError)?.errorDescription ?? "Couldn't send the code. Check the number and try again."
-            }
-        }
-    }
-
-    private func submitCode() {
-        let code = codeInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !code.isEmpty else { return }
-        busy = true
-        errorMessage = nil
-        Task {
-            defer { busy = false }
-            do {
-                try await AppEnvironment.shared.td.submitCode(code)
-            } catch {
-                errorMessage = (error as? LocalizedError)?.errorDescription ?? "That code wasn't accepted. Try again."
-            }
-        }
-    }
-
-    private func submitPassword() {
-        let pwd = passwordInput
-        guard !pwd.isEmpty else { return }
-        busy = true
-        errorMessage = nil
-        Task {
-            defer { busy = false }
-            do {
-                try await AppEnvironment.shared.td.submitPassword(pwd)
-            } catch {
-                errorMessage = (error as? LocalizedError)?.errorDescription ?? "That password wasn't accepted. Try again."
-            }
-        }
-    }
-}
-
 /// Native grouped copy verification & repair sheet.
 struct IntegrityAuditSheet: View {
     @ObservedObject private var multiCopy = MultiCopyService.shared
+    @EnvironmentObject private var app: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var confirmDisconnect = false
-    @State private var showTelegramReconnect = false
+    @State private var showProviderReconnect = false
 
     private var needsReconnect: Bool { multiCopy.secondaryDestination?.state == .needsReconnect }
-    private var isTelegramSecondary: Bool { multiCopy.secondaryDestination?.location.kind == .telegram }
+    private var secondaryKind: StorageKind { multiCopy.secondaryDestination?.location.kind ?? .drive }
     private var quotaFull: Bool { multiCopy.secondaryDestination?.state == .quotaFull }
 
     var body: some View {
@@ -1026,8 +742,9 @@ struct IntegrityAuditSheet: View {
                             .font(.subheadline)
                             .foregroundStyle(DS.ColorToken.attention)
                         Button("Reconnect \(name)") {
-                            if isTelegramSecondary && !AppEnvironment.shared.td.isReady {
-                                showTelegramReconnect = true
+                            if (secondaryKind == .telegram && !AppEnvironment.shared.td.isReady)
+                                || (secondaryKind == .drive && !GoogleSignIn.isSignedIn) {
+                                showProviderReconnect = true
                             } else {
                                 Task { await multiCopy.reconnectSecondary() }
                             }
@@ -1138,12 +855,15 @@ struct IntegrityAuditSheet: View {
                     await multiCopy.runIntegrityAudit()
                 }
             }
-            .navigationDestination(isPresented: $showTelegramReconnect) {
-                TelegramSecondCopySignInView {
-                    await multiCopy.reconnectSecondary()
-                    showTelegramReconnect = false
-                }
+            #if os(iOS)
+            .fullScreenCover(isPresented: $showProviderReconnect) {
+                reconnectSignInFlow
             }
+            #else
+            .sheet(isPresented: $showProviderReconnect) {
+                reconnectSignInFlow
+            }
+            #endif
             .alert("Disconnect second copy?", isPresented: $confirmDisconnect) {
                 Button("Cancel", role: .cancel) {}
                 Button("Disconnect", role: .destructive) {
@@ -1155,5 +875,18 @@ struct IntegrityAuditSheet: View {
             }
         }
         .macSheetSize(width: 460, height: 520)
+    }
+
+    private var reconnectSignInFlow: some View {
+        OnboardingView(
+            signInOnly: true,
+            forcedStorageKind: secondaryKind,
+            onLeave: { showProviderReconnect = false },
+            onAuthenticated: {
+                showProviderReconnect = false
+                Task { await multiCopy.reconnectSecondary() }
+            }
+        )
+        .environmentObject(app)
     }
 }

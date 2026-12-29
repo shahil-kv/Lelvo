@@ -41,11 +41,41 @@ final class BackupStatsModel: ObservableObject {
         let candidates: [String]
     }
 
+    /// Snapshot of backup-filter prefs so unrelated UserDefaults writes (e.g. `lastBackupAt` ticks during backup)
+    /// never throw away the 27k-photo `photoSnapshot` and trigger full PhotoKit scans mid-upload.
+    private struct FilterPrefsKey: Equatable {
+        let includeScreenshots: Bool
+        let skipScreenRecordings: Bool
+        let skipMessagingFolders: Bool
+        let includeHidden: Bool
+        let backupVideos: Bool
+        let mediaFilter: Prefs.MediaFilter
+        let albumMode: Prefs.AlbumMode
+        let albumIds: Set<String>
+        let dateFrom: Date?
+
+        static var current: Self {
+            Self(
+                includeScreenshots: Prefs.includeScreenshots,
+                skipScreenRecordings: Prefs.skipScreenRecordings,
+                skipMessagingFolders: Prefs.skipMessagingFolders,
+                includeHidden: Prefs.includeHidden,
+                backupVideos: Prefs.backupVideos,
+                mediaFilter: Prefs.mediaFilter,
+                albumMode: Prefs.albumMode,
+                albumIds: Prefs.albumIds,
+                dateFrom: Prefs.dateFrom
+            )
+        }
+    }
+
+    private var lastFilterPrefs = FilterPrefsKey.current
+
     init() {
         observers.append(NotificationCenter.default.addObserver(forName: LibraryStore.didChange, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.scheduleRefresh() }
         })
-        for name in [Notification.Name.photoLibraryChanged, PhotoAvailability.didChange, UserDefaults.didChangeNotification] {
+        for name in [Notification.Name.photoLibraryChanged, PhotoAvailability.didChange] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in
                     guard let self else { return }
@@ -54,12 +84,23 @@ final class BackupStatsModel: ObservableObject {
                 }
             })
         }
+        observers.append(NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                let now = FilterPrefsKey.current
+                guard now != self.lastFilterPrefs else { return }
+                self.lastFilterPrefs = now
+                self.photoSnapshot = nil
+                self.photoSnapshotGeneration &+= 1
+            }
+        })
     }
 
-    /// The store changes constantly during a backup; recount at most every 2 s, every 5 s on a large library.
+    /// The store changes constantly during a backup; recount at most every 2 s, or every 5–10 s on large libraries.
     func scheduleRefresh() {
         guard pendingRefresh == nil else { return }
-        let seconds: UInt64 = lastTotal > 10_000 ? 5 : 2
+        let running = BackupActivity.shared.isRunning
+        let seconds: UInt64 = lastTotal > 10_000 ? (running ? 10 : 5) : (running ? 3 : 2)
         pendingRefresh = Task {
             try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
             pendingRefresh = nil
@@ -81,18 +122,29 @@ final class BackupStatsModel: ObservableObject {
         let env = AppEnvironment.shared
         let cachedSnapshot = self.photoSnapshot
         let snapshotGen = self.photoSnapshotGeneration
-        Task.detached {
-            // Photos deleted in the Photos app while queued would otherwise count as left to back up.
-            env.engine.dropDeletedQueuedItems()
+        let backupRunning = BackupActivity.shared.isRunning
+        let cachedRemoved = self.removedFromBackup
+        Task.detached(priority: .utility) {
+            // Only scan PhotoKit for deleted queued items when idle: running this every few seconds during a
+            // 25k-item backup decodes tens of thousands of SQLite rows and hammers `photosd` XPC.
+            if !backupRunning {
+                env.engine.dropDeletedQueuedItems()
+            }
             let counts = (try? env.store.counts()) ?? [:]
-            let queued = ((try? env.store.items(status: .queued)) ?? []) + ((try? env.store.items(status: .uploading)) ?? [])
+            let queuedCount = (counts[.queued] ?? 0) + (counts[.uploading] ?? 0)
+            // Fast path during large active backups: avoid decoding 25k full queued `MediaItem` structs on every
+            // stats tick; the full exact recount runs automatically the moment the backup stops.
+            let fastLargeQueue = backupRunning && queuedCount > 500
+            let queued: [MediaItem] = fastLargeQueue
+                ? []
+                : (((try? env.store.items(status: .queued)) ?? []) + ((try? env.store.items(status: .uploading)) ?? []))
             let failedItems = (try? env.store.items(status: .failed)) ?? []
             let ignored = (try? env.store.ignoredAmong(failedItems)) ?? []
             let skippedCount = (try? env.store.ignoredAssetCount()) ?? 0
             let autoBackup = Prefs.autoBackup
             // Ids only: decoding every backed-up item here every few seconds kept a large library busy during a backup.
             let all = (try? env.store.localIdentifiers(status: .backedUp)) ?? []
-            var onDevice = 0, cloudOnly = 0, removed = 0, backedUpCount = counts[.backedUp] ?? 0
+            var onDevice = 0, cloudOnly = 0, removed = cachedRemoved, backedUpCount = counts[.backedUp] ?? 0
             var work: BackupCounts
             var nextSnapshot = cachedSnapshot
             if DemoMode.isActive {
@@ -117,11 +169,22 @@ final class BackupStatsModel: ObservableObject {
                     nextSnapshot = snapshot
                 }
                 onDevice = snapshot.onDevice
-                work = BackupCounts.compute(queued: queued, failed: failedItems, candidates: snapshot.candidates,
-                                            known: (try? env.store.knownLocalIdentifiers()) ?? [],
-                                            offBackup: (try? env.store.offBackupLocalIdentifiers()) ?? [], autoBackup: autoBackup, ignored: ignored)
+                if fastLargeQueue {
+                    var fast = BackupCounts.compute(queued: [], failed: failedItems, candidates: snapshot.candidates,
+                                                    known: (try? env.store.knownLocalIdentifiers()) ?? [],
+                                                    offBackup: (try? env.store.offBackupLocalIdentifiers()) ?? [],
+                                                    autoBackup: autoBackup, ignored: ignored)
+                    fast.activeQueue = queuedCount
+                    work = fast
+                } else {
+                    work = BackupCounts.compute(queued: queued, failed: failedItems, candidates: snapshot.candidates,
+                                                known: (try? env.store.knownLocalIdentifiers()) ?? [],
+                                                offBackup: (try? env.store.offBackupLocalIdentifiers()) ?? [], autoBackup: autoBackup, ignored: ignored)
+                }
                 cloudOnly = all.filter { $0.map { !snapshot.allIds.contains($0) } ?? true }.count
-                removed = RemovedFromBackupModel.photos().count
+                if !backupRunning {
+                    removed = RemovedFromBackupModel.photos().count
+                }
             } else {
                 nextSnapshot = nil
                 work = BackupCounts.compute(queued: queued, failed: failedItems, candidates: [], known: [], offBackup: [], autoBackup: autoBackup, ignored: ignored)
@@ -173,6 +236,9 @@ struct BackupDashboardView: View {
     @AppStorage(Prefs.Key.howBackupWorksShown) private var howBackupWorksShown = false
     private var firstFullBackupDone: Bool { firstFullBackupAt > 0 }
     @State private var showAutomationGuide = false
+    @State private var showMultiCopyPaywall = false
+    @State private var showMultiCopyAdd = false
+    @State private var showMultiCopyAudit = false
     @State private var showHowBackupWorks = false
     #if os(iOS)
     @State private var dimmedMode = false
@@ -466,7 +532,12 @@ struct BackupDashboardView: View {
                 }
 
                 if PlusStore.offered && PlusReleaseFlags.multiCopy {
-                    MultiCopySectionView(backedUpCount: stats.backedUp)
+                    MultiCopySectionView(
+                        backedUpCount: stats.backedUp,
+                        showPaywall: $showMultiCopyPaywall,
+                        showAddSecondCopy: $showMultiCopyAdd,
+                        showAuditSheet: $showMultiCopyAudit
+                    )
                 }
 
                 Section("Tools") {
@@ -524,6 +595,15 @@ struct BackupDashboardView: View {
                     #if os(iOS)
                     .presentationDetents([.large])
                     #endif
+            }
+            .sheet(isPresented: $showMultiCopyPaywall) {
+                PlusPaywallView(context: .multiCopy)
+            }
+            .sheet(isPresented: $showMultiCopyAdd) {
+                AddSecondCopySheet()
+            }
+            .sheet(isPresented: $showMultiCopyAudit) {
+                IntegrityAuditSheet()
             }
             .navigationDestination(isPresented: $app.showFreeUpSpace) { FreeUpSpaceView() }
             #if os(iOS)
