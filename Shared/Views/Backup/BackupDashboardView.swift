@@ -224,6 +224,7 @@ struct BackupDashboardView: View {
     @EnvironmentObject private var app: AppModel
     @StateObject private var stats = BackupStatsModel()
     @ObservedObject private var plus = PlusStore.shared
+    @ObservedObject private var multiCopy = MultiCopyService.shared
     @State private var runJustEnded = false
     @State private var pinnedLaneKey: String?
     @AppStorage(Prefs.Key.wifiOnly) private var wifiOnly = true
@@ -238,7 +239,16 @@ struct BackupDashboardView: View {
     @State private var showAutomationGuide = false
     @State private var showMultiCopyPaywall = false
     @State private var showMultiCopyAdd = false
-    @State private var showMultiCopyAudit = false
+
+    private var secondCopyRemaining: Int {
+        guard PlusStore.offered && PlusReleaseFlags.multiCopy && multiCopy.hasActiveSecondCopy else { return 0 }
+        return max(stats.backedUp - min(multiCopy.verifiedSecondaryItemCount, stats.backedUp), 0)
+    }
+
+    private var primaryNeedsWork: Bool {
+        activity.isRunning || activity.isStarting || stats.pending > 0 || stats.notQueued > 0 || stats.retryable > 0
+            || activity.lastSummary?.error != nil
+    }
     @State private var showHowBackupWorks = false
     #if os(iOS)
     @State private var dimmedMode = false
@@ -396,6 +406,35 @@ struct BackupDashboardView: View {
                             }
                         }
                         .listRowSeparator(.hidden)
+                    } else if PlusStore.offered && PlusReleaseFlags.multiCopy && multiCopy.hasActiveSecondCopy && multiCopy.isRepairing {
+                        PrimaryActionButton(title: "Pause copying", symbol: "pause.fill", style: .destructive) {
+                            Haptics.selection()
+                            multiCopy.stopMirroring()
+                        }
+                        .listRowSeparator(.hidden)
+                        let confirmed = min(multiCopy.verifiedSecondaryItemCount, stats.backedUp)
+                        ProgressView(value: Double(confirmed), total: Double(max(stats.backedUp, 1))) {
+                            HStack {
+                                Text("\(confirmed.formatted()) of \(stats.backedUp.formatted()) copied")
+                                    .font(.subheadline.monospacedDigit())
+                                Spacer()
+                                Text("\(secondCopyRemaining.formatted()) left")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .tint(DS.ColorToken.brand)
+                    } else if PlusStore.offered && PlusReleaseFlags.multiCopy && multiCopy.hasActiveSecondCopy
+                                && secondCopyRemaining > 0 && multiCopy.secondaryDestination?.state == .active {
+                        PrimaryActionButton(
+                            title: "Copy to \(multiCopy.secondaryProviderName)",
+                            symbol: "arrow.triangle.2.circlepath",
+                            style: .prominent
+                        ) {
+                            Haptics.start()
+                            Task { await multiCopy.startMirroringNow() }
+                        }
+                        .listRowSeparator(.hidden)
                     }
                     if activity.isRunning && activity.total > 0 {
                         ProgressView(value: Double(activity.done), total: Double(max(activity.total, 1))) {
@@ -535,8 +574,7 @@ struct BackupDashboardView: View {
                     MultiCopySectionView(
                         backedUpCount: stats.backedUp,
                         showPaywall: $showMultiCopyPaywall,
-                        showAddSecondCopy: $showMultiCopyAdd,
-                        showAuditSheet: $showMultiCopyAudit
+                        showAddSecondCopy: $showMultiCopyAdd
                     )
                 }
 
@@ -602,9 +640,6 @@ struct BackupDashboardView: View {
             .sheet(isPresented: $showMultiCopyAdd) {
                 AddSecondCopySheet()
             }
-            .sheet(isPresented: $showMultiCopyAudit) {
-                IntegrityAuditSheet()
-            }
             .navigationDestination(isPresented: $app.showFreeUpSpace) { FreeUpSpaceView() }
             #if os(iOS)
             .navigationDestination(isPresented: $showAutomationGuide) { AutomaticBackupExplainerView() }
@@ -660,32 +695,69 @@ struct BackupDashboardView: View {
             ? (activity.total > 0 ? activity.remaining : (stats.pending > 0 ? stats.pending : stats.notQueued))
             : (stats.pending > 0 ? stats.pending : stats.notQueued)
         let state = headerState
+        let secondCopyActive = !primaryNeedsWork && PlusStore.offered && PlusReleaseFlags.multiCopy && multiCopy.hasActiveSecondCopy
+        let secondCopyCopying = secondCopyActive && multiCopy.isRepairing
+        let secondCopyPending = secondCopyActive && !multiCopy.isRepairing && secondCopyRemaining > 0 && multiCopy.secondaryDestination?.state == .active
+        let bothSynced = state == .complete && secondCopyActive && secondCopyRemaining == 0
+
         let title: String
-        switch state {
-        case .loading:
-            title = "Checking your photos…"
-        case .complete where stats.loaded && stats.onDevice == 0:
-            // Nothing in Photos at all: "complete" would claim photos are safe that don't exist.
-            title = "No photos on this \(Device.name)"
-        case .complete:
-            title = "Backup complete"
-        case .completeWithFailures:
-            title = stats.failureWords.failedHeadline(storage: StorageWords.current)
-        case .stopped:
-            title = "Backup stopped"
-        case .running, .pending:
-            let unit = state == .running && activity.videosWaitingForWiFi > 0
-                ? (left == 1 ? "photo" : "photos")
-                : (left == 1 ? "item" : "items")
-            title = "\(left) \(unit) left to back up"
-        case .notBackedUp:
-            title = "\(stats.notQueued) item\(stats.notQueued == 1 ? "" : "s") not in the cloud"
+        if secondCopyCopying {
+            title = "\(secondCopyRemaining.formatted()) \(secondCopyRemaining == 1 ? "item" : "items") left for \(multiCopy.secondaryProviderName)"
+        } else if secondCopyPending {
+            title = "\(secondCopyRemaining.formatted()) \(secondCopyRemaining == 1 ? "item" : "items") left for \(multiCopy.secondaryProviderName)"
+        } else {
+            switch state {
+            case .loading:
+                title = "Checking your photos…"
+            case .complete where stats.loaded && stats.onDevice == 0:
+                // Nothing in Photos at all: "complete" would claim photos are safe that don't exist.
+                title = "No photos on this \(Device.name)"
+            case .complete:
+                title = "Backup complete"
+            case .completeWithFailures:
+                title = stats.failureWords.failedHeadline(storage: StorageWords.current)
+            case .stopped:
+                title = "Backup stopped"
+            case .running, .pending:
+                let unit = state == .running && activity.videosWaitingForWiFi > 0
+                    ? (left == 1 ? "photo" : "photos")
+                    : (left == 1 ? "item" : "items")
+                title = "\(left) \(unit) left to back up"
+            case .notBackedUp:
+                title = "\(stats.notQueued) item\(stats.notQueued == 1 ? "" : "s") not in the cloud"
+            }
         }
-        let mark: CatchingMark.Status = switch state {
-        case .complete: .complete
-        case .completeWithFailures, .stopped: .attention
-        case .running: .working
-        case .loading, .pending, .notBackedUp: .idle
+        let mark: CatchingMark.Status = if secondCopyCopying {
+            .working
+        } else if secondCopyPending {
+            .idle
+        } else {
+            switch state {
+            case .complete: .complete
+            case .completeWithFailures, .stopped: .attention
+            case .running: .working
+            case .loading, .pending, .notBackedUp: .idle
+            }
+        }
+        let subtitle: String = if secondCopyCopying {
+            multiCopy.currentItemName.map { "Copying \($0) to \(multiCopy.secondaryProviderName)" }
+                ?? "Copying to \(multiCopy.secondaryProviderName)"
+        } else if secondCopyPending {
+            "\(StorageWords.current.name) is up to date. Copy remaining items to \(multiCopy.secondaryProviderName)."
+        } else if state == .complete && stats.loaded && stats.onDevice == 0 {
+            "New photos and videos go to \(StorageWords.current.yourLibrary) as you add them."
+        } else if bothSynced {
+            "Everything on this \(Device.name) is backed up to \(StorageWords.current.name) and \(multiCopy.secondaryProviderName)"
+        } else if state == .complete {
+            stats.removedFromBackup > 0
+                ? "Everything else on this \(Device.name) is backed up. \(Self.removedLine(stats.removedFromBackup, device: Device.name))"
+                : "Everything on this \(Device.name) is backed up"
+        } else if state == .stopped {
+            activity.lastSummary?.error ?? ""
+        } else if state == .notBackedUp {
+            "Back up now uploads them all, or select items in Photos."
+        } else {
+            "To \(StorageWords.current.yourLibrary)"
         }
         return VStack(spacing: 8) {
             CatchingMark(status: mark)
@@ -696,16 +768,7 @@ struct BackupDashboardView: View {
                 .multilineTextAlignment(.center)
                 .contentTransition(.numericText())
                 .motion(Motion.standard, value: title)
-            // Photos deleted from the library on another device stay here and aren't sent again. Say so: "Everything else"
-            // alone read like a bug next to their crossed-out cloud badges in the grid.
-            Text(state == .complete && stats.loaded && stats.onDevice == 0
-                    ? "New photos and videos go to \(StorageWords.current.yourLibrary) as you add them."
-                 : state == .complete ? (stats.removedFromBackup > 0
-                    ? "Everything else on this \(Device.name) is backed up. \(Self.removedLine(stats.removedFromBackup, device: Device.name))"
-                    : "Everything on this \(Device.name) is backed up")
-                 : state == .stopped ? (activity.lastSummary?.error ?? "")
-                 : state == .notBackedUp ? "Back up now uploads them all, or select items in Photos."
-                 : "To \(StorageWords.current.yourLibrary)")
+            Text(subtitle)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

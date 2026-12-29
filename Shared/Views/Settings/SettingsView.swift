@@ -6,6 +6,7 @@ struct SettingsView: View {
     @EnvironmentObject private var app: AppModel
     @ObservedObject private var plus = PlusStore.shared
     @ObservedObject private var locked = LockedFolderStore.shared
+    @ObservedObject private var multiCopy = MultiCopyService.shared
     @AppStorage(Prefs.Key.wifiOnly) private var wifiOnly = true
     @AppStorage(Prefs.Key.photosOnMobile) private var photosOnMobile = true
     @AppStorage(Prefs.Key.chargingOnly) private var chargingOnly = false
@@ -22,6 +23,9 @@ struct SettingsView: View {
     @State private var confirmSwitch = false
     @State private var deleting = false
     @State private var showHowBackupWorks = false
+    @State private var showAddSecondCopy = false
+    @State private var showSecondCopyPaywall = false
+    @State private var backedUpCount = 0
 
     private var env: AppEnvironment { AppEnvironment.shared }
     @Environment(\.dismiss) private var dismiss
@@ -98,6 +102,34 @@ struct SettingsView: View {
                         #endif
                         NavigationLink { BackupOptionsView() } label: {
                             ToolLabel("Backup options", backupSummary, symbol: "slider.horizontal.3", tint: .gray)
+                        }
+                        if PlusStore.offered && PlusReleaseFlags.multiCopy && (multiCopy.secondaryDestination != nil || multiCopy.canAddSecondCopy) {
+                            if let secondary = multiCopy.secondaryDestination {
+                                NavigationLink { SecondCopyView(backedUpCount: backedUpCount) } label: {
+                                    LabeledContent {
+                                        Text(secondary.displayName)
+                                            .foregroundStyle(.secondary)
+                                    } label: {
+                                        ToolLabel("Second copy", symbol: "checkmark.shield", tint: DS.ColorToken.brand)
+                                    }
+                                }
+                            } else {
+                                Button {
+                                    Haptics.selection()
+                                    if plus.isPlus {
+                                        showAddSecondCopy = true
+                                    } else {
+                                        showSecondCopyPaywall = true
+                                    }
+                                } label: {
+                                    LabeledContent {
+                                        Text("Off").foregroundStyle(.secondary)
+                                    } label: {
+                                        ToolLabel("Second copy", symbol: "checkmark.shield", tint: DS.ColorToken.brand)
+                                    }
+                                }
+                                .foregroundStyle(.primary)
+                            }
                         }
                     } header: { Text("Backup") } footer: {
                         Text(autoBackup
@@ -221,8 +253,17 @@ struct SettingsView: View {
             .disabled(busy)
             .overlay { if busy { ProgressView().padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)) } }
             .onAppear { refreshUsage() }
+            .sheet(isPresented: $showAddSecondCopy) {
+                AddSecondCopySheet()
+            }
+            .sheet(isPresented: $showSecondCopyPaywall) {
+                PlusPaywallView(context: .multiCopy)
+            }
             .task {
                 refreshUsage()
+                backedUpCount = await Task.detached(priority: .utility) {
+                    (try? AppEnvironment.shared.store.counts()[.backedUp]) ?? 0
+                }.value
                 if DemoMode.isActive {
                     accountName = "Demo account"
                     libraryName = "Demo library"

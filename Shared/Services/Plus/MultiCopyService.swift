@@ -42,6 +42,7 @@ final class MultiCopyService: ObservableObject {
         }
     }
     @Published private(set) var mirrorProgress: (done: Int, total: Int)?
+    @Published private(set) var currentItemName: String?
     @Published var statusMessage: String?
     @Published var errorMessage: String?
 
@@ -231,6 +232,7 @@ final class MultiCopyService: ObservableObject {
         verifiedSecondaryItemCount = 0
         lastAuditReport = nil
         mirrorProgress = nil
+        currentItemName = nil
         statusMessage = nil
         errorMessage = nil
 
@@ -271,8 +273,12 @@ final class MultiCopyService: ObservableObject {
         verifiedSecondaryItemCount = 0
         lastAuditReport = nil
         mirrorProgress = nil
+        currentItemName = nil
         statusMessage = nil
         errorMessage = nil
+        #if os(iOS)
+        IdleTimerHold.set("multicopy", false)
+        #endif
 
         Task.detached(priority: .utility) {
             Self.deleteAllLocalLedgers()
@@ -323,13 +329,23 @@ final class MultiCopyService: ObservableObject {
             }
             let staging = AppEnvironment.shared.stagingDirectory
             let primaryTitle = (try? await AppEnvironment.shared.storage?.title()) ?? LibraryService.titleDefault
-            let made = try await DriveProvider.createLibrary(client, title: "\(LibraryNames.plain(primaryTitle)) (Copy 2)", staging: staging)
-            guard let provider = AppEnvironment.shared.driveProvider(folderId: made.folderId) else {
-                throw StorageError.authExpired
+            // Smart resume: reuse an existing Drive Copy 2 folder carrying the exact same LibraryHeader
+            // (same recovery key) instead of creating duplicate "(Copy 2)" folders on reconnect or another device.
+            let location: LibraryLocation
+            let resumed: Bool
+            if let existing = try? await findMatchingDriveLibrary(client: client, header: header) {
+                location = existing
+                resumed = true
+            } else {
+                let made = try await DriveProvider.createLibrary(client, title: "\(LibraryNames.plain(primaryTitle)) (Copy 2)", staging: staging)
+                guard let provider = AppEnvironment.shared.driveProvider(folderId: made.folderId) else {
+                    throw StorageError.authExpired
+                }
+                let lines = header.messageText.split(whereSeparator: { $0.isNewline }).map(String.init)
+                try await provider.writeHeader(lines, staging: staging)
+                location = LibraryLocation.drive(folderId: made.folderId, libraryId: made.libraryId)
+                resumed = false
             }
-            let lines = header.messageText.split(whereSeparator: { $0.isNewline }).map(String.init)
-            try await provider.writeHeader(lines, staging: staging)
-            let location = LibraryLocation.drive(folderId: made.folderId, libraryId: made.libraryId)
             guard MultiCopyPlan.isEligibleSecondCopy(primary: primary, candidate: location) else {
                 errorMessage = "Choose a different cloud provider for your second copy."
                 return
@@ -337,8 +353,14 @@ final class MultiCopyService: ObservableObject {
             let dest = CopyDestination(location: location, displayName: "Google Drive", role: .secondary, state: .active)
             persistDestination(dest, for: primary.key)
             secondaryDestination = dest
-            statusMessage = "Google Drive connected as your second copy."
-            AppLog.shared.log("MultiCopy: created and attached Google Drive second copy")
+            if resumed, let provider = Self.resolveProvider(for: location, env: AppEnvironment.shared),
+               let captionKey = library.keys?.captionKey {
+                await adoptExistingSecondaryParts(from: provider, captionKey: captionKey, primaryKey: primary.key, destKind: .drive)
+                statusMessage = "Resumed existing Google Drive second copy."
+            } else {
+                statusMessage = "Google Drive connected as your second copy."
+            }
+            AppLog.shared.log("MultiCopy: \(resumed ? "resumed" : "created and attached") Google Drive second copy")
 
             if startMirroring {
                 Task { @MainActor in
@@ -392,10 +414,20 @@ final class MultiCopyService: ObservableObject {
                 try await td.waitUntilReady(timeout: 15)
             }
             let primaryTitle = (try? await AppEnvironment.shared.storage?.title()) ?? LibraryService.titleDefault
-            let chatId = try await library.createSecondaryTelegramChannel(
-                title: "\(LibraryNames.plain(primaryTitle)) (Copy 2)",
-                header: header
-            )
+            // Smart resume: reuse an existing Telegram Copy 2 channel carrying the exact same LibraryHeader
+            // (same recovery key) instead of creating duplicate "(Copy 2)" channels on reconnect or another device.
+            let chatId: Int64
+            let resumed: Bool
+            if let existingChatId = try? await findMatchingTelegramChannel(library: library, header: header) {
+                chatId = existingChatId
+                resumed = true
+            } else {
+                chatId = try await library.createSecondaryTelegramChannel(
+                    title: "\(LibraryNames.plain(primaryTitle)) (Copy 2)",
+                    header: header
+                )
+                resumed = false
+            }
             let location = LibraryLocation.telegram(chatId: chatId)
             guard MultiCopyPlan.isEligibleSecondCopy(primary: primary, candidate: location) else {
                 errorMessage = "Choose a different cloud provider for your second copy."
@@ -404,8 +436,14 @@ final class MultiCopyService: ObservableObject {
             let dest = CopyDestination(location: location, displayName: "Telegram", role: .secondary, state: .active)
             persistDestination(dest, for: primary.key)
             secondaryDestination = dest
-            statusMessage = "Telegram connected as your second copy."
-            AppLog.shared.log("MultiCopy: created and attached Telegram second copy")
+            if resumed, let provider = Self.resolveProvider(for: location, env: AppEnvironment.shared),
+               let captionKey = library.keys?.captionKey {
+                await adoptExistingSecondaryParts(from: provider, captionKey: captionKey, primaryKey: primary.key, destKind: .telegram)
+                statusMessage = "Resumed existing Telegram second copy."
+            } else {
+                statusMessage = "Telegram connected as your second copy."
+            }
+            AppLog.shared.log("MultiCopy: \(resumed ? "resumed" : "created and attached") Telegram second copy")
 
             if startMirroring {
                 Task { @MainActor in
@@ -661,7 +699,11 @@ final class MultiCopyService: ObservableObject {
         repairTask = nil
         isRepairing = false
         mirrorProgress = nil
-        statusMessage = "Mirroring paused."
+        currentItemName = nil
+        #if os(iOS)
+        IdleTimerHold.set("multicopy", false)
+        #endif
+        statusMessage = "Copying paused."
     }
 
     /// Runs a real verification pass against the secondary `StorageProvider` via `describeAll(...)`
@@ -775,12 +817,19 @@ final class MultiCopyService: ObservableObject {
         }
     }
 
-    /// Runs an audit if needed and copies any missing encrypted parts to the secondary cloud.
+    /// Runs an audit if needed and immediately copies any missing encrypted parts to the secondary cloud.
+    /// Always responsive: if an audit is already in flight, waits briefly for it to finish instead of ignoring the tap.
     func startMirroringNow() async {
-        if lastAuditReport == nil {
-            await runIntegrityAudit()
+        guard !isRepairing else { return }
+        if isAuditing {
+            for _ in 0..<40 where isAuditing {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
         }
-        await repairMissingParts()
+        await runIntegrityAudit()
+        if let report = lastAuditReport, !report.repairActions.isEmpty {
+            await repairMissingParts()
+        }
     }
 
     /// Transfers encrypted CGFE parts from the healthy primary `StorageProvider` to the secondary `StorageProvider`,
@@ -836,15 +885,31 @@ final class MultiCopyService: ObservableObject {
         let task = Task { @MainActor in
             var stoppedForError = false
             var completed = 0
+            #if os(iOS)
+            let keepAwake = Prefs.defaults.bool(forKey: Prefs.Key.keepAwakeDuringBackup)
+            if keepAwake { IdleTimerHold.set("multicopy", true) }
+            #else
+            let activity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiated, .idleSystemSleepDisabled],
+                reason: "Copying second backup"
+            )
+            #endif
             defer {
                 self.isRepairing = false
                 self.mirrorProgress = nil
+                self.currentItemName = nil
+                #if os(iOS)
+                IdleTimerHold.set("multicopy", false)
+                #else
+                ProcessInfo.processInfo.endActivity(activity)
+                #endif
             }
             for action in actions {
                 if Task.isCancelled { break }
                 guard let item = await Task.detached(priority: .utility, operation: { try? store.item(id: action.itemId) }).value else {
                     continue
                 }
+                self.currentItemName = item.filename
                 // D-010: never copy unencrypted bytes or plaintext captions onto Drive/S3.
                 guard MultiCopyPlan.canMirrorItem(item, libraryEncrypted: true, destinationKind: destKind) else {
                     continue
@@ -1088,6 +1153,101 @@ final class MultiCopyService: ObservableObject {
             values.isExcludedFromBackup = true
             try? url.setResourceValues(values)
         }
+    }
+
+    /// Looks for an existing Google Drive library carrying the exact same `LibraryHeader` (same recovery key)
+    /// so reconnecting or using a second device resumes Copy 2 without creating duplicate folders.
+    private func findMatchingDriveLibrary(client: DriveClient, header: LibraryHeader) async throws -> LibraryLocation? {
+        let entries = try await DriveProvider.librariesWithHeaderCopy(client)
+        for entry in entries {
+            guard let provider = AppEnvironment.shared.driveProvider(folderId: entry.library.folderId),
+                  let record = try? await provider.readHeader(),
+                  let first = record.lines.first,
+                  first == header.line else { continue }
+            return LibraryLocation.drive(folderId: entry.library.folderId, libraryId: entry.library.libraryId)
+        }
+        return nil
+    }
+
+    /// Looks for an existing private Telegram channel carrying the exact same `LibraryHeader` (same recovery key)
+    /// so reconnecting or using a second device resumes Copy 2 without creating duplicate channels.
+    private func findMatchingTelegramChannel(library: LibraryService, header: LibraryHeader) async throws -> Int64? {
+        let candidates = try await library.candidateChannels()
+        for choice in candidates where choice.isLibrary {
+            if let existing = try? await library.readHeaderChecked(chatId: choice.id, waitOutFlood: false),
+               existing.line == header.line {
+                return choice.id
+            }
+        }
+        return nil
+    }
+
+    /// Scans an existing matching Copy 2 destination once on resume and records every already-uploaded part
+    /// matching our local backed-up items so Lelvo skips already-copied files instead of re-uploading them.
+    private func adoptExistingSecondaryParts(
+        from provider: any StorageProvider,
+        captionKey: SymmetricKey,
+        primaryKey: String,
+        destKind: StorageKind
+    ) async {
+        let store = AppEnvironment.shared.store
+        let libEncrypted = AppEnvironment.shared.library.isEncrypted
+        let includeSmoothPreview = Prefs.streamingCopies(for: destKind)
+        let adopted: [String: [ConfirmedSecondaryPart]] = await Task.detached(priority: .utility) {
+            let backedUp = ((try? store.items(status: .backedUp)) ?? []).filter {
+                MultiCopyPlan.canMirrorItem($0, libraryEncrypted: libEncrypted, destinationKind: destKind)
+            }
+            var plansByItem: [String: [MirrorPartPlan]] = [:]
+            plansByItem.reserveCapacity(backedUp.count)
+            for item in backedUp {
+                plansByItem[item.id] = MultiCopyPlan.mirrorParts(for: item, includeSmoothPreview: includeSmoothPreview)
+            }
+
+            var out: [String: [ConfirmedSecondaryPart]] = [:]
+            var cursor: ListCursor? = nil
+            var pages = 0
+            while pages < 200 {
+                pages += 1
+                guard let page = try? await provider.list(after: cursor, pageSize: 100) else { break }
+                for obj in page.objects {
+                    guard case .caption(let raw) = obj.meta,
+                          let meta = try? CaptionCodec.decode(raw, captionKey: captionKey),
+                          let itemPlans = plansByItem[meta.id] else { continue }
+                    let partIdxInRole = meta.p.flatMap { $0.first.map(Int.init) } ?? 0
+                    guard let matched = itemPlans.first(where: {
+                        $0.role == meta.r && $0.partIndexInRole == partIdxInRole && $0.file.size == obj.size
+                    }) else { continue }
+                    var list = out[meta.id] ?? []
+                    list.removeAll { $0.partIndex == matched.flatIndex }
+                    list.append(ConfirmedSecondaryPart(
+                        partIndex: matched.flatIndex,
+                        ref: obj.ref,
+                        size: obj.size,
+                        sha256: obj.sha256,
+                        role: matched.role.rawValue
+                    ))
+                    out[meta.id] = list
+                }
+                guard let next = page.next else { break }
+                cursor = next
+            }
+            return out
+        }.value
+
+        guard !adopted.isEmpty else { return }
+        var merged = confirmedPartsByItem
+        for (itemId, parts) in adopted {
+            var list = merged[itemId] ?? []
+            for p in parts {
+                list.removeAll { $0.partIndex == p.partIndex }
+                list.append(p)
+            }
+            merged[itemId] = list
+        }
+        confirmedPartsByItem = merged
+        scheduleSaveLedger(merged, for: primaryKey)
+        refreshVerifiedCount()
+        AppLog.shared.log("MultiCopy: adopted existing parts for \(adopted.count) items on resume")
     }
 
     nonisolated private static func deleteAllLocalLedgers() {
