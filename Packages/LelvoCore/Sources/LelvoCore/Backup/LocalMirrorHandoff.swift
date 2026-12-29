@@ -11,31 +11,32 @@ import Foundation
 /// - Always consumes (moves) the file on `take(...)`, and `clearAll(in:)` wipes leftovers on app launch and sign-out.
 public enum LocalMirrorHandoff {
     public static let directoryName = "mc-handoff"
-    /// Generous cap on spacious modern devices (≥ 6 GB RAM and ≥ 25 GB free): 1 GiB (~300–400 photos/ProRAWs).
+    /// Generous cap when device has ≥ 25 GB free storage: 1 GiB (~300–400 photos/ProRAWs, 0 MB RAM).
     public static let highCapacityMaxTotalBytes: Int64 = 1024 << 20
-    /// Balanced cap on normal devices (≥ 6 GB RAM and 10–25 GB free): 300 MiB.
-    public static let defaultMaxTotalBytes: Int64 = 300 << 20
-    /// Tighter cap on 4 GB RAM or lower-free-space devices (150 MiB) so iPhone XS/11 never feel storage pressure.
-    public static let lowMemoryMaxTotalBytes: Int64 = 150 << 20
-    /// Stage photos (including 48 MP ProRAW DNGs) and short clips locally (≤ 80 MiB on 6+ GB devices);
-    /// larger videos always stream directly from the primary cloud.
+    /// Balanced cap when device has 10–25 GB free storage: 500 MiB (0 MB RAM).
+    public static let defaultMaxTotalBytes: Int64 = 500 << 20
+    /// Conservative cap when device has 2–10 GB free storage: 300 MiB (0 MB RAM).
+    public static let lowStorageMaxTotalBytes: Int64 = 300 << 20
+    /// Single-part cap on ≥ 25 GB free devices (100 MiB — covers all photos, 48 MP ProRAWs, and short clips).
+    public static let highCapacityMaxSinglePartBytes: Int64 = 100 << 20
+    /// Single-part cap on 10–25 GB free devices (80 MiB — covers all photos and 48 MP ProRAWs).
     public static let defaultMaxSinglePartBytes: Int64 = 80 << 20
-    /// Tighter per-part ceiling on ≤ 4 GB RAM / < 10 GB free devices (35 MiB) so large ProRAW/videos stay cloud-only.
-    public static let lowMemoryMaxSinglePartBytes: Int64 = 35 << 20
-    /// Never write handoff files when device free space is below 2 GiB.
+    /// Single-part cap on 2–10 GB free devices (60 MiB — keeps large videos cloud-only).
+    public static let lowStorageMaxSinglePartBytes: Int64 = 60 << 20
+    /// Hard safety floor: never write handoff files when device free space is below 2 GiB.
     public static let defaultMinFreeSpaceBytes: Int64 = 2 << 30
 
-    /// Chooses handoff disk caps dynamically based on device RAM and available free storage.
+    /// Chooses handoff disk caps based on available free storage (disk staging uses 0 RAM;
+    /// RAM concurrency is controlled separately in `MultiCopyService`).
     public static func adaptiveLimits(in staging: URL) -> (maxTotalBytes: Int64, maxSinglePartBytes: Int64) {
-        let ram = ProcessInfo.processInfo.physicalMemory
         let free = availableSpace(at: staging) ?? 0
-        if ram <= 4_500_000_000 || free < (10 << 30) {
-            return (lowMemoryMaxTotalBytes, lowMemoryMaxSinglePartBytes)
-        }
         if free >= (25 << 30) {
-            return (highCapacityMaxTotalBytes, defaultMaxSinglePartBytes)
+            return (highCapacityMaxTotalBytes, highCapacityMaxSinglePartBytes)
         }
-        return (defaultMaxTotalBytes, defaultMaxSinglePartBytes)
+        if free >= (10 << 30) {
+            return (defaultMaxTotalBytes, defaultMaxSinglePartBytes)
+        }
+        return (lowStorageMaxTotalBytes, lowStorageMaxSinglePartBytes)
     }
 
     public static func adaptiveMaxTotalBytes(in staging: URL) -> Int64 {
