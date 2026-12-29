@@ -457,6 +457,9 @@ final class BackupEngine: @unchecked Sendable {
     private var waitingLanes = 0
     private var pauseRequested = false
     private var lastLanePublish: [String: CFAbsoluteTime] = [:]
+    /// Cached `(photosChangeToken, unlinkedCloudOnlyIds)` from the last `relinkRestoredItems()` pass that found
+    /// 0 matches (guarded by `relinkLock`), preventing repeated full-library PhotoKit enumerations on every backup tap.
+    private var lastEmptyRelinkSignature: String?
     private var switchStopRequested = false
     private var laneTask: Task<Void, Never>?
     private var activeQueue: JobQueue?
@@ -649,21 +652,35 @@ final class BackupEngine: @unchecked Sendable {
 
     /// Everything that decides which photos are backed up; a change means photos that didn't change may now belong in.
     private var selectionFingerprint: String {
-        [Prefs.mediaFilter.rawValue, Prefs.dateFrom.map { String(Int64($0.timeIntervalSince1970)) } ?? "-",
-         String(Prefs.includeScreenshots), String(Prefs.skipScreenRecordings), String(Prefs.skipMessagingFolders),
-         String(Prefs.includeHidden), Prefs.albumMode.rawValue,
-         Prefs.albumIds.sorted().joined(separator: ",")].joined(separator: "|")
+        var parts = [
+            Prefs.mediaFilter.rawValue,
+            Prefs.dateFrom.map { String(Int64($0.timeIntervalSince1970)) } ?? "-",
+            String(Prefs.includeScreenshots),
+            String(Prefs.includeHidden),
+            Prefs.albumMode.rawValue,
+            Prefs.albumIds.sorted().joined(separator: ",")
+        ]
+        // Keep the default fingerprint byte-compatible with main so upgrading never invalidates Photos' change token.
+        if Prefs.skipScreenRecordings || Prefs.skipMessagingFolders {
+            parts.append("sr:\(Prefs.skipScreenRecordings)")
+            parts.append("mf:\(Prefs.skipMessagingFolders)")
+        }
+        return parts.joined(separator: "|")
     }
 
     /// Queues photos added or edited since the last search, using Photos' change history (a full library read only
     /// when that history can't be used). Cheap when nothing changed, so the Camera action and app opens can call it.
     @discardableResult
-    func queueNewPhotos() -> Int {
+    func queueNewPhotos(isCancelled: @Sendable () -> Bool = { false }) -> Int {
         let started = Date()
         let search = beginPhotoSearch()
+        if isCancelled() { return 0 }
         let queued = enqueueNewAssets(force: true, among: search.changes.map { $0.inserted.union($0.updated) })
-        let edited = requeueEditedSinceBackup(among: search.changes?.updated)
-        finishPhotoSearch(search)
+        if isCancelled() { return queued }
+        let edited = requeueEditedSinceBackup(among: search.changes?.updated, isCancelled: isCancelled)
+        if !isCancelled() {
+            finishPhotoSearch(search)
+        }
         let how = search.changes.map { "\($0.inserted.count) new and \($0.updated.count) changed photos from Photos' history" } ?? "the whole library"
         appLog(String(format: "Looked for new photos in %@: %d queued, %d edits to check, in %.1f s", how, queued, edited, Date().timeIntervalSince(started)))
         return queued + edited
@@ -727,9 +744,23 @@ final class BackupEngine: @unchecked Sendable {
         defer { relinkLock.unlock() }
         guard PhotoLibraryService.hasAccess, !DemoMode.isActive else { return 0 }
         // Fast SQL check: skip decoding the library when every backed-up item is already linked to a local photo.
-        guard (try? env.store.hasCloudOnlyBackedUpItems()) == true else { return 0 }
+        guard (try? env.store.hasCloudOnlyBackedUpItems()) == true else {
+            lastEmptyRelinkSignature = nil
+            return 0
+        }
         let unlinked = (try? env.store.cloudOnlyBackedUpItems()) ?? []
-        guard !unlinked.isEmpty else { return 0 }
+        guard !unlinked.isEmpty else {
+            lastEmptyRelinkSignature = nil
+            return 0
+        }
+        // Skip re-scanning the entire Photos library when neither Photos' change token nor the cloud-only item set
+        // changed since the previous pass that found 0 local matches.
+        let relinkSignature: String? = env.photos.changeToken().map { token in
+            "\(token.base64EncodedString())|\(unlinked.count)|\(unlinked.map(\.id).sorted().joined(separator: ","))"
+        }
+        if let relinkSignature, relinkSignature == lastEmptyRelinkSignature {
+            return 0
+        }
         let linked = Set(((try? env.store.localIdentifiers(status: .backedUp)) ?? []).compactMap { $0 })
         let filter = RestoreLinker.Prefilter(unlinked: unlinked)
         var assets: [AssetKey] = []
@@ -754,7 +785,11 @@ final class BackupEngine: @unchecked Sendable {
         }
         appLog(String(format: "Relink: %d candidate photos, %d file names looked up, in %.1f s", assets.count, namesLookedUp, Date().timeIntervalSince(started)))
         let links = RestoreLinker.match(unlinked: unlinked, assets: assets)
-        guard !links.isEmpty else { return 0 }
+        guard !links.isEmpty else {
+            lastEmptyRelinkSignature = relinkSignature
+            return 0
+        }
+        lastEmptyRelinkSignature = nil
         let linkedAssets = Set(links.values)
         let pending = ((try? env.store.items(status: .queued)) ?? []) + ((try? env.store.items(status: .failed)) ?? []) + ((try? env.store.items(status: .tooLarge)) ?? [])
         let duplicates = pending.filter { $0.localIdentifier.map(linkedAssets.contains) == true }
@@ -1035,9 +1070,16 @@ final class BackupEngine: @unchecked Sendable {
         }
         await publish { $0.message = "Checking your photos…" }
         relinkRestoredItems()
-        dropDeletedQueuedItems()
-        dropExcludedQueuedItems()
-        if includeNew || Prefs.autoBackup { queueNewPhotos() }
+        if !isCancelled() { dropDeletedQueuedItems() }
+        if !isCancelled() { dropExcludedQueuedItems() }
+        if !isCancelled(), includeNew || Prefs.autoBackup { queueNewPhotos(isCancelled: isCancelled) }
+        if isCancelled() {
+            if isPauseRequested { summary.error = pausedSummaryMessage() }
+            let final = summary
+            await publish { $0.isRunning = false; $0.lastSummary = final; $0.message = final.text }
+            if userStarted { await announce(final) }
+            return summary
+        }
 
         // Items left "uploading" by a killed process go back to pending. A Takeout import's own uploads aren't ours:
         // resetting one mid-upload made it look failed and offered to delete it.
@@ -1221,7 +1263,11 @@ final class BackupEngine: @unchecked Sendable {
         if summary.uploaded > 0 {
             UserDefaults.standard.set(Date(), forKey: Prefs.Key.lastBackupAt)
             if !shortRun {
-                Task { @MainActor in MultiCopyService.shared.triggerAutoMirrorIfNeeded() }
+                Task { @MainActor in
+                    if !ContinuedBackup.handlesSecondCopyInline {
+                        MultiCopyService.shared.triggerAutoMirrorIfNeeded()
+                    }
+                }
             }
         }
         if isPauseRequested {
@@ -1847,7 +1893,7 @@ final class BackupEngine: @unchecked Sendable {
     /// edited version. Runs only for "Back up now" (or automatic backup). Returns how many were queued.
     /// `among`: only these photos (changed ones from Photos' history), nil for every backed-up photo.
     @discardableResult
-    func requeueEditedSinceBackup(among changed: Set<String>? = nil) -> Int {
+    func requeueEditedSinceBackup(among changed: Set<String>? = nil, isCancelled: @Sendable () -> Bool = { false }) -> Int {
         guard PhotoLibraryService.hasAccess else { return 0 }
         if let changed, changed.isEmpty { return 0 }
         let rawItems: [MediaItem]
@@ -1859,18 +1905,37 @@ final class BackupEngine: @unchecked Sendable {
         let items = rawItems.filter { $0.cloudParts != nil && $0.localIdentifier != nil }
         let assets = items.isEmpty ? [:] : env.photos.assets(localIdentifiers: items.compactMap(\.localIdentifier))
         var queued: [MediaItem] = []
+        var confirmedUnedited: [MediaItem] = []
         var unknownDate = 0
         for var item in items {
+            if isCancelled() { break }
             guard let id = item.localIdentifier, let asset = assets[id] else { continue }
             let since = item.assetModifiedAt ?? item.uploadedAt
             // A newer date first: looking up the edit is the slow part, and most photos aren't edited.
             if let since, let modified = asset.modificationDate, modified <= since.addingTimeInterval(1) { continue }
-            guard EditCheck.needsUpload(phoneHasEdit: env.photos.editedResource(for: asset) != nil,
+            let phoneHasEdit = autoreleasepool { env.photos.editedResource(for: asset) != nil }
+            if !phoneHasEdit {
+                // Stamp `assetModifiedAt` once confirmed unedited so future full scans skip `PHAssetResource` XPC in O(1);
+                // any later edit advances `asset.modificationDate` and is still detected immediately.
+                if let modified = asset.modificationDate, item.assetModifiedAt != modified {
+                    item.assetModifiedAt = modified
+                    confirmedUnedited.append(item)
+                }
+                continue
+            }
+            guard EditCheck.needsUpload(phoneHasEdit: true,
                                         modified: asset.modificationDate, backedUpAt: since) else { continue }
             if since == nil { unknownDate += 1 }
             item.status = .queued
             item.editCheck = true
             queued.append(item)
+        }
+        if !confirmedUnedited.isEmpty {
+            try? env.store.upsert(confirmedUnedited)
+        }
+        if isCancelled() {
+            if !queued.isEmpty { try? env.store.upsert(queued) }
+            return queued.count
         }
         // Copies linked to a backed-up photo as duplicates, edited while the cloud has no edit: taken for duplicates
         // before edits counted, they're backed up as their own photos.
@@ -1881,8 +1946,10 @@ final class BackupEngine: @unchecked Sendable {
                                   uniquingKeysWith: { a, _ in a })
             let aliasAssets = env.photos.assets(localIdentifiers: aliases.map(\.localIdentifier))
             for alias in aliases {
-                guard let asset = aliasAssets[alias.localIdentifier], let twin = byId[alias.itemId], twin.hasEdit != true,
-                      env.photos.editedResource(for: asset) != nil else { continue }
+                if isCancelled() { break }
+                guard let asset = aliasAssets[alias.localIdentifier], let twin = byId[alias.itemId], twin.hasEdit != true else { continue }
+                let hasEdit = autoreleasepool { env.photos.editedResource(for: asset) != nil }
+                guard hasEdit else { continue }
                 try? env.store.removeAlias(localIdentifier: alias.localIdentifier)
                 queued.append(makeItem(asset, lookupFilename: false))
                 editedCopies += 1

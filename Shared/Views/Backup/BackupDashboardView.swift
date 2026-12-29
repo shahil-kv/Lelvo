@@ -251,6 +251,23 @@ struct BackupDashboardView: View {
         activity.isRunning || activity.isStarting || stats.pending > 0 || stats.notQueued > 0 || stats.retryable > 0
             || activity.lastSummary?.error != nil
     }
+
+    private var isSecondCopyHeroActive: Bool {
+        !primaryNeedsWork && PlusStore.offered && PlusReleaseFlags.multiCopy && multiCopy.hasActiveSecondCopy
+    }
+
+    private var isSecondCopyRunningHero: Bool {
+        isSecondCopyHeroActive && multiCopy.isRepairing
+    }
+
+    private var isSecondCopyStartingHero: Bool {
+        isSecondCopyHeroActive && !multiCopy.isRepairing && (multiCopy.isStartingCopy || multiCopy.isAuditing)
+    }
+
+    private var isSecondCopyPendingHero: Bool {
+        isSecondCopyHeroActive && !multiCopy.isRepairing && !multiCopy.isStartingCopy && !multiCopy.isAuditing
+            && secondCopyRemaining > 0 && multiCopy.secondaryDestination?.state == .active
+    }
     @State private var showHowBackupWorks = false
     #if os(iOS)
     @State private var dimmedMode = false
@@ -408,28 +425,43 @@ struct BackupDashboardView: View {
                             }
                         }
                         .listRowSeparator(.hidden)
-                    } else if PlusStore.offered && PlusReleaseFlags.multiCopy && multiCopy.hasActiveSecondCopy && multiCopy.isRepairing {
-                        PrimaryActionButton(title: "Pause copying", symbol: "pause.fill", style: .destructive) {
-                            Haptics.selection()
-                            multiCopy.stopMirroring()
+                    } else if isSecondCopyRunningHero {
+                        HStack(spacing: 10) {
+                            PrimaryActionButton(title: "Pause copying", symbol: "pause.fill", style: .destructive) {
+                                debugLog("UI tap: Pause copying")
+                                Haptics.selection()
+                                multiCopy.stopMirroring(userInitiated: true)
+                                ToastCenter.shared.show(.info, "Pausing second copy")
+                            }
+                            #if os(iOS)
+                            Button {
+                                dimmedMode = true
+                            } label: {
+                                Image(systemName: "moon.zzz.fill")
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .frame(width: 48, height: 48)
+                                    .background(DS.ColorToken.surfaceSubtle, in: Circle())
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Dim screen while copying")
+                            .help("Dim screen while copying")
+                            #endif
                         }
                         .listRowSeparator(.hidden)
-                        let confirmed = min(multiCopy.verifiedSecondaryItemCount, stats.backedUp)
-                        ProgressView(value: Double(confirmed), total: Double(max(stats.backedUp, 1))) {
-                            HStack {
-                                Text("\(confirmed.formatted()) of \(stats.backedUp.formatted()) copied")
-                                    .font(.subheadline.monospacedDigit())
-                                Spacer()
-                                Text("\(secondCopyRemaining.formatted()) left")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
+                        if multiCopy.secondaryDestination?.location.kind == .telegram {
+                            Text("Telegram’s free tier uploads at about 1 MB/s, so large videos take a little longer.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .listRowSeparator(.hidden)
                         }
-                        .tint(DS.ColorToken.brand)
-                    } else if PlusStore.offered && PlusReleaseFlags.multiCopy && multiCopy.hasActiveSecondCopy
-                                && secondCopyRemaining > 0 && multiCopy.secondaryDestination?.state == .active {
+                    } else if isSecondCopyStartingHero {
+                        PrimaryActionButton(title: "Starting copy…", style: .prominent, busy: true) {}
+                            .listRowSeparator(.hidden)
+                    } else if isSecondCopyPendingHero {
                         PrimaryActionButton(
-                            title: "Copy to \(multiCopy.secondaryProviderName)",
+                            title: multiCopy.isPausedByUser ? "Resume copying" : "Copy to \(multiCopy.secondaryProviderName)",
                             symbol: "arrow.triangle.2.circlepath",
                             style: .prominent
                         ) {
@@ -437,81 +469,55 @@ struct BackupDashboardView: View {
                             Task { await multiCopy.startMirroringNow() }
                         }
                         .listRowSeparator(.hidden)
+                        if multiCopy.isPausedByUser {
+                            Label("Paused. Copying won't resume until you tap Resume copying.", systemImage: "pause.circle")
+                                .font(.footnote).foregroundStyle(.orange)
+                        }
                     }
                     if activity.isRunning && activity.total > 0 {
-                        ProgressView(value: Double(activity.done), total: Double(max(activity.total, 1))) {
-                            let doneLabel = Text("\(activity.done) of \(activity.total) done")
-                                .font(.subheadline.monospacedDigit())
-                                .contentTransition(.numericText())
-                                .motion(Motion.standard, value: activity.done)
-                                .lineLimit(1)
-                            let statusLabel: Text = if let shortEta = activity.shortOverallTimeLeft {
-                                Text(shortEta).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            } else if activity.isLongRun {
-                                Text(activity.longRunLabel).font(.caption).foregroundStyle(.secondary)
-                            } else if activity.isEstimatingTime {
-                                Text("Estimating…").font(.caption).foregroundStyle(.secondary)
-                            } else {
-                                Text("\(activity.remaining) left").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            }
-                            ViewThatFits(in: .horizontal) {
-                                HStack(spacing: 8) {
-                                    doneLabel
-                                    Spacer(minLength: 4)
-                                    statusLabel.lineLimit(1)
-                                }
-                                VStack(alignment: .leading, spacing: 2) {
-                                    doneLabel
-                                    statusLabel
-                                }
-                            }
-                        }
-                        if activity.videosWaitingForWiFi > 0 {
-                            Label("\(activity.videosWaitingForWiFi) video\(activity.videosWaitingForWiFi == 1 ? "" : "s") waiting for Wi-Fi", systemImage: "wifi")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        if let notice = activity.notice {
-                            Label(notice, systemImage: "hourglass").font(.caption).foregroundStyle(.orange)
-                        }
-                        if activity.failed > 0 {
-                            Text("\(activity.failed) failed in this run (see Failed below)").font(.caption).foregroundStyle(.red)
-                        }
-                        if let lead = Self.leadLane(from: activity.lanes, preferred: pinnedLaneKey) {
-                            let lane = lead.value
-                            let others = activity.lanes.count - 1
-                            VStack(alignment: .leading, spacing: 5) {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "arrow.up.circle").foregroundStyle(.tint)
-                                    Text(lane.name).lineLimit(1).truncationMode(.middle)
-                                    Spacer()
-                                    if lane.total > 0 {
-                                        if lane.sent >= lane.total {
-                                            Text("Finishing…").font(.caption).foregroundStyle(.secondary)
-                                        } else {
-                                            Text("\(Format.bytes(lane.sent)) of \(Format.bytes(lane.total))")
-                                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                        }
-                                    } else {
-                                        Text("Preparing…").font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
-                                .font(.footnote)
-                                ProgressView(value: lane.total > 0 ? Double(min(lane.sent, lane.total)) : 0,
-                                             total: Double(max(lane.total, 1)))
-                                    .animation(.linear(duration: 0.25), value: lane.sent)
-                                let leftText = activity.secondsLeft[lead.key].flatMap { $0 >= 20 ? Format.timeLeft($0) : nil }
-                                let moreText = others > 0 ? "+\(others) more uploading" : nil
-                                let subline = [moreText, leftText].compactMap { $0 }.joined(separator: " · ")
-                                if !subline.isEmpty {
-                                    Text(subline).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                }
-                            }
-                            .onChange(of: lead.key) { _, newKey in pinnedLaneKey = newKey }
-                            .onAppear { pinnedLaneKey = lead.key }
-                        }
+                        liveProgressBlock(
+                            done: activity.done,
+                            total: activity.total,
+                            remaining: activity.remaining,
+                            doneWord: "done",
+                            shortEta: activity.shortOverallTimeLeft,
+                            isLongRun: activity.isLongRun,
+                            longRunLabel: activity.longRunLabel,
+                            isEstimating: activity.isEstimatingTime,
+                            videosWaitingForWiFi: activity.videosWaitingForWiFi,
+                            notice: activity.notice,
+                            failedCount: activity.failed,
+                            lanes: activity.lanes,
+                            secondsLeft: activity.secondsLeft,
+                            moreVerb: "uploading"
+                        )
+                    } else if isSecondCopyRunningHero {
+                        let confirmed = min(multiCopy.verifiedSecondaryItemCount, stats.backedUp)
+                        liveProgressBlock(
+                            done: confirmed,
+                            total: max(stats.backedUp, 1),
+                            remaining: secondCopyRemaining,
+                            doneWord: "copied",
+                            shortEta: multiCopy.shortOverallTimeLeft,
+                            isLongRun: multiCopy.isLongRun,
+                            longRunLabel: multiCopy.longRunLabel,
+                            isEstimating: multiCopy.isEstimatingTime,
+                            videosWaitingForWiFi: multiCopy.videosWaitingForWiFi,
+                            notice: multiCopy.notice,
+                            failedCount: multiCopy.failedInRun,
+                            lanes: multiCopy.lanes,
+                            secondsLeft: multiCopy.secondsLeft,
+                            moreVerb: "copying"
+                        )
                     }
-                    if headerState == .running || headerState == .pending {
-                        if let message = activity.message, !(activity.isRunning && activity.total > 0), !(paused && !activity.isRunning) {
+                    if headerState == .running || headerState == .pending || isSecondCopyRunningHero || isSecondCopyStartingHero || isSecondCopyPendingHero {
+                        if isSecondCopyRunningHero || isSecondCopyStartingHero || isSecondCopyPendingHero {
+                            if let msg = multiCopy.errorMessage ?? (isSecondCopyStartingHero ? "Checking copies…" : nil) {
+                                Text(msg)
+                                    .font(.footnote)
+                                    .foregroundStyle(multiCopy.errorMessage != nil ? DS.ColorToken.destructive : .secondary)
+                            }
+                        } else if let message = activity.message, !(activity.isRunning && activity.total > 0), !(paused && !activity.isRunning) {
                             Text(message).font(.footnote).foregroundStyle(.secondary)
                         }
                         if wifiOnly || chargingOnly {
@@ -523,12 +529,12 @@ struct BackupDashboardView: View {
                 }
 
                 #if os(iOS)
-                // Gradual revelation: only show while a backup is actively running so the idle Backup tab stays calm.
-                if activity.isRunning || activity.isStarting {
+                // Gradual revelation: show while either primary backup or second-copy mirroring is actively running.
+                if activity.isRunning || activity.isStarting || multiCopy.isRepairing || multiCopy.isStartingCopy {
                     Section {
                         Toggle("Keep \(Device.name) awake", isOn: $keepAwake)
                     } footer: {
-                        Text(keepAwake ? "Only while Lelvo is open and backing up." : "Your \(Device.name) may lock and pause the backup.")
+                        Text(keepAwake ? "Only while Lelvo is open and transferring." : "Your \(Device.name) may lock and pause the transfer.")
                     }
                 }
                 #endif
@@ -647,7 +653,7 @@ struct BackupDashboardView: View {
             .navigationDestination(isPresented: $showAutomationGuide) { AutomaticBackupExplainerView() }
             .sheet(isPresented: $showNudge) { AutoBackupNudgeSheet(backedUp: stats.backedUp) }
             .fullScreenCover(isPresented: $dimmedMode) {
-                DimmedBackupOverlay(activity: activity) { dimmedMode = false }
+                DimmedBackupOverlay(activity: activity, multiCopy: multiCopy, totalBackedUp: stats.backedUp) { dimmedMode = false }
             }
             #endif
             .refreshable { stats.refresh() }
@@ -698,14 +704,17 @@ struct BackupDashboardView: View {
             : (stats.pending > 0 ? stats.pending : stats.notQueued)
         let state = headerState
         let hasTwoClouds = PlusStore.offered && PlusReleaseFlags.multiCopy && multiCopy.hasActiveSecondCopy
-        let secondCopyActive = !primaryNeedsWork && hasTwoClouds
-        let secondCopyCopying = secondCopyActive && multiCopy.isRepairing
-        let secondCopyPending = secondCopyActive && !multiCopy.isRepairing && secondCopyRemaining > 0 && multiCopy.secondaryDestination?.state == .active
+        let secondCopyActive = isSecondCopyHeroActive
+        let secondCopyCopying = isSecondCopyRunningHero || isSecondCopyStartingHero
+        let secondCopyPending = isSecondCopyPendingHero
         let bothSynced = state == .complete && secondCopyActive && secondCopyRemaining == 0
 
         let title: String
         if secondCopyCopying {
-            title = "\(secondCopyRemaining.formatted()) \(secondCopyRemaining == 1 ? "item" : "items") left for \(multiCopy.secondaryProviderName)"
+            let unit = multiCopy.videosWaitingForWiFi > 0
+                ? (secondCopyRemaining == 1 ? "photo" : "photos")
+                : (secondCopyRemaining == 1 ? "item" : "items")
+            title = "\(secondCopyRemaining.formatted()) \(unit) left for \(multiCopy.secondaryProviderName)"
         } else if secondCopyPending {
             title = "\(secondCopyRemaining.formatted()) \(secondCopyRemaining == 1 ? "item" : "items") left for \(multiCopy.secondaryProviderName)"
         } else {
@@ -743,8 +752,7 @@ struct BackupDashboardView: View {
             }
         }
         let subtitle: String = if secondCopyCopying {
-            multiCopy.currentItemName.map { "Step 2 of 2 · Copying \($0) to \(multiCopy.secondaryProviderName)" }
-                ?? "Step 2 of 2 · Copying to \(multiCopy.secondaryProviderName)"
+            "Step 2 of 2 · Copying encrypted files to \(multiCopy.secondaryProviderName)"
         } else if secondCopyPending {
             "\(StorageWords.current.name) is backed up. Copy remaining items to \(multiCopy.secondaryProviderName)."
         } else if state == .complete && stats.loaded && stats.onDevice == 0 {
@@ -782,7 +790,8 @@ struct BackupDashboardView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-            if state != .running, let last = UserDefaults.standard.object(forKey: Prefs.Key.lastBackupAt) as? Date {
+            if state != .running && !secondCopyCopying,
+               let last = UserDefaults.standard.object(forKey: Prefs.Key.lastBackupAt) as? Date {
                 Text("Last upload \(Format.relative(last))").font(.caption).foregroundStyle(.tertiary)
                     .padding(.top, 2)
             }
@@ -790,6 +799,102 @@ struct BackupDashboardView: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 8)
         .accessibilityElement(children: .combine)
+    }
+
+    /// Unified live progress + ETA + per-file lane UI shared identically by Step 1 (primary backup) and Step 2 (second copy).
+    @ViewBuilder
+    private func liveProgressBlock(
+        done: Int,
+        total: Int,
+        remaining: Int,
+        doneWord: String,
+        shortEta: String?,
+        isLongRun: Bool,
+        longRunLabel: String,
+        isEstimating: Bool,
+        videosWaitingForWiFi: Int,
+        notice: String?,
+        failedCount: Int,
+        lanes: [String: BackupActivity.LaneProgress],
+        secondsLeft: [String: Int],
+        moreVerb: String
+    ) -> some View {
+        ProgressView(value: Double(done), total: Double(max(total, 1))) {
+            let doneLabel = Text("\(done.formatted()) of \(total.formatted()) \(doneWord)")
+                .font(.subheadline.monospacedDigit())
+                .contentTransition(.numericText())
+                .motion(Motion.standard, value: done)
+                .lineLimit(1)
+            let statusLabel: Text = if let shortEta {
+                Text(shortEta).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            } else if isLongRun {
+                Text(longRunLabel).font(.caption).foregroundStyle(.secondary)
+            } else if isEstimating {
+                Text("Estimating…").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("\(remaining.formatted()) left").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    doneLabel
+                    Spacer(minLength: 4)
+                    statusLabel.lineLimit(1)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    doneLabel
+                    statusLabel
+                }
+            }
+        }
+        .tint(DS.ColorToken.brand)
+        if videosWaitingForWiFi > 0 {
+            Label("\(videosWaitingForWiFi) video\(videosWaitingForWiFi == 1 ? "" : "s") waiting for Wi-Fi", systemImage: "wifi")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        if let notice {
+            Label(notice, systemImage: "hourglass").font(.caption).foregroundStyle(.orange)
+        }
+        if failedCount > 0 {
+            Text(moreVerb == "uploading"
+                 ? "\(failedCount) failed in this run (see Failed below)"
+                 : "\(failedCount) \(failedCount == 1 ? "item" : "items") couldn't be copied yet and will retry")
+                .font(.caption).foregroundStyle(.red)
+        }
+        if let lead = Self.leadLane(from: lanes, preferred: pinnedLaneKey) {
+            let lane = lead.value
+            let others = lanes.count - 1
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.up.circle").foregroundStyle(.tint)
+                    Text(lane.name).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    if lane.total > 0 {
+                        if lane.sent >= lane.total {
+                            Text("Finishing…").font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text("\(Format.bytes(lane.sent)) of \(Format.bytes(lane.total))")
+                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text(lane.stage == "downloading" ? "Downloading…" : "Preparing…")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .font(.footnote)
+                ProgressView(value: lane.total > 0 ? Double(min(lane.sent, lane.total)) : 0,
+                             total: Double(max(lane.total, 1)))
+                    .tint(DS.ColorToken.brand)
+                    .animation(.linear(duration: 0.25), value: lane.sent)
+                let leftText = secondsLeft[lead.key].flatMap { $0 >= 20 ? Format.timeLeft($0) : nil }
+                let moreText = others > 0 ? "+\(others) more \(moreVerb)" : nil
+                let subline = [moreText, leftText].compactMap { $0 }.joined(separator: " · ")
+                if !subline.isEmpty {
+                    Text(subline).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            .onChange(of: lead.key) { _, newKey in pinnedLaneKey = newKey }
+            .onAppear { pinnedLaneKey = lead.key }
+        }
     }
 
     /// Picks the most actively progressing upload with sticky hysteresis: stays on the current lane while it is still
@@ -1984,31 +2089,56 @@ struct ToolLabel: View {
 /// battery or lighting up a dark room. Restores the exact previous screen brightness on exit.
 private struct DimmedBackupOverlay: View {
     @ObservedObject var activity: BackupActivity
+    @ObservedObject var multiCopy: MultiCopyService
+    let totalBackedUp: Int
     let onWake: () -> Void
     @State private var savedBrightness: CGFloat?
+
+    private var isActive: Bool {
+        activity.isRunning || multiCopy.isRepairing
+    }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             VStack(spacing: 14) {
-                Image(systemName: "icloud.and.arrow.up")
+                Image(systemName: activity.isRunning ? "icloud.and.arrow.up" : "arrow.triangle.2.circlepath")
                     .font(.system(size: 30, weight: .light))
                     .foregroundStyle(.white.opacity(0.45))
 
-                if activity.total > 0 {
-                    Text("\(activity.done.formatted()) of \(activity.total.formatted())")
+                if activity.isRunning {
+                    if activity.total > 0 {
+                        Text("\(activity.done.formatted()) of \(activity.total.formatted())")
+                            .font(.system(.title2, design: .rounded, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.75))
+                    } else {
+                        Text("Backing up…")
+                            .font(.title3.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.7))
+                    }
+                    if let eta = activity.overallTimeLeft {
+                        Text(eta)
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.45))
+                    }
+                } else if multiCopy.isRepairing {
+                    let confirmed = min(multiCopy.verifiedSecondaryItemCount, max(totalBackedUp, multiCopy.verifiedSecondaryItemCount))
+                    let total = max(totalBackedUp, confirmed, 1)
+                    Text("\(confirmed.formatted()) of \(total.formatted())")
                         .font(.system(.title2, design: .rounded, weight: .semibold).monospacedDigit())
                         .foregroundStyle(.white.opacity(0.75))
+                    Text("Copying to \(multiCopy.secondaryProviderName)")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.45))
+                    if let eta = multiCopy.overallTimeLeft {
+                        Text(eta)
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.45))
+                    }
                 } else {
-                    Text("Backing up…")
+                    Text("Transfer complete")
                         .font(.title3.weight(.medium))
                         .foregroundStyle(.white.opacity(0.7))
-                }
-
-                if let eta = activity.overallTimeLeft {
-                    Text(eta)
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.45))
                 }
 
                 Text("Tap anywhere to wake")
@@ -2030,8 +2160,8 @@ private struct DimmedBackupOverlay: View {
             }
         }
         .onDisappear { restoreBrightness() }
-        .onChange(of: activity.isRunning) { _, running in
-            if !running { wake() }
+        .onChange(of: isActive) { _, active in
+            if !active { wake() }
         }
     }
 

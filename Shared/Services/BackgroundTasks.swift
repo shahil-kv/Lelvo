@@ -359,6 +359,13 @@ enum ContinuedBackup {
     @MainActor static var foregroundTask: Task<Void, Never>?
     /// A user-started backup that iOS ended before it finished; resumed when Lelvo is next on screen.
     @MainActor private static var resumePending = false
+    /// A second-copy run that iOS ended before it finished; resumed when Lelvo is next on screen.
+    @MainActor private static var resumeSecondCopyPending = false
+    /// True while a foreground or continued task is already running Step 2 inline, so `BackupEngine` doesn't spawn a second one.
+    @MainActor static var handlesSecondCopyInline = false
+    /// What the next submitted `BGContinuedProcessingTask` should run.
+    private enum PendingMode { case primary(includeNew: Bool), secondCopy(userStarted: Bool) }
+    @MainActor private static var pendingMode: PendingMode = .primary(includeNew: false)
     /// iOS started the task asked for by the last `start`.
     private static let continuedLock = NSLock()
     private static var _continuedTaskBegan = false
@@ -371,13 +378,19 @@ enum ContinuedBackup {
     @MainActor
     static func resumeIfPending() {
         #if os(iOS)
-        guard resumePending, !Prefs.backupPaused, UIApplication.shared.applicationState == .active else { return }
-        #else
-        guard resumePending, !Prefs.backupPaused else { return }
+        guard UIApplication.shared.applicationState == .active else { return }
         #endif
-        resumePending = false
-        appLog("Resuming the backup that iOS paused")
-        start(everything: includeNew)
+        if resumePending, !Prefs.backupPaused {
+            resumePending = false
+            appLog("Resuming the backup that iOS paused")
+            start(everything: includeNew)
+            return
+        }
+        if resumeSecondCopyPending, !MultiCopyService.shared.isPausedByUser, MultiCopyService.shared.hasActiveSecondCopy {
+            resumeSecondCopyPending = false
+            appLog("Resuming second-copy mirroring that iOS paused")
+            startSecondCopy(userStarted: false)
+        }
     }
     /// Whether the run started by `start` also queues every photo not yet in the cloud.
     private nonisolated(unsafe) static var includeNew = false
@@ -397,6 +410,7 @@ enum ContinuedBackup {
             activity.isStarting = false
         }
         includeNew = everything
+        pendingMode = .primary(includeNew: everything)
         #if os(iOS) && !targetEnvironment(macCatalyst)
         if #available(iOS 26.0, *) {
             BackgroundTasks.registerContinuedIfNeeded()
@@ -426,21 +440,65 @@ enum ContinuedBackup {
         runInForeground()
     }
 
+    /// Starts Step 2 (copying to the secondary cloud) with the same iOS 26 `BGContinuedProcessingTask`
+    /// (Dynamic Island / Lock Screen Live Activity + background continuity) as primary backup.
+    @MainActor
+    static func startSecondCopy(userStarted: Bool = true) {
+        let mc = MultiCopyService.shared
+        guard mc.hasActiveSecondCopy, !mc.isRepairing, !mc.isStartingCopy else { return }
+        guard !BackupActivity.shared.isRunning, !BackupActivity.shared.isStarting else { return }
+        if !userStarted && mc.isPausedByUser { return }
+        pendingMode = .secondCopy(userStarted: userStarted)
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        if #available(iOS 26.0, *) {
+            BackgroundTasks.registerContinuedIfNeeded()
+            appActive.observe()
+            let targetName = mc.secondaryProviderName
+            let request = BGContinuedProcessingTaskRequest(identifier: BackgroundTasks.continuedId,
+                                                           title: "Copying to \(targetName)",
+                                                           subtitle: "Preparing…")
+            request.strategy = .fail
+            do {
+                try BGTaskScheduler.shared.submit(request)
+                appLog("Submitted continued-processing second copy")
+                continuedTaskBegan = false
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    guard !continuedTaskBegan, foregroundTask == nil, !MultiCopyService.shared.isRepairing else { return }
+                    BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: BackgroundTasks.continuedId)
+                    AppLog.shared.warn("iOS didn't start continued-processing second copy; running in app")
+                    runSecondCopyInForeground(userStarted: userStarted)
+                }
+                return
+            } catch {
+                AppLog.shared.warn("Continued processing unavailable for second copy (\(error.localizedDescription)); running in app")
+            }
+        }
+        #endif
+        runSecondCopyInForeground(userStarted: userStarted)
+    }
+
     @MainActor
     static func runInForeground() {
         guard foregroundTask == nil else { return }
         foregroundTask = Task {
+            handlesSecondCopyInline = true
+            defer { handlesSecondCopyInline = false }
             let flag = CancelFlag()
             #if os(iOS)
             let bg = UIApplication.shared.beginBackgroundTask(withName: "Backup") {
                 flag.cancel()
                 AppEnvironment.shared.engine.cancelCurrentRun()
+                Task { @MainActor in MultiCopyService.shared.stopMirroring(userInitiated: false) }
             }
             let started = Date()
             Prefs.markRunStarted(.app, at: started)
             let summary = await AppEnvironment.shared.engine.run(userStarted: true, includeNew: includeNew, isCancelled: { flag.isCancelled })
             recordRun(.app, started: started, summary: summary)
             if summary.remaining > 0 { BackgroundTasks.scheduleAll() }
+            if !flag.isCancelled, summary.error == nil, summary.uploaded > 0, MultiCopyService.shared.shouldAutoMirrorNow {
+                _ = await MultiCopyService.shared.runMirrorSession(userStarted: false, isCancelled: { flag.isCancelled })
+            }
             UIApplication.shared.endBackgroundTask(bg)
             #else
             // Keeps App Nap and idle sleep from throttling a long upload while the window is in the background.
@@ -449,6 +507,31 @@ enum ContinuedBackup {
             let started = Date()
             let summary = await AppEnvironment.shared.engine.run(userStarted: true, includeNew: includeNew, isCancelled: { flag.isCancelled })
             recordRun(.app, started: started, summary: summary)
+            if !flag.isCancelled, summary.error == nil, summary.uploaded > 0, MultiCopyService.shared.shouldAutoMirrorNow {
+                _ = await MultiCopyService.shared.runMirrorSession(userStarted: false, isCancelled: { flag.isCancelled })
+            }
+            ProcessInfo.processInfo.endActivity(activity)
+            #endif
+            foregroundTask = nil
+        }
+    }
+
+    @MainActor
+    static func runSecondCopyInForeground(userStarted: Bool) {
+        guard foregroundTask == nil else { return }
+        foregroundTask = Task {
+            let flag = CancelFlag()
+            #if os(iOS)
+            let bg = UIApplication.shared.beginBackgroundTask(withName: "SecondCopy") {
+                flag.cancel()
+                Task { @MainActor in MultiCopyService.shared.stopMirroring(userInitiated: false) }
+            }
+            _ = await MultiCopyService.shared.runMirrorSession(userStarted: userStarted, isCancelled: { flag.isCancelled })
+            UIApplication.shared.endBackgroundTask(bg)
+            #else
+            let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled],
+                                                                 reason: "Copying to \(MultiCopyService.shared.secondaryProviderName)")
+            _ = await MultiCopyService.shared.runMirrorSession(userStarted: userStarted, isCancelled: { flag.isCancelled })
             ProcessInfo.processInfo.endActivity(activity)
             #endif
             foregroundTask = nil
@@ -469,6 +552,7 @@ enum ContinuedBackup {
                           p.thermalState.rawValue, p.isLowPowerModeEnabled ? "on" : "off", note.summary))
             flag.cancel()
             AppEnvironment.shared.engine.cancelCurrentRun()
+            Task { @MainActor in MultiCopyService.shared.stopMirroring(userInitiated: false) }
             task.updateTitle("Backup paused", subtitle: "Open Lelvo to continue")
         }
         task.progress.totalUnitCount = ContinuedTaskProgress.unitsPerItem
@@ -477,29 +561,67 @@ enum ContinuedBackup {
         // stays monotonic on every tick instead of freezing during big videos or preparation.
         let ticker = Task { @MainActor in
             var tracker = ContinuedTaskProgress()
+            var lastTitle = ""
             var lastSubtitle = ""
+            var trackingSecondCopy = false
             while !Task.isCancelled {
                 let a = BackupActivity.shared
-                let inFlight = a.lanes.values.reduce(0.0) { $0 + ($1.total > 0 ? Double($1.sent) / Double($1.total) : 0) }
-                let step = tracker.advance(done: a.done, total: a.total, inFlightFraction: inFlight,
-                                           active: a.isRunning || a.isStarting || !a.lanes.isEmpty)
-                if task.progress.totalUnitCount != step.total { task.progress.totalUnitCount = step.total }
-                if task.progress.completedUnitCount != step.completed { task.progress.completedUnitCount = step.completed }
-                // A lane at 0 bytes is still exporting, hashing or encrypting its file; nothing is sent until that ends.
-                let doing = a.lanes.isEmpty ? (a.message ?? "no upload running")
-                    : a.lanes.values.map { $0.sent > 0 ? "uploading" : "preparing a file" }.sorted().joined(separator: " + ")
-                note.report(step.completed, doing: doing)
-                if a.total > 0 {
-                    let subtitle = ContinuedTaskProgress.runningSubtitle(
-                        done: a.done,
-                        total: a.total,
-                        failed: a.failed,
-                        shortTimeLeft: a.shortOverallTimeLeft,
-                        notice: a.notice
-                    )
-                    if subtitle != lastSubtitle {
+                let mc = MultiCopyService.shared
+                if a.isRunning || a.isStarting {
+                    if trackingSecondCopy {
+                        trackingSecondCopy = false
+                        tracker = ContinuedTaskProgress()
+                    }
+                    let inFlight = a.lanes.values.reduce(0.0) { $0 + ($1.total > 0 ? Double($1.sent) / Double($1.total) : 0) }
+                    let step = tracker.advance(done: a.done, total: a.total, inFlightFraction: inFlight,
+                                               active: a.isRunning || a.isStarting || !a.lanes.isEmpty)
+                    if task.progress.totalUnitCount != step.total { task.progress.totalUnitCount = step.total }
+                    if task.progress.completedUnitCount != step.completed { task.progress.completedUnitCount = step.completed }
+                    let doing = a.lanes.isEmpty ? (a.message ?? "no upload running")
+                        : a.lanes.values.map { $0.sent > 0 ? "uploading" : "preparing a file" }.sorted().joined(separator: " + ")
+                    note.report(step.completed, doing: doing)
+                    if a.total > 0 {
+                        let title = "Backing up to \(StorageWords.current.name)"
+                        let subtitle = ContinuedTaskProgress.runningSubtitle(
+                            done: a.done,
+                            total: a.total,
+                            failed: a.failed,
+                            shortTimeLeft: a.shortOverallTimeLeft,
+                            notice: a.notice
+                        )
+                        if title != lastTitle || subtitle != lastSubtitle {
+                            lastTitle = title
+                            lastSubtitle = subtitle
+                            task.updateTitle(title, subtitle: subtitle)
+                        }
+                    }
+                } else if mc.isRepairing || mc.isStartingCopy || mc.isAuditing {
+                    if !trackingSecondCopy {
+                        trackingSecondCopy = true
+                        tracker = ContinuedTaskProgress()
+                    }
+                    let inFlight = mc.lanes.values.reduce(0.0) { $0 + ($1.total > 0 ? Double($1.sent) / Double($1.total) : 0) }
+                    let step = tracker.advance(done: mc.runDone, total: mc.runTotal, inFlightFraction: inFlight,
+                                               active: mc.isRepairing || mc.isStartingCopy || mc.isAuditing || !mc.lanes.isEmpty)
+                    if task.progress.totalUnitCount != step.total { task.progress.totalUnitCount = step.total }
+                    if task.progress.completedUnitCount != step.completed { task.progress.completedUnitCount = step.completed }
+                    let doing = mc.lanes.isEmpty ? "checking copies"
+                        : mc.lanes.values.map { $0.sent > 0 ? "copying" : "downloading" }.sorted().joined(separator: " + ")
+                    note.report(step.completed, doing: doing)
+                    let title = "Copying to \(mc.secondaryProviderName)"
+                    let subtitle = mc.runTotal > 0
+                        ? ContinuedTaskProgress.runningSubtitle(
+                            done: mc.runDone,
+                            total: mc.runTotal,
+                            failed: mc.failedInRun,
+                            shortTimeLeft: mc.shortOverallTimeLeft,
+                            notice: mc.notice
+                        )
+                        : "Checking copies…"
+                    if title != lastTitle || subtitle != lastSubtitle {
+                        lastTitle = title
                         lastSubtitle = subtitle
-                        task.updateTitle("Backing up to \(StorageWords.current.name)", subtitle: subtitle)
+                        task.updateTitle(title, subtitle: subtitle)
                     }
                 }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -507,27 +629,75 @@ enum ContinuedBackup {
         }
         Prefs.markRunStarted(.continued, at: started)
         Task {
-            let summary = await AppEnvironment.shared.engine.run(userStarted: true, includeNew: includeNew, isCancelled: { flag.isCancelled })
-            recordRun(.continued, started: started, summary: summary)
-            ticker.cancel()
-            let banner = ContinuedTaskProgress.finishedBanner(
-                uploaded: summary.uploaded,
-                failed: summary.failed,
-                cancelled: flag.isCancelled,
-                fallbackSummary: summary.text
-            )
-            task.updateTitle(banner.title, subtitle: banner.subtitle)
-            // Paused by iOS isn't a failure (it resumes when Lelvo opens), and iOS shows "failed" for success: false.
-            task.setTaskCompleted(success: summary.error == nil || flag.isCancelled)
-            // Ended by iOS half-way: resume as a new system task (with its indicator) as soon as Lelvo is open, which
-            // iOS requires for starting one. Continuing inside the app had no indicator and stopped ~30 s after leaving.
-            if flag.isCancelled, !Prefs.backupPaused, summary.remaining > 0 {
-                // Schedule BGProcessingTask / BGAppRefreshTask immediately so iOS can continue in background
-                // even before the user reopens Lelvo.
-                BackgroundTasks.scheduleAll()
-                await MainActor.run {
-                    resumePending = true
-                    resumeIfPending()
+            let mode = await MainActor.run { pendingMode }
+            switch mode {
+            case .primary(let includeNew):
+                await MainActor.run { handlesSecondCopyInline = true }
+                let summary = await AppEnvironment.shared.engine.run(userStarted: true, includeNew: includeNew, isCancelled: { flag.isCancelled })
+                recordRun(.continued, started: started, summary: summary)
+                var secondCopyResult: (copied: Int, remaining: Int, failed: Int, error: String?)?
+                let shouldChain = await MainActor.run {
+                    !flag.isCancelled && summary.error == nil && summary.uploaded > 0 && MultiCopyService.shared.shouldAutoMirrorNow
+                }
+                if shouldChain {
+                    secondCopyResult = await MultiCopyService.shared.runMirrorSession(userStarted: false, isCancelled: { flag.isCancelled })
+                }
+                await MainActor.run { handlesSecondCopyInline = false }
+                ticker.cancel()
+                if let mcRes = secondCopyResult {
+                    let target = await MainActor.run { MultiCopyService.shared.secondaryProviderName }
+                    let banner = ContinuedTaskProgress.finishedBanner(
+                        uploaded: mcRes.copied,
+                        failed: mcRes.failed,
+                        cancelled: flag.isCancelled,
+                        fallbackSummary: mcRes.error ?? "Copied to \(target)."
+                    )
+                    task.updateTitle(banner.title, subtitle: banner.subtitle)
+                    task.setTaskCompleted(success: mcRes.error == nil || flag.isCancelled)
+                    if flag.isCancelled, mcRes.remaining > 0 {
+                        await MainActor.run {
+                            if !MultiCopyService.shared.isPausedByUser {
+                                resumeSecondCopyPending = true
+                                resumeIfPending()
+                            }
+                        }
+                    }
+                } else {
+                    let banner = ContinuedTaskProgress.finishedBanner(
+                        uploaded: summary.uploaded,
+                        failed: summary.failed,
+                        cancelled: flag.isCancelled,
+                        fallbackSummary: summary.text
+                    )
+                    task.updateTitle(banner.title, subtitle: banner.subtitle)
+                    task.setTaskCompleted(success: summary.error == nil || flag.isCancelled)
+                    if flag.isCancelled, !Prefs.backupPaused, summary.remaining > 0 {
+                        BackgroundTasks.scheduleAll()
+                        await MainActor.run {
+                            resumePending = true
+                            resumeIfPending()
+                        }
+                    }
+                }
+            case .secondCopy(let userStarted):
+                let mcRes = await MultiCopyService.shared.runMirrorSession(userStarted: userStarted, isCancelled: { flag.isCancelled })
+                ticker.cancel()
+                let target = await MainActor.run { MultiCopyService.shared.secondaryProviderName }
+                let banner = ContinuedTaskProgress.finishedBanner(
+                    uploaded: mcRes.copied,
+                    failed: mcRes.failed,
+                    cancelled: flag.isCancelled,
+                    fallbackSummary: mcRes.error ?? "Copied to \(target)."
+                )
+                task.updateTitle(banner.title, subtitle: banner.subtitle)
+                task.setTaskCompleted(success: mcRes.error == nil || flag.isCancelled)
+                if flag.isCancelled, mcRes.remaining > 0 {
+                    await MainActor.run {
+                        if !MultiCopyService.shared.isPausedByUser {
+                            resumeSecondCopyPending = true
+                            resumeIfPending()
+                        }
+                    }
                 }
             }
         }

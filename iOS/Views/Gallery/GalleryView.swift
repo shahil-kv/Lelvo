@@ -1279,12 +1279,17 @@ private struct GalleryBackupPill: View {
     private var pillText: String {
         if backup.isRunning {
             guard backup.total > 0 else { return "Backing up…" }
-            return "Backing up · \(backup.done.formatted()) of \(backup.total.formatted())"
+            let base = "Backing up · \(backup.done.formatted()) of \(backup.total.formatted())"
+            if let eta = backup.shortOverallTimeLeft { return "\(base) · \(eta)" }
+            return base
         }
+        let target = multiCopy.secondaryProviderName
         if let p = multiCopy.mirrorProgress, p.total > 0 {
-            return "Copying to \(multiCopy.secondaryProviderName) · \(p.done.formatted()) of \(p.total.formatted())"
+            let base = "Copying to \(target) · \(p.done.formatted()) of \(p.total.formatted())"
+            if let eta = multiCopy.shortOverallTimeLeft { return "\(base) · \(eta)" }
+            return base
         }
-        return "Copying to \(multiCopy.secondaryProviderName)…"
+        return "Copying to \(target)…"
     }
 
     var body: some View {

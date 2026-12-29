@@ -24,38 +24,37 @@ struct MultiCopySectionView: View {
                 NavigationLink {
                     SecondCopyView(backedUpCount: backedUpCount)
                 } label: {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 14) {
-                            Image(systemName: MultiCopyCopy.icon(for: secondary.location))
-                                .font(.system(size: 17, weight: .medium))
-                                .foregroundStyle(state == .pausedByExpiration ? .secondary : Color.primary.opacity(0.72))
-                                .frame(width: 24, height: 24)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(secondary.displayName)
-                                    .foregroundStyle(state == .pausedByExpiration ? .secondary : .primary)
-                                Text(rowSubtitle(confirmed: confirmed, total: backedUpCount, state: state))
-                                    .font(.footnote.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                    .contentTransition(.numericText())
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: 8)
-                            if multiCopy.isRepairing {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Text(status.text)
-                                    .font(.subheadline)
-                                    .foregroundStyle(status.tint)
-                            }
+                    HStack(spacing: 14) {
+                        Image(systemName: MultiCopyCopy.icon(for: secondary.location))
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(state == .pausedByExpiration ? .secondary : Color.primary.opacity(0.72))
+                            .frame(width: 24, height: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(secondary.displayName)
+                                .foregroundStyle(state == .pausedByExpiration ? .secondary : .primary)
+                            Text(rowSubtitle(confirmed: confirmed, total: backedUpCount, state: state))
+                                .font(.footnote.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .contentTransition(.numericText())
+                                .lineLimit(1)
                         }
-                        .padding(.vertical, 2)
-
-                        if multiCopy.isRepairing, let progress = multiCopy.mirrorProgress, progress.total > 0 {
-                            ProgressView(value: Double(confirmed), total: Double(max(backedUpCount, 1)))
-                                .tint(DS.ColorToken.brand)
-                                .padding(.leading, 38)
+                        Spacer(minLength: 8)
+                        if multiCopy.isRepairing {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.small)
+                                if let eta = multiCopy.shortOverallTimeLeft {
+                                    Text(eta)
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        } else {
+                            Text(status.text)
+                                .font(.subheadline)
+                                .foregroundStyle(status.tint)
                         }
                     }
+                    .padding(.vertical, 2)
                     .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] + 38 }
                 }
             } else if multiCopy.canAddSecondCopy {
@@ -88,9 +87,6 @@ struct MultiCopySectionView: View {
         if state == .needsReconnect { return "Sign in again to continue" }
         if state == .quotaFull { return "Cloud storage full" }
         if multiCopy.isRepairing {
-            if let name = multiCopy.currentItemName, !name.isEmpty {
-                return "Copying \(name) · \(confirmed.formatted()) of \(total.formatted())"
-            }
             return "Copying · \(confirmed.formatted()) of \(total.formatted())"
         }
         return "\(confirmed.formatted()) of \(total.formatted()) copied"
@@ -783,15 +779,63 @@ struct SecondCopyView: View {
                     }
 
                     if multiCopy.isRepairing {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ProgressView(value: Double(confirmedCount), total: Double(max(backedUpCount, 1)))
-                                .tint(DS.ColorToken.brand)
-                            if let name = multiCopy.currentItemName, !name.isEmpty {
-                                Text("Copying \(name)…")
+                        VStack(alignment: .leading, spacing: 8) {
+                            ProgressView(value: Double(confirmedCount), total: Double(max(backedUpCount, 1))) {
+                                HStack {
+                                    Text("\(confirmedCount.formatted()) of \(backedUpCount.formatted()) copied")
+                                        .font(.subheadline.monospacedDigit())
+                                    Spacer()
+                                    if let shortEta = multiCopy.shortOverallTimeLeft {
+                                        Text(shortEta).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                    } else if multiCopy.isLongRun {
+                                        Text(multiCopy.longRunLabel).font(.caption).foregroundStyle(.secondary)
+                                    } else if multiCopy.isEstimatingTime {
+                                        Text("Estimating…").font(.caption).foregroundStyle(.secondary)
+                                    } else {
+                                        Text("\(remainingCount.formatted()) left").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .tint(DS.ColorToken.brand)
+
+                            if let notice = multiCopy.notice {
+                                Label(notice, systemImage: "hourglass")
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
+                                    .foregroundStyle(.orange)
+                            }
+
+                            if let lead = multiCopy.lanes.sorted(by: { $0.key < $1.key }).first {
+                                let lane = lead.value
+                                let others = multiCopy.lanes.count - 1
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "arrow.up.circle").foregroundStyle(.tint)
+                                        Text(lane.name).lineLimit(1).truncationMode(.middle)
+                                        Spacer()
+                                        if lane.total > 0 {
+                                            if lane.sent >= lane.total {
+                                                Text("Finishing…").font(.caption).foregroundStyle(.secondary)
+                                            } else {
+                                                Text("\(Format.bytes(lane.sent)) of \(Format.bytes(lane.total))")
+                                                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                            }
+                                        } else {
+                                            Text(lane.stage == "downloading" ? "Downloading…" : "Preparing…")
+                                                .font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .font(.footnote)
+                                    ProgressView(value: lane.total > 0 ? Double(min(lane.sent, lane.total)) : 0,
+                                                 total: Double(max(lane.total, 1)))
+                                        .tint(DS.ColorToken.brand)
+                                        .animation(.linear(duration: 0.25), value: lane.sent)
+                                    let leftText = multiCopy.secondsLeft[lead.key].flatMap { $0 >= 20 ? Format.timeLeft($0) : nil }
+                                    let moreText = others > 0 ? "+\(others) more copying" : nil
+                                    let subline = [moreText, leftText].compactMap { $0 }.joined(separator: " · ")
+                                    if !subline.isEmpty {
+                                        Text(subline).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                    }
+                                }
                             }
                         }
                         .padding(.vertical, 2)
@@ -837,7 +881,7 @@ struct SecondCopyView: View {
                     if multiCopy.isRepairing {
                         Button("Pause copying", role: .destructive) {
                             Haptics.selection()
-                            multiCopy.stopMirroring()
+                            multiCopy.stopMirroring(userInitiated: true)
                         }
                     } else if remainingCount > 0 {
                         Button {
@@ -845,12 +889,14 @@ struct SecondCopyView: View {
                             Task { await multiCopy.startMirroringNow() }
                         } label: {
                             HStack {
-                                Text("Copy \(remainingCount.formatted()) remaining \(remainingCount == 1 ? "item" : "items")")
+                                Text(multiCopy.isPausedByUser
+                                     ? "Resume copying (\(remainingCount.formatted()) left)"
+                                     : "Copy \(remainingCount.formatted()) remaining \(remainingCount == 1 ? "item" : "items")")
                                 Spacer()
-                                if multiCopy.isAuditing { ProgressView().controlSize(.small) }
+                                if multiCopy.isAuditing || multiCopy.isStartingCopy { ProgressView().controlSize(.small) }
                             }
                         }
-                        .disabled(multiCopy.isAuditing)
+                        .disabled(multiCopy.isAuditing || multiCopy.isStartingCopy)
                     }
 
                     Button {

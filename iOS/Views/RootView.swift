@@ -170,12 +170,13 @@ private struct DerivedRefreshKey: Equatable {
 /// root `TabView` and all 4 tabs do not re-render 10–20 times/sec during a large backup.
 private struct BackupActivityRootBridge: View {
     @EnvironmentObject private var activity: BackupActivity
+    @ObservedObject private var multiCopy = MultiCopyService.shared
     @Binding var isRunning: Bool
     @Binding var isBusy: Bool
 
     var body: some View {
-        let running = activity.isRunning
-        let busy = activity.isRunning || activity.isStarting
+        let running = activity.isRunning || multiCopy.isRepairing
+        let busy = activity.isRunning || activity.isStarting || multiCopy.isRepairing || multiCopy.isStartingCopy
         Color.clear
             .frame(width: 0, height: 0)
             .onChange(of: running, initial: true) { _, newValue in

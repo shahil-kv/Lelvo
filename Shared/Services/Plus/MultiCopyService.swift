@@ -43,17 +43,149 @@ final class MultiCopyService: ObservableObject {
     }
     @Published private(set) var mirrorProgress: (done: Int, total: Int)?
     @Published private(set) var currentItemName: String?
+    /// Per copy lane: active file and live byte progress (2 parallel lanes for Telegram, 3 for Drive),
+    /// matching `BackupActivity.lanes` so Step 2 renders the exact same live progress UI as Step 1.
+    @Published private(set) var lanes: [String: BackupActivity.LaneProgress] = [:] {
+        didSet { updateTimeLeft() }
+    }
+    /// Per copy lane: estimated seconds remaining for the current file at recent upload speed.
+    @Published private(set) var secondsLeft: [String: Int] = [:]
+    /// Estimated seconds remaining for the whole active copy run (nil while warming up or idle).
+    @Published private(set) var overallSecondsLeft: Int?
+    /// Temporary notice while waiting on Telegram FLOOD_WAIT or rate limit; cleared when it ends.
+    @Published private(set) var notice: String?
+    @Published private(set) var failedInRun: Int = 0
+    @Published private(set) var videosWaitingForWiFi: Int = 0
+    @Published private(set) var isPausedByUser: Bool = false
+    @Published private(set) var isStartingCopy: Bool = false
     @Published var statusMessage: String?
     @Published var errorMessage: String?
 
     private nonisolated static let destPrefix = "multiCopy.secondary."
     private nonisolated static let lastAuditPrefix = "multiCopy.lastAuditAt."
+    private nonisolated static let pausedPrefix = "multiCopy.paused."
     private nonisolated static let repairingFlag = OSAllocatedUnfairLock(initialState: false)
     nonisolated static var isMirroringSnapshot: Bool { repairingFlag.withLock { $0 } }
 
-    private var repairTask: Task<Void, Never>?
+    private var cancelCurrentMirror: (() -> Void)?
     private var reloadGeneration: UInt64 = 0
     private var saveTask: Task<Void, Never>?
+    private var rates: [String: (name: String, rate: TransferRate)] = [:]
+    private var estimator: BackupTimeEstimator?
+    private var lastLanePublish: [String: CFAbsoluteTime] = [:]
+    private var landedSeq: Int = 0
+
+    /// Total items handled in the active copy run.
+    var runDone: Int { mirrorProgress?.done ?? 0 }
+    /// Total items scheduled in the active copy run.
+    var runTotal: Int { mirrorProgress?.total ?? 0 }
+    /// Remaining items in the active copy run.
+    var runRemaining: Int { max(0, runTotal - runDone) }
+
+    /// Coarse human-readable ETA for the whole copy run (matches `BackupActivity.overallTimeLeft`).
+    var overallTimeLeft: String? {
+        guard isRepairing, runTotal > 0, notice == nil, let seconds = overallSecondsLeft,
+              seconds <= BackupTimeEstimator.maxDisplaySeconds else { return nil }
+        return BackupTimeEstimator.format(seconds)
+    }
+
+    /// Compact ETA for tight rows and Dynamic Island (matches `BackupActivity.shortOverallTimeLeft`).
+    var shortOverallTimeLeft: String? {
+        guard isRepairing, runTotal > 0, notice == nil, let seconds = overallSecondsLeft,
+              seconds <= BackupTimeEstimator.maxDisplaySeconds else { return nil }
+        return BackupTimeEstimator.formatShort(seconds)
+    }
+
+    var isLongRun: Bool {
+        isRepairing && runTotal > 0 && notice == nil && (overallSecondsLeft ?? 0) > BackupTimeEstimator.maxDisplaySeconds
+    }
+
+    var longRunLabel: String {
+        #if os(macOS)
+        return "Keep Lelvo open"
+        #else
+        return Prefs.autoBackup ? "Continues while charging" : "Keep Lelvo open"
+        #endif
+    }
+
+    var isEstimatingTime: Bool {
+        isRepairing && runTotal > 0 && runRemaining > 0 && notice == nil && overallSecondsLeft == nil
+    }
+
+    /// True when Step 2 is active, eligible, and not paused by the user (safe to auto-continue after Step 1).
+    var shouldAutoMirrorNow: Bool {
+        hasActiveSecondCopy && !isPausedByUser && !isAuditing && !isRepairing && !isConnecting
+            && AppEnvironment.shared.library.isEncrypted && AppEnvironment.shared.library.isUnlocked
+            && (secondaryDestination?.state == .active || secondaryDestination?.state == .syncing)
+    }
+
+    private func updateTimeLeft() {
+        let now = Date()
+        var left: [String: Int] = [:]
+        for (key, lane) in lanes where lane.total > 0 {
+            var entry = rates[key].flatMap { $0.name == lane.name ? $0 : nil } ?? (name: lane.name, rate: TransferRate())
+            entry.rate.record(lane.sent, at: now)
+            rates[key] = entry
+            left[key] = entry.rate.secondsLeft(total: lane.total)
+        }
+        rates = rates.filter { lanes[$0.key]?.total ?? 0 > 0 }
+        if left != secondsLeft { secondsLeft = left }
+        refreshOverallTimeLeft(at: now)
+    }
+
+    private func refreshOverallTimeLeft(at now: Date = Date()) {
+        guard isRepairing, runRemaining > 0 else {
+            if overallSecondsLeft != nil { overallSecondsLeft = nil }
+            return
+        }
+        let inFlight = secondsLeft.values.max() ?? 0
+        let next = estimator?.estimatedSecondsLeft(at: now, inFlightSecondsLeft: inFlight)
+        if next != overallSecondsLeft { overallSecondsLeft = next }
+    }
+
+    private func resetRunProgress() {
+        lanes = [:]
+        secondsLeft = [:]
+        rates = [:]
+        estimator = nil
+        overallSecondsLeft = nil
+        lastLanePublish = [:]
+        notice = nil
+        failedInRun = 0
+        videosWaitingForWiFi = 0
+        mirrorProgress = nil
+        currentItemName = nil
+    }
+
+    private func setPausedByUser(_ paused: Bool) {
+        isPausedByUser = paused
+        Prefs.defaults.set(paused, forKey: Self.pausedPrefix + currentPrimaryKey)
+    }
+
+    private func setStartingCopy(_ starting: Bool) {
+        isStartingCopy = starting
+    }
+
+    /// Network / power blocker for second-copy mirroring (mirrors `BackupEngine.blocker()`).
+    private func copyBlocker(for secondaryName: String) -> (message: String?, photosOnly: Bool) {
+        let net = NetworkStatus.shared
+        if !net.isOnline {
+            return ("No internet connection. Connect to copy to \(secondaryName).", false)
+        }
+        let allowance = NetworkRule.allowance(
+            wifiOnly: Prefs.wifiOnly,
+            photosOnMobile: Prefs.photosOnMobile,
+            expensive: net.isExpensive,
+            lowDataMode: net.isLowDataMode
+        )
+        if allowance == .nothing {
+            return ("Waiting for Wi-Fi to copy to \(secondaryName).", false)
+        }
+        if Prefs.chargingOnly && !Device.isCharging {
+            return ("Connect power to copy to \(secondaryName).", false)
+        }
+        return (nil, allowance == .photosOnly)
+    }
 
     private var currentPrimaryKey: String {
         AppEnvironment.shared.library.location?.key ?? "default"
@@ -216,8 +348,8 @@ final class MultiCopyService: ObservableObject {
     }
 
     func reloadForCurrentLibrary() {
-        repairTask?.cancel()
-        repairTask = nil
+        cancelCurrentMirror?()
+        cancelCurrentMirror = nil
         isRepairing = false
         reloadGeneration &+= 1
         let gen = reloadGeneration
@@ -231,8 +363,9 @@ final class MultiCopyService: ObservableObject {
         confirmedPartsByItem = [:]
         verifiedSecondaryItemCount = 0
         lastAuditReport = nil
-        mirrorProgress = nil
-        currentItemName = nil
+        isPausedByUser = Prefs.defaults.bool(forKey: Self.pausedPrefix + key)
+        isStartingCopy = false
+        resetRunProgress()
         statusMessage = nil
         errorMessage = nil
 
@@ -260,8 +393,8 @@ final class MultiCopyService: ObservableObject {
     /// Stops any in-flight mirroring and wipes all local multi-copy ledger files and in-memory state.
     /// Called during sign-out / reset (`AppEnvironment.resetEverything`) so nothing leaks across accounts.
     func resetAllLocalData() {
-        repairTask?.cancel()
-        repairTask = nil
+        cancelCurrentMirror?()
+        cancelCurrentMirror = nil
         saveTask?.cancel()
         saveTask = nil
         isRepairing = false
@@ -272,8 +405,9 @@ final class MultiCopyService: ObservableObject {
         confirmedPartsByItem = [:]
         verifiedSecondaryItemCount = 0
         lastAuditReport = nil
-        mirrorProgress = nil
-        currentItemName = nil
+        isPausedByUser = false
+        isStartingCopy = false
+        resetRunProgress()
         statusMessage = nil
         errorMessage = nil
         #if os(iOS)
@@ -363,12 +497,8 @@ final class MultiCopyService: ObservableObject {
             AppLog.shared.log("MultiCopy: \(resumed ? "resumed" : "created and attached") Google Drive second copy")
 
             if startMirroring {
-                Task { @MainActor in
-                    await self.runIntegrityAudit()
-                    if let report = self.lastAuditReport, !report.repairActions.isEmpty {
-                        await self.repairMissingParts()
-                    }
-                }
+                setPausedByUser(false)
+                ContinuedBackup.startSecondCopy(userStarted: true)
             }
         } catch GoogleOAuth.SignInError.cancelled {
             // Quietly cancel without showing an error banner.
@@ -446,12 +576,8 @@ final class MultiCopyService: ObservableObject {
             AppLog.shared.log("MultiCopy: \(resumed ? "resumed" : "created and attached") Telegram second copy")
 
             if startMirroring {
-                Task { @MainActor in
-                    await self.runIntegrityAudit()
-                    if let report = self.lastAuditReport, !report.repairActions.isEmpty {
-                        await self.repairMissingParts()
-                    }
-                }
+                setPausedByUser(false)
+                ContinuedBackup.startSecondCopy(userStarted: true)
             }
         } catch {
             errorMessage = (error as? LocalizedError)?.errorDescription ?? "Couldn't connect Telegram. Sign in to Telegram and try again."
@@ -673,14 +799,15 @@ final class MultiCopyService: ObservableObject {
 
     /// Disconnects the second-copy pairing without deleting any files from either cloud.
     func disconnectSecondary() {
-        repairTask?.cancel()
-        repairTask = nil
+        cancelCurrentMirror?()
+        cancelCurrentMirror = nil
         saveTask?.cancel()
         saveTask = nil
         isRepairing = false
         let key = currentPrimaryKey
         Prefs.defaults.removeObject(forKey: Self.destPrefix + key)
         Prefs.defaults.removeObject(forKey: Self.lastAuditPrefix + key)
+        Prefs.defaults.removeObject(forKey: Self.pausedPrefix + key)
         let url = Self.ledgerURL(for: key)
         Task.detached(priority: .utility) {
             try? FileManager.default.removeItem(at: url)
@@ -689,21 +816,28 @@ final class MultiCopyService: ObservableObject {
         confirmedPartsByItem = [:]
         verifiedSecondaryItemCount = 0
         lastAuditReport = nil
-        mirrorProgress = nil
+        isPausedByUser = false
+        isStartingCopy = false
+        resetRunProgress()
         statusMessage = "Second copy disconnected. Existing files in both clouds were not deleted."
         errorMessage = nil
     }
 
-    func stopMirroring() {
-        repairTask?.cancel()
-        repairTask = nil
+    func stopMirroring(userInitiated: Bool = true) {
+        if userInitiated {
+            setPausedByUser(true)
+        }
+        cancelCurrentMirror?()
+        cancelCurrentMirror = nil
         isRepairing = false
-        mirrorProgress = nil
-        currentItemName = nil
+        isStartingCopy = false
+        resetRunProgress()
         #if os(iOS)
         IdleTimerHold.set("multicopy", false)
         #endif
-        statusMessage = "Copying paused."
+        if userInitiated {
+            statusMessage = "Copying paused."
+        }
     }
 
     /// Runs a real verification pass against the secondary `StorageProvider` via `describeAll(...)`
@@ -804,229 +938,469 @@ final class MultiCopyService: ObservableObject {
         }
     }
 
-    /// Automatically audits and mirrors newly backed-up items in the background right after a primary backup finishes.
+    /// Automatically audits and mirrors newly backed-up items right after a primary backup finishes.
+    /// Respects user pause; runs inside `ContinuedBackup` so iOS 26 gets Live Activity & background continuity.
     func triggerAutoMirrorIfNeeded() {
-        guard hasActiveSecondCopy, !isAuditing, !isRepairing, !isConnecting else { return }
-        guard AppEnvironment.shared.library.isEncrypted, AppEnvironment.shared.library.isUnlocked else { return }
-        guard secondaryDestination?.state == .active || secondaryDestination?.state == .syncing else { return }
-        Task { @MainActor in
-            await self.runIntegrityAudit()
-            if let report = self.lastAuditReport, !report.repairActions.isEmpty {
-                await self.repairMissingParts()
-            }
-        }
+        guard shouldAutoMirrorNow else { return }
+        ContinuedBackup.startSecondCopy(userStarted: false)
     }
 
-    /// Runs an audit if needed and immediately copies any missing encrypted parts to the secondary cloud.
-    /// Always responsive: if an audit is already in flight, waits briefly for it to finish instead of ignoring the tap.
-    func startMirroringNow() async {
-        guard !isRepairing else { return }
+    /// Runs an audit and mirrors missing parts inside the caller's existing background/continued task.
+    /// Returns how many items were copied and whether more remain (e.g. interrupted by iOS expiration).
+    @discardableResult
+    func runMirrorSession(
+        userStarted: Bool,
+        isCancelled callerCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async -> (copied: Int, remaining: Int, failed: Int, error: String?) {
+        if userStarted {
+            setPausedByUser(false)
+        } else if isPausedByUser {
+            return (0, 0, 0, nil)
+        }
+        guard !isRepairing else { return (0, runRemaining, failedInRun, nil) }
+        setStartingCopy(true)
         if isAuditing {
             for _ in 0..<40 where isAuditing {
+                if callerCancelled() {
+                    setStartingCopy(false)
+                    return (0, 0, 0, nil)
+                }
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
         }
         await runIntegrityAudit()
-        if let report = lastAuditReport, !report.repairActions.isEmpty {
-            await repairMissingParts()
+        if callerCancelled() {
+            setStartingCopy(false)
+            return (0, lastAuditReport?.repairActions.count ?? 0, 0, nil)
         }
+        guard let report = lastAuditReport, !report.repairActions.isEmpty else {
+            setStartingCopy(false)
+            return (0, 0, 0, errorMessage)
+        }
+        let result = await repairMissingParts(userStarted: userStarted, isCancelled: callerCancelled)
+        setStartingCopy(false)
+        return result
+    }
+
+    /// Runs an audit if needed and immediately copies any missing encrypted parts to the secondary cloud.
+    /// Routes through `ContinuedBackup.startSecondCopy` so Step 2 gets the exact same iOS 26 Dynamic Island /
+    /// Lock Screen Live Activity and background execution as Step 1.
+    func startMirroringNow() async {
+        setPausedByUser(false)
+        ContinuedBackup.startSecondCopy(userStarted: true)
     }
 
     /// Transfers encrypted CGFE parts from the healthy primary `StorageProvider` to the secondary `StorageProvider`,
-    /// confirming every part via `StorageConfirmation.confirms(...)` before updating the ledger (AGENTS.md Rule 1).
-    func repairMissingParts() async {
+    /// using parallel lanes (2 for Telegram per AGENTS.md Rule 3, 3 for Google Drive), live byte progress,
+    /// `BackupTimeEstimator` ETA, and `StorageConfirmation.confirms(...)` before recording each part (Rule 1).
+    @discardableResult
+    func repairMissingParts(
+        userStarted: Bool = true,
+        isCancelled callerCancelled: @escaping @Sendable () -> Bool = { false }
+    ) async -> (copied: Int, remaining: Int, failed: Int, error: String?) {
         guard PlusStore.shared.isPlus else {
             errorMessage = "Lelvo Plus is required to mirror and repair copies."
-            return
+            return (0, 0, 0, errorMessage)
         }
-        guard let secondary = secondaryDestination else { return }
-        guard let report = lastAuditReport, !report.repairActions.isEmpty else { return }
-        guard !isRepairing, !isAuditing else { return }
+        guard let secondary = secondaryDestination else { return (0, 0, 0, nil) }
+        guard let report = lastAuditReport, !report.repairActions.isEmpty else { return (0, 0, 0, nil) }
+        guard !isRepairing, !isAuditing else { return (0, runRemaining, failedInRun, nil) }
 
         let secondaryName = secondary.displayName
         guard let library = AppEnvironment.shared.library else {
             errorMessage = "Primary storage is not connected."
-            return
+            return (0, 0, 0, errorMessage)
         }
         guard library.isEncrypted else {
             errorMessage = "Second-copy backups are always end-to-end encrypted."
-            return
+            return (0, 0, 0, errorMessage)
         }
         guard library.isUnlocked, let captionKey = library.keys?.captionKey else {
             errorMessage = "Unlock your library before copying to \(secondaryName)."
-            return
+            return (0, 0, 0, errorMessage)
         }
         guard let primaryProvider = AppEnvironment.shared.storage else {
             errorMessage = "Primary storage is not connected."
-            return
+            return (0, 0, 0, errorMessage)
         }
         guard let secondaryProvider = Self.resolveProvider(for: secondary.location, env: AppEnvironment.shared) else {
             updateSecondaryState(.needsReconnect)
             errorMessage = "Reconnect \(secondaryName) before copying."
-            return
+            return (0, 0, 0, errorMessage)
         }
 
-        let actions = report.repairActions.filter { $0.targetDestinationKey == secondary.id }
-        guard !actions.isEmpty else { return }
+        let block = copyBlocker(for: secondaryName)
+        if let blockerMsg = block.message {
+            if userStarted { errorMessage = blockerMsg }
+            statusMessage = blockerMsg
+            return (0, report.repairActions.count, 0, blockerMsg)
+        }
 
-        isRepairing = true
-        errorMessage = nil
-        statusMessage = nil
+        let allActions = report.repairActions.filter { $0.targetDestinationKey == secondary.id }
+        guard !allActions.isEmpty else { return (0, 0, 0, nil) }
 
-        let total = actions.count
-        mirrorProgress = (0, total)
         let primaryKey = currentPrimaryKey
         let store = AppEnvironment.shared.store
         let staging = AppEnvironment.shared.stagingDirectory
         let deviceSrc = Device.isMac ? "mac" : "ios"
         let destKind = secondary.location.kind
         let includeSmoothPreview = Prefs.streamingCopies(for: destKind)
+        let photosOnly = block.photosOnly
 
-        let task = Task { @MainActor in
+        // Pre-compute estimator stats & Wi-Fi video deferral off the main thread (AGENTS.md Rule 5).
+        let prep: (actions: [CopyRepairAction], deferredVideos: Int, photos: Int, videos: Int, videoSeconds: Double) = await Task.detached(priority: .utility) {
+            var eligible: [CopyRepairAction] = []
+            eligible.reserveCapacity(allActions.count)
+            var deferred = 0
+            var photos = 0
+            var videos = 0
+            var videoSeconds = 0.0
+            for action in allActions {
+                guard let item = try? store.item(id: action.itemId),
+                      MultiCopyPlan.canMirrorItem(item, libraryEncrypted: true, destinationKind: destKind) else {
+                    continue
+                }
+                if photosOnly && item.kind == .video {
+                    deferred += 1
+                    continue
+                }
+                eligible.append(action)
+                if item.kind == .video {
+                    videos += 1
+                    videoSeconds += max(item.duration ?? BackupTimeEstimator.fallbackVideoDuration, 1)
+                } else {
+                    photos += 1
+                }
+            }
+            return (eligible, deferred, photos, videos, videoSeconds)
+        }.value
+
+        if prep.actions.isEmpty {
+            videosWaitingForWiFi = prep.deferredVideos
+            if prep.deferredVideos > 0 {
+                statusMessage = "\(prep.deferredVideos) \(prep.deferredVideos == 1 ? "video" : "videos") waiting for Wi-Fi."
+            }
+            return (0, prep.deferredVideos, 0, nil)
+        }
+
+        isRepairing = true
+        isStartingCopy = false
+        errorMessage = nil
+        statusMessage = nil
+        notice = nil
+        failedInRun = 0
+        videosWaitingForWiFi = prep.deferredVideos
+        lanes = [:]
+        secondsLeft = [:]
+        rates = [:]
+        lastLanePublish = [:]
+
+        let total = prep.actions.count
+        mirrorProgress = (0, total)
+        estimator = BackupTimeEstimator(photos: prep.photos, videos: prep.videos, videoSeconds: prep.videoSeconds)
+        overallSecondsLeft = nil
+
+        let workQueue = MirrorWorkQueue(actions: prep.actions)
+        let floodGate = MirrorFloodGate()
+        // AGENTS.md Rule 3: at most 2 parallel uploads to Telegram; 3 parallel lanes to Google Drive.
+        let laneCount = min(total, destKind == .telegram ? 2 : 3)
+        let confirmedSnapshot = self.confirmedPartsByItem
+        let manualCancel = OSAllocatedUnfairLock(initialState: false)
+
+        let task = Task { @MainActor () -> (copied: Int, remaining: Int, failed: Int, error: String?) in
             var stoppedForError = false
+            var fatalError: String?
             var completed = 0
+            var failed = 0
+
             #if os(iOS)
             let keepAwake = Prefs.defaults.bool(forKey: Prefs.Key.keepAwakeDuringBackup)
             if keepAwake { IdleTimerHold.set("multicopy", true) }
             #else
-            let activity = ProcessInfo.processInfo.beginActivity(
+            let macActivity = ProcessInfo.processInfo.beginActivity(
                 options: [.userInitiated, .idleSystemSleepDisabled],
                 reason: "Copying second backup"
             )
             #endif
             defer {
+                self.cancelCurrentMirror = nil
                 self.isRepairing = false
+                self.isStartingCopy = false
+                self.lanes = [:]
+                self.secondsLeft = [:]
+                self.rates = [:]
+                self.estimator = nil
+                self.overallSecondsLeft = nil
+                self.lastLanePublish = [:]
+                self.notice = nil
                 self.mirrorProgress = nil
                 self.currentItemName = nil
                 #if os(iOS)
                 IdleTimerHold.set("multicopy", false)
                 #else
-                ProcessInfo.processInfo.endActivity(activity)
+                ProcessInfo.processInfo.endActivity(macActivity)
                 #endif
             }
-            for action in actions {
-                if Task.isCancelled { break }
-                guard let item = await Task.detached(priority: .utility, operation: { try? store.item(id: action.itemId) }).value else {
-                    continue
-                }
-                self.currentItemName = item.filename
-                // D-010: never copy unencrypted bytes or plaintext captions onto Drive/S3.
-                guard MultiCopyPlan.canMirrorItem(item, libraryEncrypted: true, destinationKind: destKind) else {
-                    continue
-                }
-                let mirrorPlans = MultiCopyPlan.mirrorParts(for: item, src: deviceSrc, includeSmoothPreview: includeSmoothPreview)
-                guard !mirrorPlans.isEmpty else { continue }
 
-                var itemConfirmed = self.confirmedPartsByItem[item.id] ?? []
-                let wasCompleteBefore = Self.isItemCompleteInLedger(itemConfirmed, expectedPlans: mirrorPlans)
-                var itemFailed = false
+            let stateLock = OSAllocatedUnfairLock(initialState: (stopped: false, error: nil as String?))
+            let shouldStop: @Sendable () -> Bool = {
+                Task.isCancelled || callerCancelled() || manualCancel.withLock { $0 } || stateLock.withLock { $0.stopped }
+            }
 
-                for idx in action.missingPartIndices {
-                    if Task.isCancelled { break }
-                    guard idx < mirrorPlans.count else { continue }
-                    let plan = mirrorPlans[idx]
-                    let part = plan.file
-                    let tempURL = staging.appendingPathComponent("mc-\(UUID().uuidString).cgfe")
-                    defer { try? FileManager.default.removeItem(at: tempURL) }
+            await withTaskGroup(of: Void.self) { group in
+                for laneIndex in 0..<laneCount {
+                    let laneKey = "mc-\(laneIndex)"
+                    group.addTask { [weak self] in
+                        while !shouldStop() {
+                            await floodGate.waitIfNeeded(isCancelled: shouldStop)
+                            if shouldStop() { break }
+                            guard let action = await workQueue.next() else { break }
 
-                    do {
-                        try await primaryProvider.download(part.ref, to: tempURL) { _ in }
-                        let (byteSize, sha256) = try await Task.detached(priority: .utility) {
-                            try Self.fileSizeAndSHA256(at: tempURL)
-                        }.value
-                        guard byteSize == part.size else {
-                            throw StorageError.integrityMismatch
+                            guard let item = await Task.detached(priority: .utility, operation: {
+                                try? store.item(id: action.itemId)
+                            }).value else { continue }
+                            guard MultiCopyPlan.canMirrorItem(item, libraryEncrypted: true, destinationKind: destKind) else {
+                                continue
+                            }
+                            let mirrorPlans = MultiCopyPlan.mirrorParts(
+                                for: item,
+                                src: deviceSrc,
+                                includeSmoothPreview: includeSmoothPreview
+                            )
+                            guard !mirrorPlans.isEmpty else { continue }
+
+                            await MainActor.run {
+                                guard let self else { return }
+                                self.currentItemName = item.filename
+                                self.lanes[laneKey] = BackupActivity.LaneProgress(
+                                    name: item.filename,
+                                    sent: 0,
+                                    total: 0,
+                                    stage: "downloading"
+                                )
+                            }
+
+                            var itemConfirmed = await MainActor.run {
+                                self?.confirmedPartsByItem[item.id] ?? confirmedSnapshot[item.id] ?? []
+                            }
+                            let wasCompleteBefore = Self.isItemCompleteInLedger(itemConfirmed, expectedPlans: mirrorPlans)
+                            var itemFailed = false
+
+                            for idx in action.missingPartIndices {
+                                if shouldStop() { break }
+                                await floodGate.waitIfNeeded(isCancelled: shouldStop)
+                                if shouldStop() { break }
+                                guard idx < mirrorPlans.count else { continue }
+                                let plan = mirrorPlans[idx]
+                                let part = plan.file
+                                let tempURL = staging.appendingPathComponent("mc-\(UUID().uuidString).cgfe")
+                                defer { try? FileManager.default.removeItem(at: tempURL) }
+
+                                do {
+                                    // Phase 1: Download encrypted CGFE blob from primary cloud.
+                                    try await primaryProvider.download(part.ref, to: tempURL) { _ in }
+                                    if shouldStop() { break }
+
+                                    let (byteSize, sha256) = try await Task.detached(priority: .utility) {
+                                        try Self.fileSizeAndSHA256(at: tempURL)
+                                    }.value
+                                    guard byteSize == part.size else {
+                                        throw StorageError.integrityMismatch
+                                    }
+                                    // Standard Format-1 encrypted caption + opaque name so Copy 2 restores natively.
+                                    let encodedCaption = try CaptionCodec.encode(plan.meta, captionKey: captionKey)
+                                    guard encodedCaption.hasPrefix(CaptionCodec.encryptedPrefix) else {
+                                        throw StorageError.integrityMismatch
+                                    }
+                                    let opaqueName = KeptPart.opaqueName()
+                                    let outgoing = OutgoingObject(
+                                        name: opaqueName,
+                                        file: tempURL,
+                                        size: byteSize,
+                                        meta: .caption(encodedCaption),
+                                        sha256: sha256
+                                    )
+
+                                    // Phase 2: Upload to secondary cloud with live byte progress (throttled to 200ms).
+                                    await MainActor.run {
+                                        guard let self else { return }
+                                        self.lastLanePublish[laneKey] = CFAbsoluteTimeGetCurrent()
+                                        self.lanes[laneKey] = BackupActivity.LaneProgress(
+                                            name: item.filename,
+                                            sent: 0,
+                                            total: byteSize,
+                                            stage: "uploading",
+                                            itemBytes: byteSize
+                                        )
+                                    }
+                                    let stored = try await secondaryProvider.put(outgoing) { sent in
+                                        Task { @MainActor [weak self] in
+                                            guard let self, self.isRepairing else { return }
+                                            let now = CFAbsoluteTimeGetCurrent()
+                                            let last = self.lastLanePublish[laneKey] ?? 0
+                                            guard sent >= byteSize || now - last >= 0.2 else { return }
+                                            self.lastLanePublish[laneKey] = now
+                                            self.lanes[laneKey] = BackupActivity.LaneProgress(
+                                                name: item.filename,
+                                                sent: min(sent, byteSize),
+                                                total: byteSize,
+                                                stage: "uploading",
+                                                itemBytes: byteSize
+                                            )
+                                        }
+                                    }
+                                    guard StorageConfirmation.confirms(
+                                        stored,
+                                        sent: outgoing,
+                                        requireChecksum: secondaryProvider.limits.requiresChecksum
+                                    ) else {
+                                        throw StorageError.integrityMismatch
+                                    }
+                                    itemConfirmed.removeAll { $0.partIndex == idx }
+                                    itemConfirmed.append(ConfirmedSecondaryPart(
+                                        partIndex: idx,
+                                        ref: stored.ref,
+                                        size: stored.size,
+                                        sha256: stored.sha256 ?? sha256,
+                                        role: plan.role.rawValue
+                                    ))
+                                    await MainActor.run {
+                                        guard let self else { return }
+                                        if self.secondaryDestination?.state != .active {
+                                            self.updateSecondaryState(.active)
+                                        }
+                                        if self.notice != nil { self.notice = nil }
+                                    }
+                                    // AGENTS.md Rule 3: gentle pacing between Telegram uploads to prevent FLOOD_WAIT.
+                                    if destKind == .telegram && !shouldStop() {
+                                        try? await Task.sleep(nanoseconds: 350_000_000)
+                                    }
+                                } catch StorageError.authExpired, StorageError.authRevoked {
+                                    let msg = "\(secondaryName) access expired. Reconnect to continue copying."
+                                    stateLock.withLock { $0.stopped = true; $0.error = msg }
+                                    await MainActor.run {
+                                        self?.updateSecondaryState(.needsReconnect)
+                                        self?.errorMessage = msg
+                                    }
+                                    itemFailed = true
+                                    break
+                                } catch StorageError.quotaExceeded {
+                                    let msg = "\(secondaryName) is full. Free up space there to continue copying."
+                                    stateLock.withLock { $0.stopped = true; $0.error = msg }
+                                    await MainActor.run {
+                                        self?.updateSecondaryState(.quotaFull)
+                                        self?.errorMessage = msg
+                                    }
+                                    itemFailed = true
+                                    break
+                                } catch StorageError.rateLimited(let retryAfter) {
+                                    // AGENTS.md Rule 3: honour Telegram FLOOD_WAIT / Retry-After exactly — never retry early.
+                                    await MainActor.run { self?.updateSecondaryState(.rateLimited) }
+                                    if retryAfter > 60 {
+                                        let msg = "Paused while waiting for \(secondaryName) rate limit (\(retryAfter) s). Try again shortly."
+                                        stateLock.withLock { $0.stopped = true; $0.error = msg }
+                                        await MainActor.run { self?.statusMessage = msg }
+                                        itemFailed = true
+                                        break
+                                    }
+                                    let wait = StorageRetry.delay(
+                                        for: .rateLimited(retryAfterSeconds: retryAfter),
+                                        attempt: 1,
+                                        jitter: 0.25
+                                    ) ?? Double(max(retryAfter, 2))
+                                    let waitSec = Int(ceil(wait))
+                                    await floodGate.hold(for: wait)
+                                    await MainActor.run {
+                                        self?.notice = "Waiting for \(secondaryName) (\(waitSec) s)…"
+                                    }
+                                    await floodGate.waitIfNeeded(isCancelled: shouldStop)
+                                    await MainActor.run {
+                                        self?.notice = nil
+                                    }
+                                    itemFailed = true
+                                    break
+                                } catch let err as StorageError where err.isRetryable {
+                                    if let wait = StorageRetry.delay(for: err, attempt: 1, jitter: 0.25) {
+                                        try? await Task.sleep(for: .seconds(wait))
+                                    }
+                                    itemFailed = true
+                                    break
+                                } catch {
+                                    if error is CancellationError || shouldStop() { break }
+                                    AppLog.shared.warn("MultiCopy: part mirror failed (\(error.localizedDescription))")
+                                    itemFailed = true
+                                    break
+                                }
+                            }
+
+                            let finalConfirmed = itemConfirmed
+                            let didFail = itemFailed
+                            await MainActor.run {
+                                guard let self else { return }
+                                self.lanes[laneKey] = nil
+                                if !finalConfirmed.isEmpty {
+                                    self.confirmedPartsByItem[item.id] = finalConfirmed
+                                    self.scheduleSaveLedger(self.confirmedPartsByItem, for: primaryKey)
+                                    if !wasCompleteBefore && Self.isItemCompleteInLedger(finalConfirmed, expectedPlans: mirrorPlans) {
+                                        self.verifiedSecondaryItemCount += 1
+                                    }
+                                }
+                                if didFail {
+                                    if !shouldStop() {
+                                        failed += 1
+                                        self.failedInRun = failed
+                                    }
+                                } else if !shouldStop() {
+                                    completed += 1
+                                    self.mirrorProgress = (completed, total)
+                                    self.estimator?.recordCompletion(
+                                        isVideo: item.kind == .video,
+                                        videoDuration: item.duration,
+                                        uploaded: true
+                                    )
+                                    self.refreshOverallTimeLeft()
+                                    if let lid = item.localIdentifier {
+                                        self.landedSeq &+= 1
+                                        BackupActivity.shared.landed = BackupActivity.Landed(
+                                            localIdentifier: lid,
+                                            sequence: self.landedSeq
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        // Standard Format-1 encrypted caption + opaque name so Copy 2 restores natively.
-                        let encodedCaption = try CaptionCodec.encode(plan.meta, captionKey: captionKey)
-                        guard encodedCaption.hasPrefix(CaptionCodec.encryptedPrefix) else {
-                            throw StorageError.integrityMismatch
+                        await MainActor.run {
+                            self?.lanes[laneKey] = nil
                         }
-                        let opaqueName = KeptPart.opaqueName()
-                        let outgoing = OutgoingObject(
-                            name: opaqueName,
-                            file: tempURL,
-                            size: byteSize,
-                            meta: .caption(encodedCaption),
-                            sha256: sha256
-                        )
-                        let stored = try await secondaryProvider.put(outgoing) { _ in }
-                        guard StorageConfirmation.confirms(stored, sent: outgoing, requireChecksum: secondaryProvider.limits.requiresChecksum) else {
-                            throw StorageError.integrityMismatch
-                        }
-                        itemConfirmed.removeAll { $0.partIndex == idx }
-                        itemConfirmed.append(ConfirmedSecondaryPart(
-                            partIndex: idx,
-                            ref: stored.ref,
-                            size: stored.size,
-                            sha256: stored.sha256 ?? sha256,
-                            role: plan.role.rawValue
-                        ))
-                        if self.secondaryDestination?.state != .active {
-                            self.updateSecondaryState(.active)
-                        }
-                    } catch StorageError.authExpired, StorageError.authRevoked {
-                        self.updateSecondaryState(.needsReconnect)
-                        self.errorMessage = "\(secondaryName) access expired. Reconnect to continue copying."
-                        stoppedForError = true
-                        return
-                    } catch StorageError.quotaExceeded {
-                        self.updateSecondaryState(.quotaFull)
-                        self.errorMessage = "\(secondaryName) is full. Free up space there to continue copying."
-                        stoppedForError = true
-                        return
-                    } catch StorageError.rateLimited(let retryAfter) {
-                        // AGENTS.md Rule 3: honour Telegram FLOOD_WAIT / Retry-After exactly — never retry early.
-                        self.updateSecondaryState(.rateLimited)
-                        if retryAfter > 60 {
-                            self.statusMessage = "Paused while waiting for rate limit (\(retryAfter) s). Try again shortly."
-                            stoppedForError = true
-                            return
-                        }
-                        let wait = StorageRetry.delay(for: .rateLimited(retryAfterSeconds: retryAfter), attempt: 1, jitter: 0.25)
-                            ?? Double(max(retryAfter, 2))
-                        try? await Task.sleep(for: .seconds(wait))
-                        itemFailed = true
-                        break
-                    } catch let err as StorageError where err.isRetryable {
-                        if let wait = StorageRetry.delay(for: err, attempt: 1, jitter: 0.25) {
-                            try? await Task.sleep(for: .seconds(wait))
-                        }
-                        itemFailed = true
-                        break
-                    } catch {
-                        if error is CancellationError || Task.isCancelled { return }
-                        AppLog.shared.warn("MultiCopy: part mirror failed (\(error.localizedDescription))")
-                        itemFailed = true
-                        break
                     }
-                }
-
-                if !itemConfirmed.isEmpty {
-                    self.confirmedPartsByItem[item.id] = itemConfirmed
-                    self.scheduleSaveLedger(self.confirmedPartsByItem, for: primaryKey)
-                    if !wasCompleteBefore && Self.isItemCompleteInLedger(itemConfirmed, expectedPlans: mirrorPlans) {
-                        self.verifiedSecondaryItemCount += 1
-                    }
-                }
-                if !itemFailed && !Task.isCancelled {
-                    completed += 1
-                    self.mirrorProgress = (completed, total)
                 }
             }
 
-            // Never run a post-audit or clobber "Mirroring paused." when the user paused or an error stopped the run.
-            guard !Task.isCancelled, !stoppedForError else { return }
+            let stopState = stateLock.withLock { $0 }
+            stoppedForError = stopState.stopped
+            fatalError = stopState.error
+
+            let remaining = max(0, total - completed) + prep.deferredVideos
+
+            // Never run a post-audit or clobber pause/error messages when stopped early.
+            guard !Task.isCancelled, !callerCancelled(), !manualCancel.withLock({ $0 }), !stoppedForError else {
+                return (completed, remaining, failed, fatalError)
+            }
             self.isRepairing = false
+            self.lanes = [:]
             self.mirrorProgress = nil
             await self.runIntegrityAudit()
             if completed > 0 {
                 Haptics.success()
                 self.statusMessage = "Verified and copied \(completed.formatted()) \(completed == 1 ? "item" : "items") to \(secondaryName)."
             }
+            return (completed, remaining, failed, nil)
         }
-        repairTask = task
-        await task.value
+        cancelCurrentMirror = {
+            manualCancel.withLock { $0 = true }
+            task.cancel()
+        }
+        return await task.value
     }
 
     var lastCheckedDate: Date? {
@@ -1255,6 +1629,42 @@ final class MultiCopyService: ObservableObject {
         let files = (try? fm.contentsOfDirectory(at: AppPaths.support, includingPropertiesForKeys: nil)) ?? []
         for url in files where url.lastPathComponent.hasPrefix("multicopy-ledger-") {
             try? fm.removeItem(at: url)
+        }
+    }
+}
+
+/// Thread-safe work queue handing out copy actions to parallel mirror lanes.
+private actor MirrorWorkQueue {
+    private let actions: [CopyRepairAction]
+    private var index = 0
+
+    init(actions: [CopyRepairAction]) {
+        self.actions = actions
+    }
+
+    func next() -> CopyRepairAction? {
+        guard index < actions.count else { return nil }
+        let action = actions[index]
+        index += 1
+        return action
+    }
+}
+
+/// Shared FLOOD_WAIT / rate-limit gate across parallel mirror lanes (AGENTS.md Rule 3).
+private actor MirrorFloodGate {
+    private var holdUntil: Date = .distantPast
+
+    func hold(for seconds: Double) {
+        let target = Date().addingTimeInterval(seconds)
+        if target > holdUntil { holdUntil = target }
+    }
+
+    func waitIfNeeded(isCancelled: @Sendable () -> Bool) async {
+        while !isCancelled() {
+            let remaining = holdUntil.timeIntervalSinceNow
+            guard remaining > 0 else { return }
+            let slice = min(remaining, 0.5)
+            try? await Task.sleep(for: .seconds(slice))
         }
     }
 }
