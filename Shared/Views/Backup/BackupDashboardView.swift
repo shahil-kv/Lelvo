@@ -697,7 +697,8 @@ struct BackupDashboardView: View {
             ? (activity.total > 0 ? activity.remaining : (stats.pending > 0 ? stats.pending : stats.notQueued))
             : (stats.pending > 0 ? stats.pending : stats.notQueued)
         let state = headerState
-        let secondCopyActive = !primaryNeedsWork && PlusStore.offered && PlusReleaseFlags.multiCopy && multiCopy.hasActiveSecondCopy
+        let hasTwoClouds = PlusStore.offered && PlusReleaseFlags.multiCopy && multiCopy.hasActiveSecondCopy
+        let secondCopyActive = !primaryNeedsWork && hasTwoClouds
         let secondCopyCopying = secondCopyActive && multiCopy.isRepairing
         let secondCopyPending = secondCopyActive && !multiCopy.isRepairing && secondCopyRemaining > 0 && multiCopy.secondaryDestination?.state == .active
         let bothSynced = state == .complete && secondCopyActive && secondCopyRemaining == 0
@@ -742,14 +743,14 @@ struct BackupDashboardView: View {
             }
         }
         let subtitle: String = if secondCopyCopying {
-            multiCopy.currentItemName.map { "Copying \($0) to \(multiCopy.secondaryProviderName)" }
-                ?? "Copying to \(multiCopy.secondaryProviderName)"
+            multiCopy.currentItemName.map { "Step 2 of 2 · Copying \($0) to \(multiCopy.secondaryProviderName)" }
+                ?? "Step 2 of 2 · Copying to \(multiCopy.secondaryProviderName)"
         } else if secondCopyPending {
-            "\(StorageWords.current.name) is up to date. Copy remaining items to \(multiCopy.secondaryProviderName)."
+            "\(StorageWords.current.name) is backed up. Copy remaining items to \(multiCopy.secondaryProviderName)."
         } else if state == .complete && stats.loaded && stats.onDevice == 0 {
             "New photos and videos go to \(StorageWords.current.yourLibrary) as you add them."
         } else if bothSynced {
-            "Everything on this \(Device.name) is backed up to \(StorageWords.current.name) and \(multiCopy.secondaryProviderName)"
+            "Verified on \(StorageWords.current.name) and \(multiCopy.secondaryProviderName)"
         } else if state == .complete {
             stats.removedFromBackup > 0
                 ? "Everything else on this \(Device.name) is backed up. \(Self.removedLine(stats.removedFromBackup, device: Device.name))"
@@ -757,10 +758,14 @@ struct BackupDashboardView: View {
         } else if state == .stopped {
             activity.lastSummary?.error ?? ""
         } else if state == .notBackedUp {
-            "Back up now uploads them all, or select items in Photos."
+            hasTwoClouds
+                ? "Uploads to \(StorageWords.current.name) first, then copies encrypted files to \(multiCopy.secondaryProviderName)."
+                : "Back up now uploads them all, or select items in Photos."
+        } else if state == .running && hasTwoClouds {
+            "Step 1 of 2 · Uploading to \(StorageWords.current.name), then copying to \(multiCopy.secondaryProviderName)"
         } else {
-            (PlusStore.offered && PlusReleaseFlags.multiCopy && multiCopy.hasActiveSecondCopy)
-                ? "To \(StorageWords.current.name) and \(multiCopy.secondaryProviderName)"
+            hasTwoClouds
+                ? "Uploads to \(StorageWords.current.name), then copies to \(multiCopy.secondaryProviderName)"
                 : "To \(StorageWords.current.yourLibrary)"
         }
         return VStack(spacing: 8) {

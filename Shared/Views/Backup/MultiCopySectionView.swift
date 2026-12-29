@@ -509,9 +509,21 @@ struct AddSecondCopySheet: View {
                 }
 
                 Section("How two-copy backup works") {
-                    benefitRow("lock.fill", "Same recovery key", "Encrypted on this \(Device.name) before upload. One key unlocks either cloud.")
-                    benefitRow("checkmark.shield.fill", "Free Up Space waits for both", "Photos stay on this \(Device.name) until both clouds confirm every part.")
-                    benefitRow("arrow.triangle.2.circlepath", "Independent restore", "If one account becomes unavailable, restore your library from the other.")
+                    benefitRow(
+                        "1.circle",
+                        "Backs up to \(primaryName) first",
+                        "New photos upload to your primary cloud right away, never slowed down by the second cloud."
+                    )
+                    benefitRow(
+                        "2.circle",
+                        "Copies encrypted files to \(isTelegramTarget ? "Telegram" : "Google Drive")",
+                        "Each confirmed file is copied automatically using the same recovery key."
+                    )
+                    benefitRow(
+                        "checkmark.shield",
+                        "Free up space waits for both",
+                        "Photos stay on this \(Device.name) until both clouds confirm every part."
+                    )
                 }
 
                 if let err = multiCopy.errorMessage {
