@@ -30,8 +30,8 @@ final class SharedAlbumService: ObservableObject {
     @Published private(set) var albums: [CollaborativeAlbum] = []
     @Published var errorMessage: String?
 
-    private nonisolated static let keychainService = "app.lelvo.partner-x25519"
-    private nonisolated static let keychainAccount = "privateKey"
+    private nonisolated static let legacyKeychainService = "app.lelvo.partner-x25519"
+    private nonisolated static let legacyKeychainAccount = "privateKey"
     private let storageURL: URL
 
     private init() {
@@ -39,6 +39,9 @@ final class SharedAlbumService: ObservableObject {
             ?? FileManager.default.temporaryDirectory
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.storageURL = dir.appendingPathComponent("collaborative-albums.json")
+        if FileManager.default.fileExists(atPath: storageURL.path) {
+            Self.hardenStorageFile(at: storageURL)
+        }
         if let data = try? Data(contentsOf: storageURL),
            let decoded = try? JSONDecoder().decode([CollaborativeAlbum].self, from: data) {
             self.albums = decoded
@@ -130,6 +133,14 @@ final class SharedAlbumService: ObservableObject {
         persist()
     }
 
+    func reset() {
+        albums = []
+        errorMessage = nil
+        try? FileManager.default.removeItem(at: storageURL)
+        KeychainStore.set(nil as Data?, for: .partnerX25519PrivateKey)
+        Self.deleteLegacyKeychain()
+    }
+
     // MARK: - Keychain & Persistence
 
     private func loadMasterKeyOrFallback() -> Data {
@@ -142,35 +153,67 @@ final class SharedAlbumService: ObservableObject {
     }
 
     private func loadOrCreateKeyPair() -> SharedAlbumCrypto.PartnerKeyPair {
+        if let raw = KeychainStore.data(for: .partnerX25519PrivateKey),
+           let priv = try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: raw) {
+            return SharedAlbumCrypto.PartnerKeyPair(privateKey: priv)
+        }
+        // One-time migration from the legacy standalone Keychain service into `KeychainStore`.
+        if let legacyRaw = Self.readLegacyKeychain(),
+           let priv = try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: legacyRaw) {
+            if KeychainStore.set(legacyRaw, for: .partnerX25519PrivateKey) {
+                Self.deleteLegacyKeychain()
+            }
+            return SharedAlbumCrypto.PartnerKeyPair(privateKey: priv)
+        }
+        let fresh = SharedAlbumCrypto.PartnerKeyPair()
+        KeychainStore.set(fresh.privateKey.rawRepresentation, for: .partnerX25519PrivateKey)
+        Self.deleteLegacyKeychain()
+        return fresh
+    }
+
+    private nonisolated static func readLegacyKeychain() -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.keychainService,
-            kSecAttrAccount as String: Self.keychainAccount,
+            kSecAttrService as String: legacyKeychainService,
+            kSecAttrAccount as String: legacyKeychainAccount,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
         var result: AnyObject?
-        if SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-           let raw = result as? Data,
-           let priv = try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: raw) {
-            return SharedAlbumCrypto.PartnerKeyPair(privateKey: priv)
-        }
-        let fresh = SharedAlbumCrypto.PartnerKeyPair()
-        let attrs: [String: Any] = [
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
+        return result as? Data
+    }
+
+    private nonisolated static func deleteLegacyKeychain() {
+        let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.keychainService,
-            kSecAttrAccount as String: Self.keychainAccount,
-            kSecValueData as String: fresh.privateKey.rawRepresentation,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecAttrService as String: legacyKeychainService,
+            kSecAttrAccount as String: legacyKeychainAccount,
         ]
         SecItemDelete(query as CFDictionary)
-        SecItemAdd(attrs as CFDictionary, nil)
-        return fresh
     }
 
     private func persist() {
         if let data = try? JSONEncoder().encode(albums) {
+            #if os(iOS)
+            try? data.write(to: storageURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
             try? data.write(to: storageURL, options: .atomic)
+            #endif
+            Self.hardenStorageFile(at: storageURL)
         }
+    }
+
+    private nonisolated static func hardenStorageFile(at url: URL) {
+        var mutable = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? mutable.setResourceValues(values)
+        #if os(iOS)
+        try? FileManager.default.setAttributes(
+            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+            ofItemAtPath: url.path
+        )
+        #endif
     }
 }

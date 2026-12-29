@@ -11,6 +11,10 @@ enum KeychainStore {
         case lockedFolderIds
         /// Google Drive: the OAuth refresh token for `drive.file` (never logged, never synced).
         case googleRefreshToken
+        /// S3-compatible BYO cloud credentials (never logged, never synced).
+        case s3AccessKeyId, s3SecretAccessKey
+        /// Partner / Collaborative albums X25519 private key (never logged, never synced).
+        case partnerX25519PrivateKey
     }
 
     /// The Mac test app (`LelvoMacTestApp`) resets itself on every run. A Mac's keychain is shared between apps, so

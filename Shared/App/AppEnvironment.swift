@@ -393,6 +393,7 @@ final class AppEnvironment: @unchecked Sendable {
         search.reset()
         SemanticSearchService.shared.reset()
         await MainActor.run { ShareLinkService.shared.reset() }
+        await MainActor.run { SharedAlbumService.shared.reset() }
         await MainActor.run { S3ConnectionService.shared.clear() }
         await MainActor.run { PeopleStore.shared.reset() }
         await TrashSync.shared.sendBeforeLeaving()

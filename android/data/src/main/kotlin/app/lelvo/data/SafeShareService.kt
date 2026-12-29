@@ -4,65 +4,23 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.os.Build
 import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Safe Share privacy stripper on Android (zero extra dependencies — framework `ExifInterface`).
- * Mirrors Apple `SafeShareService.swift`: creates a temporary copy of an image with GPS coordinates,
- * timestamps, camera make/model, lens, and software tags removed while preserving display orientation.
- * Falls back to clean JPEG re-encoding when `ExifInterface.saveAttributes()` does not support a format (e.g. HEIC).
+ * Safe Share privacy stripper on Android (zero extra dependencies — framework `BitmapFactory` + `ExifInterface`).
+ * Mirrors Apple `SafeShareService.swift`: decodes pixels, bakes in EXIF display orientation, and re-encodes
+ * cleanly to a fresh file so GPS, EXIF, XMP, IPTC, COM comments, PNG text chunks, and embedded thumbnails
+ * are completely stripped.
  */
 object SafeShareService {
-    private val STRIPPED_TAGS = listOf(
-        ExifInterface.TAG_GPS_LATITUDE,
-        ExifInterface.TAG_GPS_LATITUDE_REF,
-        ExifInterface.TAG_GPS_LONGITUDE,
-        ExifInterface.TAG_GPS_LONGITUDE_REF,
-        ExifInterface.TAG_GPS_ALTITUDE,
-        ExifInterface.TAG_GPS_ALTITUDE_REF,
-        ExifInterface.TAG_GPS_TIMESTAMP,
-        ExifInterface.TAG_GPS_DATESTAMP,
-        ExifInterface.TAG_GPS_PROCESSING_METHOD,
-        ExifInterface.TAG_GPS_DEST_LATITUDE,
-        ExifInterface.TAG_GPS_DEST_LATITUDE_REF,
-        ExifInterface.TAG_GPS_DEST_LONGITUDE,
-        ExifInterface.TAG_GPS_DEST_LONGITUDE_REF,
-        ExifInterface.TAG_GPS_IMG_DIRECTION,
-        ExifInterface.TAG_GPS_IMG_DIRECTION_REF,
-        ExifInterface.TAG_GPS_SPEED,
-        ExifInterface.TAG_GPS_SPEED_REF,
-        ExifInterface.TAG_GPS_AREA_INFORMATION,
-        ExifInterface.TAG_DATETIME,
-        ExifInterface.TAG_DATETIME_ORIGINAL,
-        ExifInterface.TAG_DATETIME_DIGITIZED,
-        ExifInterface.TAG_OFFSET_TIME,
-        ExifInterface.TAG_OFFSET_TIME_ORIGINAL,
-        ExifInterface.TAG_OFFSET_TIME_DIGITIZED,
-        ExifInterface.TAG_SUBSEC_TIME,
-        ExifInterface.TAG_SUBSEC_TIME_ORIGINAL,
-        ExifInterface.TAG_SUBSEC_TIME_DIGITIZED,
-        ExifInterface.TAG_MAKE,
-        ExifInterface.TAG_MODEL,
-        ExifInterface.TAG_MAKER_NOTE,
-        "LensMake",
-        "LensModel",
-        "LensSerialNumber",
-        "BodySerialNumber",
-        "CameraOwnerName",
-        ExifInterface.TAG_SOFTWARE,
-        ExifInterface.TAG_USER_COMMENT,
-        ExifInterface.TAG_IMAGE_DESCRIPTION,
-        ExifInterface.TAG_ARTIST,
-        ExifInterface.TAG_COPYRIGHT,
-    )
-
     /**
-     * Copies [source] to [destination] and strips sensitive GPS, camera, lens, and timestamp EXIF tags.
-     * Returns the actual written file (may have a `.jpg` extension if JPEG fallback was required for HEIC/RAW).
+     * Decodes [source] pixels, applies display orientation, and writes a metadata-free copy to [destination]
+     * (preserving PNG/WebP/JPEG formats and converting other formats such as HEIC to JPEG with a `.jpg` extension).
+     * Returns the actual written file.
      */
     fun stripMetadata(source: File, destination: File): File {
-        source.copyTo(destination, overwrite = true)
         val orientation = runCatching {
             ExifInterface(source.absolutePath).getAttributeInt(
                 ExifInterface.TAG_ORIENTATION,
@@ -70,32 +28,36 @@ object SafeShareService {
             )
         }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
 
-        val savedInPlace = runCatching {
-            val exif = ExifInterface(destination.absolutePath)
-            for (tag in STRIPPED_TAGS) {
-                exif.setAttribute(tag, null)
+        val ext = destination.extension.lowercase()
+        val (format, quality, target) = when (ext) {
+            "png" -> Triple(Bitmap.CompressFormat.PNG, 100, destination)
+            "webp" -> {
+                val webpFormat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Bitmap.CompressFormat.WEBP_LOSSY
+                } else {
+                    @Suppress("DEPRECATION")
+                    Bitmap.CompressFormat.WEBP
+                }
+                Triple(webpFormat, 95, destination)
             }
-            exif.saveAttributes()
-        }.isSuccess
-        if (savedInPlace) return destination
-
-        // Fallback for formats ExifInterface cannot rewrite in place (e.g. HEIC): re-encode pixels cleanly as JPEG
-        // with zero EXIF, using a .jpg extension so receiving apps don't choke on JPEG bytes inside a .heic name.
-        val jpegDest = if (destination.extension.equals("jpg", ignoreCase = true) ||
-            destination.extension.equals("jpeg", ignoreCase = true)
-        ) {
-            destination
-        } else {
-            destination.delete()
-            File(destination.parentFile, "${destination.nameWithoutExtension}.jpg")
+            "jpg", "jpeg" -> Triple(Bitmap.CompressFormat.JPEG, 95, destination)
+            else -> {
+                if (destination.exists()) destination.delete()
+                Triple(
+                    Bitmap.CompressFormat.JPEG,
+                    95,
+                    File(destination.parentFile, "${destination.nameWithoutExtension}.jpg"),
+                )
+            }
         }
+
         val decoded = BitmapFactory.decodeFile(source.absolutePath)
             ?: throw IllegalStateException("Couldn't read this photo to remove location and camera info.")
         val oriented = applyOrientation(decoded, orientation)
         try {
-            FileOutputStream(jpegDest).use { out ->
-                if (!oriented.compress(Bitmap.CompressFormat.JPEG, 95, out)) {
-                    jpegDest.delete()
+            FileOutputStream(target).use { out ->
+                if (!oriented.compress(format, quality, out)) {
+                    target.delete()
                     throw IllegalStateException("Couldn't create a clean copy to share.")
                 }
             }
@@ -103,7 +65,7 @@ object SafeShareService {
             if (oriented !== decoded) oriented.recycle()
             decoded.recycle()
         }
-        return jpegDest
+        return target
     }
 
     private fun applyOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
@@ -114,6 +76,14 @@ object SafeShareService {
             ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
             ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.preScale(-1f, 1f)
             ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.preScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                m.postRotate(90f)
+                m.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                m.postRotate(270f)
+                m.postScale(-1f, 1f)
+            }
             else -> return bitmap
         }
         return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, m, true)

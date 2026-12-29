@@ -91,9 +91,7 @@ enum MacActions {
             do {
                 let cleanURL = try await Task.detached(priority: .userInitiated) {
                     defer { try? FileManager.default.removeItem(at: sourceURL.deletingLastPathComponent()) }
-                    let dir = FileManager.default.temporaryDirectory
-                        .appendingPathComponent("SafeShare-\(UUID().uuidString)", isDirectory: true)
-                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    let dir = try HandOffFiles.makeSafeShareDirectory()
                     let ext = sourceURL.pathExtension.isEmpty ? "jpg" : sourceURL.pathExtension
                     let base = sourceURL.deletingPathExtension().lastPathComponent
                     let dest = dir.appendingPathComponent("\(base)-safe.\(ext)")

@@ -502,15 +502,21 @@ struct LockedFolderPrivacyCover: ViewModifier {
                 lockMacImmediately()
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-                guard appLockEnabled, appUnlocked, !unlocking, !BiometricGate.isAuthenticating else { return }
-                macResignedAt = ProcessInfo.processInfo.systemUptime
+                guard appLockEnabled, appUnlocked, !unlocking, !BiometricGate.isAuthenticating, !BiometricGate.isSystemSheetActive else { return }
+                if Prefs.lockedFolderAutoLockMs == 0 {
+                    appUnlocked = false
+                    authError = nil
+                    macResignedAt = nil
+                } else {
+                    macResignedAt = ProcessInfo.processInfo.systemUptime
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 BiometricGate.refreshCapabilities()
                 if let at = macResignedAt {
                     macResignedAt = nil
                     let elapsedMs = Int64((ProcessInfo.processInfo.systemUptime - at) * 1000)
-                    let graceMs = max(Prefs.lockedFolderAutoLockMs, LockedFolderPolicy.defaultAutoLockMs)
+                    let graceMs = Prefs.lockedFolderAutoLockMs
                     if appLockEnabled && LockedFolderPolicy.shouldAutoLock(elapsedMs: elapsedMs, graceMs: graceMs) {
                         appUnlocked = false
                         authError = nil

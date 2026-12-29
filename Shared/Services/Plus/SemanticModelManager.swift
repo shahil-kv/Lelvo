@@ -208,6 +208,7 @@ final class SemanticModelManager: ObservableObject {
                     defer { try? fm.removeItem(at: staging) }
                     try fm.createDirectory(at: staging, withIntermediateDirectories: true)
                     let archive = try ZipArchive(url: downloadedTempURL)
+                    let stagingPrefix = staging.standardizedFileURL.path + "/"
                     for entry in archive.entries {
                         try Task.checkCancellation()
                         guard !entry.path.isEmpty,
@@ -215,6 +216,7 @@ final class SemanticModelManager: ObservableObject {
                               !entry.path.hasPrefix("/"),
                               !entry.path.split(separator: "/").contains("..") else { continue }
                         let outURL = staging.appendingPathComponent(entry.path)
+                        guard outURL.standardizedFileURL.path.hasPrefix(stagingPrefix) else { continue }
                         try fm.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                         _ = try archive.extract(entry, to: outURL)
                     }
@@ -305,6 +307,11 @@ private final class ModelDownloadProgressDelegate: NSObject, URLSessionDownloadD
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
+        let maxAllowedBytes = expectedBytes + 1_048_576
+        if totalBytesWritten > maxAllowedBytes || (totalBytesExpectedToWrite > 0 && totalBytesExpectedToWrite > maxAllowedBytes) {
+            downloadTask.cancel()
+            return
+        }
         let now = CFAbsoluteTimeGetCurrent()
         let shouldReport: Bool = lock.withLock {
             guard now - lastReport >= 0.15 else { return false }

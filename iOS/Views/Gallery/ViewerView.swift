@@ -179,7 +179,7 @@ struct ViewerView: View {
                 )
             }
         }
-        .sheet(item: $share) { ActivityView(items: $0.urls).presentationDetents([.medium, .large]) }
+        .sheet(item: $share) { ActivityView(items: $0.urls, onComplete: $0.cleanup).presentationDetents([.medium, .large]) }
         .alert(item: $message) { a in Alert(title: Text(a.title), message: Text(a.message)) }
     }
 
@@ -471,13 +471,12 @@ struct ViewerView: View {
         do {
             var url = try await GalleryActions.shareableFile(for: current, original: original) { p in report(p, to: started) }
             try Task.checkCancellation()
+            var safeShareDir: URL?
             if stripLocation {
                 let sourceURL = url
                 url = try await Task.detached(priority: .userInitiated) {
                     defer { try? FileManager.default.removeItem(at: sourceURL.deletingLastPathComponent()) }
-                    let dir = FileManager.default.temporaryDirectory
-                        .appendingPathComponent("SafeShare-\(UUID().uuidString)", isDirectory: true)
-                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    let dir = try HandOffFiles.makeSafeShareDirectory()
                     let ext = sourceURL.pathExtension.isEmpty ? "jpg" : sourceURL.pathExtension
                     let base = sourceURL.deletingPathExtension().lastPathComponent
                     let dest = dir.appendingPathComponent("\(base)-safe.\(ext)")
@@ -489,9 +488,12 @@ struct ViewerView: View {
                         throw error
                     }
                 }.value
+                safeShareDir = url.deletingLastPathComponent()
             }
             try Task.checkCancellation()
-            share = ShareItems(urls: [url])
+            share = ShareItems(urls: [url], cleanup: safeShareDir.map { dir in
+                { try? FileManager.default.removeItem(at: dir) }
+            })
         } catch is CancellationError {
             // The user cancelled.
         } catch {

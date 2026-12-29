@@ -70,11 +70,21 @@ final class HandOffFiles: @unchecked Sendable {
         if removed > 0 { appLog("Removed \(removed) leftover shared or copied file folder(s)") }
     }
 
+    /// Creates a temporary folder inside the managed `Share-` namespace so `clearLeftoversOnce()` and
+    /// `AppEnvironment.removeOldShareCopies()` automatically sweep it if a share is interrupted.
+    static func makeSafeShareDirectory() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Share-Safe-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
     private static func folder(_ file: URL) -> URL { file.deletingLastPathComponent().standardizedFileURL }
 
     /// Only folders Lelvo made for sharing are ever deleted.
     private static func isOurs(_ folder: URL) -> Bool {
-        folder.lastPathComponent.hasPrefix("Share-")
+        let name = folder.lastPathComponent
+        return (name.hasPrefix("Share-") || name.hasPrefix("SafeShare-"))
             && folder.deletingLastPathComponent().standardizedFileURL == FileManager.default.temporaryDirectory.standardizedFileURL
     }
 }

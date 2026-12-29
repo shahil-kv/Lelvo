@@ -61,7 +61,9 @@ final class AppLog: @unchecked Sendable {
         if !force, now.timeIntervalSince(secretsFetchedAt) < 30 { return cachedSecrets }
         secretsFetchedAt = now
         cachedSecrets = [KeychainStore.string(for: .botToken), KeychainStore.string(for: .passphrase), KeychainStore.string(for: .chatId),
-                         KeychainStore.string(for: .tdApiHash), KeychainStore.string(for: .googleRefreshToken), TDCredentials.bundled?.apiHash]
+                         KeychainStore.string(for: .tdApiHash), KeychainStore.string(for: .googleRefreshToken),
+                         KeychainStore.string(for: .s3AccessKeyId), KeychainStore.string(for: .s3SecretAccessKey),
+                         TDCredentials.bundled?.apiHash]
             .compactMap { $0 }
         return cachedSecrets
     }

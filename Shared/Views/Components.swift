@@ -171,8 +171,13 @@ struct EmptyStateView: View {
 /// UIActivityViewController for sharing files.
 struct ActivityView: UIViewControllerRepresentable {
     let items: [Any]
+    var onComplete: (() -> Void)? = nil
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
+        let vc = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        if let onComplete {
+            vc.completionWithItemsHandler = { _, _, _, _ in onComplete() }
+        }
+        return vc
     }
     func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
 }
@@ -187,6 +192,7 @@ struct GalleryAlert: Identifiable {
 struct ShareItems: Identifiable {
     let id = UUID()
     let urls: [URL]
+    var cleanup: (() -> Void)? = nil
 }
 
 struct ErrorBanner: View {

@@ -3,8 +3,9 @@ import ImageIO
 import UniformTypeIdentifiers
 
 /// Step 12 (Plus): Safe Share privacy stripper.
-/// Creates a temporary copy of an image with GPS coordinates, camera make/model, EXIF, TIFF, and IPTC metadata
-/// removed while preserving visual quality and display orientation. Zero external dependencies (`ImageIO`).
+/// Creates a temporary copy of an image by decoding pixels and re-encoding with only display orientation,
+/// stripping GPS, EXIF, TIFF, IPTC, XMP, MakerNotes, PNG text chunks, and embedded thumbnails.
+/// Zero external dependencies (`ImageIO`).
 enum SafeShareService {
     enum SafeShareError: LocalizedError {
         case unreadableImage
@@ -18,28 +19,18 @@ enum SafeShareService {
         }
     }
 
-    /// Writes a metadata-stripped copy of `sourceURL` to `destinationURL`, stripping GPS, EXIF, TIFF, and IPTC tags
-    /// while preserving image orientation and color profile.
+    /// Writes a metadata-stripped copy of `sourceURL` to `destinationURL`, stripping GPS, EXIF, TIFF, IPTC,
+    /// XMP, PNG text chunks, and embedded thumbnails while preserving display orientation and color space.
     static func stripMetadata(from sourceURL: URL, to destinationURL: URL) throws {
         guard let source = CGImageSourceCreateWithURL(sourceURL as CFURL, nil),
               let type = CGImageSourceGetType(source),
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil),
               let dest = CGImageDestinationCreateWithURL(destinationURL as CFURL, type, 1, nil) else {
             throw SafeShareError.unreadableImage
         }
 
         var cleanProps: [CFString: Any] = [
-            kCGImagePropertyGPSDictionary: kCFNull as Any,
-            kCGImagePropertyExifDictionary: kCFNull as Any,
-            kCGImagePropertyExifAuxDictionary: kCFNull as Any,
-            kCGImagePropertyTIFFDictionary: kCFNull as Any,
-            kCGImagePropertyIPTCDictionary: kCFNull as Any,
-            kCGImagePropertyDNGDictionary: kCFNull as Any,
-            kCGImagePropertyCIFFDictionary: kCFNull as Any,
-            kCGImageProperty8BIMDictionary: kCFNull as Any,
-            kCGImagePropertyMakerAppleDictionary: kCFNull as Any,
-            kCGImagePropertyMakerCanonDictionary: kCFNull as Any,
-            kCGImagePropertyMakerNikonDictionary: kCFNull as Any,
-            kCGImagePropertyMakerFujiDictionary: kCFNull as Any,
+            kCGImageDestinationLossyCompressionQuality: 0.92,
         ]
         // Keep top-level orientation so portrait photos don't rotate sideways after EXIF strip.
         if let srcProps = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -47,7 +38,9 @@ enum SafeShareService {
             cleanProps[kCGImagePropertyOrientation] = orientation
         }
 
-        CGImageDestinationAddImageFromSource(dest, source, 0, cleanProps as CFDictionary)
+        // Re-encoding from the decoded CGImage (rather than copying from source) guarantees XMP, PNG tEXt/iTXt/eXIf,
+        // MakerNotes, and embedded thumbnails are completely stripped while preserving the image's color space.
+        CGImageDestinationAddImage(dest, cgImage, cleanProps as CFDictionary)
         guard CGImageDestinationFinalize(dest) else {
             try? FileManager.default.removeItem(at: destinationURL)
             throw SafeShareError.writeFailed

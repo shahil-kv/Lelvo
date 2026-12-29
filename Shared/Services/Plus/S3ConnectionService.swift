@@ -16,11 +16,12 @@ final class S3ConnectionService: ObservableObject {
     @Published var errorMessage: String?
 
     private nonisolated static let configKey = "s3.config.v1"
-    private nonisolated static let keychainService = "app.lelvo.s3"
-    private nonisolated static let accessKeyAccount = "accessKeyId"
-    private nonisolated static let secretKeyAccount = "secretAccessKey"
+    private nonisolated static let legacyKeychainService = "app.lelvo.s3"
+    private nonisolated static let legacyAccessKeyAccount = "accessKeyId"
+    private nonisolated static let legacySecretKeyAccount = "secretAccessKey"
 
     private init() {
+        Self.migrateLegacyKeychainIfNeeded()
         if let data = Prefs.defaults.data(forKey: Self.configKey),
            let cfg = try? JSONDecoder().decode(S3Config.self, from: data) {
             savedConfig = cfg
@@ -32,19 +33,37 @@ final class S3ConnectionService: ObservableObject {
     }
 
     nonisolated static func loadSavedConfigAndCredentials() -> (S3Config, S3Credentials)? {
+        migrateLegacyKeychainIfNeeded()
         guard let data = Prefs.defaults.data(forKey: configKey),
               let cfg = try? JSONDecoder().decode(S3Config.self, from: data),
               cfg.isValid,
-              let ak = readKeychainStatic(account: accessKeyAccount),
-              let sk = readKeychainStatic(account: secretKeyAccount),
+              let ak = KeychainStore.string(for: .s3AccessKeyId),
+              let sk = KeychainStore.string(for: .s3SecretAccessKey),
               !ak.isEmpty, !sk.isEmpty else { return nil }
         return (cfg, S3Credentials(accessKeyId: ak, secretAccessKey: sk))
     }
 
-    private nonisolated static func readKeychainStatic(account: String) -> String? {
+    /// One-time migration from the legacy standalone `app.lelvo.s3` Keychain service into `KeychainStore`
+    /// so `KeychainStore.wipe()` clears S3 credentials on sign-out / fresh iOS reinstall.
+    private nonisolated static func migrateLegacyKeychainIfNeeded() {
+        if KeychainStore.string(for: .s3AccessKeyId) == nil,
+           let legacyAK = readLegacyKeychain(account: legacyAccessKeyAccount), !legacyAK.isEmpty {
+            if KeychainStore.set(legacyAK, for: .s3AccessKeyId) {
+                deleteLegacyKeychain(account: legacyAccessKeyAccount)
+            }
+        }
+        if KeychainStore.string(for: .s3SecretAccessKey) == nil,
+           let legacySK = readLegacyKeychain(account: legacySecretKeyAccount), !legacySK.isEmpty {
+            if KeychainStore.set(legacySK, for: .s3SecretAccessKey) {
+                deleteLegacyKeychain(account: legacySecretKeyAccount)
+            }
+        }
+    }
+
+    private nonisolated static func readLegacyKeychain(account: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
+            kSecAttrService as String: legacyKeychainService,
             kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
@@ -55,9 +74,19 @@ final class S3ConnectionService: ObservableObject {
         return String(data: data, encoding: .utf8)
     }
 
+    private nonisolated static func deleteLegacyKeychain(account: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: legacyKeychainService,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+
     func loadCredentials() -> S3Credentials? {
-        guard let ak = readKeychain(account: Self.accessKeyAccount),
-              let sk = readKeychain(account: Self.secretKeyAccount),
+        Self.migrateLegacyKeychainIfNeeded()
+        guard let ak = KeychainStore.string(for: .s3AccessKeyId),
+              let sk = KeychainStore.string(for: .s3SecretAccessKey),
               !ak.isEmpty, !sk.isEmpty else { return nil }
         return S3Credentials(accessKeyId: ak, secretAccessKey: sk)
     }
@@ -134,8 +163,10 @@ final class S3ConnectionService: ObservableObject {
         if let data = try? JSONEncoder().encode(config) {
             Prefs.defaults.set(data, forKey: Self.configKey)
         }
-        writeKeychain(account: Self.accessKeyAccount, value: credentials.accessKeyId)
-        writeKeychain(account: Self.secretKeyAccount, value: credentials.secretAccessKey)
+        KeychainStore.set(credentials.accessKeyId, for: .s3AccessKeyId)
+        KeychainStore.set(credentials.secretAccessKey, for: .s3SecretAccessKey)
+        Self.deleteLegacyKeychain(account: Self.legacyAccessKeyAccount)
+        Self.deleteLegacyKeychain(account: Self.legacySecretKeyAccount)
         savedConfig = config
         AppEnvironment.shared.dropStorageCache()
         statusMessage = "\(config.preset.title) saved securely."
@@ -144,48 +175,13 @@ final class S3ConnectionService: ObservableObject {
 
     func clear() {
         Prefs.defaults.removeObject(forKey: Self.configKey)
-        deleteKeychain(account: Self.accessKeyAccount)
-        deleteKeychain(account: Self.secretKeyAccount)
+        KeychainStore.set(nil as String?, for: .s3AccessKeyId)
+        KeychainStore.set(nil as String?, for: .s3SecretAccessKey)
+        Self.deleteLegacyKeychain(account: Self.legacyAccessKeyAccount)
+        Self.deleteLegacyKeychain(account: Self.legacySecretKeyAccount)
         savedConfig = nil
         AppEnvironment.shared.dropStorageCache()
         statusMessage = "S3 configuration removed from this \(Device.name)."
         errorMessage = nil
-    }
-
-    // MARK: - Keychain
-
-    private func writeKeychain(account: String, value: String) {
-        deleteKeychain(account: account)
-        let query: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword,
-            kSecAttrService: Self.keychainService,
-            kSecAttrAccount: account,
-            kSecValueData: Data(value.utf8),
-            kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-        _ = SecItemAdd(query as CFDictionary, nil)
-    }
-
-    private func readKeychain(account: String) -> String? {
-        let query: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword,
-            kSecAttrService: Self.keychainService,
-            kSecAttrAccount: account,
-            kSecReturnData: true,
-            kSecMatchLimit: kSecMatchLimitOne,
-        ]
-        var out: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess,
-              let data = out as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
-
-    private func deleteKeychain(account: String) {
-        let query: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword,
-            kSecAttrService: Self.keychainService,
-            kSecAttrAccount: account,
-        ]
-        SecItemDelete(query as CFDictionary)
     }
 }

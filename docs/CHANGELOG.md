@@ -4,6 +4,11 @@ What's new in Lelvo for iPhone, Mac and Android, newest first. Get Lelvo on the
 [App Store](https://apps.apple.com/app/lelvo-photo-backup/id6831005023) for iPhone, or download Mac and Android builds
 from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
+## 1.5.8, 2026-12-26
+
+- **Faster startup, calmer sync & Apple Silicon Mac builds (Mac & iPhone):** removes duplicate relink work on app launch, defers background Search indexing by 4 seconds so cold launches stay responsive, adds idle backoff to Google Drive foreground polling, caps grid video preloads to avoid competing with tapped photos and videos, and ships Apple Silicon (`arm64`) Mac builds at half the download size.
+- **Faster Google Drive & large-library decoding (Android):** keeps Drive HTTPS sockets alive for connection reuse with 64 KB stream buffers, and decodes large local library indexes in parallel across CPU cores.
+
 ## 1.5.7, 2026-12-26
 
 - **Faster macOS app launch:** moves the background Photos change observer registration off the main thread during startup so the app window opens immediately instead of stalling in the Dock for 15+ seconds while `photolibraryd` wakes up.
