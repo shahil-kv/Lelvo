@@ -128,7 +128,7 @@ internal fun memoryCards(entries: List<GalleryEntry>, prefs: Prefs, search: app.
     }
     val zone = ZoneId.systemDefault()
     val cards = MemoryCards.of(Memories.all(photos, System.currentTimeMillis(), zone, prefs.memoryKinds), zone, placeName = search::placeName)
-    AppLog.info("Memories: ${cards.size} (${cards.joinToString { it.title }}) from ${entries.size} items in %.2f s".format((System.currentTimeMillis() - started) / 1000.0))
+    AppLog.info("Memories: ${cards.size} from ${entries.size} items in %.2f s".format((System.currentTimeMillis() - started) / 1000.0))
     return cards
 }
 

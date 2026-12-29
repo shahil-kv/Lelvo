@@ -248,8 +248,8 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
     }
 
     /** [excludingSelf]: a stopped user run asks whether *another* user run is queued; it is still RUNNING itself. */
-    private fun workActive(name: String, excludingSelf: Boolean = false): Boolean =
-        WorkManager.getInstance(applicationContext).getWorkInfosForUniqueWork(name).get()
+    private suspend fun workActive(name: String, excludingSelf: Boolean = false): Boolean =
+        WorkManager.getInstance(applicationContext).getWorkInfosForUniqueWorkFlow(name).first()
             .any { (!excludingSelf || it.id != id) && (it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING) }
 
     /**

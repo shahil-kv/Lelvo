@@ -2,9 +2,11 @@ package app.lelvo.android.collections
 
 import android.app.KeyguardManager
 import android.content.Context
-import android.content.Intent
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
+import android.os.Build
+import android.os.CancellationSignal
+import android.view.WindowManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,7 +19,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
-import android.view.WindowManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -25,6 +26,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,15 +37,24 @@ import androidx.compose.ui.unit.dp
 import app.lelvo.android.LelvoApp
 import app.lelvo.android.R
 import app.lelvo.android.timeline.TimelineScreen
+import app.lelvo.core.index.GalleryEntry
 import app.lelvo.core.index.GalleryFilter
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 
 /**
  * Locked folder: Pro gate, Google Photos–style setup, device lock, then the timeline with only locked ids.
- * Uses KeyguardManager so we don't add a new dependency (iOS `LockedFolderGate`).
+ * Uses framework BiometricPrompt so we don't add a new dependency (iOS `LockedFolderGate`).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LockedFolderScreen(app: LelvoApp, onBack: () -> Unit, onOpenPro: () -> Unit) {
+fun LockedFolderScreen(
+    app: LelvoApp,
+    onOpen: (List<GalleryEntry>, Int) -> Unit,
+    onBack: () -> Unit,
+    onOpenPro: () -> Unit,
+) {
     val isPro by app.pro.isPro.collectAsState()
     val unlocked by app.lockedFolder.unlockedThisSession.collectAsState()
     val setUp by app.lockedFolder.isSetUp.collectAsState()
@@ -52,13 +63,7 @@ fun LockedFolderScreen(app: LelvoApp, onBack: () -> Unit, onOpenPro: () -> Unit)
     val hiddenCount = synced.size + pending.size
     var error by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
-    val unlock = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            app.lockedFolder.markSetUp()
-            app.lockedFolder.markSessionUnlocked()
-            error = null
-        }
-    }
+    val scope = rememberCoroutineScope()
 
     // Google Photos: leaving Locked Folder re-locks.
     DisposableEffect(Unit) {
@@ -107,11 +112,17 @@ fun LockedFolderScreen(app: LelvoApp, onBack: () -> Unit, onOpenPro: () -> Unit)
             )
             Button(onClick = {
                 error = null
-                val intent = confirmLockIntent(context, "Set up Locked folder")
-                if (intent == null) {
-                    error = "Set a screen lock in Android Settings to use Locked folder."
-                } else {
-                    unlock.launch(intent)
+                scope.launch {
+                    when (confirmDeviceLock(context, "Set up Locked folder")) {
+                        DeviceLockResult.Passed -> {
+                            app.lockedFolder.markSetUp()
+                            app.lockedFolder.markSessionUnlocked()
+                            error = null
+                        }
+                        DeviceLockResult.NoLock -> error = "Set a screen lock in Android Settings to use Locked folder."
+                        DeviceLockResult.Failed -> error = "Couldn't confirm it's you. Try again."
+                        DeviceLockResult.Cancelled -> Unit
+                    }
                 }
             }) { Text("Set up Locked Folder") }
             error?.let {
@@ -132,11 +143,17 @@ fun LockedFolderScreen(app: LelvoApp, onBack: () -> Unit, onOpenPro: () -> Unit)
             )
             Button(onClick = {
                 error = null
-                val intent = confirmLockIntent(context, "Unlock Locked folder")
-                if (intent == null) {
-                    error = "Set a screen lock in Android Settings to use Locked folder."
-                } else {
-                    unlock.launch(intent)
+                scope.launch {
+                    when (confirmDeviceLock(context, "Unlock Locked folder")) {
+                        DeviceLockResult.Passed -> {
+                            app.lockedFolder.markSetUp()
+                            app.lockedFolder.markSessionUnlocked()
+                            error = null
+                        }
+                        DeviceLockResult.NoLock -> error = "Set a screen lock in Android Settings to use Locked folder."
+                        DeviceLockResult.Failed -> error = "Couldn't confirm it's you. Try again."
+                        DeviceLockResult.Cancelled -> Unit
+                    }
                 }
             }) { Text("Unlock") }
             error?.let {
@@ -148,7 +165,7 @@ fun LockedFolderScreen(app: LelvoApp, onBack: () -> Unit, onOpenPro: () -> Unit)
 
     TimelineScreen(
         store = app.store, photos = app.photos, demo = app.demo, prefs = app.prefs,
-        onOpen = { list, index -> /* viewer opened by parent if wired */ },
+        onOpen = onOpen,
         onSettings = {},
         collection = GalleryFilter.Locked, onBack = onBack,
     )
@@ -181,11 +198,38 @@ private fun GateScaffold(onBack: () -> Unit, content: @Composable () -> Unit) {
     }
 }
 
-@Suppress("DEPRECATION")
-internal fun confirmLockIntent(context: Context, title: String): Intent? {
-    val km = context.getSystemService(KeyguardManager::class.java) ?: return null
-    if (!km.isDeviceSecure) return null
-    return km.createConfirmDeviceCredentialIntent(title, null)
+internal enum class DeviceLockResult { Passed, Cancelled, Failed, NoLock }
+
+/** Confirms screen lock (biometric or PIN/pattern/password) via framework BiometricPrompt. */
+internal suspend fun confirmDeviceLock(context: Context, title: String): DeviceLockResult {
+    val km = context.getSystemService(KeyguardManager::class.java)
+    if (km?.isDeviceSecure != true) return DeviceLockResult.NoLock
+    return suspendCancellableCoroutine { cont ->
+        val builder = BiometricPrompt.Builder(context)
+            .setTitle(title)
+            .setSubtitle("Confirm it's you")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            builder.setAllowedAuthenticators(
+                BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            builder.setDeviceCredentialAllowed(true)
+        }
+        val signal = CancellationSignal()
+        cont.invokeOnCancellation { signal.cancel() }
+        builder.build().authenticate(signal, context.mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+                if (cont.isActive) cont.resume(DeviceLockResult.Passed)
+            }
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                if (!cont.isActive) return
+                val cancelled = errorCode == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED ||
+                    errorCode == BiometricPrompt.BIOMETRIC_ERROR_CANCELED
+                cont.resume(if (cancelled) DeviceLockResult.Cancelled else DeviceLockResult.Failed)
+            }
+        })
+    }
 }
 
 private fun Context.findActivityWindow(): android.view.Window? {

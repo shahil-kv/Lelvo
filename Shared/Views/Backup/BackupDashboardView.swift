@@ -1412,6 +1412,8 @@ struct DuplicatesView: View {
     private func deletePhoneCopies() {
         let ids = Array(selectedCopies)
         Task {
+            busy = "Confirming copies…"
+            defer { busy = nil }
             do {
                 let n = try await env.engine.deletePhoneCopies(ids)
                 if n > 0 { Haptics.success() }

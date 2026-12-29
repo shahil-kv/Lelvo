@@ -79,6 +79,11 @@ public final class LRUDiskCache: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
         try fm.moveItem(at: file, to: dest)
+        #if os(iOS)
+        try? fm.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: dest.path)
+        #elseif os(macOS)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dest.path)
+        #endif
         let size = ((try? fm.attributesOfItem(atPath: dest.path)[.size]) as? NSNumber)?.int64Value ?? 0
         entries[key] = Entry(fileName: name, size: size, lastAccess: now())
         evictLocked(keeping: key)

@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -57,7 +58,7 @@ object AutoStart {
         }
     }
 
-    private fun workActive(app: LelvoApp, name: String): Boolean =
-        WorkManager.getInstance(app).getWorkInfosForUniqueWork(name).get()
+    private suspend fun workActive(app: LelvoApp, name: String): Boolean =
+        WorkManager.getInstance(app).getWorkInfosForUniqueWorkFlow(name).first()
             .any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING }
 }

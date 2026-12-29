@@ -10,7 +10,7 @@ final class FreeUpSpaceService: @unchecked Sendable {
     static let verificationLifetime: TimeInterval = 24 * 60 * 60
     /// Items verified within this window (e.g. right before tapping Remove) don't need a second item-by-item Telegram
     /// round-trip after `catchUp()` confirms the channel is current.
-    static let recentVerificationGrace: TimeInterval = 10 * 60
+    static let recentVerificationGrace: TimeInterval = 60
 
     enum DeleteProgress: Sendable, Equatable {
         case catchingUp

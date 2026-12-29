@@ -407,6 +407,12 @@ final class ThumbnailPipeline: @unchecked Sendable {
     }
     #endif
 
+    func evict(ids: Set<String>) {
+        for id in ids {
+            memory.removeObject(forKey: id as NSString)
+        }
+    }
+
     func clearMemory() {
         memory.removeAllObjects()
         ThumbHashImages.shared.clearMemory()

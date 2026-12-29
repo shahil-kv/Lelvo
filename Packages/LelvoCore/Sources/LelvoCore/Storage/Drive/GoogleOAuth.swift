@@ -150,6 +150,7 @@ public actor GoogleTokenSource: DriveTokenSource {
     private let saveRefresh: @Sendable (String) -> Void
     private var cached: GoogleOAuth.Tokens?
     private var refreshing: Task<GoogleOAuth.Tokens, Error>?
+    private var generation: UInt64 = 0
 
     public init(oauth: GoogleOAuth, transport: DriveTransport, initial: GoogleOAuth.Tokens? = nil,
                 loadRefresh: @escaping @Sendable () throws -> String?, saveRefresh: @escaping @Sendable (String) -> Void) {
@@ -162,7 +163,16 @@ public actor GoogleTokenSource: DriveTokenSource {
 
     public func accessToken(forceRefresh: Bool) async throws -> String {
         if !forceRefresh, let cached, cached.expires > Date() { return cached.access }
-        if let refreshing { return try await refreshing.value.access }
+        let gen = generation
+        if let refreshing {
+            let fresh: GoogleOAuth.Tokens
+            do { fresh = try await refreshing.value } catch {
+                if generation != gen { throw StorageError.authExpired }
+                throw error
+            }
+            guard generation == gen else { throw StorageError.authExpired }
+            return fresh.access
+        }
         let saved: String?
         if let kept = cached?.refresh { saved = kept } else {
             do { saved = try loadRefresh() } catch { throw StorageError.transientServerError }
@@ -171,13 +181,23 @@ public actor GoogleTokenSource: DriveTokenSource {
         let oauth = oauth, transport = transport
         let task = Task { try await oauth.refresh(refresh, transport: transport) }
         refreshing = task
-        defer { refreshing = nil }
-        let fresh = try await task.value
+        defer { if generation == gen { refreshing = nil } }
+        let fresh: GoogleOAuth.Tokens
+        do { fresh = try await task.value } catch {
+            if generation != gen { throw StorageError.authExpired }
+            throw error
+        }
+        guard generation == gen else { throw StorageError.authExpired }
         cached = fresh
         if let r = fresh.refresh, r != refresh { saveRefresh(r) }
         return fresh.access
     }
 
     /// Forgets the tokens in memory (sign out of this device; the Keychain entry is removed by the caller).
-    public func forget() { cached = nil }
+    public func forget() {
+        generation &+= 1
+        refreshing?.cancel()
+        refreshing = nil
+        cached = nil
+    }
 }

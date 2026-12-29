@@ -160,6 +160,12 @@ public enum CaptionCodec {
         guard UUID(uuidString: meta.id) != nil, meta.h.count == 64 else { throw CaptionError.malformed }
         // Bound resource size (0 .. 1 TB) so summing sizes across items/parts can never overflow Int64.
         guard meta.s >= 0, meta.s <= 1_000_000_000_000 else { throw CaptionError.malformed }
+        if let p = meta.p {
+            guard p.count == 3,
+                  p[1] >= 1, p[1] <= 10_000,
+                  p[0] >= 0, p[0] < p[1],
+                  p[2] >= 0, p[2] <= 1_000_000_000_000 else { throw CaptionError.malformed }
+        }
         return meta
     }
 }

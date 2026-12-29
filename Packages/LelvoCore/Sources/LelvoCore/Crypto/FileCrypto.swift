@@ -22,7 +22,7 @@ public enum FileCrypto {
 
     /// Size of the ciphertext produced for a plaintext of `size` bytes.
     public static func encryptedSize(plaintextSize size: Int64, chunkSize: Int = defaultChunkSize) -> Int64 {
-        let chunks = max(1, (size + Int64(chunkSize) - 1) / Int64(chunkSize))
+        let chunks: Int64 = size > 0 ? (size - 1) / Int64(chunkSize) + 1 : 1
         return Int64(headerLength) + size + chunks * Int64(overheadPerChunk)
     }
 
@@ -132,6 +132,7 @@ public enum FileCrypto {
         }
 
         init(input: URL, masterKey: SymmetricKey, chunkSize: Int, fileSalt: Data, nonces: [Data]?) throws {
+            guard chunkSize >= 1, chunkSize <= 64 << 20, fileSalt.count == 16 else { throw CryptoError.badFormat }
             reader = try FileHandle(forReadingFrom: input)
             let size = Int64(try reader.seekToEnd())
             try reader.seek(toOffset: 0)
@@ -240,39 +241,44 @@ public enum FileCrypto {
         let fm = FileManager.default
         if fm.fileExists(atPath: output.path) { try fm.removeItem(at: output) }
         fm.createFile(atPath: output.path, contents: nil)
-        let reader = try FileHandle(forReadingFrom: input)
-        defer { try? reader.close() }
-        let writer = try FileHandle(forWritingTo: output)
-        defer { try? writer.close() }
+        do {
+            let reader = try FileHandle(forReadingFrom: input)
+            defer { try? reader.close() }
+            let writer = try FileHandle(forWritingTo: output)
+            defer { try? writer.close() }
 
-        guard let header = try reader.read(upToCount: headerLength), header.count == headerLength else { throw CryptoError.truncated }
-        let h = [UInt8](header)
-        guard Data(h[0..<4]) == magic else { throw CryptoError.badFormat }
-        guard h[4] == version else { throw CryptoError.unsupportedVersion(h[4]) }
-        let chunkSize = Int(h[5..<9].reduce(UInt32(0)) { $0 << 8 | UInt32($1) })
-        guard chunkSize >= 1, chunkSize <= 64 << 20 else { throw CryptoError.badFormat }
-        let key = fileKey(master: masterKey, salt: Data(h[9..<headerLength]))
-        let sealedChunk = chunkSize + overheadPerChunk
+            guard let header = try reader.read(upToCount: headerLength), header.count == headerLength else { throw CryptoError.truncated }
+            let h = [UInt8](header)
+            guard Data(h[0..<4]) == magic else { throw CryptoError.badFormat }
+            guard h[4] == version else { throw CryptoError.unsupportedVersion(h[4]) }
+            let chunkSize = Int(h[5..<9].reduce(UInt32(0)) { $0 << 8 | UInt32($1) })
+            guard chunkSize >= 1, chunkSize <= 64 << 20 else { throw CryptoError.badFormat }
+            let key = fileKey(master: masterKey, salt: Data(h[9..<headerLength]))
+            let sealedChunk = chunkSize + overheadPerChunk
 
-        var index: UInt64 = 0
-        var current = try reader.read(upToCount: sealedChunk) ?? Data()
-        while true {
-            let isFinal: Bool = try autoreleasepool {
-                guard current.count >= overheadPerChunk else { throw CryptoError.truncated }
-                let next = current.count == sealedChunk ? (try reader.read(upToCount: sealedChunk) ?? Data()) : Data()
-                let finalChunk = next.isEmpty
-                do {
-                    let box = try AES.GCM.SealedBox(combined: current)
-                    let plain = try AES.GCM.open(box, using: key, authenticating: aad(header: Data(h), index: index, final: finalChunk))
-                    try writer.write(contentsOf: plain)
-                } catch {
-                    throw CryptoError.wrongPassphraseOrCorrupt
+            var index: UInt64 = 0
+            var current = try reader.read(upToCount: sealedChunk) ?? Data()
+            while true {
+                let isFinal: Bool = try autoreleasepool {
+                    guard current.count >= overheadPerChunk else { throw CryptoError.truncated }
+                    let next = current.count == sealedChunk ? (try reader.read(upToCount: sealedChunk) ?? Data()) : Data()
+                    let finalChunk = next.isEmpty
+                    do {
+                        let box = try AES.GCM.SealedBox(combined: current)
+                        let plain = try AES.GCM.open(box, using: key, authenticating: aad(header: Data(h), index: index, final: finalChunk))
+                        try writer.write(contentsOf: plain)
+                    } catch {
+                        throw CryptoError.wrongPassphraseOrCorrupt
+                    }
+                    current = next
+                    return finalChunk
                 }
-                current = next
-                return finalChunk
+                if isFinal { break }
+                index += 1
             }
-            if isFinal { break }
-            index += 1
+        } catch {
+            try? fm.removeItem(at: output)
+            throw error
         }
     }
 
@@ -300,7 +306,7 @@ public enum FileCrypto {
         var offset = 0
         while true {
             let end = min(offset + chunkSize, data.count)
-            let chunk = data[offset..<end]
+            let chunk = data[(data.startIndex + offset)..<(data.startIndex + end)]
             let isFinal = end >= data.count
             let nonce: AES.GCM.Nonce
             if let nonces {
@@ -338,7 +344,7 @@ public enum FileCrypto {
             let remaining = data.count - offset
             guard remaining >= overheadPerChunk else { throw CryptoError.truncated }
             let take = min(sealedChunk, remaining)
-            let chunk = data[offset..<(offset + take)]
+            let chunk = data[(data.startIndex + offset)..<(data.startIndex + offset + take)]
             let isFinal = (offset + take) >= data.count
             do {
                 let box = try AES.GCM.SealedBox(combined: chunk)

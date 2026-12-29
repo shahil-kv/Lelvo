@@ -41,6 +41,7 @@ import app.lelvo.core.format.MetaLog
 import app.lelvo.core.index.BackupBadge
 import app.lelvo.core.index.GalleryEntry
 import app.lelvo.core.index.ItemStatus
+import app.lelvo.core.support.FileNames
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -89,17 +90,28 @@ class PhoneActions internal constructor(
                 onFavorited(favorite)
                 return@launch
             }
-            val pi = runCatching {
-                MediaStore.createFavoriteRequest(context.contentResolver, onPhone.map(app.photos::uri), favorite)
-            }.getOrElse {
-                Messages.show(Messages.Style.Failure, "Couldn't update favorite on this phone", "Some photos may have been removed. Try again.")
-                return@launch
+            val chunks = onPhone.chunked(MAX_MEDIASTORE_BATCH)
+            fun launchBatch(index: Int) {
+                val batch = chunks[index]
+                val pi = runCatching {
+                    MediaStore.createFavoriteRequest(context.contentResolver, batch.map(app.photos::uri), favorite)
+                }.getOrElse {
+                    Messages.show(Messages.Style.Failure, "Couldn't update favorite on this phone", "Some photos may have been removed. Try again.")
+                    return
+                }
+                launchFavorite(IntentSenderRequest.Builder(pi.intentSender).build()) {
+                    // What the phone has now came from Lelvo: the next check mustn't take it for a change made elsewhere.
+                    val batchIds = batch.mapTo(HashSet()) { it.localId }
+                    scope.launch {
+                        app.sync.rememberPhoneFavorites(
+                            chosen.filter { it.asset?.localId in batchIds }.mapNotNull { it.item?.id },
+                            favorite,
+                        )
+                    }
+                    if (index + 1 < chunks.size) launchBatch(index + 1) else onFavorited(favorite)
+                }
             }
-            launchFavorite(IntentSenderRequest.Builder(pi.intentSender).build()) {
-                // What the phone has now came from Lelvo: the next check mustn't take it for a change made elsewhere.
-                scope.launch { app.sync.rememberPhoneFavorites(chosen.filter { it.asset != null }.mapNotNull { it.item?.id }, favorite) }
-                onFavorited(favorite)
-            }
+            launchBatch(0)
         }
     }
 
@@ -170,13 +182,20 @@ class PhoneActions internal constructor(
             Messages.show(Messages.Style.Info, "Deleting needs Android 11 or later")
             return
         }
-        val pi = runCatching {
-            MediaStore.createTrashRequest(context.contentResolver, onPhone.map(app.photos::uri), true)
-        }.getOrElse {
-            Messages.show(Messages.Style.Failure, "Couldn't remove from this phone", "Some photos may have already been removed. Try again.")
-            return
+        val chunks = onPhone.chunked(MAX_MEDIASTORE_BATCH)
+        fun launchBatch(index: Int) {
+            val batch = chunks[index]
+            val pi = runCatching {
+                MediaStore.createTrashRequest(context.contentResolver, batch.map(app.photos::uri), true)
+            }.getOrElse {
+                Messages.show(Messages.Style.Failure, "Couldn't remove from this phone", "Some photos may have already been removed. Try again.")
+                return
+            }
+            launchTrash(IntentSenderRequest.Builder(pi.intentSender).build()) {
+                if (index + 1 < chunks.size) launchBatch(index + 1) else then()
+            }
         }
-        launchTrash(IntentSenderRequest.Builder(pi.intentSender).build(), then)
+        launchBatch(0)
     }
 }
 
@@ -342,6 +361,8 @@ suspend fun copyEntries(context: Context, chosen: List<GalleryEntry>) {
 }
 
 private const val MIN_FREE_FOR_COPIES = 1L shl 30
+/** Android Binder transaction limit: match FreeUpSpaceScreen's 400-URI batch cap. */
+private const val MAX_MEDIASTORE_BATCH = 400
 
 /** A phone photo's own uri, a cloud one downloaded into [folder] first (emptied each time) and named like the original. */
 private suspend fun shareableUris(context: Context, chosen: List<GalleryEntry>, original: Boolean, folder: String): List<Uri> {
@@ -351,15 +372,24 @@ private suspend fun shareableUris(context: Context, chosen: List<GalleryEntry>, 
     if (cloud.isNotEmpty()) Messages.progress(if (cloud.size == 1) "Getting it from ${words.name}…" else "Getting ${cloud.size} from ${words.name}…")
     val uris = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, folder).apply { deleteRecursively(); mkdirs() }
+        val canonicalDir = dir.canonicalFile
         chosen.mapNotNull { e ->
             e.asset?.let { return@mapNotNull app.photos.uri(it) }
             val item = e.item ?: return@mapNotNull null
             DemoMode.assetUri(item)?.let { return@mapNotNull null }
             val role = if (original) "o" else app.media.displayedRole(item)
             val file = app.media.file(item, role)
-            val name = (if (role == "e") item.editedName else null) ?: item.filename
-            val out = File(dir, name.replace(Regex("[/\\\\]"), "_").ifEmpty { "photo" })
-            file.copyTo(uniqueName(out), overwrite = false).let { FileProvider.getUriForFile(context, "${context.packageName}.share", it) }
+            val rawName = (if (role == "e") item.editedName else null) ?: item.filename
+            val cleaned = rawName
+                .substringAfterLast('/')
+                .substringAfterLast('\\')
+                .filter { it >= ' ' && it != '\u007F' }
+                .trim()
+                .takeIf { it.isNotEmpty() && it != "." && it != ".." }
+                ?: "photo"
+            val out = uniqueName(File(dir, FileNames.safe(cleaned)))
+            check(out.canonicalFile.parentFile == canonicalDir) { "Invalid share file path" }
+            file.copyTo(out, overwrite = false).let { FileProvider.getUriForFile(context, "${context.packageName}.share", it) }
         }
     }
     if (cloud.isNotEmpty()) Messages.dismiss()

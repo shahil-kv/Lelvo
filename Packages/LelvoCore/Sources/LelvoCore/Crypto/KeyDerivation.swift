@@ -36,9 +36,11 @@ public enum KeyDerivation {
     /// PBKDF2-HMAC-SHA256 → 256-bit key.
     public static func pbkdf2(passphrase: String, salt: Data, iterations: UInt32 = defaultIterations,
                               keyLength: Int = 32) throws -> Data {
-        let password = Array(passphrase.precomposedStringWithCanonicalMapping.utf8)
-        guard !password.isEmpty, !salt.isEmpty else { throw CryptoError.derivationFailed }
+        var password = Array(passphrase.precomposedStringWithCanonicalMapping.utf8)
+        defer { wipe(&password) }
+        guard !password.isEmpty, !salt.isEmpty, keyLength > 0 else { throw CryptoError.derivationFailed }
         var derived = [UInt8](repeating: 0, count: keyLength)
+        defer { wipe(&derived) }
         let status = salt.withUnsafeBytes { saltPtr -> Int32 in
             password.withUnsafeBufferPointer { pwPtr -> Int32 in
                 guard let base = pwPtr.baseAddress else { return Int32(kCCParamError) }
@@ -52,6 +54,15 @@ public enum KeyDerivation {
         }
         guard status == kCCSuccess else { throw CryptoError.derivationFailed }
         return Data(derived)
+    }
+
+    static func wipe(_ bytes: inout [UInt8]) {
+        guard !bytes.isEmpty else { return }
+        bytes.withUnsafeMutableBytes { buf in
+            if let base = buf.baseAddress {
+                _ = memset_s(base, buf.count, 0, buf.count)
+            }
+        }
     }
 
     public static func symmetricKey(passphrase: String, salt: Data, iterations: UInt32 = defaultIterations) throws -> SymmetricKey {

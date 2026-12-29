@@ -68,6 +68,7 @@ android {
                 .ifEmpty { listOf("arm64-v8a") }
             ndk { abiFilters += releaseAbis }
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }

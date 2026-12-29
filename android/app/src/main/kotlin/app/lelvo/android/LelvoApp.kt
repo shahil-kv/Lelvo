@@ -112,7 +112,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             )
         }
         telegram = TdClient(config, secrets.telegramDatabaseKeys())
-        drive = app.lelvo.data.storage.DriveBridgeFactory.create(this, noBackupFilesDir)
+        drive = app.lelvo.data.storage.DriveBridgeFactory.create(this, noBackupFilesDir, secrets)
         library = LibraryService(this, telegram, secrets, drive)
         // Nothing talks to Telegram before a Telegram library is set up (D-008, bug #2).
         if (library.isConfigured && library.usesTelegram) telegram.start()
@@ -157,6 +157,14 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         linker = app.lelvo.data.media.PhotoLinker(store, photos)
         reader = app.lelvo.data.media.MediaReader(files, library, telegram, storage)
         media = app.lelvo.data.media.CloudMedia(this, reader, prefs)
+        lockedFolder.onSessionLocked = {
+            io.launch { media.clearLockedCache() }
+            SingletonImageLoader.get(this).memoryCache?.clear()
+        }
+        lockedFolder.onItemsLocked = { ids ->
+            io.launch { media.evictAll(ids) }
+            SingletonImageLoader.get(this).memoryCache?.clear()
+        }
         positions = app.lelvo.data.media.PlaybackPositions(this)
         saver = app.lelvo.data.media.PhoneSaver(this, reader, store)
         details = app.lelvo.data.media.MediaDetailsReader(this)
@@ -178,8 +186,18 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             }
         }
         model = AppModel(this)
-        // Shared cloud photos from the last run (Copy's stay: the clipboard may still point at them).
-        Thread { java.io.File(cacheDir, "Share").deleteRecursively() }.start()
+        // Shared cloud photos and any leftover locked-session temp files from the last run go immediately;
+        // stale Copy / Saving / SecondCopy scratch files older than 24 h are pruned on launch.
+        io.launch {
+            java.io.File(cacheDir, "Share").deleteRecursively()
+            java.io.File(cacheDir, "LockedSession").deleteRecursively()
+            val cutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1000
+            listOf("Copy", "Saving", "SecondCopy").forEach { name ->
+                java.io.File(cacheDir, name).listFiles()?.forEach { child ->
+                    if (child.lastModified() < cutoff) child.deleteRecursively()
+                }
+            }
+        }
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: android.app.Activity) {
                 // Lelvo comes to the front (iOS scene `.active`): follow the other devices, send what's waiting.
@@ -286,9 +304,14 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             app.lelvo.android.collections.forgetCollectionsCache()
             positions.clear()
             // Remove any leftover plaintext share/copy/staging files, Locked Folder prefs, and Drive upload sessions.
-            listOf("Share", "Copy", "backup", "Downloading").forEach { java.io.File(cacheDir, it).deleteRecursively() }
+            listOf(
+                "Share", "Copy", "backup", "Downloading",
+                "Saving", "SecondCopy", "notes", "staging", "header-staging", "LockedSession",
+            ).forEach { java.io.File(cacheDir, it).deleteRecursively() }
+            java.io.File(noBackupFilesDir, "staging").deleteRecursively()
             getSharedPreferences("locked_folder", MODE_PRIVATE).edit().clear().apply()
             lockedFolder.reloadForLibrary(null as String?)
+            secrets.delete("drive-upload-sessions")
             java.io.File(noBackupFilesDir, "drive-upload-sessions.json").delete()
         }
         AppLog.info("Reset finished")

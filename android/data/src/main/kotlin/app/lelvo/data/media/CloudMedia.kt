@@ -23,13 +23,23 @@ import java.util.concurrent.ConcurrentHashMap
 class CloudMedia(context: Context, private val reader: MediaReader, private val prefs: Prefs) {
     private val thumbnails = DiskCache(File(context.cacheDir, "Thumbnails")) { prefs.thumbnailCacheBytes }
     private val originals = DiskCache(File(context.cacheDir, "Originals")) { prefs.mediaCacheBytes }
+    /** Ephemeral folder for unlocked Locked Folder items; never persists in Thumbnails/Originals and is wiped on lock. */
+    private val lockedSessionDir = File(context.cacheDir, "LockedSession").apply { mkdirs() }
     private val work = File(context.cacheDir, "Downloading").apply { mkdirs() }
     // More at once fills the grid faster but starves the photo being opened; iOS settled on 8.
     private val thumbnailGate = Semaphore(8)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val shared = ConcurrentHashMap<String, Deferred<File>>()
 
-    fun cachedThumbnail(item: LibraryItem): File? = thumbnails.get("t_${item.id}", "jpg")
+    private fun lockedFile(key: String, ext: String): File {
+        val safeKey = key.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val safeExt = ext.replace(Regex("[^A-Za-z0-9]"), "").take(16).ifEmpty { "bin" }
+        return File(lockedSessionDir.apply { mkdirs() }, "$safeKey.$safeExt")
+    }
+
+    fun cachedThumbnail(item: LibraryItem): File? =
+        if (item.locked) lockedFile("t_${item.id}", "jpg").takeIf { it.isFile && it.length() > 0L }
+        else thumbnails.get("t_${item.id}", "jpg")
 
     /**
      * The item's thumbnail as a JPEG file. Runs in the caller: a tile scrolled away cancels its wait for a free
@@ -39,7 +49,19 @@ class CloudMedia(context: Context, private val reader: MediaReader, private val 
         cachedThumbnail(item)?.let { return it }
         reader.waitUntilReady()
         return thumbnailGate.withPermit {
-            cachedThumbnail(item) ?: thumbnails.put("t_${item.id}", "jpg", reader.thumbnail(item))
+            cachedThumbnail(item) ?: if (item.locked) {
+                val out = lockedFile("t_${item.id}", "jpg")
+                val tmp = File(lockedSessionDir.apply { mkdirs() }, ".tmp-${System.nanoTime()}")
+                try {
+                    tmp.writeBytes(reader.thumbnail(item))
+                    if (!tmp.renameTo(out)) { tmp.copyTo(out, overwrite = true); tmp.delete() }
+                    out
+                } finally {
+                    if (tmp.exists()) tmp.delete()
+                }
+            } else {
+                thumbnails.put("t_${item.id}", "jpg", reader.thumbnail(item))
+            }
         }
     }
 
@@ -54,7 +76,10 @@ class CloudMedia(context: Context, private val reader: MediaReader, private val 
     fun hasScreenCopy(item: LibraryItem): Boolean = !item.parts["d"].isNullOrEmpty()
 
     /** The displayed photo if it's already on this phone (opening it needs no download). */
-    fun cachedDisplayed(item: LibraryItem): File? = displayedRole(item).let { originals.get("o_${item.id}_$it", ext(item, it)) }
+    fun cachedDisplayed(item: LibraryItem): File? = displayedRole(item).let { role ->
+        if (item.locked) lockedFile("o_${item.id}_$role", ext(item, role)).takeIf { it.isFile && it.length() > 0L }
+        else originals.get("o_${item.id}_$role", ext(item, role))
+    }
 
     /** Downloads (or returns the cached) photo the viewer shows: the edit, else the original. */
     suspend fun displayed(item: LibraryItem): File = file(item, displayedRole(item))
@@ -63,25 +88,43 @@ class CloudMedia(context: Context, private val reader: MediaReader, private val 
     suspend fun screenCopy(item: LibraryItem): File = file(item, "d")
 
     /** The screen copy (`d`) if already cached on disk. */
-    fun cachedScreenCopy(item: LibraryItem): File? = originals.get("o_${item.id}_d", "jpg")
+    fun cachedScreenCopy(item: LibraryItem): File? =
+        if (item.locked) lockedFile("o_${item.id}_d", "jpg").takeIf { it.isFile && it.length() > 0L }
+        else originals.get("o_${item.id}_d", "jpg")
 
     /** One stored resource as a plaintext file, downloaded once even when the viewer and a prefetch ask together. */
     suspend fun file(item: LibraryItem, role: String): File {
         val key = "o_${item.id}_$role"
         val ext = ext(item, role)
-        originals.get(key, ext)?.let { return it }
+        if (item.locked) {
+            lockedFile(key, ext).takeIf { it.isFile && it.length() > 0L }?.let { return it }
+        } else {
+            originals.get(key, ext)?.let { return it }
+        }
         val job = shared.computeIfAbsent(key) {
             // Started only once it's in the map, so a quick download can't remove itself before it was added.
             scope.async(start = CoroutineStart.LAZY) {
                 try {
-                    originals.get(key, ext) ?: run {
+                    val existing = if (item.locked) {
+                        lockedFile(key, ext).takeIf { it.isFile && it.length() > 0L }
+                    } else {
+                        originals.get(key, ext)
+                    }
+                    existing ?: run {
                         reader.waitUntilReady()
                         val started = System.currentTimeMillis()
-                        val tmp = File(work, "${System.nanoTime()}.part")
+                        val tmp = File(work.apply { mkdirs() }, "${System.nanoTime()}.part")
                         try {
                             reader.download(item, role, tmp)
                             AppLog.info("Photo timing: role $role, ${tmp.length() shr 10} KB in ${System.currentTimeMillis() - started} ms")
-                            originals.put(key, ext, tmp)
+                            if (item.locked) {
+                                val out = lockedFile(key, ext)
+                                out.delete()
+                                if (!tmp.renameTo(out)) { tmp.copyTo(out, overwrite = true); tmp.delete() }
+                                out
+                            } else {
+                                originals.put(key, ext, tmp)
+                            }
                         } finally {
                             tmp.delete()
                         }
@@ -93,6 +136,21 @@ class CloudMedia(context: Context, private val reader: MediaReader, private val 
         }
         job.start()
         return job.await()
+    }
+
+    /** Evicts any persisted thumbnail or original for [itemId] (e.g. when moved into Locked Folder). */
+    fun evict(itemId: String) {
+        thumbnails.removeByPrefix("t_${itemId}.")
+        originals.removeByPrefix("o_${itemId}_")
+    }
+
+    fun evictAll(itemIds: Collection<String>) {
+        itemIds.forEach(::evict)
+    }
+
+    /** Removes all ephemeral decrypted files created while Locked Folder was unlocked. */
+    fun clearLockedCache() {
+        lockedSessionDir.listFiles()?.forEach { it.deleteRecursively() }
     }
 
     /** Neighbouring photos are fetched ahead up to [maxBytes] (15 MiB on Wi-Fi, 3 MiB for the single next photo on mobile data). */
@@ -120,6 +178,7 @@ class CloudMedia(context: Context, private val reader: MediaReader, private val 
     fun clear() {
         thumbnails.clear()
         originals.clear()
+        clearLockedCache()
         reader.forgetCaches()
     }
 

@@ -41,8 +41,9 @@ import app.lelvo.android.actions.DeleteDialog
 import app.lelvo.android.actions.AlbumActions
 import app.lelvo.android.actions.AddToAlbumDialog
 import app.lelvo.android.LelvoApp
+import app.lelvo.android.collections.DeviceLockResult
 import app.lelvo.android.collections.RemoveFromPhoneAfterLockSheet
-import app.lelvo.android.collections.confirmLockIntent
+import app.lelvo.android.collections.confirmDeviceLock
 import app.lelvo.android.collections.mediaItemsAfterLock
 import app.lelvo.android.collections.removableAfterLock
 import app.lelvo.core.index.ItemStatus
@@ -196,21 +197,6 @@ internal fun SelectionActions(
         confirmRemoveFromPhone = null
         onDone()
     }
-    val moveAuth = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            scope.launch {
-                app.lockedFolder.lockEntries(chosen, app.store, app.sync) { ids ->
-                    scope.launch { app.backup.enqueue(ids) }
-                }
-                Messages.show(Messages.Style.Success, "Moved to Locked Folder")
-                val removable = removableAfterLock(chosen)
-                if (removable.isNotEmpty()) confirmRemoveFromPhone = removable else onDone()
-            }
-        }
-        confirmMoveToLocked = false
-    }
 
     if (sharing) LaunchedEffect(chosen) {
         try {
@@ -299,12 +285,21 @@ internal fun SelectionActions(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val intent = confirmLockIntent(context, "Move to Locked folder")
-                    if (intent == null) {
-                        Messages.show(Messages.Style.Failure, "Set a screen lock in Android Settings to use Locked folder.")
-                        confirmMoveToLocked = false
-                    } else {
-                        moveAuth.launch(intent)
+                    confirmMoveToLocked = false
+                    scope.launch {
+                        when (confirmDeviceLock(context, "Move to Locked folder")) {
+                            DeviceLockResult.Passed -> {
+                                app.lockedFolder.lockEntries(chosen, app.store, app.sync) { ids ->
+                                    scope.launch { app.backup.enqueue(ids) }
+                                }
+                                Messages.show(Messages.Style.Success, "Moved to Locked Folder")
+                                val removable = removableAfterLock(chosen)
+                                if (removable.isNotEmpty()) confirmRemoveFromPhone = removable else onDone()
+                            }
+                            DeviceLockResult.NoLock -> Messages.show(Messages.Style.Failure, "Set a screen lock in Android Settings to use Locked folder.")
+                            DeviceLockResult.Failed -> Messages.show(Messages.Style.Failure, "Couldn't confirm it's you. Try again.")
+                            DeviceLockResult.Cancelled -> Unit
+                        }
                     }
                 }) { Text("Move") }
             },

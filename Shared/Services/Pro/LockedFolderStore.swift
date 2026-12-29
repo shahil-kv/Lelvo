@@ -147,7 +147,17 @@ final class LockedFolderStore: ObservableObject {
 
     func markSessionUnlocked() { unlockedThisSession = true }
 
-    func lockSession() { unlockedThisSession = false }
+    func lockSession() {
+        unlockedThisSession = false
+        let lockedIds = syncedLockedIds
+        let pendingIds = pendingLocalIds
+        let env = AppEnvironment.shared
+        env.media.evictLockedItems(ids: lockedIds)
+        var pipelineIds = lockedIds.union(pendingIds)
+        for id in lockedIds { pipelineIds.insert("cloud-\(id)") }
+        ThumbnailPipeline.shared.evict(ids: pipelineIds)
+        env.reader.forgetCaches()
+    }
 
     func markSetUp() {
         guard !isSetUp else { return }

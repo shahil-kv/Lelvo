@@ -607,21 +607,18 @@ class LibraryService(
     val hasSavedRecoveryKey: Boolean
         get() {
             val key = location?.key ?: return false
-            return secrets.read(recoverySecretName(key)) is SecretStore.Read.Found
+            return secrets.exists(recoverySecretName(key))
         }
 
     fun savedRecoveryKey(): RecoveryKey? {
         val key = location?.key ?: return null
-        val bytes = (secrets.read(recoverySecretName(key)) as? SecretStore.Read.Found)?.value ?: return null
+        val bytes = (secrets.readAuthBound(recoverySecretName(key)) as? SecretStore.Read.Found)?.value ?: return null
         return RecoveryKey.parse(bytes.toString(Charsets.UTF_8))
     }
 
     fun saveRecoveryKey(recovery: RecoveryKey): Boolean {
         val key = location?.key ?: return false
-        return runCatching {
-            secrets.write(recoverySecretName(key), recovery.text.toByteArray(Charsets.UTF_8))
-            true
-        }.getOrDefault(false)
+        return secrets.writeAuthBound(recoverySecretName(key), recovery.text.toByteArray(Charsets.UTF_8))
     }
 
     fun deleteSavedRecoveryKey() {

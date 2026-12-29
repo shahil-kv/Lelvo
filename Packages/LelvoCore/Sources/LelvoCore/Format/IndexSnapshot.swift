@@ -90,7 +90,7 @@ public enum IndexSnapshot {
         var offset = 0
         while offset < data.count {
             let end = min(offset + (64 << 10), data.count)
-            try filter.write(data[offset..<end])
+            try filter.write(data[(data.startIndex + offset)..<(data.startIndex + end)])
             offset = end
         }
         try filter.finalize()

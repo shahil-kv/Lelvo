@@ -69,8 +69,11 @@ public enum LibraryIndexer {
             meta.e = item.encrypted ? 1 : nil
             let count = item.expectedParts?[role] ?? parts.count
             for (i, f) in parts.enumerated() where !gone(f) {
+                // Legacy incomplete split rows without a persisted partIndex cannot be safely mapped back to a part index.
+                if count > 1, parts.count < count, f.partIndex == nil { continue }
+                let partIdx = f.partIndex ?? i
                 var m = meta
-                m.p = count > 1 ? [Int64(i), Int64(count), parts.first?.size ?? 0] : nil
+                m.p = count > 1 ? [Int64(partIdx), Int64(count), parts.first?.size ?? 0] : nil
                 out.append(CloudMessage(messageId: f.messageId, meta: m, fileId: f.fileId, uniqueId: f.fileUniqueId, size: f.size,
                                         objectRef: f.provider == .telegram ? nil : f.ref))
             }
@@ -178,28 +181,29 @@ public enum LibraryIndexer {
             item.hasEdit = (primary.ed == 1 || roles["e"] != nil) ? true : nil
             var hashes: [String: String] = [:]
             for (role, parts) in roles {
-                let ordered = parts.sorted { $0.key < $1.key }.map(\.value)
-                let expected = ordered.first?.meta.part?.count ?? 1
-                let files = ordered.map { m -> RemoteFile in
+                let ordered = parts.sorted { $0.key < $1.key }
+                let expected = ordered.first?.value.meta.part?.count ?? 1
+                let files = ordered.map { partIdx, m -> RemoteFile in
+                    let idx = m.meta.part != nil ? partIdx : nil
                     guard let ref = m.objectRef, ref.provider != .telegram else {
-                        return RemoteFile(messageId: m.messageId, fileId: m.fileId, fileUniqueId: m.uniqueId, size: m.size)
+                        return RemoteFile(messageId: m.messageId, fileId: m.fileId, fileUniqueId: m.uniqueId, size: m.size, partIndex: idx)
                     }
                     // A Drive object's place in one listing means nothing later: it is addressed by its ref only.
-                    return RemoteFile(messageId: 0, fileId: "", fileUniqueId: "", size: m.size, provider: ref.provider, objectId: ref.id)
+                    return RemoteFile(messageId: 0, fileId: "", fileUniqueId: "", size: m.size, provider: ref.provider, objectId: ref.id, partIndex: idx)
                 }
                 // Gaps in the part sequence mean an incomplete upload.
                 let contiguous = parts.keys.sorted() == Array(0..<parts.count)
                 item.setParts(files, role: role, expected: contiguous ? expected : expected + 1)
-                hashes[role] = ordered.first?.meta.h
-                if role == "e", let m = ordered.first?.meta {
+                hashes[role] = ordered.first?.value.meta.h
+                if role == "e", let m = ordered.first?.value.meta {
                     item.editedFilename = m.n
                     item.editedSize = m.s
                 }
-                if role == "pv", let m = ordered.first?.meta {
+                if role == "pv", let m = ordered.first?.value.meta {
                     item.pairedVideoFilename = m.n
                     item.pairedVideoSize = m.s
                 }
-                if ["ad", "ad2", "ra", "epv", "md"].contains(role), let m = ordered.first?.meta {
+                if ["ad", "ad2", "ra", "epv", "md"].contains(role), let m = ordered.first?.value.meta {
                     var names = item.roleNames ?? [:]
                     names[role] = m.n
                     item.roleNames = names

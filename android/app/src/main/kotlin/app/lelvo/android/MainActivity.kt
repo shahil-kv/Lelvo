@@ -439,6 +439,14 @@ private fun Library(
     onTurnOnBackup: (() -> Unit)? = null,
 ) {
     var open by remember { mutableStateOf<Pair<List<GalleryEntry>, Int>?>(null) }
+    var openFromLocked by remember { mutableStateOf(false) }
+    val lockedUnlocked by app.lockedFolder.unlockedThisSession.collectAsState()
+    LaunchedEffect(lockedUnlocked, openFromLocked) {
+        if (openFromLocked && !lockedUnlocked) {
+            open = null
+            openFromLocked = false
+        }
+    }
     var settings by rememberSaveable { mutableStateOf(false) }
     var checking by rememberSaveable { mutableStateOf(false) }
     var backgroundLab by rememberSaveable { mutableStateOf(false) }
@@ -528,7 +536,9 @@ private fun Library(
                         CollectionPage.Duplicates -> DuplicatesScreen(app, onBack = closePage)
                         CollectionPage.SaveAll -> SaveAllScreen(app, closePage)
                         CollectionPage.Locked -> LockedFolderScreen(
-                            app, onBack = closePage,
+                            app,
+                            onOpen = { list, index -> openFromLocked = true; open = list to index },
+                            onBack = closePage,
                             onOpenPro = { /* Settings → Pro; open settings for now */ settings = true; pages = emptyList() },
                         )
                         is CollectionPage.Story -> MemoryStoryScreen(
@@ -540,7 +550,9 @@ private fun Library(
                 }
             }
         }
-        open?.let { (list, index) -> ViewerScreen(list, index, onClose = { open = null }) }
+        open?.let { (list, index) ->
+            ViewerScreen(list, index, onClose = { open = null; openFromLocked = false })
+        }
         if (settings) {
             val info by produceState(SettingsInfo("", ""), real, libraries) {
                 value = if (!real) SettingsInfo("Demo account", "Demo library") else SettingsInfo(app.accountName(), app.libraryTitle())
