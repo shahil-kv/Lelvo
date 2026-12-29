@@ -1168,10 +1168,11 @@ final class MultiCopyService: ObservableObject {
         let includeSmoothPreview = Prefs.streamingCopies(for: destKind)
         let photosOnly = block.photosOnly
 
-        // Pre-compute estimator stats & Wi-Fi video deferral off the main thread (AGENTS.md Rule 5).
+        // Pre-compute estimator stats, Wi-Fi video deferral, and small-first / big-videos-last ordering off the main thread
+        // (mirrors `UploadOrder`: photos first so 90% of the library is protected fast, large videos last from cloud).
         let prep: (actions: [CopyRepairAction], deferredVideos: Int, photos: Int, videos: Int, videoSeconds: Double) = await Task.detached(priority: .utility) {
-            var eligible: [CopyRepairAction] = []
-            eligible.reserveCapacity(allActions.count)
+            var ranked: [(action: CopyRepairAction, isVideo: Bool, size: Int64, createdAt: Date)] = []
+            ranked.reserveCapacity(allActions.count)
             var deferred = 0
             var photos = 0
             var videos = 0
@@ -1181,19 +1182,30 @@ final class MultiCopyService: ObservableObject {
                       MultiCopyPlan.canMirrorItem(item, libraryEncrypted: true, destinationKind: destKind) else {
                     continue
                 }
-                if photosOnly && item.kind == .video {
+                let isVideo = item.kind == .video
+                if photosOnly && isVideo {
                     deferred += 1
                     continue
                 }
-                eligible.append(action)
-                if item.kind == .video {
+                ranked.append((action, isVideo, item.fileSize, item.creationDate ?? .distantPast))
+                if isVideo {
                     videos += 1
                     videoSeconds += max(item.duration ?? BackupTimeEstimator.fallbackVideoDuration, 1)
                 } else {
                     photos += 1
                 }
             }
-            return (eligible, deferred, photos, videos, videoSeconds)
+            // Photos first (newest first), then videos smallest → largest so giant 4K videos always copy last.
+            ranked.sort { a, b in
+                if a.isVideo != b.isVideo { return !a.isVideo }
+                if a.isVideo {
+                    if a.size != b.size { return a.size < b.size }
+                    return a.createdAt > b.createdAt
+                }
+                if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
+                return a.size < b.size
+            }
+            return (ranked.map(\.action), deferred, photos, videos, videoSeconds)
         }.value
 
         if prep.actions.isEmpty {

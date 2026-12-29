@@ -215,7 +215,7 @@ final class CloudUploader: @unchecked Sendable {
             // 1-cloud users skip this completely (`isSecondCopyPipelineEnabledSnapshot == false`).
             var stagedForMirror = false
             if encrypted && MultiCopyService.shouldStageRoleForHandoff(resource.role) {
-                let cap = LocalMirrorHandoff.adaptiveMaxTotalBytes(in: staging)
+                let limits = LocalMirrorHandoff.adaptiveLimits(in: staging)
                 stagedForMirror = LocalMirrorHandoff.stage(
                     from: partURL,
                     itemId: itemId,
@@ -223,8 +223,8 @@ final class CloudUploader: @unchecked Sendable {
                     partIndex: index,
                     expectedSize: partSize,
                     in: staging,
-                    maxTotalBytes: cap,
-                    maxSinglePartBytes: min(LocalMirrorHandoff.defaultMaxSinglePartBytes, cap)
+                    maxTotalBytes: limits.maxTotalBytes,
+                    maxSinglePartBytes: limits.maxSinglePartBytes
                 )
             }
             if !stagedForMirror {

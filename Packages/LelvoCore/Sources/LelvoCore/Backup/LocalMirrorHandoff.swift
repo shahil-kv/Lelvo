@@ -13,21 +13,27 @@ public enum LocalMirrorHandoff {
     public static let directoryName = "mc-handoff"
     /// Hard cap for cached encrypted parts waiting to be copied to the second cloud on normal devices (300 MiB).
     public static let defaultMaxTotalBytes: Int64 = 300 << 20
-    /// Tighter cap on 4 GB RAM or lower-free-space devices (150 MiB) so small iPhones never feel storage pressure.
+    /// Tighter cap on 4 GB RAM or lower-free-space devices (150 MiB) so iPhone XS/11 never feel storage pressure.
     public static let lowMemoryMaxTotalBytes: Int64 = 150 << 20
-    /// Skip staging a single gigantic part that would consume almost the entire buffer (250 MiB).
-    public static let defaultMaxSinglePartBytes: Int64 = 250 << 20
+    /// Only stage photos and short clips locally (≤ 50 MiB on normal devices); large videos always stream from cloud.
+    public static let defaultMaxSinglePartBytes: Int64 = 50 << 20
+    /// Tighter per-part ceiling on ≤ 4 GB RAM / < 10 GB free devices (25 MiB) so big videos never sit in local staging.
+    public static let lowMemoryMaxSinglePartBytes: Int64 = 25 << 20
     /// Never write handoff files when device free space is below 2 GiB.
     public static let defaultMinFreeSpaceBytes: Int64 = 2 << 30
 
-    /// Chooses a conservative handoff disk cap based on device RAM and available storage.
-    public static func adaptiveMaxTotalBytes(in staging: URL) -> Int64 {
+    /// Chooses conservative handoff disk caps based on device RAM and available storage.
+    public static func adaptiveLimits(in staging: URL) -> (maxTotalBytes: Int64, maxSinglePartBytes: Int64) {
         let ram = ProcessInfo.processInfo.physicalMemory
         let free = availableSpace(at: staging) ?? 0
         if ram <= 4_500_000_000 || free < (10 << 30) {
-            return lowMemoryMaxTotalBytes
+            return (lowMemoryMaxTotalBytes, lowMemoryMaxSinglePartBytes)
         }
-        return defaultMaxTotalBytes
+        return (defaultMaxTotalBytes, defaultMaxSinglePartBytes)
+    }
+
+    public static func adaptiveMaxTotalBytes(in staging: URL) -> Int64 {
+        adaptiveLimits(in: staging).maxTotalBytes
     }
 
     private static let lock = NSLock()
