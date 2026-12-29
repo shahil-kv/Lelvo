@@ -46,13 +46,26 @@ final class AppLog: @unchecked Sendable {
     private var secretsFetchedAt: Date = .distantPast
 
     private init() {
-        let dir = AppPaths.support.appendingPathComponent("Logs", isDirectory: true)
+        var dir = AppPaths.support.appendingPathComponent("Logs", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? dir.setResourceValues(values)
+        #if os(iOS)
+        try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: dir.path)
+        #endif
         logsDir = dir
         let today = dayFormatter.string(from: Date())
         fileURL = dir.appendingPathComponent("lelvo-\(today).log")
         // Marks a relaunch, so Scripts/check-log.py drops sends the killed process never ended.
         log("Log opened for a new app process")
+    }
+
+    /// Invalidates the cached Keychain secrets so newly stored credentials are redacted immediately.
+    static func invalidateSecretCache() {
+        shared.queue.async {
+            shared.secretsFetchedAt = .distantPast
+        }
     }
 
     /// Reads Keychain secrets on `queue` and caches them briefly so high-volume logging never stalls callers with IPC.

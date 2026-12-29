@@ -15,6 +15,9 @@ import app.lelvo.core.format.TrashLog
 import kotlinx.coroutines.Dispatchers
 import app.lelvo.core.support.AppLog
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.SharingStarted
@@ -42,7 +45,7 @@ class LibraryStore(private val db: IndexDatabase) {
             // A failed read used to kill the app: Android throws from the cursor while a backup is also holding
             // every queued row, and that exception reached the screen. Keep the last good list instead.
             try {
-                val rows = dao.allNow().mapNotNull(::toItem)
+                val rows = decodeRows(dao.allNow())
                 emit(rows)
                 // A backup changes the index every second or two. Re-reading tens of thousands of rows twice a second
                 // kept the CPU and garbage collector busy and made scrolling stutter; a large library refreshes less often.
@@ -77,7 +80,19 @@ class LibraryStore(private val db: IndexDatabase) {
     suspend fun backedUpCount(): Int = dao.backedUpCount()
     /** One COUNT query for Drive's empty-listing guard; never loads rows (bug #9). */
     suspend fun hasBackedUpOrTrashed(): Boolean = dao.backedUpOrTrashedCount() > 0
-    suspend fun allItems(): List<LibraryItem> = dao.allNow().mapNotNull(::toItem)
+    suspend fun allItems(): List<LibraryItem> = decodeRows(dao.allNow())
+
+    /** Decodes large libraries in parallel across CPU cores so backup updates don't stall on a single thread. */
+    private suspend fun decodeRows(rows: List<ItemRow>): List<LibraryItem> {
+        if (rows.size < 500) return rows.mapNotNull(::toItem)
+        val workers = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+        val chunkSize = (rows.size + workers - 1) / workers
+        return coroutineScope {
+            rows.chunked(chunkSize).map { chunk ->
+                async(Dispatchers.Default) { chunk.mapNotNull(::toItem) }
+            }.awaitAll().flatten()
+        }
+    }
     suspend fun allIds(): Set<String> = dao.ids().toHashSet()
     suspend fun lockedIds(): Set<String> = dao.lockedIds().toHashSet()
     suspend fun lockedInCloud(): List<LibraryItem> = dao.lockedInCloud().mapNotNull(::toItem)

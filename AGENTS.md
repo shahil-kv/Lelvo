@@ -32,6 +32,10 @@ and [docs/CLOUD_FORMAT.md](docs/CLOUD_FORMAT.md) before changing anything in `Sh
    [Google Play policies](https://support.google.com/googleplay/android-developer/topic/9858052), and write the result in
    its spec. The app shows only what works in that build: no disabled "coming soon" features, and no "unlimited",
    "free storage" or "never lose" in any text. No sign-in or account creation before the user reaches the app.
+9. **Decouple organization from storage and sharing.** Folders, album trees, tags and views are pure metadata layered
+   over immutable media blobs—never an encryption-key boundary, storage container or sharing permission tree. If Lelvo
+   adds servers or sharing later, keep sharing/key boundaries flat and explicit and folders as an optional metadata layer
+   so older clients degrade cleanly to a flat list without migrations (see `docs/phase2/PRIOR_ART.md`, Ente #552).
 
 ## Style
 

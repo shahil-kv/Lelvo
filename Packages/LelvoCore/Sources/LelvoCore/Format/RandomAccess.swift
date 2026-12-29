@@ -18,7 +18,7 @@ public struct CGFELayout: Equatable, Sendable {
 
     public var chunkCount: Int64 {
         let body = max(0, cipherSize - Int64(Self.headerLength))
-        return max(1, (body + sealedChunk - 1) / sealedChunk)
+        return body > 0 ? (body - 1) / sealedChunk + 1 : 1
     }
 
     /// True when `cipherSize` holds the header and at least one whole sealed chunk (matching Android `CgfeLayout.isWholeFile`).
@@ -81,8 +81,10 @@ public struct CGFERandomReader: Sendable {
 
     /// Reads plaintext `range` using `fetch(cipherRange)` to obtain ciphertext bytes.
     public func read(_ range: Range<Int64>, fetch: (Range<Int64>) throws -> Data) throws -> Data {
-        let clamped = max(0, range.lowerBound) ..< min(layout.plaintextSize, range.upperBound)
-        guard !clamped.isEmpty else { return Data() }
+        let lo = max(0, range.lowerBound)
+        let hi = min(layout.plaintextSize, range.upperBound)
+        guard lo < hi else { return Data() }
+        let clamped = lo..<hi
         var out = Data()
         for i in layout.chunks(coveringPlaintext: clamped) {
             let plain = try decryptChunk(i, sealed: try fetch(layout.cipherRange(ofChunk: i)))
@@ -99,8 +101,10 @@ public struct CGFERandomReader: Sendable {
     /// chunks not in the cache are fetched, as one range, and decrypted.
     public func read(_ range: Range<Int64>, cache: DecryptedChunkCache, file: String,
                      fetch: (Range<Int64>) async throws -> Data) async throws -> Data {
-        let clamped = max(0, range.lowerBound) ..< min(layout.plaintextSize, range.upperBound)
-        guard !clamped.isEmpty else { return Data() }
+        let lo = max(0, range.lowerBound)
+        let hi = min(layout.plaintextSize, range.upperBound)
+        guard lo < hi else { return Data() }
+        let clamped = lo..<hi
         let needed = layout.chunks(coveringPlaintext: clamped)
         var plain: [Int64: Data] = [:]
         for i in needed { plain[i] = cache.chunk(file, i) }
@@ -229,7 +233,10 @@ public struct PartLayout: Equatable, Sendable {
         return exportSizes.reduce(0, +) + (parts.max() ?? 0)
     }
 
-    public var partCount: Int { max(1, Int((totalSize + partSize - 1) / partSize)) }
+    public var partCount: Int {
+        guard totalSize > 0 else { return 1 }
+        return Int((totalSize - 1) / partSize + 1)
+    }
     public var isSplit: Bool { partCount > 1 }
 
     public func size(ofPart i: Int) -> Int64 {

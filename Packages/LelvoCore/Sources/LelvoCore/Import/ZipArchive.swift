@@ -155,7 +155,10 @@ public final class ZipArchive: @unchecked Sendable {
     /// Streams `entry` into a new file at `url`, checking its CRC-32. Returns the SHA-256 of the content (hex). On any
     /// failure the file at `url` is removed.
     @discardableResult
-    public func extract(_ entry: ZipEntry, to url: URL, progress: ((Int64) -> Void)? = nil) throws -> String {
+    public func extract(_ entry: ZipEntry, to url: URL, maxBytes: Int64 = 10 * 1024 * 1024 * 1024,
+                        progress: ((Int64) -> Void)? = nil) throws -> String {
+        guard entry.size >= 0 else { throw ZipError.truncated }
+        guard entry.size <= maxBytes else { throw ZipError.tooLarge(entry.path) }
         let fm = FileManager.default
         try? fm.removeItem(at: url)
         guard fm.createFile(atPath: url.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
@@ -164,7 +167,7 @@ public final class ZipArchive: @unchecked Sendable {
             defer { try? output.close() }
             var hasher = SHA256()
             var written: Int64 = 0
-            try stream(entry) { chunk in
+            try stream(entry, maxBytes: maxBytes) { chunk in
                 try output.write(contentsOf: chunk)
                 hasher.update(data: chunk)
                 written += Int64(chunk.count)
@@ -179,17 +182,20 @@ public final class ZipArchive: @unchecked Sendable {
 
     /// The whole content of a small entry (a JSON sidecar), refusing anything over `limit` bytes.
     public func data(_ entry: ZipEntry, limit: Int64) throws -> Data {
+        guard entry.size >= 0 else { throw ZipError.truncated }
         guard entry.size <= limit else { throw ZipError.tooLarge(entry.path) }
         var out = Data(capacity: Int(entry.size))
-        try stream(entry) { out.append($0) }
+        try stream(entry, maxBytes: limit) { out.append($0) }
         return out
     }
 
-    private func stream(_ entry: ZipEntry, into sink: (Data) throws -> Void) throws {
+    private func stream(_ entry: ZipEntry, maxBytes: Int64, into sink: (Data) throws -> Void) throws {
         lock.lock()
         defer { lock.unlock() }
         guard !encrypted.contains(entry.localHeaderOffset) else { throw ZipError.encrypted }
         guard entry.method == 0 || entry.method == 8 else { throw ZipError.unsupportedMethod(entry.method) }
+        guard entry.localHeaderOffset >= 0, entry.size >= 0, entry.compressedSize >= 0 else { throw ZipError.truncated }
+        guard entry.size <= maxBytes else { throw ZipError.tooLarge(entry.path) }
 
         // Data starts after the local header, whose name and extra field lengths can differ from the central ones.
         try handle.seek(toOffset: UInt64(entry.localHeaderOffset))
@@ -207,6 +213,7 @@ public final class ZipArchive: @unchecked Sendable {
             let emit: (Data) throws -> Void = { chunk in
                 crc.update(chunk)
                 produced += Int64(chunk.count)
+                guard produced <= maxBytes else { throw ZipError.tooLarge(entry.path) }
                 guard produced <= entry.size else { throw ZipError.crcMismatch(entry.path) }
                 try sink(chunk)
             }

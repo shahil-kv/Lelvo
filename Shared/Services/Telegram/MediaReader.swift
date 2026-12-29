@@ -115,17 +115,18 @@ final class MediaReader: @unchecked Sendable {
     private func cgfeHeader(_ item: MediaItem, role: String, streaming: Bool = false) async throws -> Data {
         let key = "\(item.id)/\(role)"
         if let h = lock.withLock({ headers[key] }) { return h }
-        let (task, gen): (Task<Data, Swift.Error>, Int) = lock.withLock {
+        let ps = self.parts(item, role: role)
+        let total = ps.reduce(Int64(0)) { $0 + $1.size }
+        let isDrive = ps.first.map { $0.provider != .telegram } ?? false
+        let (task, gen, created): (Task<Data, Swift.Error>, Int, Bool) = lock.withLock {
             let g = headerGen[key, default: 0]
-            if let existing = headerTasks[key] { return (existing, g) }
+            if let existing = headerTasks[key] { return (existing, g, false) }
             let t = Task<Data, Swift.Error> {
-                let ps = self.parts(item, role: role)
-                let total = ps.reduce(Int64(0)) { $0 + $1.size }
                 // On Drive, fetch the 25-byte header and first 1 MiB sealed chunk in one HTTPS request, then seed
                 // chunk 0 in the cache so AVPlayer's 2-byte probe and initial playback need zero extra round-trips.
-                if let first = ps.first, first.provider != .telegram, total > Int64(CGFELayout.headerLength) {
+                if isDrive, total > Int64(CGFELayout.headerLength) {
                     let probeEnd = min(total, Int64(CGFELayout.headerLength + (1 << 20) + CGFELayout.overhead))
-                    let raw = try await self.readStream(item, role: role, range: 0..<probeEnd, streaming: streaming)
+                    let raw = try await self.readStream(item, role: role, range: 0..<probeEnd, priority: 32, streaming: streaming)
                     guard raw.count >= CGFELayout.headerLength else { throw CryptoError.truncated }
                     let h = Data(raw.prefix(CGFELayout.headerLength))
                     if let master = self.library.keys?.master,
@@ -142,7 +143,12 @@ final class MediaReader: @unchecked Sendable {
                 return try await self.readStream(item, role: role, range: 0..<Int64(CGFELayout.headerLength), streaming: streaming)
             }
             headerTasks[key] = t
-            return (t, g)
+            return (t, g, true)
+        }
+        // On Drive video startup, fire chunk 1 AND the final chunk (where iPhone MOVs keep `moov`) at t=0 in parallel
+        // with chunk 0 instead of waiting 2+ s for chunk 0 first. `read()` coalesces on `readAheadTasks` automatically.
+        if created, streaming, isDrive, total > Int64(CGFELayout.headerLength) {
+            scheduleSpeculativeDriveStartupChunks(item: item, role: role, fileKey: key, total: total, headerTask: task, gen: gen)
         }
         defer {
             lock.withLock {
@@ -156,15 +162,60 @@ final class MediaReader: @unchecked Sendable {
         return h
     }
 
+    /// Speculatively fetches chunk 1 and the last chunk (trailing `moov` atom) at t=0 in parallel with chunk 0 on
+    /// Google Drive using the standard 1 MiB CGFE chunk size; verifies the real header chunkSize before storing so any
+    /// non-standard chunk size is safely ignored.
+    private func scheduleSpeculativeDriveStartupChunks(item: MediaItem, role: String, fileKey: String, total: Int64,
+                                                       headerTask: Task<Data, Swift.Error>, gen: Int) {
+        let standardChunkSize = 1 << 20
+        let spec = CGFELayout(chunkSize: standardChunkSize, cipherSize: total)
+        guard spec.isWholeFile, spec.chunkCount >= 2 else { return }
+        var targets: [Int64] = [1]
+        let lastIdx = spec.chunkCount - 1
+        if lastIdx > 1 { targets.append(lastIdx) }
+        for chunkIndex in targets {
+            guard chunks.chunk(fileKey, chunkIndex) == nil else { continue }
+            let taskKey = "\(fileKey)#\(chunkIndex)"
+            let token = UUID()
+            let cipherRange = spec.cipherRange(ofChunk: chunkIndex)
+            lock.withLock {
+                guard openStreams[fileKey] != nil, readAheadTasks[taskKey] == nil else { return }
+                let task = Task.detached(priority: .userInitiated) { [weak self] in
+                    guard let self else { return }
+                    defer {
+                        self.lock.withLock {
+                            if self.readAheadTasks[taskKey]?.token == token {
+                                self.readAheadTasks.removeValue(forKey: taskKey)
+                            }
+                        }
+                    }
+                    guard let sealed = try? await self.readStream(item, role: role, range: cipherRange, priority: 30, streaming: true),
+                          !Task.isCancelled,
+                          let h = try? await headerTask.value,
+                          !Task.isCancelled,
+                          let master = self.library.keys?.master,
+                          let r = try? CGFERandomReader(header: h, cipherSize: total, master: master),
+                          r.layout.chunkSize == standardChunkSize,
+                          r.layout.cipherRange(ofChunk: chunkIndex) == cipherRange,
+                          let plain = try? r.decryptChunk(chunkIndex, sealed: sealed) else { return }
+                    if self.lock.withLock({ self.headerGen[fileKey, default: 0] == gen }) {
+                        self.chunks.store(fileKey, chunkIndex, plain)
+                    }
+                }
+                readAheadTasks[taskKey] = (token: token, task: task)
+            }
+        }
+    }
+
     private func reader(_ item: MediaItem, role: String, streaming: Bool = false) async throws -> CGFERandomReader {
         guard let master = library.keys?.master else { throw ReadError.locked }
         return try CGFERandomReader(header: try await cgfeHeader(item, role: role, streaming: streaming), cipherSize: streamSize(item, role: role), master: master)
     }
 
     /// Plaintext size of a resource.
-    func plaintextSize(_ item: MediaItem, role: String) async throws -> Int64 {
+    func plaintextSize(_ item: MediaItem, role: String, streaming: Bool = false) async throws -> Int64 {
         guard isEncrypted(item) else { return streamSize(item, role: role) }
-        return try await reader(item, role: role).layout.plaintextSize
+        return try await reader(item, role: role, streaming: streaming).layout.plaintextSize
     }
 
     /// Plaintext bytes for `range` (decrypting only the chunks needed).
@@ -185,8 +236,12 @@ final class MediaReader: @unchecked Sendable {
             try await readStream(item, role: role, range: cipherRange, priority: priority, streaming: streaming)
         }
         if isDriveStream {
+            // Keep up to 3 MiB (3 CGFE chunks) prefetched ahead in parallel on Drive so 4K/60fps (~7-10 MB/s)
+            // never stalls waiting on a single HTTPS Range round-trip.
             let nextChunk = r.layout.chunks(coveringPlaintext: range).upperBound + 1
-            scheduleDriveReadAhead(item: item, role: role, fileKey: fileKey, reader: r, chunkIndex: nextChunk)
+            for offset: Int64 in 0..<3 {
+                scheduleDriveReadAhead(item: item, role: role, fileKey: fileKey, reader: r, chunkIndex: nextChunk + offset)
+            }
         }
         return data
     }
@@ -269,7 +324,7 @@ final class MediaReader: @unchecked Sendable {
                     }
                 }
                 let cipherRange = r.layout.cipherRange(ofChunk: chunkIndex)
-                guard let sealed = try? await self.readStream(item, role: role, range: cipherRange, priority: 16, streaming: true),
+                guard let sealed = try? await self.readStream(item, role: role, range: cipherRange, priority: 28, streaming: true),
                       !Task.isCancelled,
                       let plain = try? r.decryptChunk(chunkIndex, sealed: sealed) else { return }
                 if self.lock.withLock({ self.headerGen[fileKey, default: 0] == g }) {
@@ -298,6 +353,26 @@ final class MediaReader: @unchecked Sendable {
         tasks.forEach { $0.cancel() }
     }
 
+    /// Fast RAM-direct fetch & decrypt for a single-part encrypted non-Telegram (Drive) file up to 8 MiB.
+    /// Avoids blocking display on an atomic disk write + move + read-back; callers persist to disk asynchronously.
+    /// Returns nil when the resource should use the normal file download path (Telegram, multi-part, or > 8 MiB).
+    func readWholeDriveEncrypted(_ item: MediaItem, role: String, priority: Int = 32) async throws -> (data: Data, netSeconds: TimeInterval, decryptSeconds: TimeInterval)? {
+        let ps = parts(item, role: role)
+        let limit: Int64 = 8 << 20
+        guard isEncrypted(item), ps.count == 1, ps[0].provider != .telegram, ps[0].size > 0, ps[0].size <= limit else {
+            return nil
+        }
+        guard let master = library.keys?.master else { throw ReadError.locked }
+        let netStart = Date()
+        let cipher = try await readStream(item, role: role, range: 0..<ps[0].size, priority: priority)
+        let netSeconds = Date().timeIntervalSince(netStart)
+        try Task.checkCancellation()
+        let decStart = Date()
+        let plain = try FileCrypto.decrypt(data: cipher, masterKey: master)
+        let decSeconds = Date().timeIntervalSince(decStart)
+        return (plain, netSeconds, decSeconds)
+    }
+
     /// Writes the whole plaintext resource to `destination` in 8 MiB steps (photos, share, save to library).
     /// `evict`: drop TDLib's cached copy afterwards (bulk export shouldn't fill the phone).
     func download(_ item: MediaItem, role: String, to destination: URL, evict: Bool = false, priority: Int = 16, progress: (@Sendable (Double) -> Void)? = nil) async throws {
@@ -323,12 +398,8 @@ final class MediaReader: @unchecked Sendable {
         let step: Int64 = 8 << 20
         // Fast path for single-part encrypted non-Telegram (Drive) files up to 8 MiB: fetch and decrypt in one HTTPS
         // round trip instead of fetching the 25-byte CGFE header first and the body second.
-        if isEncrypted(item), ps.count == 1, ps[0].provider != .telegram, ps[0].size > 0, ps[0].size <= step {
-            guard let master = library.keys?.master else { throw ReadError.locked }
-            let cipher = try await readStream(item, role: role, range: 0..<ps[0].size, priority: priority)
-            try Task.checkCancellation()
-            let plain = try FileCrypto.decrypt(data: cipher, masterKey: master)
-            try plain.write(to: destination, options: .atomic)
+        if let whole = try await readWholeDriveEncrypted(item, role: role, priority: priority) {
+            try whole.data.write(to: destination, options: .atomic)
             progress?(1)
             return
         }
@@ -336,6 +407,47 @@ final class MediaReader: @unchecked Sendable {
         fm.createFile(atPath: destination.path, contents: nil)
         let out = try FileHandle(forWritingTo: destination)
         defer { try? out.close() }
+        // Parallel chunked download for larger encrypted non-Telegram (Drive) files (> 8 MiB, e.g. 48 MP / ProRAW):
+        // up to 3 concurrent 4 MiB slices saturate HTTP/2 without holding the whole file in RAM.
+        if isEncrypted(item), ps.first?.provider != .telegram, total > step {
+            let sliceSize: Int64 = 4 << 20
+            var slices: [Range<Int64>] = []
+            var pos: Int64 = 0
+            while pos < total {
+                let end = min(total, pos + sliceSize)
+                slices.append(pos..<end)
+                pos = end
+            }
+            var completed: Int64 = 0
+            try await withThrowingTaskGroup(of: (Int64, Data).self) { group in
+                var nextIdx = 0
+                let maxInFlight = 3
+                while nextIdx < min(maxInFlight, slices.count) {
+                    let slice = slices[nextIdx]
+                    nextIdx += 1
+                    group.addTask {
+                        let data = try await self.read(item, role: role, range: slice, priority: priority)
+                        return (slice.lowerBound, data)
+                    }
+                }
+                while let (sliceOffset, data) = try await group.next() {
+                    try Task.checkCancellation()
+                    try out.seek(toOffset: UInt64(sliceOffset))
+                    try out.write(contentsOf: data)
+                    completed += Int64(data.count)
+                    progress?(Double(completed) / Double(max(total, 1)))
+                    if nextIdx < slices.count {
+                        let slice = slices[nextIdx]
+                        nextIdx += 1
+                        group.addTask {
+                            let data = try await self.read(item, role: role, range: slice, priority: priority)
+                            return (slice.lowerBound, data)
+                        }
+                    }
+                }
+            }
+            return
+        }
         var offset: Int64 = 0
         while offset < total {
             try Task.checkCancellation()
@@ -400,6 +512,37 @@ final class MediaReader: @unchecked Sendable {
     @discardableResult
     func prefetch(_ item: MediaItem, role: String = "o", bytes: Int64 = 2 << 20) async -> Bool {
         await withTaskCancellationHandler {
+            let ps = parts(item, role: role)
+            // On Drive, `cgfeHeader` already fetched + decrypted chunk 0 (1 MiB) in 1 RTT; read it from RAM to find
+            // any trailing `moov` box and fetch remaining head bytes + trailing `moov` in parallel (1 RTT instead of 2).
+            if isEncrypted(item), ps.first?.provider != .telegram {
+                guard let r = try? await reader(item, role: role, streaming: true) else { return false }
+                let size = r.layout.plaintextSize
+                guard size > 0, !Task.isCancelled else { return false }
+                let fileKey = "\(item.id)/\(role)"
+                let head0: Data
+                if let cached0 = chunks.chunk(fileKey, 0) {
+                    head0 = cached0
+                } else if let fetched = try? await read(item, role: role, range: 0..<min(size, Int64(1 << 20)), priority: 16, streaming: true) {
+                    head0 = fetched
+                } else {
+                    return false
+                }
+                let headEnd = min(size, bytes)
+                let tail = MovieLayout.trailingIndexRange(prefix: head0, totalSize: size).flatMap { $0.count <= 4 << 20 ? $0 : nil }
+                async let extraHead: Void = {
+                    if headEnd > Int64(head0.count) {
+                        _ = try? await self.read(item, role: role, range: Int64(head0.count)..<headEnd, priority: 16, streaming: true)
+                    }
+                }()
+                async let tailFetch: Void = {
+                    if let tail {
+                        _ = try? await self.read(item, role: role, range: tail, priority: 16, streaming: true)
+                    }
+                }()
+                _ = await (extraHead, tailFetch)
+                return !Task.isCancelled
+            }
             let size = (try? await plaintextSize(item, role: role)) ?? 0
             // Same streaming path as the player, so opening this video shares the download instead of waiting
             // behind a separate low-priority one holding the file gate (AVPlayer timed out at 18 s).
@@ -413,15 +556,38 @@ final class MediaReader: @unchecked Sendable {
         }
     }
 
-    /// Looks up the resource's Telegram files (or starts the 1-RTT Drive header+chunk-0 read) right away,
-    /// so the player's first read doesn't wait for it. Returns how long it took (for the timing log).
+    /// Looks up the resource's Telegram files (or starts the 1-RTT Drive header+chunk-0 read, then immediately
+    /// kicks off trailing `moov` + chunk 1 in parallel), so the player's first read doesn't wait for an extra RTT.
+    /// Returns how long initial header/lookup took (for the timing log).
     func warmUp(_ item: MediaItem, role: String) async -> TimeInterval {
         let started = Date()
         let ps = parts(item, role: role)
         if ps.first?.provider == .telegram {
             for part in ps { _ = try? await tdFileId(for: part) }
         } else if isEncrypted(item) {
-            _ = try? await cgfeHeader(item, role: role, streaming: true)
+            if let r = try? await reader(item, role: role, streaming: true) {
+                let fileKey = "\(item.id)/\(role)"
+                // Chunk 0 is already decrypted in `chunks`; inspect it to immediately schedule trailing `moov`
+                // chunks AND chunk 1 in parallel while AVPlayer finishes setup.
+                if let plain0 = chunks.chunk(fileKey, 0) {
+                    if let tail = MovieLayout.trailingIndexRange(prefix: plain0, totalSize: r.layout.plaintextSize),
+                       tail.count <= 4 << 20 {
+                        for idx in r.layout.chunks(coveringPlaintext: tail) {
+                            scheduleDriveReadAhead(item: item, role: role, fileKey: fileKey, reader: r, chunkIndex: idx)
+                        }
+                    }
+                    scheduleDriveReadAhead(item: item, role: role, fileKey: fileKey, reader: r, chunkIndex: 1)
+                } else {
+                    // Header was still cached in RAM while chunk 0 was evicted from the 16 MiB LRU cache: re-warm
+                    // chunk 0, chunk 1, and the final `moov` chunk in parallel immediately.
+                    scheduleDriveReadAhead(item: item, role: role, fileKey: fileKey, reader: r, chunkIndex: 0)
+                    scheduleDriveReadAhead(item: item, role: role, fileKey: fileKey, reader: r, chunkIndex: 1)
+                    let lastIdx = r.layout.chunkCount - 1
+                    if lastIdx > 1 {
+                        scheduleDriveReadAhead(item: item, role: role, fileKey: fileKey, reader: r, chunkIndex: lastIdx)
+                    }
+                }
+            }
         }
         return Date().timeIntervalSince(started)
     }

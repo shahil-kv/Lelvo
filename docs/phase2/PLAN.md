@@ -29,7 +29,7 @@ Decisions change only with owner approval and a dated reason.
 | 1 | Onboarding: one app, any storage; enter the app without sign-in | Fresh install reaches the timeline in 5 pages with no sign-in, on iOS, macOS, Android | [`phase-1-onboarding.md`](phase-1-onboarding.md) |
 | 2 | Storage-provider layer: Telegram moved behind `StorageProvider`; format v2 spec + test vectors + shared conformance scenarios | All tests pass; Telegram backup/restore behaves identically; lands on `main` with no flag | [`phase-2-storage-abstraction.md`](phase-2-storage-abstraction.md) (approved) |
 | 3 | Google Drive provider (debug-flagged until launch); chooser offers Telegram + Google Drive | Back up and restore 40k photos on Drive across iOS, macOS, Android | [`phase-3-drive.md`](phase-3-drive.md) (approved) |
-| 4 | Multi-copy backup (e.g. Telegram + Drive) | Item counts as backed up only after every configured copy confirms | `phase-4-multi-copy.md` (TBD) |
+| 4 | Multi-copy backup (e.g. Telegram + Drive) | Item counts as backed up only after every configured copy confirms | [`phase-4-multi-copy.md`](phase-4-multi-copy.md) (draft) |
 | 5 | Plans & Billing: Free / Plus / Pro, StoreKit 2 + Play Billing | Purchase, restore, and entitlements work on iOS, macOS, Android | `phase-5-plans-billing.md` (TBD) |
 | 6 | Encrypted share links + web viewer | A share link opens in the apps and in a browser | `phase-6-sharing.md` (TBD) |
 | 7 | Additional providers: S3/B2/R2/WebDAV, OneDrive, Dropbox | Each passes `provider-conformance.json` on Swift and Kotlin | `phase-7-providers.md` (TBD) |

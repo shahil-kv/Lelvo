@@ -37,13 +37,17 @@ public enum Argon2id {
     }
 
     public static func derive(passphrase: String, salt: Data, parameters: Parameters, length: Int = 32) throws -> Data {
-        let password = Array(passphrase.precomposedStringWithCanonicalMapping.utf8)
+        var password = Array(passphrase.precomposedStringWithCanonicalMapping.utf8)
+        defer { KeyDerivation.wipe(&password) }
         return try derive(password: password, salt: salt, parameters: parameters, length: length)
     }
 
     static func derive(password: [UInt8], salt: Data, parameters p: Parameters, length: Int) throws -> Data {
-        guard !password.isEmpty, salt.count >= 8, p.memoryKiB >= 8 * p.parallelism else { throw CryptoError.derivationFailed }
+        guard !password.isEmpty, salt.count >= 8, p.parallelism >= 1, p.memoryKiB / 8 >= p.parallelism, length >= 4 else {
+            throw CryptoError.derivationFailed
+        }
         var out = [UInt8](repeating: 0, count: length)
+        defer { KeyDerivation.wipe(&out) }
         let status = salt.withUnsafeBytes { s in
             password.withUnsafeBytes { pw in
                 argon2id_hash_raw(p.iterations, p.memoryKiB, p.parallelism, pw.baseAddress, password.count,

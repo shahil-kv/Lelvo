@@ -46,10 +46,29 @@ final class CloudMediaService: @unchecked Sendable {
     /// Reads the 320 px thumbnail from the local disk cache if present (no network), for instant viewer placeholders.
     func diskCachedThumbnail(for item: MediaItem) -> PlatformImage? {
         if let img = memory.object(forKey: item.id as NSString) { return img }
+        guard item.locked != true else { return nil }
         guard let url = env.thumbnailCache.url(for: Self.thumbnailKey(item)),
               let img = Self.downsampled(url, maxPixel: 400) else { return nil }
         memory.setObject(img, forKey: item.id as NSString, cost: Int(img.size.width * img.size.height * img.scale * img.scale * 4))
         return img
+    }
+
+    /// Ephemeral directory for locked originals/screen copies while the Locked Folder session is open;
+    /// wiped completely when `lockSession()` runs or caches are cleared.
+    private var lockedTempDirectory: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("LelvoLockedMedia", isDirectory: true)
+    }
+
+    private func ensureLockedTempDirectory() throws -> URL {
+        var dir = lockedTempDirectory
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? dir.setResourceValues(values)
+        #if os(iOS)
+        try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: dir.path)
+        #endif
+        return dir
     }
 
     /// `urgent`: a tile or screen is waiting for it; false for loading ahead of the scroll.
@@ -64,6 +83,14 @@ final class CloudMediaService: @unchecked Sendable {
         let tdPriority = priority ?? (urgent ? 20 : 8)
         // Already waiting as a prefetch: this request joins it below, so move it to the front.
         if urgent { await gate.promote(key) }
+        if item.locked == true {
+            // Never persist decrypted plaintext thumbnails of Locked Folder items to disk.
+            try await env.waitForStorage(timeout: 30)
+            let data = try await gate.run(key: key, urgent: urgent) { try await self.env.reader.thumbnailData(item, priority: tdPriority) }
+            guard let image = Self.downsampled(data, maxPixel: 400) else { throw MediaReader.ReadError.missing }
+            memory.setObject(image, forKey: item.id as NSString, cost: Int(image.size.width * image.size.height * image.scale * image.scale * 4))
+            return image
+        }
         let url = try await inflight.run(key) { [self] in
             if let cached = env.thumbnailCache.url(for: key) { return cached }
             // Cold start: wait for the Telegram session instead of failing the tile.
@@ -96,6 +123,24 @@ final class CloudMediaService: @unchecked Sendable {
         env.originalsCache.setCapacity(Prefs.mediaCacheBytes)
         // Someone is following it (viewer, saving, sharing): top priority, and they can stop it.
         let priority = explicitPriority ?? (progress != nil ? 32 : 16)
+        if item.locked == true {
+            return try await originals.run(key, progress: progress) { [self] report in
+                try await env.waitForStorage(timeout: 30)
+                let dir = try ensureLockedTempDirectory()
+                let dest = dir.appendingPathComponent("\(key).\(ext.isEmpty ? "bin" : ext)")
+                if FileManager.default.fileExists(atPath: dest.path) { return dest }
+                let tmp = dir.appendingPathComponent(UUID().uuidString)
+                do {
+                    try await env.reader.download(item, role: r, to: tmp, evict: true, priority: priority, progress: report)
+                    try? FileManager.default.removeItem(at: dest)
+                    try FileManager.default.moveItem(at: tmp, to: dest)
+                    return dest
+                } catch {
+                    try? FileManager.default.removeItem(at: tmp)
+                    throw error
+                }
+            }
+        }
         return try await originals.run(key, progress: progress) { [self] report in
             if let cached = env.originalsCache.url(for: key) { return cached }
             try await env.waitForStorage(timeout: 30)
@@ -159,6 +204,24 @@ final class CloudMediaService: @unchecked Sendable {
     /// The screen copy of a big photo (role `d`), downloaded once and cached like originals.
     func screenCopy(for item: MediaItem, priority: Int = 32) async throws -> URL {
         let key = Self.originalKey(item, role: "d")
+        if item.locked == true {
+            return try await inflight.run(key) { [self] in
+                try await env.waitForStorage(timeout: 30)
+                let dir = try ensureLockedTempDirectory()
+                let dest = dir.appendingPathComponent("\(key).jpg")
+                if FileManager.default.fileExists(atPath: dest.path) { return dest }
+                let tmp = dir.appendingPathComponent(UUID().uuidString)
+                do {
+                    try await env.reader.download(item, role: "d", to: tmp, evict: true, priority: priority)
+                    try? FileManager.default.removeItem(at: dest)
+                    try FileManager.default.moveItem(at: tmp, to: dest)
+                    return dest
+                } catch {
+                    try? FileManager.default.removeItem(at: tmp)
+                    throw error
+                }
+            }
+        }
         return try await inflight.run(key) { [self] in
             if let cached = env.originalsCache.url(for: key) { return cached }
             try await env.waitForStorage(timeout: 30)
@@ -176,13 +239,124 @@ final class CloudMediaService: @unchecked Sendable {
         return (try await displayed(for: item, priority: priority), false)
     }
 
+    struct LoadedPhoto {
+        let image: PlatformImage
+        let url: URL?
+        let isScreenCopy: Bool
+    }
+
+    /// Loads and decodes the viewer's first sharp photo with minimal latency: on Google Drive, single-part encrypted
+    /// files up to 8 MiB decrypt and decode straight from RAM while persisting to disk asynchronously (skipping the
+    /// blocking atomic temp write + move + read-back before painting on screen). Logs exact net/decrypt/decode timing.
+    func loadPhotoForViewer(_ item: MediaItem, maxPixel: CGFloat, priority: Int = 32) async throws -> LoadedPhoto? {
+        let opened = Date()
+        let useScreenCopy = item.hasScreenCopy && !hasDisplayed(item)
+        let role = useScreenCopy ? "d" : (item.hasEdit == true && !item.parts("e").isEmpty ? "e" : "o")
+        let key = Self.originalKey(item, role: role)
+        let name = useScreenCopy ? "screen.jpg" : Self.displayedFilename(item)
+        let ext = (name as NSString).pathExtension.lowercased()
+        let providerLabel = env.usesTelegram ? "telegram" : "drive"
+
+        // 1. Already cached on disk (skip network completely).
+        if item.locked != true, let cachedURL = env.originalsCache.url(for: key) {
+            let decStart = Date()
+            let image = await Task.detached(priority: .userInitiated) {
+                Self.decodeForDisplay(url: cachedURL, maxPixel: maxPixel)
+            }.value
+            let decodeSec = Date().timeIntervalSince(decStart)
+            guard let image else { return nil }
+            Self.logDetailedPhotoTiming(item, provider: providerLabel, screenCopy: useScreenCopy,
+                                        total: Date().timeIntervalSince(opened), net: 0, decrypt: 0,
+                                        decode: decodeSec, bytes: nil, cached: true)
+            return LoadedPhoto(image: image, url: cachedURL, isScreenCopy: useScreenCopy)
+        }
+
+        // 2. Drive RAM-direct fast path (single-part encrypted <= 8 MiB): 1 HTTPS RTT -> decrypt in RAM -> decode
+        // straight from RAM -> show on screen immediately; persist to originalsCache off the critical path.
+        if !env.usesTelegram, DemoMode.fileURL(for: item) == nil {
+            try await env.waitForStorage(timeout: 30)
+            if let whole = try await env.reader.readWholeDriveEncrypted(item, role: role, priority: priority) {
+                let decStart = Date()
+                let plainData = whole.data
+                let image = await Task.detached(priority: .userInitiated) {
+                    Self.decodeForDisplay(data: plainData, maxPixel: maxPixel)
+                }.value
+                let decodeSec = Date().timeIntervalSince(decStart)
+                guard let image else { return nil }
+                if item.locked != true {
+                    let cache = env.originalsCache
+                    let capacity = Prefs.mediaCacheBytes
+                    let safeExt = ext.isEmpty ? "bin" : ext
+                    Task.detached(priority: .utility) {
+                        cache.setCapacity(capacity)
+                        _ = try? cache.store(data: plainData, for: key, ext: safeExt)
+                    }
+                }
+                Self.logDetailedPhotoTiming(item, provider: providerLabel, screenCopy: useScreenCopy,
+                                            total: Date().timeIntervalSince(opened), net: whole.netSeconds,
+                                            decrypt: whole.decryptSeconds, decode: decodeSec,
+                                            bytes: Int64(plainData.count), cached: false)
+                return LoadedPhoto(image: image, url: nil, isScreenCopy: useScreenCopy)
+            }
+        }
+
+        // 3. Standard file path (Telegram, DemoMode, or > 8 MiB multi-chunk Drive files).
+        let fetchStart = Date()
+        let first = try await shownFirst(for: item, priority: priority)
+        let fetchSec = Date().timeIntervalSince(fetchStart)
+        let decStart = Date()
+        let image = await Task.detached(priority: .userInitiated) {
+            Self.decodeForDisplay(url: first.url, maxPixel: maxPixel)
+        }.value
+        let decodeSec = Date().timeIntervalSince(decStart)
+        guard let image else { return nil }
+        let bytes = first.isScreenCopy ? item.parts("d").reduce(0) { $0 + $1.size } : item.fileSize
+        Self.logDetailedPhotoTiming(item, provider: providerLabel, screenCopy: first.isScreenCopy,
+                                    total: Date().timeIntervalSince(opened), net: fetchSec, decrypt: 0,
+                                    decode: decodeSec, bytes: bytes, cached: false)
+        return LoadedPhoto(image: image, url: first.url, isScreenCopy: first.isScreenCopy)
+    }
+
+    private static func decodeForDisplay(url: URL, maxPixel: CGFloat) -> PlatformImage? {
+        #if os(iOS)
+        return downsampled(url, maxPixel: maxPixel)?.preparingForDisplay()
+        #else
+        return downsampled(url, maxPixel: maxPixel)
+        #endif
+    }
+
+    private static func decodeForDisplay(data: Data, maxPixel: CGFloat) -> PlatformImage? {
+        #if os(iOS)
+        return downsampled(data, maxPixel: maxPixel)?.preparingForDisplay()
+        #else
+        return downsampled(data, maxPixel: maxPixel)
+        #endif
+    }
+
+    static func logDetailedPhotoTiming(_ item: MediaItem, provider: String, screenCopy: Bool,
+                                       total: TimeInterval, net: TimeInterval, decrypt: TimeInterval,
+                                       decode: TimeInterval, bytes: Int64?, cached: Bool) {
+        let kind = screenCopy ? "screen copy" : "sharp"
+        if cached {
+            appLog(String(format: "Photo timing: %@ [%@/%@]: total=%.2fs (cached, decode=%.0fms)",
+                          item.filename, provider, kind, total, decode * 1000))
+        } else {
+            let size = bytes ?? item.fileSize
+            let rate = Format.bytes(Int64(Double(size) / max(net, 0.01)))
+            appLog(String(format: "Photo timing: %@ [%@/%@]: total=%.2fs (net=%.0fms, decrypt=%.0fms, decode=%.0fms, %@, %@/s)",
+                          item.filename, provider, kind, total, net * 1000, decrypt * 1000, decode * 1000, Format.bytes(size), rate))
+        }
+    }
+
     func hasCachedScreenCopy(_ item: MediaItem) -> Bool {
-        env.originalsCache.url(for: Self.originalKey(item, role: "d")) != nil
+        guard item.locked != true else { return false }
+        return env.originalsCache.url(for: Self.originalKey(item, role: "d")) != nil
     }
 
     /// The original (or edit) of a cloud photo if it's already in the viewing cache, for making a screen copy without
     /// downloading anything.
     func cachedDisplayed(_ item: MediaItem) -> URL? {
+        guard item.locked != true else { return nil }
         let role = item.hasEdit == true && !item.parts("e").isEmpty ? "e" : "o"
         return env.originalsCache.url(for: Self.originalKey(item, role: role))
     }
@@ -194,6 +368,7 @@ final class CloudMediaService: @unchecked Sendable {
 
     /// The full original of a cloud photo is already on this device (opening it needs no download).
     func hasDisplayed(_ item: MediaItem) -> Bool {
+        guard item.locked != true else { return false }
         let role = item.hasEdit == true && !item.parts("e").isEmpty ? "e" : "o"
         return env.originalsCache.url(for: Self.originalKey(item, role: role)) != nil
     }
@@ -228,6 +403,16 @@ final class CloudMediaService: @unchecked Sendable {
     static func downsampled(_ url: URL, maxPixel: CGFloat) -> PlatformImage? {
         let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
         guard let src = CGImageSourceCreateWithURL(url as CFURL, options as CFDictionary) else { return nil }
+        return downsampled(src, maxPixel: maxPixel)
+    }
+
+    static func downsampled(_ data: Data, maxPixel: CGFloat) -> PlatformImage? {
+        let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let src = CGImageSourceCreateWithData(data as CFData, options as CFDictionary) else { return nil }
+        return downsampled(src, maxPixel: maxPixel)
+    }
+
+    private static func downsampled(_ src: CGImageSource, maxPixel: CGFloat) -> PlatformImage? {
         let thumbOptions: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -270,10 +455,19 @@ final class CloudMediaService: @unchecked Sendable {
                    telegram: env.td.storageUsage(), staging: env.stagingUsage())
     }
 
+    /// Evicts locked items from in-memory thumbnail cache and wipes ephemeral locked temp files on session lock.
+    func evictLockedItems(ids: Set<String>) {
+        for id in ids {
+            memory.removeObject(forKey: id as NSString)
+        }
+        try? FileManager.default.removeItem(at: lockedTempDirectory)
+    }
+
     func clearCaches() async {
         memory.removeAllObjects()
         env.thumbnailCache.clear()
         env.originalsCache.clear()
+        try? FileManager.default.removeItem(at: lockedTempDirectory)
         await env.td.clearAllFiles()
         env.clearStagingIfIdle()
         env.reader.forgetCaches()

@@ -478,7 +478,7 @@ struct GalleryView: View {
     private func performRefresh() async {
         PhotoAvailability.recheckIfNeeded(force: true)
         if app.onboardingComplete {
-            await TrashSync.shared.onOpen(force: true)
+            await TrashSync.shared.onOpen(force: true, backgroundHousekeeping: true)
         }
         await model.reload()
     }

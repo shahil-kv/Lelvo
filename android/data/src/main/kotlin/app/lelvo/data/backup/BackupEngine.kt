@@ -876,7 +876,7 @@ class BackupEngine(
             if (!item.hasCloudParts && item.sha256.isNotEmpty() && item.assetModifiedAt != null && item.assetModifiedAt == file.modifiedAt) {
                 store.items(item.sha256).firstOrNull { it.id != item.id && it.status == ItemStatus.BackedUp }?.let { twin ->
                     link(item, localId, twin)
-                    AppLog.info("${item.filename} is already backed up (stored hash, not read again)")
+                    AppLog.info("${item.kind.code} (${item.fileSize shr 10} KB) is already backed up (stored hash, not read again)")
                     // A photo locked while only on this phone gets its lock note on the copy already backed up.
                     onItemBackedUp?.invoke(twin.copy(localId = localId))
                     return Outcome.Duplicate
@@ -886,12 +886,12 @@ class BackupEngine(
             val partLimit = if (library.usesTelegram) uploads.uploadLimit() else DriveFormat.PART_LIMIT
             val needed = UploadNames.spaceNeeded(listOf(file.size), partLimit) + UploadNames.SPACE_MARGIN
             if (free < needed) {
-                AppLog.info("Not enough space to back up ${item.filename}: needs ${needed shr 20} MB, ${free shr 20} MB free")
+                AppLog.info("Not enough space to back up ${item.kind.code} (${item.fileSize shr 10} KB): needs ${needed shr 20} MB, ${free shr 20} MB free")
                 throw NotEnoughSpaceException(needed - free)
             }
             // A retry of an unchanged file reuses its hash: hashing a 3 GB video again took minutes of battery on iOS.
             val reuse = Dedupe.canReuseHashes(item, file.modifiedAt, file.size, null)
-            if (reuse) AppLog.info("Reusing the stored hash of ${item.filename} (unchanged since the last try)")
+            if (reuse) AppLog.info("Reusing the stored hash of ${item.kind.code} (${item.fileSize shr 10} KB) (unchanged since the last try)")
             val (hash, size) = if (reuse) item.sha256 to item.fileSize else currentCoroutineContext().let { ctx -> phone.hash(file) { ctx.ensureActive() } }
             if (!item.hasCloudParts) {
                 store.items(hash).firstOrNull { it.id != item.id && it.status == ItemStatus.BackedUp }?.let { twin ->
@@ -903,7 +903,7 @@ class BackupEngine(
                 if (!item.chosen && (store.isOffBackup(hash, null) || store.items(hash).any { it.id != item.id && it.status == ItemStatus.Trashed })) {
                     store.delete(item.id)
                     store.keepOffBackup(localId)
-                    AppLog.info("${item.filename} was deleted from your backup, so it wasn't uploaded again")
+                    AppLog.info("${item.kind.code} (${item.fileSize shr 10} KB) was deleted from your backup, so it wasn't uploaded again")
                     return Outcome.Skipped
                 }
             }
@@ -1164,7 +1164,7 @@ class BackupEngine(
             val size = copy.length()
             if (!ScreenCopyPolicy.isWorthKeeping(size, item.fileSize)) {
                 store.update(item.id) { it.copy(screenCopySkipped = true) }
-                AppLog.info("No screen copy for ${item.filename}: ${size shr 10} KB isn't much smaller than ${item.fileSize shr 10} KB")
+                AppLog.info("No screen copy for ${item.kind.code} (${item.fileSize shr 10} KB): ${size shr 10} KB isn't much smaller than ${item.fileSize shr 10} KB")
                 return false
             }
             val hash = PhoneFiles.hex(java.security.MessageDigest.getInstance("SHA-256").digest(copy.readBytes()))
@@ -1226,13 +1226,13 @@ class BackupEngine(
             val copy = encode(out)
             // Never upload a copy that doesn't show what the original shows (edited videos: the original's size isn't the edit's).
             if (!item.hasEdit && !VideoQualityPolicy.fastVersionMatches(item.width, item.height, copy.width, copy.height, allowTurned = true)) {
-                AppLog.warn("No fast version for ${item.filename}: it came out ${copy.width}×${copy.height} for a ${item.width}×${item.height} video")
+                AppLog.warn("No fast version for ${item.kind.code} (${item.fileSize shr 10} KB): it came out ${copy.width}×${copy.height} for a ${item.width}×${item.height} video")
                 throw FastVersionUnsupported("wrong shape")
             }
             val size = copy.file.length()
             if (!force && !StreamingCopyPolicy.isWorthKeeping(size, item.fileSize)) {
                 store.update(item.id) { it.copy(streamingCopySkipped = true) }
-                AppLog.info("No fast version for ${item.filename}: ${size shr 10} KB isn't much smaller than ${item.fileSize shr 10} KB")
+                AppLog.info("No fast version for ${item.kind.code} (${item.fileSize shr 10} KB): ${size shr 10} KB isn't much smaller than ${item.fileSize shr 10} KB")
                 return false
             }
             AppLog.info("Made a fast version (${copy.codec}, ${copy.width}×${copy.height}) in ${(System.currentTimeMillis() - started) / 1000} s")
@@ -1269,22 +1269,22 @@ class BackupEngine(
     private suspend fun noteFastVersionFailure(e: Exception, item: LibraryItem) {
         floodWaitSeconds(e)?.let { holdFor(it) }
         if (e is StorageError || e is TelegramException) {
-            AppLog.warn("Fast version of ${item.filename} will be retried: ${e::class.simpleName}")
+            AppLog.warn("Fast version of ${item.kind.code} (${item.fileSize shr 10} KB) will be retried: ${e::class.simpleName}")
             return
         }
         if (e is FastVersionUnsupported) store.update(item.id) { it.copy(streamingCopySkipped = true) }
-        AppLog.warn("No fast version for ${item.filename}${if (e is FastVersionUnsupported) "" else " yet"}: ${e::class.simpleName} ${e.message ?: ""}")
+        AppLog.warn("No fast version for ${item.kind.code} (${item.fileSize shr 10} KB)${if (e is FastVersionUnsupported) "" else " yet"}: ${e::class.simpleName} ${e.message ?: ""}")
     }
 
     /** A screen copy is optional: only a photo that can't be decoded is left alone from then on. */
     private suspend fun noteScreenCopyFailure(e: Exception, item: LibraryItem) {
         floodWaitSeconds(e)?.let { holdFor(it) }
         if (e is StorageError || e is TelegramException) {
-            AppLog.warn("Screen copy of ${item.filename} will be retried: ${e::class.simpleName}")
+            AppLog.warn("Screen copy of ${item.kind.code} (${item.fileSize shr 10} KB) will be retried: ${e::class.simpleName}")
             return
         }
         if (e is ScreenCopyUnreadable) store.update(item.id) { it.copy(screenCopySkipped = true) }
-        AppLog.warn("No screen copy for ${item.filename}${if (e is ScreenCopyUnreadable) "" else " yet"}: ${e::class.simpleName}")
+        AppLog.warn("No screen copy for ${item.kind.code} (${item.fileSize shr 10} KB)${if (e is ScreenCopyUnreadable) "" else " yet"}: ${e::class.simpleName}")
     }
 
     private fun deviceIsNearlyFull(): Boolean = FaultInjection.fakesDeviceFull || RunStopClassifier.diskFullStopsRun(

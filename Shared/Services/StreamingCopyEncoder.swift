@@ -28,15 +28,33 @@ enum StreamingCopyEncoder {
     private actor EncodeGate {
         private var busy = false
         private var waiters: [(id: UUID, cont: CheckedContinuation<Void, Error>)] = []
+        private var pendingIds: Set<UUID> = []
+        private var cancelledIds: Set<UUID> = []
 
         func acquire() async throws {
+            try Task.checkCancellation()
             if !busy {
                 busy = true
                 return
             }
             let id = UUID()
+            pendingIds.insert(id)
+            defer {
+                pendingIds.remove(id)
+                cancelledIds.remove(id)
+            }
             try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                    pendingIds.remove(id)
+                    if Task.isCancelled || cancelledIds.remove(id) != nil {
+                        cont.resume(throwing: CancellationError())
+                        return
+                    }
+                    if !busy {
+                        busy = true
+                        cont.resume()
+                        return
+                    }
                     waiters.append((id, cont))
                 }
             } onCancel: {
@@ -45,9 +63,12 @@ enum StreamingCopyEncoder {
         }
 
         private func cancelWaiter(_ id: UUID) {
-            guard let idx = waiters.firstIndex(where: { $0.id == id }) else { return }
-            let waiter = waiters.remove(at: idx)
-            waiter.cont.resume(throwing: CancellationError())
+            if let idx = waiters.firstIndex(where: { $0.id == id }) {
+                let waiter = waiters.remove(at: idx)
+                waiter.cont.resume(throwing: CancellationError())
+            } else if pendingIds.contains(id) {
+                cancelledIds.insert(id)
+            }
         }
 
         func release() {

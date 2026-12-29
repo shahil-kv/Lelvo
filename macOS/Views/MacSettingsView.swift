@@ -724,8 +724,24 @@ final class MacUpdateChecker: ObservableObject {
 
     private static let dismissedKey = "dismissedMacUpdateVersion"
     private static let lastCheckKey = "lastMacUpdateCheck"
+    private static let developerTeamId = "47PTVGK8BJ"
+    private static let allowedDownloadHosts: Set<String> = [
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com"
+    ]
     private static let releaseEndpoint = URL(string: "https://api.github.com/repos/shahil-kv/Lelvo/releases/latest")!
     private static let fallbackReleaseURL = URL(string: "https://github.com/shahil-kv/Lelvo/releases/latest")!
+
+    private static func validatedDownloadURL(_ url: URL?) -> URL? {
+        guard let url,
+              url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              allowedDownloadHosts.contains(host) else {
+            return nil
+        }
+        return url
+    }
 
     var currentVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
@@ -748,7 +764,8 @@ final class MacUpdateChecker: ObservableObject {
     }
 
     func openDownload() {
-        NSWorkspace.shared.open(available?.downloadURL ?? Self.fallbackReleaseURL)
+        let target = Self.validatedDownloadURL(available?.downloadURL) ?? Self.fallbackReleaseURL
+        NSWorkspace.shared.open(target)
     }
 
     func cancelInstall() {
@@ -763,7 +780,7 @@ final class MacUpdateChecker: ObservableObject {
     /// atomically after exit, and relaunches the updated app automatically.
     func installUpdate() {
         guard let update = available, !installPhase.isBusy else { return }
-        guard let zipURL = update.zipURL else {
+        guard let zipURL = Self.validatedDownloadURL(update.zipURL) else {
             openDownload()
             return
         }
@@ -799,13 +816,19 @@ final class MacUpdateChecker: ObservableObject {
 
                 self.installPhase = .verifying
                 let expectedBundleId = Bundle.main.bundleIdentifier ?? "app.lelvo.mac"
+                let currentVersion = self.currentVersion
+                #if DEBUG
                 let expectedTeamId = Self.signingTeamIdentifier(for: targetApp)
+                #else
+                let expectedTeamId = Self.signingTeamIdentifier(for: targetApp) ?? Self.developerTeamId
+                #endif
 
                 let extractedApp = try await Task.detached(priority: .userInitiated) {
                     try Self.extractAndVerify(zipFile: zipFile,
                                               staging: staging,
                                               expectedBundleId: expectedBundleId,
-                                              expectedTeamId: expectedTeamId)
+                                              expectedTeamId: expectedTeamId,
+                                              currentVersion: currentVersion)
                 }.value
                 try Task.checkCancellation()
 
@@ -832,6 +855,8 @@ final class MacUpdateChecker: ObservableObject {
         case appNotFound
         case signatureInvalid
         case teamMismatch
+        case notarizationFailed
+        case downgradeRejected
         case launchFailed
 
         var errorDescription: String? {
@@ -841,6 +866,8 @@ final class MacUpdateChecker: ObservableObject {
             case .appNotFound: return "The downloaded archive didn't contain Lelvo.app."
             case .signatureInvalid: return "The downloaded update failed Apple code signature verification."
             case .teamMismatch: return "The downloaded update wasn't signed by the same developer."
+            case .notarizationFailed: return "The downloaded update failed Apple notarization verification."
+            case .downgradeRejected: return "The downloaded update isn't newer than this version of Lelvo."
             case .launchFailed: return "Couldn't start the update installer."
             }
         }
@@ -848,7 +875,16 @@ final class MacUpdateChecker: ObservableObject {
 
     nonisolated private static func extractAndVerify(zipFile: URL, staging: URL,
                                                      expectedBundleId: String,
-                                                     expectedTeamId: String?) throws -> URL {
+                                                     expectedTeamId: String?,
+                                                     currentVersion: String) throws -> URL {
+        // Fail closed whenever the running app has no Developer ID team (e.g. local ad-hoc builds)
+        // so unsigned or mismatched bundles can never bypass signing verification.
+        guard let expectedTeamId, !expectedTeamId.isEmpty,
+              expectedTeamId.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }),
+              expectedBundleId.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }) else {
+            throw UpdateInstallError.teamMismatch
+        }
+
         let extractDir = staging.appendingPathComponent("extracted", isDirectory: true)
         try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
 
@@ -863,22 +899,52 @@ final class MacUpdateChecker: ObservableObject {
         guard let appURL = contents.first(where: { $0.pathExtension == "app" }) else {
             throw UpdateInstallError.appNotFound
         }
-        guard Bundle(url: appURL)?.bundleIdentifier == expectedBundleId else {
+        guard let extractedBundle = Bundle(url: appURL),
+              extractedBundle.bundleIdentifier == expectedBundleId else {
             throw UpdateInstallError.signatureInvalid
+        }
+        guard let extractedVersion = extractedBundle.infoDictionary?["CFBundleShortVersionString"] as? String,
+              Self.isNewer(extractedVersion, than: currentVersion) else {
+            throw UpdateInstallError.downgradeRejected
         }
 
         let verify = Process()
         verify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
         verify.arguments = ["--verify", "--deep", "--strict", appURL.path]
+        verify.standardOutput = FileHandle.nullDevice
+        verify.standardError = FileHandle.nullDevice
         try verify.run()
         verify.waitUntilExit()
         guard verify.terminationStatus == 0 else { throw UpdateInstallError.signatureInvalid }
 
-        if let expectedTeamId, !expectedTeamId.isEmpty {
-            guard signingTeamIdentifier(for: appURL) == expectedTeamId else {
-                throw UpdateInstallError.teamMismatch
-            }
+        // Require an explicit Developer ID certificate chain anchored to Apple and our Team ID.
+        var staticCode: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(appURL as CFURL, [], &staticCode) == errSecSuccess,
+              let code = staticCode else {
+            throw UpdateInstallError.signatureInvalid
         }
+        let requirementString = "anchor apple generic and identifier \"\(expectedBundleId)\" and certificate leaf[subject.OU] = \"\(expectedTeamId)\" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13]"
+        var requirement: SecRequirement?
+        guard SecRequirementCreateWithString(requirementString as CFString, [], &requirement) == errSecSuccess,
+              let req = requirement else {
+            throw UpdateInstallError.signatureInvalid
+        }
+        let validityFlags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate)
+        guard SecStaticCodeCheckValidity(code, validityFlags, req) == errSecSuccess,
+              signingTeamIdentifier(for: appURL) == expectedTeamId else {
+            throw UpdateInstallError.teamMismatch
+        }
+
+        // Verify Apple notarization via Gatekeeper before `apply-update.sh` clears com.apple.quarantine.
+        let spctl = Process()
+        spctl.executableURL = URL(fileURLWithPath: "/usr/sbin/spctl")
+        spctl.arguments = ["--assess", "--type", "execute", "--verbose=2", appURL.path]
+        spctl.standardOutput = FileHandle.nullDevice
+        spctl.standardError = FileHandle.nullDevice
+        try spctl.run()
+        spctl.waitUntilExit()
+        guard spctl.terminationStatus == 0 else { throw UpdateInstallError.notarizationFailed }
+
         return appURL
     }
 
@@ -980,10 +1046,10 @@ final class MacUpdateChecker: ObservableObject {
             UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastCheckKey)
             if Self.isNewer(latest, than: currentVersion) {
                 let zipURL = release.assets.first(where: { $0.name.lowercased().hasSuffix("-mac.zip") })
-                    .flatMap { URL(string: $0.browser_download_url) }
+                    .flatMap { Self.validatedDownloadURL(URL(string: $0.browser_download_url)) }
                 let dmgURL = release.assets.first(where: { $0.name.lowercased().hasSuffix(".dmg") })
-                    .flatMap { URL(string: $0.browser_download_url) }
-                let pageURL = URL(string: release.html_url) ?? Self.fallbackReleaseURL
+                    .flatMap { Self.validatedDownloadURL(URL(string: $0.browser_download_url)) }
+                let pageURL = Self.validatedDownloadURL(URL(string: release.html_url)) ?? Self.fallbackReleaseURL
                 available = AvailableUpdate(version: latest, zipURL: zipURL, downloadURL: dmgURL ?? pageURL)
                 statusText = nil
             } else {
@@ -1005,7 +1071,7 @@ final class MacUpdateChecker: ObservableObject {
         let assets: [Asset]
     }
 
-    private static func isNewer(_ candidate: String, than current: String) -> Bool {
+    nonisolated private static func isNewer(_ candidate: String, than current: String) -> Bool {
         let a = candidate.split(separator: ".").map { Int($0.prefix(while: \.isNumber)) ?? 0 }
         let b = current.split(separator: ".").map { Int($0.prefix(while: \.isNumber)) ?? 0 }
         let count = max(a.count, b.count)

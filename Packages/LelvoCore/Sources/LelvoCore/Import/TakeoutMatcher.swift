@@ -52,7 +52,9 @@ public enum TakeoutMatcher {
             for stem in stems {
                 if let number {
                     add(stem + number + ".json")
-                    add(String(stem.prefix(stemLimit - number.count)) + number + ".json")
+                    if stemLimit > number.count {
+                        add(String(stem.prefix(stemLimit - number.count)) + number + ".json")
+                    }
                     add(String(stem.prefix(stemLimit)) + number + ".json")
                 } else {
                     add(stem + ".json")

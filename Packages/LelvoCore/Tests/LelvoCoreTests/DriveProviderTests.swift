@@ -834,4 +834,36 @@ final class KillAfter: DriveTransport, @unchecked Sendable {
         let r = try await transport().receive(URLRequest(url: URL(string: "https://fake.test/f")!), keeping: 5_000..<6_200)
         #expect(r.status == 206 && r.body.count == 1_200)
     }
+
+    @Test func driveReadForwardsHTTPPriorityToTransport() async throws {
+        #expect(DriveProvider.taskPriority(for: 32) > DriveProvider.taskPriority(for: 20))
+        #expect(DriveProvider.taskPriority(for: 20) > DriveProvider.taskPriority(for: 16))
+        #expect(DriveProvider.taskPriority(for: 16) > DriveProvider.taskPriority(for: 8))
+
+        final class PriorityProbe: DriveTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            private var seen: [Float] = []
+            var priorities: [Float] { lock.withLock { seen } }
+            func send(_ request: URLRequest, body: Data?) async throws -> DriveHTTPResponse {
+                DriveHTTPResponse(status: 200, body: Data())
+            }
+            func receive(_ request: URLRequest, keeping range: Range<Int64>) async throws -> DriveHTTPResponse {
+                DriveHTTPResponse(status: 206, body: Data(repeating: 9, count: Int(range.count)))
+            }
+            func receive(_ request: URLRequest, keeping range: Range<Int64>, priority: Float) async throws -> DriveHTTPResponse {
+                lock.withLock { seen.append(priority) }
+                return DriveHTTPResponse(status: 206, body: Data(repeating: 9, count: Int(range.count)))
+            }
+        }
+        final class StaticToken: DriveTokenSource, @unchecked Sendable {
+            func accessToken(forceRefresh: Bool) async throws -> String { "tok" }
+        }
+        let probe = PriorityProbe()
+        let client = DriveClient(transport: probe, tokens: StaticToken())
+        let provider = DriveProvider(client: client, folderId: "folder-1", sessions: InMemoryDriveUploadSessions(),
+                                     hadItems: { false }, forgetSignIn: {})
+        _ = try await provider.read(ObjectRef(provider: .drive, id: "file-1"), range: 0..<16, priority: 32)
+        _ = try await provider.read(ObjectRef(provider: .drive, id: "file-1"), range: 0..<16, priority: 8)
+        #expect(probe.priorities == [0.95, 0.20])
+    }
 }

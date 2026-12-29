@@ -44,6 +44,10 @@ class LockedFolderStore(context: Context) {
     private var appBackgroundedAtMs: Long? = null
     /** One-shot flag set right before launching an internal system prompt (e.g. ConfirmDeviceCredential / Trash). */
     @Volatile private var suppressNextBackgroundLock = false
+    /** Called when Locked Folder locks, so ephemeral decrypted media caches can be wiped. */
+    var onSessionLocked: (() -> Unit)? = null
+    /** Called when cloud items are moved into Locked Folder, so cached thumbnails/originals are evicted. */
+    var onItemsLocked: ((Collection<String>) -> Unit)? = null
 
     /** Legacy API used by older UI; prefer [syncedLockedIds] + [pendingLocalIds]. */
     val ids: StateFlow<Set<String>> get() = syncedLockedIds
@@ -149,6 +153,7 @@ class LockedFolderStore(context: Context) {
         var changed = 0
         if (cloud.isNotEmpty()) {
             changed += sync.change(cloud, MetaLog.Key.Locked, true)
+            onItemsLocked?.invoke(cloud.map { it.id })
             refreshSynced(store)
         }
         if (pending.isNotEmpty()) {
@@ -198,13 +203,18 @@ class LockedFolderStore(context: Context) {
         if (local !in _pending.value) return
         if (item.status != ItemStatus.BackedUp && item.status != ItemStatus.Trashed) return
         sync.change(listOf(item), MetaLog.Key.Locked, true)
+        onItemsLocked?.invoke(listOf(item.id))
         _pending.update { it - local }
         persistPending()
         refreshSynced(store)
     }
 
     fun markSessionUnlocked() { _unlocked.value = true }
-    fun lockSession() { _unlocked.value = false }
+    fun lockSession() {
+        val wasUnlocked = _unlocked.value
+        _unlocked.value = false
+        if (wasUnlocked) onSessionLocked?.invoke()
+    }
 
     fun markSetUp() {
         if (_setUp.value) return

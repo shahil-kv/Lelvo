@@ -11,17 +11,20 @@ public struct RemoteFile: Codable, Equatable, Hashable, Sendable {
     public var provider: StorageKind
     /// The provider's id for the object. Telegram: the message id as text.
     public var objectId: String
+    /// Zero-based part index when stored as part of a split resource; nil for unsplit items or legacy rows.
+    public var partIndex: Int?
 
     public var ref: ObjectRef { ObjectRef(provider: provider, id: objectId) }
 
     public init(messageId: Int64, fileId: String, fileUniqueId: String, size: Int64,
-                provider: StorageKind = .telegram, objectId: String? = nil) {
+                provider: StorageKind = .telegram, objectId: String? = nil, partIndex: Int? = nil) {
         self.messageId = messageId
         self.fileId = fileId
         self.fileUniqueId = fileUniqueId
         self.size = size
         self.provider = provider
         self.objectId = objectId ?? String(messageId)
+        self.partIndex = partIndex
     }
 
     public init(message: TGMessage) throws {
@@ -30,7 +33,7 @@ public struct RemoteFile: Codable, Equatable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case messageId, fileId, fileUniqueId, size, provider, objectId
+        case messageId, fileId, fileUniqueId, size, provider, objectId, partIndex
     }
 
     // Index rows written before Phase 2 have no `provider`/`objectId`: they are Telegram parts, read in place with no
@@ -54,7 +57,8 @@ public struct RemoteFile: Codable, Equatable, Hashable, Sendable {
                   fileUniqueId: try c.decode(String.self, forKey: .fileUniqueId),
                   size: try c.decode(Int64.self, forKey: .size),
                   provider: provider,
-                  objectId: try c.decodeIfPresent(String.self, forKey: .objectId))
+                  objectId: try c.decodeIfPresent(String.self, forKey: .objectId),
+                  partIndex: try c.decodeIfPresent(Int.self, forKey: .partIndex))
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -67,6 +71,7 @@ public struct RemoteFile: Codable, Equatable, Hashable, Sendable {
             try c.encode(provider.rawValue, forKey: .provider)
             try c.encode(objectId, forKey: .objectId)
         }
+        try c.encodeIfPresent(partIndex, forKey: .partIndex)
     }
 }
 

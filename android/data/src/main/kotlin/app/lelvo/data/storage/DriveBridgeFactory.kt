@@ -3,6 +3,7 @@ package app.lelvo.data.storage
 import android.content.Context
 import android.content.Intent
 import app.lelvo.core.storage.StorageProvider
+import app.lelvo.data.SecretStore
 import app.lelvo.data.storage.drive.DriveAuth
 import app.lelvo.data.storage.drive.DriveAuthStep
 import app.lelvo.data.storage.drive.DriveHttp
@@ -16,8 +17,14 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.io.File
 
-/** File-backed resumable upload session store so Drive uploads survive process death (phase-3-drive.md). */
-internal class FileUploadSessionStore(private val file: File) : UploadSessionStore {
+/**
+ * Encrypted resumable upload session store backed by [SecretStore] so Drive `upload_id=` session URIs survive
+ * process death without sitting in plaintext on disk. Migrates and deletes any legacy plaintext file on first read.
+ */
+internal class EncryptedUploadSessionStore(
+    private val secrets: SecretStore,
+    private val legacyFile: File,
+) : UploadSessionStore {
     private val lock = Any()
 
     override fun load(key: String): String? = synchronized(lock) { readMap()[key] }
@@ -38,27 +45,45 @@ internal class FileUploadSessionStore(private val file: File) : UploadSessionSto
     }
 
     private fun readMap(): Map<String, String> {
-        if (!file.isFile) return emptyMap()
-        val obj = runCatching { Json.parseToJsonElement(file.readText(Charsets.UTF_8)) as? JsonObject }.getOrNull()
-            ?: return emptyMap()
+        when (val stored = secrets.read(SECRET_NAME)) {
+            is SecretStore.Read.Found -> return parseMap(stored.value.toString(Charsets.UTF_8))
+            SecretStore.Read.Failed -> return emptyMap()
+            SecretStore.Read.Missing -> Unit
+        }
+        if (!legacyFile.isFile) return emptyMap()
+        val legacy = runCatching { parseMap(legacyFile.readText(Charsets.UTF_8)) }.getOrDefault(emptyMap())
+        if (legacy.isNotEmpty()) {
+            runCatching { writeMap(legacy) }
+        }
+        legacyFile.delete()
+        File(legacyFile.parentFile, "${legacyFile.name}.tmp").delete()
+        return legacy
+    }
+
+    private fun parseMap(raw: String): Map<String, String> {
+        val obj = runCatching { Json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return emptyMap()
         return obj.entries.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }.toMap()
     }
 
     private fun writeMap(map: Map<String, String>) {
-        file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(JsonObject(map.mapValues { JsonPrimitive(it.value) }).toString(), Charsets.UTF_8)
-        if (!tmp.renameTo(file)) {
-            tmp.copyTo(file, overwrite = true)
-            tmp.delete()
+        if (map.isEmpty()) {
+            secrets.delete(SECRET_NAME)
+        } else {
+            val json = JsonObject(map.mapValues { JsonPrimitive(it.value) }).toString()
+            secrets.write(SECRET_NAME, json.toByteArray(Charsets.UTF_8))
         }
+        if (legacyFile.exists()) legacyFile.delete()
+    }
+
+    internal companion object {
+        const val SECRET_NAME = "drive-upload-sessions"
     }
 }
 
 object DriveBridgeFactory {
-    fun create(context: Context, sessionDir: File): DriveBridge = DebugDriveBridge(
+    fun create(context: Context, sessionDir: File, secrets: SecretStore = SecretStore(context)): DriveBridge = DebugDriveBridge(
         auth = PlayServicesDriveAuth(context.applicationContext),
-        sessionStore = FileUploadSessionStore(File(sessionDir, "drive-upload-sessions.json")),
+        sessionStore = EncryptedUploadSessionStore(secrets, File(sessionDir, "drive-upload-sessions.json")),
     )
 }
 

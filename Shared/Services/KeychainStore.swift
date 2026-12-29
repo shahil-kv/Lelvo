@@ -34,7 +34,10 @@ enum KeychainStore {
     static func set(_ data: Data?, for key: Key) -> Bool {
         let deleted = SecItemDelete(query(key) as CFDictionary)
         guard let data else {
-            if deleted == errSecSuccess || deleted == errSecItemNotFound { return true }
+            if deleted == errSecSuccess || deleted == errSecItemNotFound {
+                AppLog.invalidateSecretCache()
+                return true
+            }
             AppLog.shared.warn("Keychain: couldn't remove \(key.rawValue) (status \(deleted))")
             return false
         }
@@ -46,11 +49,19 @@ enum KeychainStore {
             let updated = SecItemUpdate(query(key) as CFDictionary,
                                         [kSecValueData as String: data,
                                          kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly] as CFDictionary)
-            if updated != errSecSuccess { AppLog.shared.warn("Keychain: couldn't replace \(key.rawValue) (status \(updated))") }
-            return updated == errSecSuccess
+            if updated == errSecSuccess {
+                AppLog.invalidateSecretCache()
+                return true
+            }
+            AppLog.shared.warn("Keychain: couldn't replace \(key.rawValue) (status \(updated))")
+            return false
         }
-        if added != errSecSuccess { AppLog.shared.warn("Keychain: couldn't store \(key.rawValue) (status \(added))") }
-        return added == errSecSuccess
+        if added == errSecSuccess {
+            AppLog.invalidateSecretCache()
+            return true
+        }
+        AppLog.shared.warn("Keychain: couldn't store \(key.rawValue) (status \(added))")
+        return false
     }
 
     enum Read {
