@@ -1221,6 +1221,12 @@ final class MultiCopyService: ObservableObject {
         estimator = BackupTimeEstimator(photos: prep.photos, videos: prep.videos, videoSeconds: prep.videoSeconds)
         overallSecondsLeft = nil
 
+        // Pre-query Telegram's account upload limit once (2 GB free / 4 GB Premium) so we never waste bandwidth
+        // downloading an oversized part that Telegram would reject.
+        let telegramMaxPartSize: Int64? = destKind == .telegram
+            ? await AppEnvironment.shared.td.uploadLimit()
+            : nil
+
         let workQueue = MirrorWorkQueue(actions: prep.actions)
         let floodGate = MirrorFloodGate()
         // AGENTS.md Rule 3: at most 2 parallel uploads to Telegram; 3 parallel lanes to Google Drive.
@@ -1279,6 +1285,27 @@ final class MultiCopyService: ObservableObject {
                     let laneKey = "mc-\(laneIndex)"
                     group.addTask { [weak self] in
                         while !shouldStop() {
+                            // Adaptive parallel RAM guard: while primary backup (`BackupEngine`) is also active on
+                            // 4–6 GB devices, keep secondary to 1 gentle lane (`laneIndex == 0`) so total concurrent
+                            // pipelines stay bounded; extra lanes wake automatically the instant primary finishes.
+                            if laneIndex > 0 {
+                                var primaryActive = await MainActor.run { BackupActivity.shared.isRunning }
+                                while primaryActive && !shouldStop() {
+                                    try? await Task.sleep(nanoseconds: 500_000_000)
+                                    primaryActive = await MainActor.run { BackupActivity.shared.isRunning }
+                                }
+                                if shouldStop() { break }
+                            }
+                            // Live memory pressure guard: if primary backup's 4K video export or TDLib pushes RAM
+                            // above 320 MB, pause gently and trim TDLib cache before starting another part.
+                            while !shouldStop() && AppMemory.footprintMB() >= 320 {
+                                if destKind == .telegram {
+                                    await AppEnvironment.shared.td.optimizeStorage(maxBytes: Prefs.mediaCacheBytes)
+                                }
+                                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                            }
+                            if shouldStop() { break }
+
                             await floodGate.waitIfNeeded(isCancelled: shouldStop)
                             if shouldStop() { break }
                             guard let action = await workQueue.next() else { break }
@@ -1331,6 +1358,11 @@ final class MultiCopyService: ObservableObject {
                                 guard idx < mirrorPlans.count else { continue }
                                 let plan = mirrorPlans[idx]
                                 let part = plan.file
+                                if let limit = telegramMaxPartSize, part.size > limit {
+                                    AppLog.shared.warn("MultiCopy: skipped part larger than Telegram's \(limit >> 20) MB account limit")
+                                    itemFailed = true
+                                    break
+                                }
                                 let tempURL = staging.appendingPathComponent("mc-\(UUID().uuidString).cgfe")
                                 defer { try? FileManager.default.removeItem(at: tempURL) }
 
@@ -1489,6 +1521,13 @@ final class MultiCopyService: ObservableObject {
                                 } catch StorageError.rateLimited(let retryAfter) {
                                     // AGENTS.md Rule 3: honour Telegram FLOOD_WAIT / Retry-After exactly — never retry early.
                                     await MainActor.run { self?.updateSecondaryState(.rateLimited) }
+                                    if retryAfter >= 24 * 3600 {
+                                        let msg = "\(secondaryName) reached its daily upload limit. Copying can continue in 24 hours."
+                                        stateLock.withLock { $0.stopped = true; $0.error = msg }
+                                        await MainActor.run { self?.statusMessage = msg }
+                                        itemFailed = true
+                                        break
+                                    }
                                     if retryAfter > 60 {
                                         let msg = "Paused while waiting for \(secondaryName) rate limit (\(retryAfter) s). Try again shortly."
                                         stateLock.withLock { $0.stopped = true; $0.error = msg }

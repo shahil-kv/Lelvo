@@ -215,13 +215,16 @@ final class CloudUploader: @unchecked Sendable {
             // 1-cloud users skip this completely (`isSecondCopyPipelineEnabledSnapshot == false`).
             var stagedForMirror = false
             if encrypted && MultiCopyService.shouldStageRoleForHandoff(resource.role) {
+                let cap = LocalMirrorHandoff.adaptiveMaxTotalBytes(in: staging)
                 stagedForMirror = LocalMirrorHandoff.stage(
                     from: partURL,
                     itemId: itemId,
                     role: resource.role,
                     partIndex: index,
                     expectedSize: partSize,
-                    in: staging
+                    in: staging,
+                    maxTotalBytes: cap,
+                    maxSinglePartBytes: min(LocalMirrorHandoff.defaultMaxSinglePartBytes, cap)
                 )
             }
             if !stagedForMirror {
