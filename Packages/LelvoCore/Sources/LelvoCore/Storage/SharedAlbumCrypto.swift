@@ -32,6 +32,14 @@ public struct StorageCapabilities: Equatable, Sendable {
                 supportsSystemBackgroundUploads: true,
                 supportsMultiCopy: true
             )
+        case .dropbox, .onedrive:
+            return StorageCapabilities(
+                kind: kind,
+                supportsPublicShareLinks: false,
+                supportsCollaborativeAlbums: false,
+                supportsSystemBackgroundUploads: true,
+                supportsMultiCopy: true
+            )
         }
     }
 }

@@ -668,6 +668,18 @@ struct AboutView: View {
                         .foregroundStyle(.secondary)
                 } header: { Text("Google Drive") }
             }
+            if OnboardingCopy.current.kinds.contains(.dropbox) {
+                Section {
+                    Text("Lelvo uses the Dropbox API with access only to its own Apps/Lelvo folder. It isn't made, endorsed or supported by Dropbox.")
+                        .foregroundStyle(.secondary)
+                } header: { Text("Dropbox") }
+            }
+            if OnboardingCopy.current.kinds.contains(.onedrive) {
+                Section {
+                    Text("Lelvo uses the Microsoft Graph API with access only to its own Apps/Lelvo folder. It isn't made, endorsed or supported by Microsoft.")
+                        .foregroundStyle(.secondary)
+                } header: { Text("OneDrive") }
+            }
         }
         .navigationTitle("About")
     }
@@ -753,11 +765,14 @@ struct LibrarySettingsView: View {
         }
     }
 
-    /// The open library: a Drive library by its tag (its folder may have moved), a channel by its id.
+    /// The open library: a cloud library by its id (its folder may have moved), a channel by its id.
     private func isCurrent(_ c: LibraryService.ChannelChoice) -> Bool {
         if let drive = c.drive {
             if case .drive(_, let id)? = env.library.location { return id == drive.libraryId }
             return false
+        }
+        if let cloud = c.cloud {
+            return env.library.location?.key == cloud.location.key
         }
         return c.id == env.library.chatId
     }
@@ -1017,7 +1032,18 @@ struct LibrarySettingsView: View {
         loadError = nil
         duplicateCount = env.usesTelegram ? env.library.duplicateMessageIds.count : 0
         do {
-            channels = try await (env.usesTelegram ? env.library.candidateChannels() : env.library.driveChoices())
+            switch env.library.location?.kind {
+            case .telegram, nil:
+                channels = try await env.library.candidateChannels()
+            case .drive:
+                channels = try await env.library.driveChoices()
+            case .dropbox:
+                channels = try await env.library.cloudChoices(for: .dropbox)
+            case .onedrive:
+                channels = try await env.library.cloudChoices(for: .onedrive)
+            case .lelvoCloud:
+                channels = []
+            }
         } catch {
             if !(error is CancellationError) {
                 loadError = (error as? LocalizedError)?.errorDescription ?? "Check your connection and try again."
@@ -1077,6 +1103,12 @@ struct LibrarySettingsView: View {
             do {
                 if let drive = c.drive {
                     try await env.library.rename(drive: drive, to: title)
+                } else if let cloud = c.cloud {
+                    if cloud.kind == .dropbox, let p = env.dropboxProvider(folderId: cloud.folderId) {
+                        try await p.rename(to: LibraryNames.plain(title))
+                    } else if cloud.kind == .onedrive, let p = env.onedriveProvider(folderId: cloud.folderId) {
+                        try await p.rename(to: LibraryNames.plain(title))
+                    }
                 } else {
                     try await env.library.rename(chatId: c.id, to: title)
                 }
@@ -1095,6 +1127,8 @@ struct LibrarySettingsView: View {
             do {
                 if let drive = c.drive {
                     try await env.switchLibrary(toDrive: drive, passphrase: passphrase)
+                } else if let cloud = c.cloud {
+                    try await env.switchLibrary(toCloud: cloud, passphrase: passphrase)
                 } else {
                     try await env.switchLibrary(to: c.id, passphrase: passphrase)
                 }

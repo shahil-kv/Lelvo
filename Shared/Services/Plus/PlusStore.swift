@@ -14,6 +14,7 @@ enum PlusFeature: String, Identifiable, Sendable {
     case memoriesThemes
     case folderBackup
     case encryptedSharing
+    case extraClouds
     case s3Storage
     case selectiveBackup
     case people
@@ -33,6 +34,7 @@ enum PlusFeature: String, Identifiable, Sendable {
         case .memoriesThemes: return "sparkles.rectangle.stack.fill"
         case .folderBackup: return "externaldrive.fill"
         case .encryptedSharing: return "link"
+        case .extraClouds: return "icloud.and.arrow.up.fill"
         case .s3Storage: return "server.rack"
         case .selectiveBackup: return "slider.horizontal.3"
         case .people: return "person.2.fill"
@@ -52,6 +54,7 @@ enum PlusFeature: String, Identifiable, Sendable {
         case .memoriesThemes: return "Theme memories"
         case .folderBackup: return "Local folder copy"
         case .encryptedSharing: return "Encrypted share links"
+        case .extraClouds: return "Dropbox & OneDrive"
         case .s3Storage: return "Your own S3 cloud"
         case .selectiveBackup: return "Selective backup rules"
         case .people: return "People & Pets"
@@ -71,6 +74,7 @@ enum PlusFeature: String, Identifiable, Sendable {
         case .memoriesThemes: return "Automatic stories for pets, trips, food and more"
         case .folderBackup: return "Mirror your library into Year/Month folders"
         case .encryptedSharing: return "Share encrypted links from your own storage and revoke anytime"
+        case .extraClouds: return "Back up to your Dropbox or OneDrive with one-tap sign-in"
         case .s3Storage: return "Connect Cloudflare R2, Backblaze B2, AWS S3 or MinIO"
         case .selectiveBackup: return "Skip clutter folders and schedule quiet hours"
         case .people: return "Group photos of family, friends and pets on this \(Device.name)"
@@ -90,6 +94,7 @@ enum PlusFeature: String, Identifiable, Sendable {
         case .memoriesThemes: return "Theme memories"
         case .folderBackup: return "Keep a local folder copy"
         case .encryptedSharing: return "Share photos privately"
+        case .extraClouds: return "Back up to Dropbox or OneDrive"
         case .s3Storage: return "Back up to your own cloud"
         case .selectiveBackup: return "Choose what backs up and when"
         case .people: return "Group photos by people and pets"
@@ -118,6 +123,8 @@ enum PlusFeature: String, Identifiable, Sendable {
             return "Mirror your library into Year/Month folders on a drive you own."
         case .encryptedSharing:
             return "Create encrypted links on your own storage and revoke them anytime."
+        case .extraClouds:
+            return "Connect your Dropbox or Microsoft OneDrive with 1-tap sign-in. Telegram and Google Drive stay free forever."
         case .s3Storage:
             return "Connect your Cloudflare R2, Backblaze B2, AWS S3 or MinIO bucket."
         case .selectiveBackup:

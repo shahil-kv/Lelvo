@@ -71,6 +71,8 @@ targets:
         TDAPIId: $(TD_API_ID)
         TDAPIHash: $(TD_API_HASH)
         GoogleClientID: $(GOOGLE_IOS_CLIENT_ID)
+        DropboxAppKey: $(DROPBOX_APP_KEY)
+        OneDriveClientID: $(ONEDRIVE_CLIENT_ID)
         UILaunchScreen:
           UIColorName: LaunchBackground
           UIImageName: LaunchMark
@@ -149,6 +151,8 @@ targets:
         TDAPIHash: $(TD_API_HASH)
         GoogleClientID: $(GOOGLE_MAC_CLIENT_ID)
         GoogleClientIDFallback: $(GOOGLE_IOS_CLIENT_ID)
+        DropboxAppKey: $(DROPBOX_APP_KEY)
+        OneDriveClientID: $(ONEDRIVE_CLIENT_ID)
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         NSHumanReadableCopyright: "© 2026 Lelvo contributors. Free software under the GPL-3.0."
         NSPhotoLibraryUsageDescription: Lelvo backs up the photos and videos in your Photos library to your own Telegram or Google Drive library and shows them in one timeline.

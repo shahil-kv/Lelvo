@@ -205,7 +205,14 @@ struct MacBackupView: View {
             HStack(spacing: DS.Spacing.xs) {
                 switch cause {
                 case .sessionEnded:
-                    Button(label) { if AppEnvironment.shared.usesTelegram { AppModel.shared.reset(keepingChoices: true) } else { GoogleReconnect.start() } }
+                    Button(label) {
+                        switch AppEnvironment.shared.library.location?.kind {
+                        case .drive: GoogleReconnect.start()
+                        case .dropbox: DropboxReconnect.start()
+                        case .onedrive: OneDriveReconnect.start()
+                        default: AppModel.shared.reset(keepingChoices: true)
+                        }
+                    }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.large)
                 case .channelUnavailable:

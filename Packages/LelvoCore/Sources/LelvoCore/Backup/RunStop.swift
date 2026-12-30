@@ -20,18 +20,30 @@ public enum RunStopCause: Equatable, Sendable {
             return "Telegram ended this session. Wait a few minutes before signing in again, avoid switching VPNs while signing in, and turn on Two-Step Verification in Telegram. Your backed-up photos stay safe in your Telegram library."
         case (.sessionEnded, .drive?):
             return "Lelvo no longer has access to your Google Drive. Sign in to Google again. Your photos and the waiting list are kept."
+        case (.sessionEnded, .dropbox?):
+            return "Lelvo no longer has access to your Dropbox. Sign in to Dropbox again. Your photos and the waiting list are kept."
+        case (.sessionEnded, .onedrive?):
+            return "Lelvo no longer has access to your OneDrive. Sign in to OneDrive again. Your photos and the waiting list are kept."
         case (.sessionEnded, .lelvoCloud?), (.sessionEnded, nil):
             return "Lelvo no longer has access to \(words.yourPlace). Sign in again. Your photos and the waiting list are kept."
         case (.channelUnavailable, .telegram?):
             return "Lelvo can't write to your Telegram library channel. Check that you are still in it and can post, then back up again."
         case (.channelUnavailable, .drive?):
             return "Lelvo can't add to your Google Drive library. If its folder is in Drive's trash, restore it from there, then back up again."
+        case (.channelUnavailable, .dropbox?):
+            return "Lelvo can't add to your Dropbox library. Check that the folder in Apps/Lelvo is still there, then back up again."
+        case (.channelUnavailable, .onedrive?):
+            return "Lelvo can't add to your OneDrive library. Check that the folder in Apps/Lelvo is still there, then back up again."
         case (.channelUnavailable, .lelvoCloud?), (.channelUnavailable, nil):
             return "Lelvo can't write to \(words.yourLibrary). Check your library settings, then back up again."
         case (.deviceStorageFull, _):
             return "This device is out of storage. Free some space, then back up again. Nothing was lost."
         case (.storageFull, .drive?):
             return "Your Google Drive is full. Free up space there or get more storage, then back up again. Every photo stays on this device."
+        case (.storageFull, .dropbox?):
+            return "Your Dropbox is full. Free up space there or get more storage, then back up again. Every photo stays on this device."
+        case (.storageFull, .onedrive?):
+            return "Your OneDrive is full. Free up space there or get more storage, then back up again. Every photo stays on this device."
         case (.storageFull, .telegram?), (.storageFull, .lelvoCloud?), (.storageFull, nil):
             return "\(words.YourLibrary) is full. Free up space there or get more storage, then back up again. Every photo stays on this device."
         }
@@ -40,8 +52,10 @@ public enum RunStopCause: Equatable, Sendable {
     public func actionLabel(for kind: StorageKind?) -> String? {
         switch (self, kind) {
         case (.sessionEnded, .drive?): return "Sign in to Google again"
+        case (.sessionEnded, .dropbox?): return "Sign in to Dropbox again"
+        case (.sessionEnded, .onedrive?): return "Sign in to OneDrive again"
         case (.sessionEnded, _): return "Sign in again"
-        case (.channelUnavailable, .drive?): return nil
+        case (.channelUnavailable, .drive?), (.channelUnavailable, .dropbox?), (.channelUnavailable, .onedrive?): return nil
         case (.channelUnavailable, _): return "Open library settings"
         case (.deviceStorageFull, _), (.storageFull, _): return nil
         }

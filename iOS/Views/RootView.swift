@@ -99,12 +99,12 @@ struct RootView: View {
                 }) {
                     StorageChooserSheet { kind in
                         model.chosenStorage = kind
-                        signInAfterChooser = kind == .telegram || kind == .drive
+                        signInAfterChooser = kind != .lelvoCloud
                         model.showStorageChooser = false
                     }
                 }
                 .fullScreenCover(isPresented: $model.turningOnBackup) {
-                    OnboardingView(signInOnly: true) { model.turningOnBackup = false }.environmentObject(model)
+                    OnboardingView(signInOnly: true, onLeave: { model.turningOnBackup = false }).environmentObject(model)
                 }
                 // Once, a moment after the photos first show: someone who just signed in sees their library working
                 // before being asked anything. Marked seen only when closed, so a killed app shows it again.

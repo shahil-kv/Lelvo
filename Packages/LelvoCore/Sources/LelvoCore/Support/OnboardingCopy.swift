@@ -4,17 +4,31 @@ import Foundation
 /// text can't name a provider that isn't there (D-009). Release is `[.telegram]` until another kind ships.
 public enum StorageKind: String, CaseIterable, Sendable {
     case telegram
-    /// The person's own cloud (Google Drive first, Phase 3). A Plus plan once Plus can be bought.
+    /// Google Drive (included free).
     case drive
+    /// Dropbox App Folder (Plus).
+    case dropbox
+    /// Microsoft OneDrive Personal App Folder (Plus).
+    case onedrive
     /// Lelvo Cloud (Phase 8). Pro.
     case lelvoCloud
 
-    /// Parses a Debug launch value like `"telegram,drive"`. Unknown names are skipped; nothing valid means Release.
+    /// Whether using this provider as a cloud destination requires Lelvo Plus.
+    public var requiresPlus: Bool {
+        switch self {
+        case .dropbox, .onedrive: true
+        case .telegram, .drive, .lelvoCloud: false
+        }
+    }
+
+    /// Parses a Debug launch value like `"telegram,drive,dropbox,onedrive"`. Unknown names are skipped; nothing valid means Release.
     public static func parseList(_ spec: String?) -> [StorageKind] {
         let parsed = (spec ?? "").split(separator: ",").compactMap { token -> StorageKind? in
             switch token.trimmingCharacters(in: .whitespaces).lowercased() {
             case "telegram": return .telegram
             case "drive", "googledrive", "owncloud", "cloud": return .drive
+            case "dropbox": return .dropbox
+            case "onedrive", "microsoft": return .onedrive
             case "lelvocloud", "pro": return .lelvoCloud
             default: return nil
             }
@@ -172,6 +186,10 @@ public struct OnboardingCopy: Sendable {
                          detail: "Lelvo uses the Telegram API and is part of the Telegram ecosystem. Not made, reviewed or approved by Telegram.")
             case .drive:
                 Provider(kind: kind, name: "Google Drive", detail: "Not affiliated with or endorsed by Google.")
+            case .dropbox:
+                Provider(kind: kind, name: "Dropbox", detail: "Not affiliated with or endorsed by Dropbox.")
+            case .onedrive:
+                Provider(kind: kind, name: "OneDrive", detail: "Not affiliated with or endorsed by Microsoft.")
             case .lelvoCloud:
                 Provider(kind: kind, name: "Lelvo Cloud",
                          detail: "Run by Lelvo. Your photos are locked on your \(deviceName) before upload, so we can't open them.")
@@ -207,6 +225,8 @@ public struct OnboardingCopy: Sendable {
             switch kind {
             case .telegram: "an account you already have"
             case .drive: "your own cloud"
+            case .dropbox: "Dropbox"
+            case .onedrive: "OneDrive"
             case .lelvoCloud: "Lelvo Cloud"
             }
         }
@@ -344,18 +364,50 @@ public struct OnboardingCopy: Sendable {
     /// The page before Google's sign-in opens (phase-3-drive.md, flow step 2; Google API Services User Data Policy:
     /// say what Lelvo accesses, in context). Android mirrors these strings.
     public struct DriveSetup: Equatable, Sendable {
-        public let title = "Back up to Google Drive"
-        public let body = "Lelvo makes a folder named Lelvo in your Google Drive, with your library inside. It can see only the files it puts there."
-        public let points = [
-            "Everything in it is end-to-end encrypted. Google can't see your photos.",
-            "You can rename or move the folder. Please don't edit the files inside.",
-            "It uses the storage plan you have in Google Drive.",
-        ]
-        public let button = "Continue with Google"
-        public let footnote = "Not affiliated with or endorsed by Google."
+        public let title: String
+        public let body: String
+        public let points: [String]
+        public let button: String
+        public let footnote: String
+
+        public init(kind: StorageKind = .drive) {
+            switch kind {
+            case .dropbox:
+                self.title = "Back up to Dropbox"
+                self.body = "Lelvo keeps your library inside its own Apps/Lelvo folder in your Dropbox. It can see only the files in that folder."
+                self.points = [
+                    "Everything in it is end-to-end encrypted. Dropbox can't see your photos.",
+                    "You can rename your library folder. Please don't edit the files inside.",
+                    "It uses the storage plan you have in Dropbox.",
+                ]
+                self.button = "Continue with Dropbox"
+                self.footnote = "Not affiliated with or endorsed by Dropbox."
+            case .onedrive:
+                self.title = "Back up to OneDrive"
+                self.body = "Lelvo keeps your library inside its own Apps/Lelvo folder in your personal OneDrive. It can see only the files in that folder."
+                self.points = [
+                    "Everything in it is end-to-end encrypted. Microsoft can't see your photos.",
+                    "You can rename your library folder. Please don't edit the files inside.",
+                    "It uses the storage plan you have in OneDrive.",
+                ]
+                self.button = "Continue with OneDrive"
+                self.footnote = "Not affiliated with or endorsed by Microsoft."
+            default:
+                self.title = "Back up to Google Drive"
+                self.body = "Lelvo makes a folder named Lelvo in your Google Drive, with your library inside. It can see only the files it puts there."
+                self.points = [
+                    "Everything in it is end-to-end encrypted. Google can't see your photos.",
+                    "You can rename or move the folder. Please don't edit the files inside.",
+                    "It uses the storage plan you have in Google Drive.",
+                ]
+                self.button = "Continue with Google"
+                self.footnote = "Not affiliated with or endorsed by Google."
+            }
+        }
     }
 
-    public var driveSetup: DriveSetup { DriveSetup() }
+    public var driveSetup: DriveSetup { DriveSetup(kind: .drive) }
+    public func cloudSetup(for kind: StorageKind) -> DriveSetup { DriveSetup(kind: kind) }
 
     public var storageRows: [StorageRow] {
         kinds.map { kind in
@@ -368,6 +420,12 @@ public struct OnboardingCopy: Sendable {
             case .drive:
                 StorageRow(kind: kind, title: "Your own cloud", badge: plusOnSale ? "Plus" : nil,
                            chooserTitle: "Google Drive", chooserDetail: "Uses the storage plan you have there.")
+            case .dropbox:
+                StorageRow(kind: kind, title: "Dropbox", badge: plusOnSale ? "Plus" : nil,
+                           chooserTitle: "Dropbox", chooserDetail: "Private Apps/Lelvo folder in your Dropbox.")
+            case .onedrive:
+                StorageRow(kind: kind, title: "OneDrive", badge: plusOnSale ? "Plus" : nil,
+                           chooserTitle: "OneDrive", chooserDetail: "Private Apps/Lelvo folder in your personal OneDrive.")
             case .lelvoCloud:
                 StorageRow(kind: kind, title: "Lelvo Cloud", badge: proOnSale ? "Pro" : nil,
                            chooserTitle: "Lelvo Cloud", chooserDetail: "We keep your locked library for you.")

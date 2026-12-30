@@ -175,7 +175,21 @@ stands on each. Status marks match [EDGE_CASES.md](EDGE_CASES.md): ✅ proven, �
 |---|---|
 | Nested albums/folders marked **unplanned** after a 1-month prototype ([Ente #552](https://github.com/ente/ente/discussions/552), 271 upvotes): Ente's `Collection` couples UI organization, per-album E2E encryption keys, and multi-user sharing permissions into one flat object across server + 5 clients, so nesting requires a >1-quarter infrastructure overhaul. | ✅ Media blobs are immutable and library-keyed; nested folders are pure metadata encoded as backward-compatible breadcrumb paths (`"2017 › chicago"`) in `AlbumFolderTree` (Format 1 unchanged). iOS and macOS render the full folder tree; older clients (and Android today) degrade cleanly to readable flat names. **Rule 9 (`AGENTS.md`):** if Lelvo adds a server or sharing (Phase 8+), keep sharing/key boundaries flat and explicit and folders as an optional metadata layer so legacy clients never break. |
 
-### Sources (read 2026-12-01, updated 2026-12-29)
+### Dropbox & Microsoft OneDrive (Plus extra clouds, read 2026-12-30)
+
+| Project | What they do | What still hurts them |
+|---|---|---|
+| [rclone Dropbox](https://rclone.org/dropbox/) | OAuth 2 PKCE, 4 MiB block `content_hash` verification, chunked `upload_session/start` + `append_v2` + `finish` (> 150 MiB), `list_folder` paging, strict `Retry-After` on HTTP 429. | Dropbox API v2 aggressively rate-limits high concurrency (429 `too_many_requests`); network blips during `append_v2` cause `incorrect_offset` errors unless the client shifts to Dropbox's returned offset; non-ASCII characters in `Dropbox-API-Arg` headers fail with HTTP 400. |
+| [rclone OneDrive](https://rclone.org/onedrive/) | Microsoft Graph v1.0 `/me/drive/special/approot` sandbox, `createUploadSession` with 320 KiB-aligned chunks, `quickXorHash` integrity verification (Microsoft deprecated `sha1Hash` on OneDrive Personal and does not return `sha256Hash`). | Sending an `Authorization` header to a pre-authenticated `uploadUrl` fails with HTTP 401 `BadContextToken`; `DriveItem.description` is length-capped and unreliable for large captions; OneDrive for Business does not support `Files.ReadWrite.AppFolder`; delta tokens expire after ~30 days. |
+| [Cryptomator cloud-access-swift](https://github.com/cryptomator/cloud-access-swift) | One `CloudProvider` interface over Google Drive, Dropbox, and OneDrive with client-side encryption above every provider and Keychain token storage. | Personal OneDrive `approot` provisioning edge cases on brand-new accounts; short-lived `@microsoft.graph.downloadUrl` tokens expire during long streaming sessions if not refreshed on 401/403. |
+
+**Lelvo (Dropbox & OneDrive):**
+- **App Folder isolation:** Both providers request strictly App Folder scopes (Dropbox `App folder` + OneDrive `Files.ReadWrite.AppFolder` for Personal Microsoft accounts) so Lelvo only accesses `/Apps/Lelvo` and never sees other user files.
+- **Cryptographic upload verification:** `DropboxProvider` computes Dropbox's 4 MiB block `content_hash` (pure Swift `CryptoKit`) and `OneDriveProvider` computes Microsoft's 160-bit `QuickXorHash` (pure Swift, zero dependencies) — every part confirms both exact size AND hash before counting as backed up (rule 1).
+- **Crash-safe durable metadata + fast restore (`CloudFolderCatalog`):** Each uploaded `<opaque>.cg` writes an immutable `meta/<opaque>.cgm` holding the already-encrypted `CG1E`/`CGT1`/`CGM1` caption before `put()` returns (zero data loss on kill, zero parallel write races), paired with a self-healing compacted `catalog.cgc` index so restoring 10,000 photos takes ~1–2 seconds instead of 10,000 HTTP calls.
+- **Pacing & resilience:** Dropbox caps parallel uploads to 2, handles `incorrect_offset` recovery on `append_v2`, and ASCII-escapes `Dropbox-API-Arg`; OneDrive aligns upload chunks to 320 KiB multiples (10 MiB), strips `Authorization` on `uploadUrl`, and refreshes cached `@microsoft.graph.downloadUrl` links automatically on 401/403.
+
+### Sources (read 2026-12-01, updated 2026-12-30)
 
 - Immich: [releases](https://github.com/immich-app/immich/releases) (pages 1–2), [mobile backup docs](https://docs.immich.app/features/mobile-backup),
   [#4750](https://github.com/immich-app/immich/discussions/4750), [#9129](https://github.com/immich-app/immich/issues/9129),

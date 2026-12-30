@@ -230,10 +230,18 @@ final class OnboardingModel: ObservableObject {
         Task {
             await AppModel.shared.waitForReset()
             busy = false
-            if storageKind == .drive {
-                // Already signed in to Google on this device: straight to the libraries.
+            switch storageKind {
+            case .drive:
                 if GoogleSignIn.isSignedIn { goToLibrary() } else { step = .google }
                 return
+            case .dropbox:
+                if DropboxSignIn.isSignedIn { goToLibrary() } else { step = .google }
+                return
+            case .onedrive:
+                if OneDriveSignIn.isSignedIn { goToLibrary() } else { step = .google }
+                return
+            case .telegram, .lelvoCloud:
+                break
             }
             connect()
             if env.td.isReady { goToLibrary(); return }
@@ -311,24 +319,32 @@ final class OnboardingModel: ObservableObject {
         return [.credentials, .phone, .code, .password, .otherDevice, .noAccount, .google, .unlock].contains(step)
     }
 
-    /// Forgets this device's Google sign-in (never revokes: other devices stay signed in, Q13) and asks again.
+    /// Forgets this device's cloud sign-in (never revokes: other devices stay signed in, Q13) and asks again.
     func useDifferentGoogleAccount() {
         channelsTask?.cancel()
         channelsTask = nil
         loadingChannels = false
-        GoogleSignIn.forget()
+        switch storageKind {
+        case .dropbox: DropboxSignIn.forget()
+        case .onedrive: OneDriveSignIn.forget()
+        default: GoogleSignIn.forget()
+        }
         channels = []
         error = nil
         step = .google
     }
 
-    /// Google's own page in the system browser session; back here with access to the files Lelvo makes.
+    /// Opens the selected cloud provider's system OAuth PKCE sheet (Google Drive, Dropbox, or OneDrive).
     func signInWithGoogle() {
+        let kind = storageKind
         run {
-            do {
-                _ = try await GoogleSignIn.shared.signIn()
-            } catch GoogleOAuth.SignInError.cancelled {
-                return
+            switch kind {
+            case .dropbox:
+                do { _ = try await DropboxSignIn.shared.signIn() } catch DropboxOAuth.SignInError.cancelled { return }
+            case .onedrive:
+                do { _ = try await OneDriveSignIn.shared.signIn() } catch OneDriveOAuth.SignInError.cancelled { return }
+            default:
+                do { _ = try await GoogleSignIn.shared.signIn() } catch GoogleOAuth.SignInError.cancelled { return }
             }
             self.goToLibrary()
         }
@@ -432,7 +448,11 @@ final class OnboardingModel: ObservableObject {
                 if Task.isCancelled { return }
                 do {
                     let found: [LibraryService.ChannelChoice] = try await withDeadline(seconds: 20) {
-                        kind == .drive ? try await self.env.library.driveChoices() : try await self.env.library.candidateChannels()
+                        switch kind {
+                        case .drive: try await self.env.library.driveChoices()
+                        case .dropbox, .onedrive: try await self.env.library.cloudChoices(for: kind)
+                        default: try await self.env.library.candidateChannels()
+                        }
                     }
                     if Task.isCancelled { return }
                     channels = found
@@ -466,6 +486,15 @@ final class OnboardingModel: ObservableObject {
                 self.channels = try await self.env.library.driveChoices()
                 return
             }
+            if let cloud = channel.cloud {
+                if cloud.kind == .dropbox, let p = AppEnvironment.shared.dropboxProvider(folderId: cloud.folderId) {
+                    try await p.rename(to: LibraryNames.plain(title))
+                } else if cloud.kind == .onedrive, let p = AppEnvironment.shared.onedriveProvider(folderId: cloud.folderId) {
+                    try await p.rename(to: LibraryNames.plain(title))
+                }
+                self.channels = try await self.env.library.cloudChoices(for: cloud.kind)
+                return
+            }
             try await self.env.library.rename(chatId: channel.id, to: title)
             self.channels = try await self.env.library.candidateChannels()
         }
@@ -480,6 +509,14 @@ final class OnboardingModel: ObservableObject {
             if self.storageKind == .drive {
                 let made = try await self.env.library.createDriveLibrary(title: name.isEmpty ? LibraryService.titleDefault : String(name.prefix(128)),
                                                                           passphrase: self.passphrase)
+                Haptics.success()
+                if let key = made.1 { self.recoveryKey = key; self.step = .recoveryKey } else { self.step = .photos }
+                return
+            }
+            if self.storageKind == .dropbox || self.storageKind == .onedrive {
+                let made = try await self.env.library.createCloudLibrary(kind: self.storageKind,
+                                                                         title: name.isEmpty ? LibraryService.titleDefault : String(name.prefix(128)),
+                                                                         passphrase: self.passphrase)
                 Haptics.success()
                 if let key = made.1 { self.recoveryKey = key; self.step = .recoveryKey } else { self.step = .photos }
                 return
@@ -504,6 +541,15 @@ final class OnboardingModel: ObservableObject {
                 _ = try await self.env.library.useExisting(drive: drive)
                 let env = self.env
                 let key = LibraryLocation.drive(folderId: drive.folderId, libraryId: drive.libraryId).key
+                let waiting = await Task.detached(priority: .userInitiated) { LibrarySnapshots.restoreChoices(libraryKey: key, store: env.store) }.value
+                if waiting { TrashSync.shared.schedule(); MetaSync.shared.schedule() }
+                self.step = .unlock
+                return
+            }
+            if let cloud = channel.cloud {
+                _ = try await self.env.library.useExisting(cloud: cloud)
+                let env = self.env
+                let key = cloud.location.key
                 let waiting = await Task.detached(priority: .userInitiated) { LibrarySnapshots.restoreChoices(libraryKey: key, store: env.store) }.value
                 if waiting { TrashSync.shared.schedule(); MetaSync.shared.schedule() }
                 self.step = .unlock
@@ -838,16 +884,39 @@ struct OnboardingView: View {
 
 // MARK: - Google Drive (phase-3-drive.md, flow step 2)
 
-/// Says what Lelvo will do in Drive before Google's page opens (Google API Services User Data Policy: in context).
+/// Says what Lelvo will do in the chosen cloud before the provider's sign-in sheet opens.
 private struct GoogleSetupScreen: View {
     @ObservedObject var m: OnboardingModel
-    private let copy = OnboardingCopy.current.driveSetup
+
+    private var copy: OnboardingCopy.DriveSetup { OnboardingCopy.current.cloudSetup(for: m.storageKind) }
+    private var providerReady: Bool {
+        switch m.storageKind {
+        case .dropbox: DropboxSignIn.oauth != nil
+        case .onedrive: OneDriveSignIn.oauth != nil
+        default: GoogleSignIn.oauth != nil
+        }
+    }
+    private var iconName: String {
+        switch m.storageKind {
+        case .dropbox: "shippingbox.fill"
+        case .onedrive: "icloud.fill"
+        default: "folder.fill.badge.person.crop"
+        }
+    }
+    private var busyLabel: String {
+        switch m.storageKind {
+        case .dropbox: "Waiting for Dropbox…"
+        case .onedrive: "Waiting for Microsoft…"
+        default: "Waiting for Google…"
+        }
+    }
 
     var body: some View {
-        OnboardingPage(icon: "folder.fill.badge.person.crop", title: copy.title, subtitle: copy.body, m: m,
-                       button: .init(title: copy.button, enabled: GoogleSignIn.oauth != nil, busyTitle: "Waiting for Google…") {
+        OnboardingPage(icon: iconName, title: copy.title, subtitle: copy.body, m: m,
+                       button: .init(title: copy.button, enabled: providerReady, busyTitle: busyLabel) {
                            m.signInWithGoogle()
-                       }) {
+                       },
+                       art: AnyView(StorageProviderIcon(kind: m.storageKind, size: 52))) {
             VStack(alignment: .leading, spacing: 14) {
                 ForEach(Array(copy.points.enumerated()), id: \.offset) { i, point in
                     Label {
@@ -1022,10 +1091,21 @@ private struct LibraryScreen: View {
             }
             // Straight to the phone step; sign-out runs behind it and submitPhone waits for it. Waiting here kept the
             // library screen and its busy button up for the whole sign-out.
-            if m.storageKind == .drive {
-                Button { m.useDifferentGoogleAccount() } label: { Label("Use a different Google account", systemImage: "person.crop.circle") }
+            if m.storageKind == .drive || m.storageKind == .dropbox || m.storageKind == .onedrive {
+                let accountName: String = switch m.storageKind {
+                case .dropbox: "Dropbox"
+                case .onedrive: "Microsoft"
+                default: "Google"
+                }
+                Button { m.useDifferentGoogleAccount() } label: { Label("Use a different \(accountName) account", systemImage: "person.crop.circle") }
             } else {
                 Button { m.useDifferentAccount(inBackground: true) } label: { Label("Use a different Telegram account", systemImage: "person.crop.circle") }
+            }
+            if let leave = m.leaveSignIn {
+                Button(action: leave) {
+                    Label("Choose another storage", systemImage: "chevron.left")
+                }
+                .foregroundStyle(.secondary)
             }
         }
         .font(.subheadline.weight(.medium))

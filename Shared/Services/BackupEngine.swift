@@ -309,12 +309,22 @@ final class BackupEngine: @unchecked Sendable {
 
     /// False if the run was paused or cancelled first. A cancelled task's sleep returns at once, so without the check this
     /// would spin for as long as a note holds the slot.
+    /// Provider-aware upload parallelism (Telegram 2, Dropbox 2, OneDrive 3, Google Drive 4).
+    private var activeParallelUploads: Int {
+        switch env.library.location?.kind {
+        case .telegram: Self.maxConcurrentUploads
+        case .dropbox: DropboxProvider.parallelUploads
+        case .onedrive: OneDriveProvider.parallelUploads
+        default: Self.maxDriveUploads
+        }
+    }
+
     private func acquireLaneSlot(isCancelled: () -> Bool) async -> Bool {
         while !gate.withLock({
             let thermal = ProcessInfo.processInfo.thermalState
             let baseCap = env.usesTelegram
                 ? uploadPacing.maxConcurrent(freshSession: env.td.isFreshLoginSession, normalLimit: BackupEngine.maxConcurrentUploads)
-                : BackupEngine.maxDriveUploads
+                : activeParallelUploads
             let thermalCap: Int = switch thermal {
             case .critical: 1
             case .serious: min(baseCap, 2)
@@ -336,7 +346,7 @@ final class BackupEngine: @unchecked Sendable {
     /// A `FLOOD_WAIT` from the note holds the backup too, and the note is tried again once it's over.
     func withNoteSlot(_ send: () async throws -> Void) async throws {
         while true {
-            let noteCap = env.usesTelegram ? BackupEngine.maxConcurrentUploads : BackupEngine.maxDriveUploads
+            let noteCap = activeParallelUploads
             while !gate.withLock({ uploadSlots.acquireForNote(activeLimit: noteCap) }) {
                 do { try await Task.sleep(nanoseconds: 200_000_000) } catch {
                     gate.withLock { uploadSlots.stopWaitingForNote() }
@@ -1154,7 +1164,7 @@ final class BackupEngine: @unchecked Sendable {
         // ends the run soon after the deadline. Seen on the iPhone: a run meant for 25 s lasted 54 s.
         let startBy = shortRun ? deadline?.addingTimeInterval(-8) : deadline
         let counter = Counter()
-        let laneCount = env.usesTelegram ? Self.maxConcurrentUploads : Self.maxDriveUploads
+        let laneCount = activeParallelUploads
         let lanes = Task { await withTaskGroup(of: Void.self) { group in
             for lane in 0..<laneCount {
                 group.addTask { [self] in

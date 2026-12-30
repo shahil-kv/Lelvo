@@ -7,6 +7,10 @@ public enum LibraryLocation: Hashable, Sendable {
     case telegram(chatId: Int64)
     /// `folderId` is where it is now; `libraryId` is its hidden tag, which never changes (§10.1).
     case drive(folderId: String, libraryId: String)
+    /// Dropbox App Folder library. `folderId` is Dropbox's stable `id:...` (survives folder renames).
+    case dropbox(folderId: String, libraryId: String)
+    /// Microsoft OneDrive Personal AppFolder library. `folderId` is Graph's stable DriveItem id.
+    case onedrive(folderId: String, libraryId: String)
     /// S3-compatible BYO cloud bucket + optional prefix (Cloudflare R2, Backblaze B2, AWS S3, Wasabi, MinIO).
     case s3(bucket: String, prefix: String)
 
@@ -14,6 +18,8 @@ public enum LibraryLocation: Hashable, Sendable {
         switch self {
         case .telegram: .telegram
         case .drive, .s3: .drive
+        case .dropbox: .dropbox
+        case .onedrive: .onedrive
         }
     }
 
@@ -27,12 +33,32 @@ public enum LibraryLocation: Hashable, Sendable {
         return nil
     }
 
+    public var dropboxFolderId: String? {
+        if case .dropbox(let folder, _) = self { return folder }
+        return nil
+    }
+
+    public var onedriveFolderId: String? {
+        if case .onedrive(let folder, _) = self { return folder }
+        return nil
+    }
+
+    /// True for any cloud-folder provider (Google Drive, Dropbox, OneDrive) that uses Format-2 object scanning.
+    public var isCloudFolder: Bool {
+        switch self {
+        case .drive, .dropbox, .onedrive: true
+        case .telegram, .s3: false
+        }
+    }
+
     /// A stable name for per-library state. Telegram keeps the bare chat id it always used, so existing installs read
     /// their saved state unchanged.
     public var key: String {
         switch self {
         case .telegram(let id): String(id)
         case .drive(_, let libraryId): "drive:" + libraryId
+        case .dropbox(_, let libraryId): "dropbox:" + libraryId
+        case .onedrive(_, let libraryId): "onedrive:" + libraryId
         case .s3(let bucket, let prefix): "s3:\(bucket):\(prefix)"
         }
     }
@@ -55,6 +81,18 @@ extension LibraryLocation: Codable {
                 throw DecodingError.dataCorruptedError(forKey: .libraryId, in: c, debugDescription: "Not a library id")
             }
             self = .drive(folderId: try c.decode(String.self, forKey: .folderId), libraryId: libraryId)
+        case "dropbox":
+            let libraryId = try c.decode(String.self, forKey: .libraryId)
+            guard DriveFormat.isLibraryId(libraryId) else {
+                throw DecodingError.dataCorruptedError(forKey: .libraryId, in: c, debugDescription: "Not a library id")
+            }
+            self = .dropbox(folderId: try c.decode(String.self, forKey: .folderId), libraryId: libraryId)
+        case "onedrive":
+            let libraryId = try c.decode(String.self, forKey: .libraryId)
+            guard DriveFormat.isLibraryId(libraryId) else {
+                throw DecodingError.dataCorruptedError(forKey: .libraryId, in: c, debugDescription: "Not a library id")
+            }
+            self = .onedrive(folderId: try c.decode(String.self, forKey: .folderId), libraryId: libraryId)
         case "s3":
             let bucket = try c.decode(String.self, forKey: .bucket)
             let prefix = try c.decodeIfPresent(String.self, forKey: .prefix) ?? ""
@@ -73,6 +111,14 @@ extension LibraryLocation: Codable {
             try c.encode(id, forKey: .chatId)
         case .drive(let folder, let libraryId):
             try c.encode("drive", forKey: .kind)
+            try c.encode(folder, forKey: .folderId)
+            try c.encode(libraryId, forKey: .libraryId)
+        case .dropbox(let folder, let libraryId):
+            try c.encode("dropbox", forKey: .kind)
+            try c.encode(folder, forKey: .folderId)
+            try c.encode(libraryId, forKey: .libraryId)
+        case .onedrive(let folder, let libraryId):
+            try c.encode("onedrive", forKey: .kind)
             try c.encode(folder, forKey: .folderId)
             try c.encode(libraryId, forKey: .libraryId)
         case .s3(let bucket, let prefix):

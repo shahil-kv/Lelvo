@@ -165,7 +165,7 @@ final class CloudVideoSession: ObservableObject {
             appLog(String(format: "Video closed before it played: %@ after %.1f s", item.filename, Date().timeIntervalSince(opened)))
         }
         if let speed = StreamingThroughput.shared.bytesPerSecond, stream != nil {
-            let provider = AppEnvironment.shared.usesTelegram ? "Telegram" : "Google Drive"
+            let provider = StorageWords.current.name
             appLog("Video speed: \(provider) delivered about \(Format.bytes(Int64(speed)))/s while \(item.filename) played")
         }
         held = true

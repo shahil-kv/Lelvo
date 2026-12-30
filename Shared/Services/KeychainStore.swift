@@ -11,6 +11,10 @@ enum KeychainStore {
         case lockedFolderIds
         /// Google Drive: the OAuth refresh token for `drive.file` (never logged, never synced).
         case googleRefreshToken
+        /// Dropbox: the OAuth refresh token for the App Folder scope (never logged, never synced).
+        case dropboxRefreshToken
+        /// Microsoft OneDrive: the OAuth refresh token for `Files.ReadWrite.AppFolder` (never logged, never synced).
+        case onedriveRefreshToken
         /// S3-compatible BYO cloud credentials (never logged, never synced).
         case s3AccessKeyId, s3SecretAccessKey
         /// Partner / Collaborative albums X25519 private key (never logged, never synced).

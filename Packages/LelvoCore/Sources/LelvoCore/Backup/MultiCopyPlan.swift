@@ -277,9 +277,12 @@ public enum MultiCopyPlan {
     }
 
     /// Whether this build can set up automatic second-copy cloud mirroring from `primaryKind`.
-    /// Supports both Telegram <-> Google Drive bidirectional mirroring.
+    /// Supports any pair across Telegram, Google Drive, Dropbox, and OneDrive.
     public static func supportsAutomaticSecondCopy(from primaryKind: StorageKind) -> Bool {
-        primaryKind == .telegram || primaryKind == .drive
+        switch primaryKind {
+        case .telegram, .drive, .dropbox, .onedrive: true
+        case .lelvoCloud: false
+        }
     }
 
     /// Default secondary provider paired with `primaryKind` for automatic two-copy backup.
@@ -287,8 +290,15 @@ public enum MultiCopyPlan {
         switch primaryKind {
         case .telegram: return .drive
         case .drive: return .telegram
-        default: return nil
+        case .dropbox: return .drive
+        case .onedrive: return .drive
+        case .lelvoCloud: return nil
         }
+    }
+
+    /// All other cloud providers eligible as a second copy for `primaryKind`.
+    public static func candidateSecondaryKinds(for primaryKind: StorageKind, available: [StorageKind]) -> [StorageKind] {
+        available.filter { $0 != primaryKind && $0 != .lelvoCloud }
     }
 
     /// Enforces D-010 (end-to-end encryption on every non-Telegram provider) and prevents mirroring

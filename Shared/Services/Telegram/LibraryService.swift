@@ -220,6 +220,8 @@ final class LibraryService: @unchecked Sendable {
         var encrypted = false
         /// Set for a library in Google Drive; `id` is then only its place in the list.
         var drive: DriveProvider.Library?
+        /// Set for a library in Dropbox or OneDrive; `id` is then only its place in the list.
+        var cloud: CloudFolderCatalog.Library?
     }
 
     /// Immediately available library choices (cached from last discovery, or at least the currently open library)
@@ -235,9 +237,38 @@ final class LibraryService: @unchecked Sendable {
         case .drive(let folderId, let libraryId)? where !usesTelegram:
             let lib = DriveProvider.Library(folderId: folderId, libraryId: libraryId, title: currentTitle ?? Self.titleDefault)
             return [ChannelChoice(id: 1, title: lib.title, isLibrary: true, encrypted: true, drive: lib)]
+        case .dropbox(let folderId, let libraryId)? where !usesTelegram:
+            let lib = CloudFolderCatalog.Library(kind: .dropbox, folderId: folderId, libraryId: libraryId, title: currentTitle ?? Self.titleDefault)
+            return [ChannelChoice(id: 1, title: lib.title, isLibrary: true, encrypted: true, cloud: lib)]
+        case .onedrive(let folderId, let libraryId)? where !usesTelegram:
+            let lib = CloudFolderCatalog.Library(kind: .onedrive, folderId: folderId, libraryId: libraryId, title: currentTitle ?? Self.titleDefault)
+            return [ChannelChoice(id: 1, title: lib.title, isLibrary: true, encrypted: true, cloud: lib)]
         default:
             return []
         }
+    }
+
+    /// Discovers existing libraries for Dropbox or OneDrive.
+    func cloudChoices(for kind: StorageKind) async throws -> [ChannelChoice] {
+        let started = Date()
+        let libs: [CloudFolderCatalog.Library]
+        switch kind {
+        case .dropbox:
+            guard let client = AppEnvironment.shared.dropboxClient() else { throw StorageError.authExpired }
+            libs = try await DropboxProvider.libraries(client)
+        case .onedrive:
+            guard let client = AppEnvironment.shared.onedriveClient() else { throw StorageError.authExpired }
+            libs = try await OneDriveProvider.libraries(client)
+        default:
+            return try await driveChoices()
+        }
+        let out = libs.enumerated().map { idx, lib in
+            ChannelChoice(id: Int64(idx + 1), title: lib.title, isLibrary: true, encrypted: true, cloud: lib)
+        }
+        lock.withLock { cachedChoicesByProvider[false] = out }
+        appLog(String(format: "%@ discovery: found %d library(s) in %.2f s",
+                      StorageWords(kind: kind).name, out.count, Date().timeIntervalSince(started)))
+        return out
     }
 
     /// Drive libraries with a readable header, as choices for the library step. A tagged folder without a header (setup
@@ -283,11 +314,10 @@ final class LibraryService: @unchecked Sendable {
         return out
     }
 
-    /// The library channel's current name in Telegram.
+    /// The library channel's or cloud folder's current name.
     func title() async -> String {
         let resolved: String
-        if case .drive? = location {
-            // The folder's name as it is now in Drive: the user may have renamed it.
+        if let location, location.isCloudFolder {
             resolved = (try? await AppEnvironment.shared.storage?.title()) ?? Self.titleDefault
         } else if let chatId, let chat = try? await td.chat(chatId) {
             resolved = LibraryNames.plain(chat.title)
@@ -298,13 +328,19 @@ final class LibraryService: @unchecked Sendable {
         return resolved
     }
 
-    /// Renames the current library (Telegram channel or Drive folder). Libraries are recognised by header/tag, never name.
+    /// Renames the current library (Telegram channel or cloud folder). Libraries are recognised by header/tag, never name.
     func rename(_ title: String) async throws {
         switch location {
         case .telegram(let chatId)?:
             try await rename(chatId: chatId, to: title)
         case .drive(let folderId, let libraryId)?:
             try await rename(drive: DriveProvider.Library(folderId: folderId, libraryId: libraryId, title: ""), to: title)
+        case .dropbox(let folderId, _)?:
+            guard let provider = AppEnvironment.shared.dropboxProvider(folderId: folderId) else { throw StorageError.authExpired }
+            try await provider.rename(to: LibraryNames.plain(title))
+        case .onedrive(let folderId, _)?:
+            guard let provider = AppEnvironment.shared.onedriveProvider(folderId: folderId) else { throw StorageError.authExpired }
+            try await provider.rename(to: LibraryNames.plain(title))
         case .s3?:
             // S3 bucket names are fixed at creation; title is local display metadata only.
             break
@@ -740,6 +776,69 @@ final class LibraryService: @unchecked Sendable {
         return (location, recovery)
     }
 
+    // MARK: - Dropbox & OneDrive libraries
+
+    func readCloudHeader(_ library: CloudFolderCatalog.Library) async throws -> LibraryHeader? {
+        let provider: (any StorageProvider)?
+        switch library.kind {
+        case .dropbox: provider = AppEnvironment.shared.dropboxProvider(folderId: library.folderId)
+        case .onedrive: provider = AppEnvironment.shared.onedriveProvider(folderId: library.folderId)
+        default: provider = AppEnvironment.shared.driveProvider(folderId: library.folderId)
+        }
+        guard let provider else { throw StorageError.authExpired }
+        guard let record = try await provider.readHeader() else { return nil }
+        let header: LibraryHeader
+        switch LibraryHeader.parseResult(record.lines.joined(separator: "\n")) {
+        case .found(let h): header = h
+        case .newer: throw LibraryError.newerVersion
+        case .damaged, .missing: throw LibraryError.damagedHeader
+        }
+        guard header.encrypted else { throw LibraryError.damagedHeader }
+        return header
+    }
+
+    func verify(cloud library: CloudFolderCatalog.Library, secret: String?) async throws -> VerifiedLibrary? {
+        guard let header = try await readCloudHeader(library) else { return nil }
+        return try await verified(library.location, header: header, secret: secret)
+    }
+
+    func useExisting(cloud library: CloudFolderCatalog.Library) async throws -> LibraryHeader {
+        guard let header = try await readCloudHeader(library) else { throw LibraryError.noLibrary }
+        let location = library.location
+        clearIndexIfFromAnotherLibrary(becoming: location)
+        forget()
+        save(location: location, header: header)
+        return header
+    }
+
+    func createCloudLibrary(kind: StorageKind, title: String = titleDefault, passphrase: String) async throws -> (LibraryLocation, RecoveryKey?) {
+        let (header, keys, recovery) = try LibraryHeader.newLibrary(passphrase: passphrase)
+        let lines = header.messageText.split(whereSeparator: \.isNewline).map(String.init)
+        let location: LibraryLocation
+        switch kind {
+        case .dropbox:
+            guard let client = AppEnvironment.shared.dropboxClient() else { throw StorageError.authExpired }
+            let made = try await DropboxProvider.createLibrary(client, title: LibraryNames.plain(title))
+            guard let provider = AppEnvironment.shared.dropboxProvider(folderId: made.folderId) else { throw StorageError.authExpired }
+            try await provider.writeHeader(lines)
+            location = made.location
+        case .onedrive:
+            guard let client = AppEnvironment.shared.onedriveClient() else { throw StorageError.authExpired }
+            let made = try await OneDriveProvider.createLibrary(client, title: LibraryNames.plain(title))
+            guard let provider = AppEnvironment.shared.onedriveProvider(folderId: made.folderId) else { throw StorageError.authExpired }
+            try await provider.writeHeader(lines)
+            location = made.location
+        default:
+            return try await createDriveLibrary(title: title, passphrase: passphrase)
+        }
+        clearIndexIfFromAnotherLibrary(becoming: location)
+        forget()
+        save(location: location, header: header)
+        storeKeys(keys)
+        appLog("Created a \(StorageWords(kind: kind).name) library (E2E, header format \(header.version))")
+        return (location, recovery)
+    }
+
     /// Makes a verified library the current one, with its key.
     func use(_ verified: VerifiedLibrary) {
         forget()
@@ -769,6 +868,24 @@ final class LibraryService: @unchecked Sendable {
             current = found
         case .drive(let folderId, _):
             guard let provider = AppEnvironment.shared.driveProvider(folderId: folderId),
+                  let record = try await provider.readHeader() else { throw LibraryError.notALibrary }
+            switch LibraryHeader.parseResult(record.lines.joined(separator: "\n")) {
+            case .found(let found): current = found
+            case .newer: throw LibraryError.newerVersion
+            case .damaged: throw LibraryError.damagedHeader
+            case .missing: throw LibraryError.notALibrary
+            }
+        case .dropbox(let folderId, _):
+            guard let provider = AppEnvironment.shared.dropboxProvider(folderId: folderId),
+                  let record = try await provider.readHeader() else { throw LibraryError.notALibrary }
+            switch LibraryHeader.parseResult(record.lines.joined(separator: "\n")) {
+            case .found(let found): current = found
+            case .newer: throw LibraryError.newerVersion
+            case .damaged: throw LibraryError.damagedHeader
+            case .missing: throw LibraryError.notALibrary
+            }
+        case .onedrive(let folderId, _):
+            guard let provider = AppEnvironment.shared.onedriveProvider(folderId: folderId),
                   let record = try await provider.readHeader() else { throw LibraryError.notALibrary }
             switch LibraryHeader.parseResult(record.lines.joined(separator: "\n")) {
             case .found(let found): current = found
@@ -906,6 +1023,26 @@ final class LibraryService: @unchecked Sendable {
                 throw LibraryError.headerNotSaved
             }
             save(location: location, header: new)
+        case .dropbox(let folderId, _):
+            guard let provider = AppEnvironment.shared.dropboxProvider(folderId: folderId) else { throw StorageError.authExpired }
+            let lines = new.messageText.split(whereSeparator: \.isNewline).map(String.init)
+            do {
+                try await provider.replaceHeader(lines)
+            } catch {
+                AppLog.shared.error("Writing the Dropbox library header failed: \(error.localizedDescription)")
+                throw LibraryError.headerNotSaved
+            }
+            save(location: location, header: new)
+        case .onedrive(let folderId, _):
+            guard let provider = AppEnvironment.shared.onedriveProvider(folderId: folderId) else { throw StorageError.authExpired }
+            let lines = new.messageText.split(whereSeparator: \.isNewline).map(String.init)
+            do {
+                try await provider.replaceHeader(lines)
+            } catch {
+                AppLog.shared.error("Writing the OneDrive library header failed: \(error.localizedDescription)")
+                throw LibraryError.headerNotSaved
+            }
+            save(location: location, header: new)
         case .s3:
             guard let provider = AppEnvironment.shared.s3Provider() else { throw StorageError.authExpired }
             let lines = new.messageText.split(whereSeparator: \.isNewline).map(String.init)
@@ -980,7 +1117,7 @@ final class LibraryService: @unchecked Sendable {
         await scanGate.acquire()
         let result: InitialScanResult
         do {
-            if case .drive? = location {
+            if location?.isCloudFolder == true {
                 result = try await scanDriveProgressive(maxPages: 1, progress: progress)
             } else {
                 result = try await scanChannelProgressive(maxPages: initialPages, progress: progress)
@@ -1026,7 +1163,7 @@ final class LibraryService: @unchecked Sendable {
                 await scanGate.acquire()
                 let result: InitialScanResult
                 do {
-                    if case .drive = startedLocation {
+                    if startedLocation.isCloudFolder {
                         result = try await scanDriveProgressive(maxPages: nil) { n in
                             Task { @MainActor in RestoreActivity.shared.found = n }
                         }
@@ -1090,7 +1227,7 @@ final class LibraryService: @unchecked Sendable {
             return last.summary
         }
         let result: ScanSummary
-        if case .drive? = location { result = try await scanDrive(full: requestedFull, progress: progress) }
+        if location?.isCloudFolder == true { result = try await scanDrive(full: requestedFull, progress: progress) }
         else { result = try await scanChannel(full: requestedFull, progress: progress) }
         if let key = location?.key {
             lock.withLock { lastRecentScan = (key, Foundation.Date(), result) }
@@ -1453,11 +1590,13 @@ final class LibraryService: @unchecked Sendable {
     /// Reads Google Drive in pages so onboarding can open the timeline within seconds, then continues restoring
     /// remaining pages in the background while persisting each batch to SQLite.
     private func scanDriveProgressive(maxPages: Int?, progress: ((Int) -> Void)?) async throws -> InitialScanResult {
-        guard let startedLocation = location, case .drive = startedLocation else { throw LibraryError.noLibrary }
+        guard let startedLocation = location, startedLocation.isCloudFolder else { throw LibraryError.noLibrary }
         guard isUnlocked else { throw LibraryError.locked }
-        guard let provider = AppEnvironment.shared.storage(for: startedLocation) as? DriveProvider else { throw StorageError.authExpired }
+        guard let provider = AppEnvironment.shared.storage(for: startedLocation) else { throw StorageError.authExpired }
 
-        repairDriveHeaderOnce(provider, location: startedLocation)
+        if let driveProvider = provider as? DriveProvider {
+            repairDriveHeaderOnce(driveProvider, location: startedLocation)
+        }
         var cursor: ListCursor? = store.meta(Self.restoreCursorKey).map(ListCursor.init)
         let resumeCount = Int(store.meta(Self.restoreCountKey) ?? "") ?? 0
         var summary = ScanSummary()
@@ -1551,20 +1690,26 @@ final class LibraryService: @unchecked Sendable {
                 lastRecentScan = (startedLocation.key, Foundation.Date(), found)
             }
             progress?(summary.messages)
-            appLog("Progressive Drive restore finished: \(summary.messages) objects scanned")
-            await followDriveChanges(provider)
+            appLog("Progressive \(StorageWords(kind: startedLocation.kind).name) restore finished: \(summary.messages) objects scanned")
+            if let driveProvider = provider as? DriveProvider {
+                await followDriveChanges(driveProvider)
+            }
         }
         return InitialScanResult(summary: summary, continuingInBackground: !reachedEnd && hasPendingRestore)
     }
 
     private func scanDrive(full requestedFull: Bool, progress: ((Int) -> Void)?) async throws -> ScanSummary {
-        guard let location, case .drive = location else { throw LibraryError.noLibrary }
+        guard let location, location.isCloudFolder else { throw LibraryError.noLibrary }
         guard isUnlocked else { throw LibraryError.locked }
-        guard let provider = AppEnvironment.shared.storage(for: location) as? DriveProvider else { throw StorageError.authExpired }
+        guard let provider = AppEnvironment.shared.storage(for: location) else { throw StorageError.authExpired }
         let scanStarted = Foundation.Date()
-        repairDriveHeaderOnce(provider, location: location)
+        let driveProvider = provider as? DriveProvider
+        if let driveProvider {
+            repairDriveHeaderOnce(driveProvider, location: location)
+        }
         let seenUpTo = store.meta(Self.driveSeenUpToKey).flatMap(Double.init).map(Foundation.Date.init(timeIntervalSince1970:))
-        let full = requestedFull || seenUpTo == nil || store.meta(Self.repairedKey) == nil
+        // Drive supports incremental `listCreated(after:)`; Dropbox and OneDrive use fast catalog-cached full listing.
+        let full = driveProvider == nil || requestedFull || seenUpTo == nil || store.meta(Self.repairedKey) == nil
         let since = seenUpTo.map { $0.addingTimeInterval(-Self.driveQuickOverlap) }
         var summary = ScanSummary()
         var objects: [StoredObject] = []
@@ -1572,9 +1717,12 @@ final class LibraryService: @unchecked Sendable {
         var reachedEnd = false
         while true {
             try Task.checkCancellation()
-            let page = full || since == nil
-                ? try await provider.list(after: cursor, pageSize: 1000)
-                : try await provider.listCreated(after: since!, cursor: cursor, pageSize: 1000)
+            let page: ObjectPage
+            if let driveProvider, !full, let since {
+                page = try await driveProvider.listCreated(after: since, cursor: cursor, pageSize: 1000)
+            } else {
+                page = try await provider.list(after: cursor, pageSize: 1000)
+            }
             objects += page.objects
             summary.messages = objects.count
             progress?(summary.messages)
@@ -1638,13 +1786,15 @@ final class LibraryService: @unchecked Sendable {
             let found = summary
             lock.withLock { lastFullScan = (location.key, Foundation.Date(), found) }
         }
-        appLog("Drive library read (\(full ? "full" : "recent")): \(summary.messages) objects, \(summary.items) items, \(summary.incomplete) incomplete")
-        await followDriveChanges(provider)
+        appLog("\(StorageWords(kind: location.kind).name) library read (\(full ? "full" : "recent")): \(summary.messages) objects, \(summary.items) items, \(summary.incomplete) incomplete")
+        if let driveProvider {
+            await followDriveChanges(driveProvider)
+        }
         return summary
     }
 
-    /// Downloads unread Recently Deleted notes from Google Drive (docs/CLOUD_FORMAT.md §10.2, §10.4).
-    private func readDriveTrashNotes(_ found: [StoredObject], provider: DriveProvider) async throws {
+    /// Downloads unread Recently Deleted notes from a cloud-folder provider (docs/CLOUD_FORMAT.md §10.2, §10.4).
+    private func readDriveTrashNotes(_ found: [StoredObject], provider: any StorageProvider) async throws {
         let known = Set(try store.trashNotes().map(\.storageKey))
         for obj in found where !known.contains(obj.ref.id) {
             let captionText = obj.meta.caption
@@ -1670,8 +1820,8 @@ final class LibraryService: @unchecked Sendable {
         }
     }
 
-    /// Downloads unread favorites, albums and Locked Folder notes from Google Drive (docs/CLOUD_FORMAT.md §10.2, §10.4).
-    private func readDriveMetaNotes(_ found: [StoredObject], provider: DriveProvider) async throws -> Set<String> {
+    /// Downloads unread favorites, albums and Locked Folder notes from a cloud-folder provider (docs/CLOUD_FORMAT.md §10.2, §10.4).
+    private func readDriveMetaNotes(_ found: [StoredObject], provider: any StorageProvider) async throws -> Set<String> {
         let known = Set(try store.metaNotes().map(\.storageKey))
         var touched = Set<String>()
         for obj in found where !known.contains(obj.ref.id) {
@@ -1852,9 +2002,8 @@ final class LibraryService: @unchecked Sendable {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("note-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let isDrive: Bool
-        if case .drive = location { isDrive = true } else { isDrive = false }
-        let fileName = isDrive ? DriveFormat.newObjectName() : (isEncrypted ? "recently-deleted.cge" : "recently-deleted.json")
+        let isCloud = location.isCloudFolder
+        let fileName = isCloud ? DriveFormat.newObjectName() : (isEncrypted ? "recently-deleted.cge" : "recently-deleted.json")
         let url = dir.appendingPathComponent(fileName)
         let bytes: Data
         if isEncrypted {
@@ -1876,7 +2025,7 @@ final class LibraryService: @unchecked Sendable {
             try store.addTrashNote(TrashLog.Note(messageId: message.id, date: Foundation.Date(timeIntervalSince1970: TimeInterval(message.date)),
                                                  op: op, ids: itemIds))
             await td.deleteLocalCopy(fileId: doc.document.document.id)
-        case .drive, .s3:
+        case .drive, .dropbox, .onedrive, .s3:
             guard let provider = AppEnvironment.shared.storage(for: location) else { throw LibraryError.noLibrary }
             let outgoing = OutgoingObject(name: fileName, file: url, size: size, meta: .caption(caption),
                                           sha256: IndexCodec.sha256Hex(bytes))
@@ -1987,9 +2136,8 @@ final class LibraryService: @unchecked Sendable {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("note-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let isDrive: Bool
-        if case .drive = location { isDrive = true } else { isDrive = false }
-        let fileName = isDrive ? DriveFormat.newObjectName() : (isEncrypted ? "favorites-albums.cge" : "favorites-albums.json")
+        let isCloud = location.isCloudFolder
+        let fileName = isCloud ? DriveFormat.newObjectName() : (isEncrypted ? "favorites-albums.cge" : "favorites-albums.json")
         let url = dir.appendingPathComponent(fileName)
         let bytes: Data
         if isEncrypted {
@@ -2011,7 +2159,7 @@ final class LibraryService: @unchecked Sendable {
             try store.addMetaNote(MetaLog.Note(messageId: message.id, date: Foundation.Date(timeIntervalSince1970: TimeInterval(message.date)),
                                                op: body.op, ids: body.ids, album: body.album))
             await td.deleteLocalCopy(fileId: doc.document.document.id)
-        case .drive, .s3:
+        case .drive, .dropbox, .onedrive, .s3:
             guard let provider = AppEnvironment.shared.storage(for: location) else { throw LibraryError.noLibrary }
             let outgoing = OutgoingObject(name: fileName, file: url, size: size, meta: .caption(caption),
                                           sha256: IndexCodec.sha256Hex(bytes))

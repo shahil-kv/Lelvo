@@ -244,6 +244,8 @@ final class MultiCopyService: ObservableObject {
         switch loc {
         case .telegram: name = "Telegram Library"
         case .drive: name = "Google Drive"
+        case .dropbox: name = "Dropbox"
+        case .onedrive: name = "OneDrive"
         case .s3(let bucket, _): name = bucket.isEmpty ? "S3 Storage" : "S3 · \(bucket)"
         }
         return CopyDestination(location: loc, displayName: name, role: .primary, state: .active)
@@ -274,6 +276,8 @@ final class MultiCopyService: ObservableObject {
         if let dest = secondaryDestination { return dest.displayName }
         switch targetSecondCopyKind {
         case .drive: return "Google Drive"
+        case .dropbox: return "Dropbox"
+        case .onedrive: return "OneDrive"
         case .telegram: return "Telegram"
         default: return "Second cloud"
         }
@@ -487,8 +491,8 @@ final class MultiCopyService: ObservableObject {
             errorMessage = "Set up a primary library before adding a second copy."
             return
         }
-        guard primary.kind == .telegram else {
-            errorMessage = "Google Drive second copy is for Telegram libraries."
+        guard primary.kind != .drive else {
+            errorMessage = "Google Drive is already your primary library."
             return
         }
         // D-010: Google Drive libraries are always end-to-end encrypted; never mirror an unencrypted Telegram library.
@@ -576,8 +580,8 @@ final class MultiCopyService: ObservableObject {
             errorMessage = "Set up a primary library before adding a second copy."
             return
         }
-        guard primary.kind == .drive else {
-            errorMessage = "Telegram second copy is for Google Drive libraries."
+        guard primary.kind != .telegram else {
+            errorMessage = "Telegram is already your primary library."
             return
         }
         guard library.isEncrypted, library.isUnlocked, library.keys != nil, let header = library.header else {
@@ -641,6 +645,113 @@ final class MultiCopyService: ObservableObject {
         }
     }
 
+    /// Connects Dropbox or Microsoft OneDrive as the secondary cloud copy, reusing any existing Copy 2 folder
+    /// carrying the exact same `LibraryHeader` (same recovery key) or creating a new one inside `/Apps/Lelvo`.
+    func connectCloudSecondCopy(kind: StorageKind, startMirroring: Bool = true) async {
+        guard kind == .dropbox || kind == .onedrive else {
+            if kind == .drive { await connectGoogleDriveSecondCopy(startMirroring: startMirroring) }
+            else if kind == .telegram { await connectTelegramSecondCopy(startMirroring: startMirroring) }
+            return
+        }
+        errorMessage = nil
+        statusMessage = nil
+        let providerName = StorageWords(kind: kind).name
+        guard PlusStore.shared.isPlus else {
+            errorMessage = "Lelvo Plus is required to add a second copy."
+            return
+        }
+        guard let library = AppEnvironment.shared.library, let primary = library.location else {
+            errorMessage = "Set up a primary library before adding a second copy."
+            return
+        }
+        guard primary.kind != kind else {
+            errorMessage = "\(providerName) is already your primary library."
+            return
+        }
+        guard library.isEncrypted, library.isUnlocked, library.keys != nil, let header = library.header else {
+            errorMessage = "Unlock your encrypted library before adding a second copy."
+            return
+        }
+        guard !isConnecting else { return }
+        isConnecting = true
+        defer { isConnecting = false }
+
+        do {
+            let primaryTitle = (try? await AppEnvironment.shared.storage?.title()) ?? LibraryService.titleDefault
+            let copyTitle = "\(LibraryNames.plain(primaryTitle)) (Copy 2)"
+            let lines = header.messageText.split(whereSeparator: { $0.isNewline }).map(String.init)
+            let location: LibraryLocation
+            let resumed: Bool
+
+            if kind == .dropbox {
+                guard DropboxSignIn.oauth != nil else {
+                    errorMessage = "Dropbox sign-in is not configured in this build."
+                    return
+                }
+                if !DropboxSignIn.isSignedIn {
+                    _ = try await DropboxSignIn.shared.signIn()
+                }
+                guard let client = AppEnvironment.shared.dropboxClient() else { throw StorageError.authExpired }
+                if let existing = try? await findMatchingCloudLibrary(kind: .dropbox, header: header) {
+                    location = existing
+                    resumed = true
+                } else {
+                    let made = try await DropboxProvider.createLibrary(client, title: copyTitle)
+                    guard let provider = AppEnvironment.shared.dropboxProvider(folderId: made.folderId) else { throw StorageError.authExpired }
+                    try await provider.writeHeader(lines)
+                    location = made.location
+                    resumed = false
+                }
+            } else {
+                guard OneDriveSignIn.oauth != nil else {
+                    errorMessage = "OneDrive sign-in is not configured in this build."
+                    return
+                }
+                if !OneDriveSignIn.isSignedIn {
+                    _ = try await OneDriveSignIn.shared.signIn()
+                }
+                guard let client = AppEnvironment.shared.onedriveClient() else { throw StorageError.authExpired }
+                if let existing = try? await findMatchingCloudLibrary(kind: .onedrive, header: header) {
+                    location = existing
+                    resumed = true
+                } else {
+                    let made = try await OneDriveProvider.createLibrary(client, title: copyTitle)
+                    guard let provider = AppEnvironment.shared.onedriveProvider(folderId: made.folderId) else { throw StorageError.authExpired }
+                    try await provider.writeHeader(lines)
+                    location = made.location
+                    resumed = false
+                }
+            }
+
+            guard MultiCopyPlan.isEligibleSecondCopy(primary: primary, candidate: location) else {
+                errorMessage = "Choose a different cloud provider for your second copy."
+                return
+            }
+            let dest = CopyDestination(location: location, displayName: providerName, role: .secondary, state: .active)
+            persistDestination(dest, for: primary.key)
+            secondaryDestination = dest
+            refreshPipelineSnapshot()
+            if resumed, let provider = Self.resolveProvider(for: location, env: AppEnvironment.shared),
+               let captionKey = library.keys?.captionKey {
+                await adoptExistingSecondaryParts(from: provider, captionKey: captionKey, primaryKey: primary.key, destKind: kind)
+                statusMessage = "Resumed existing \(providerName) second copy."
+            } else {
+                statusMessage = "\(providerName) connected as your second copy."
+            }
+            AppLog.shared.log("MultiCopy: \(resumed ? "resumed" : "created and attached") \(providerName) second copy")
+
+            if startMirroring {
+                setPausedByUser(false)
+                ContinuedBackup.startSecondCopy(userStarted: true)
+            }
+        } catch DropboxOAuth.SignInError.cancelled {
+        } catch OneDriveOAuth.SignInError.cancelled {
+        } catch {
+            errorMessage = (error as? LocalizedError)?.errorDescription ?? "Couldn't connect \(providerName). Try again."
+            AppLog.shared.warn("MultiCopy: failed to connect \(providerName) (\(error.localizedDescription))")
+        }
+    }
+
     /// Re-authenticates the secondary provider when it is in `.needsReconnect`.
     func reconnectSecondary() async {
         guard let secondary = secondaryDestination else { return }
@@ -682,6 +793,34 @@ final class MultiCopyService: ObservableObject {
             }
             statusMessage = "Telegram reconnected."
             await runIntegrityAudit()
+        case .dropbox:
+            do {
+                _ = try await DropboxSignIn.shared.signIn()
+                if var dest = secondaryDestination {
+                    dest.state = .active
+                    persistDestination(dest, for: currentPrimaryKey)
+                    secondaryDestination = dest
+                }
+                statusMessage = "Dropbox reconnected."
+                await runIntegrityAudit()
+            } catch DropboxOAuth.SignInError.cancelled {
+            } catch {
+                errorMessage = (error as? LocalizedError)?.errorDescription ?? "Couldn't reconnect Dropbox. Try again."
+            }
+        case .onedrive:
+            do {
+                _ = try await OneDriveSignIn.shared.signIn()
+                if var dest = secondaryDestination {
+                    dest.state = .active
+                    persistDestination(dest, for: currentPrimaryKey)
+                    secondaryDestination = dest
+                }
+                statusMessage = "OneDrive reconnected."
+                await runIntegrityAudit()
+            } catch OneDriveOAuth.SignInError.cancelled {
+            } catch {
+                errorMessage = (error as? LocalizedError)?.errorDescription ?? "Couldn't reconnect OneDrive. Try again."
+            }
         default:
             break
         }
@@ -1702,6 +1841,10 @@ final class MultiCopyService: ObservableObject {
         switch location {
         case .drive(let folderId, _):
             return env.driveProvider(folderId: folderId)
+        case .dropbox(let folderId, _):
+            return env.dropboxProvider(folderId: folderId)
+        case .onedrive(let folderId, _):
+            return env.onedriveProvider(folderId: folderId)
         case .s3:
             return env.s3Provider()
         case .telegram(let chatId):
@@ -1836,6 +1979,31 @@ final class MultiCopyService: ObservableObject {
                   let first = record.lines.first,
                   first == header.line else { continue }
             return LibraryLocation.drive(folderId: entry.library.folderId, libraryId: entry.library.libraryId)
+        }
+        return nil
+    }
+
+    private func findMatchingCloudLibrary(kind: StorageKind, header: LibraryHeader) async throws -> LibraryLocation? {
+        let libs: [CloudFolderCatalog.Library]
+        switch kind {
+        case .dropbox:
+            guard let client = AppEnvironment.shared.dropboxClient() else { return nil }
+            libs = try await DropboxProvider.libraries(client)
+        case .onedrive:
+            guard let client = AppEnvironment.shared.onedriveClient() else { return nil }
+            libs = try await OneDriveProvider.libraries(client)
+        default:
+            return nil
+        }
+        for lib in libs {
+            let provider: (any StorageProvider)? = kind == .dropbox
+                ? AppEnvironment.shared.dropboxProvider(folderId: lib.folderId)
+                : AppEnvironment.shared.onedriveProvider(folderId: lib.folderId)
+            guard let provider,
+                  let record = try? await provider.readHeader(),
+                  let first = record.lines.first,
+                  first == header.line else { continue }
+            return lib.location
         }
         return nil
     }

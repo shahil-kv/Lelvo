@@ -9,4 +9,7 @@ TD_API_HASH =
 // other keys. Without them the Drive choice says sign-in isn't set up in this build.
 GOOGLE_IOS_CLIENT_ID =
 GOOGLE_MAC_CLIENT_ID =
+// Dropbox (App folder, PKCE, no secret) and Microsoft OneDrive (Personal AppFolder, PKCE, no secret).
+DROPBOX_APP_KEY =
+ONEDRIVE_CLIENT_ID =
 #include? "Secrets.xcconfig"

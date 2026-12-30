@@ -8,11 +8,13 @@ public struct StorageWords: Equatable, Sendable {
 
     public init(kind: StorageKind?) { self.kind = kind }
 
-    /// "Telegram", "Google Drive", or "your storage" before one is chosen.
+    /// "Telegram", "Google Drive", "Dropbox", "OneDrive", or "your storage" before one is chosen.
     public var name: String {
         switch kind {
         case .telegram?: "Telegram"
         case .drive?: "Google Drive"
+        case .dropbox?: "Dropbox"
+        case .onedrive?: "OneDrive"
         case .lelvoCloud?: "Lelvo Cloud"
         case nil: "your storage"
         }
@@ -23,6 +25,8 @@ public struct StorageWords: Equatable, Sendable {
         switch kind {
         case .telegram?: "your Telegram library"
         case .drive?: "your Google Drive library"
+        case .dropbox?: "your Dropbox library"
+        case .onedrive?: "your OneDrive library"
         case .lelvoCloud?: "your Lelvo Cloud library"
         case nil: "your library"
         }
@@ -39,11 +43,13 @@ public struct StorageWords: Equatable, Sendable {
         }
     }
 
-    /// "your Telegram", "your Google Drive", "Lelvo Cloud", or "your storage".
+    /// "your Telegram", "your Google Drive", "your Dropbox", "your OneDrive", "Lelvo Cloud", or "your storage".
     public var yourPlace: String {
         switch kind {
         case .telegram?: "your Telegram"
         case .drive?: "your Google Drive"
+        case .dropbox?: "your Dropbox"
+        case .onedrive?: "your OneDrive"
         case .lelvoCloud?: "Lelvo Cloud"
         case nil: "your storage"
         }
@@ -54,6 +60,8 @@ public struct StorageWords: Equatable, Sendable {
         switch kind {
         case .telegram?: "Checking your Telegram channels"
         case .drive?: "Checking your Google Drive"
+        case .dropbox?: "Checking your Dropbox"
+        case .onedrive?: "Checking your OneDrive"
         case .lelvoCloud?: "Checking Lelvo Cloud"
         case nil: "Checking your storage"
         }
@@ -64,6 +72,8 @@ public struct StorageWords: Equatable, Sendable {
         switch kind {
         case .telegram?: "Lelvo makes a private, encrypted channel in your Telegram. Only you can open what's in it."
         case .drive?: "Lelvo makes a folder named Lelvo in your Google Drive, with your library inside. Only you can open what's in it."
+        case .dropbox?: "Lelvo keeps your encrypted library in its own Apps/Lelvo folder in your Dropbox. Only you can open what's in it."
+        case .onedrive?: "Lelvo keeps your encrypted library in its own Apps/Lelvo folder in your OneDrive. Only you can open what's in it."
         case .lelvoCloud?: "Lelvo creates an encrypted library in Lelvo Cloud. Only you can open what's in it."
         case nil: "Lelvo creates an encrypted library in your storage. Only you can open what's in it."
         }
@@ -74,6 +84,10 @@ public struct StorageWords: Equatable, Sendable {
         switch kind {
         case .drive?:
             "Moves “\(libraryName)” and every photo in it to your Google Drive trash. Photos on this \(deviceName) stay."
+        case .dropbox?:
+            "Removes “\(libraryName)” and every photo in it from your Dropbox app folder. Photos on this \(deviceName) stay."
+        case .onedrive?:
+            "Moves “\(libraryName)” and every photo in it to your OneDrive recycle bin. Photos on this \(deviceName) stay."
         case .telegram?, .lelvoCloud?, nil:
             "Deletes “\(libraryName)” and every photo in it from \(yourLibrary). Photos on this \(deviceName) stay."
         }
@@ -84,6 +98,10 @@ public struct StorageWords: Equatable, Sendable {
         switch kind {
         case .drive?:
             "“\(title)” is in your Google Drive trash. Your photos are still on this \(deviceName)."
+        case .dropbox?:
+            "“\(title)” was removed from your Dropbox app folder. Your photos are still on this \(deviceName)."
+        case .onedrive?:
+            "“\(title)” is in your OneDrive recycle bin. Your photos are still on this \(deviceName)."
         case .telegram?, .lelvoCloud?, nil:
             "“\(title)” is gone from \(name). Your photos are still on this \(deviceName)."
         }
@@ -96,6 +114,10 @@ public struct StorageWords: Equatable, Sendable {
             "Lelvo backs up your photos to a private channel in your own Telegram account. No servers, no analytics, no ads."
         case .drive?:
             "Lelvo backs up your photos to a folder in your own Google Drive, end-to-end encrypted. No servers, no analytics, no ads."
+        case .dropbox?:
+            "Lelvo backs up your photos to its own app folder in your Dropbox, end-to-end encrypted. No servers, no analytics, no ads."
+        case .onedrive?:
+            "Lelvo backs up your photos to its own app folder in your OneDrive, end-to-end encrypted. No servers, no analytics, no ads."
         case .lelvoCloud?:
             "Lelvo backs up your photos to Lelvo Cloud, end-to-end encrypted. No analytics, no ads."
         case nil:
@@ -107,7 +129,7 @@ public struct StorageWords: Equatable, Sendable {
     public var cachedFilesLabel: String {
         switch kind {
         case .telegram?: "Videos & Telegram files"
-        case .drive?, .lelvoCloud?, nil: "Videos & cached files"
+        case .drive?, .dropbox?, .onedrive?, .lelvoCloud?, nil: "Videos & cached files"
         }
     }
 }

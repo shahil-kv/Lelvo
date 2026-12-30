@@ -323,12 +323,12 @@ struct MainWindowView: View {
         }) {
             StorageChooserSheet { kind in
                 model.chosenStorage = kind
-                signInAfterChooser = kind == .telegram || kind == .drive
+                signInAfterChooser = kind != .lelvoCloud
                 model.showStorageChooser = false
             }
         }
         .sheet(isPresented: $model.turningOnBackup) {
-            OnboardingView(signInOnly: true) { model.turningOnBackup = false }
+            OnboardingView(signInOnly: true, onLeave: { model.turningOnBackup = false })
                 .environmentObject(model)
                 .frame(minWidth: 820, minHeight: 640)
         }

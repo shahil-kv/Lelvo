@@ -286,6 +286,8 @@ enum MultiCopyCopy {
         switch location {
         case .telegram: return "paperplane"
         case .drive: return "externaldrive"
+        case .dropbox: return "shippingbox"
+        case .onedrive: return "icloud"
         case .s3: return "server.rack"
         }
     }
@@ -294,6 +296,8 @@ enum MultiCopyCopy {
         switch kind {
         case .telegram: return "paperplane"
         case .drive: return "externaldrive"
+        case .dropbox: return "shippingbox"
+        case .onedrive: return "icloud"
         default: return "icloud"
         }
     }
@@ -441,26 +445,51 @@ struct AddSecondCopySheet: View {
     @State private var tdAuth: TDService.AuthStep = AppEnvironment.shared.td.auth
     @State private var authObserverId: UUID?
     @State private var showProviderSignIn = false
+    @State private var selectedTarget: StorageKind?
 
     private var primaryKind: StorageKind { multiCopy.primaryDestination?.location.kind ?? .telegram }
-    private var primaryName: String {
-        switch primaryKind {
-        case .drive: return "Google Drive"
-        case .telegram: return "Telegram"
-        default: return multiCopy.primaryDestination?.displayName ?? "Primary cloud"
-        }
+    private var primaryName: String { StorageWords(kind: primaryKind).name }
+
+    private var availableTargets: [StorageKind] {
+        var all: [StorageKind] = []
+        if TDCredentials.load() != nil { all.append(.telegram) }
+        if GoogleSignIn.oauth != nil { all.append(.drive) }
+        if DropboxSignIn.oauth != nil { all.append(.dropbox) }
+        if OneDriveSignIn.oauth != nil { all.append(.onedrive) }
+        return MultiCopyPlan.candidateSecondaryKinds(for: primaryKind, available: all)
     }
-    private var targetKind: StorageKind { multiCopy.targetSecondCopyKind ?? .drive }
+
+    private var targetKind: StorageKind {
+        if let selectedTarget, availableTargets.contains(selectedTarget) { return selectedTarget }
+        if let preferred = multiCopy.targetSecondCopyKind, availableTargets.contains(preferred) { return preferred }
+        return availableTargets.first ?? .drive
+    }
+    private var targetName: String { StorageWords(kind: targetKind).name }
     private var isTelegramTarget: Bool { targetKind == .telegram }
     private var libraryIsEncrypted: Bool { AppEnvironment.shared.library.isEncrypted }
 
-    private var providerAvailable: Bool {
-        isTelegramTarget ? (TDCredentials.load() != nil) : (GoogleSignIn.oauth != nil)
+    private func isProviderAvailable(_ kind: StorageKind) -> Bool {
+        switch kind {
+        case .telegram: TDCredentials.load() != nil
+        case .drive: GoogleSignIn.oauth != nil
+        case .dropbox: DropboxSignIn.oauth != nil
+        case .onedrive: OneDriveSignIn.oauth != nil
+        case .lelvoCloud: false
+        }
     }
 
-    private var targetSignedIn: Bool {
-        isTelegramTarget ? (tdAuth == .ready) : GoogleSignIn.isSignedIn
+    private func isProviderSignedIn(_ kind: StorageKind) -> Bool {
+        switch kind {
+        case .telegram: tdAuth == .ready
+        case .drive: GoogleSignIn.isSignedIn
+        case .dropbox: DropboxSignIn.isSignedIn
+        case .onedrive: OneDriveSignIn.isSignedIn
+        case .lelvoCloud: false
+        }
     }
+
+    private var providerAvailable: Bool { isProviderAvailable(targetKind) }
+    private var targetSignedIn: Bool { isProviderSignedIn(targetKind) }
 
     private var primaryButtonEnabled: Bool {
         libraryIsEncrypted && providerAvailable && !multiCopy.isConnecting
@@ -469,7 +498,7 @@ struct AddSecondCopySheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
+                Section("Primary library") {
                     cloudRow(
                         kind: primaryKind,
                         title: primaryName,
@@ -478,21 +507,52 @@ struct AddSecondCopySheet: View {
                         statusTint: DS.ColorToken.verified,
                         connected: true
                     )
+                }
 
-                    cloudRow(
-                        kind: targetKind,
-                        title: isTelegramTarget ? "Telegram" : "Google Drive",
-                        subtitle: "Second copy",
-                        status: targetStatusText,
-                        statusTint: targetStatusTint,
-                        connected: targetSignedIn
-                    )
+                Section {
+                    ForEach(availableTargets, id: \.self) { kind in
+                        let isSelected = kind == targetKind
+                        let signedIn = isProviderSignedIn(kind)
+                        Button {
+                            Haptics.selection()
+                            selectedTarget = kind
+                            if kind == .telegram && TDCredentials.load() != nil {
+                                let td = AppEnvironment.shared.td
+                                if !td.isReady && (td.auth == .closed || td.auth == .needsCredentials) { td.start() }
+                            }
+                        } label: {
+                            HStack(spacing: 14) {
+                                StorageProviderIcon(kind: kind, size: 32)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(StorageWords(kind: kind).name)
+                                        .foregroundStyle(.primary)
+                                    Text(signedIn ? "Signed in" : "Tap continue to sign in")
+                                        .font(.footnote)
+                                        .foregroundStyle(signedIn ? DS.ColorToken.verified : .secondary)
+                                }
+                                Spacer(minLength: 8)
+                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 20))
+                                    .foregroundStyle(isSelected ? DS.ColorToken.brand : Color.secondary.opacity(0.4))
+                            }
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 } header: {
-                    Text("Backup destinations")
+                    Text("Choose second copy")
                 } footer: {
-                    Text(isTelegramTarget
-                         ? "Lelvo creates a separate private channel in your Telegram account using the same encryption key."
-                         : "Lelvo only accesses the encrypted folder it creates in your Google Drive.")
+                    switch targetKind {
+                    case .telegram:
+                        Text("Lelvo creates a separate private channel in your Telegram account using the same encryption key.")
+                    case .dropbox:
+                        Text("Lelvo keeps your second copy inside its own Apps/Lelvo folder in your Dropbox.")
+                    case .onedrive:
+                        Text("Lelvo keeps your second copy inside its own Apps/Lelvo folder in your personal OneDrive.")
+                    default:
+                        Text("Lelvo only accesses the encrypted folder it creates in your Google Drive.")
+                    }
                 }
 
                 if !libraryIsEncrypted {
@@ -512,7 +572,7 @@ struct AddSecondCopySheet: View {
                     )
                     benefitRow(
                         "2.circle",
-                        "Copies encrypted files to \(isTelegramTarget ? "Telegram" : "Google Drive")",
+                        "Copies encrypted files to \(targetName)",
                         "Each confirmed file is copied automatically using the same recovery key."
                     )
                     benefitRow(
@@ -557,12 +617,12 @@ struct AddSecondCopySheet: View {
             #endif
             .onAppear {
                 multiCopy.errorMessage = nil
-                guard isTelegramTarget && TDCredentials.load() != nil else { return }
+                guard availableTargets.contains(.telegram) && TDCredentials.load() != nil else { return }
                 let td = AppEnvironment.shared.td
                 authObserverId = td.observeAuth { step in
                     Task { @MainActor in tdAuth = step }
                 }
-                if !td.isReady && (td.auth == .closed || td.auth == .needsCredentials) {
+                if isTelegramTarget && !td.isReady && (td.auth == .closed || td.auth == .needsCredentials) {
                     td.start()
                 }
             }
@@ -574,7 +634,7 @@ struct AddSecondCopySheet: View {
             }
         }
         .interactiveDismissDisabled(multiCopy.isConnecting)
-        .macSheetSize(width: 460, height: 540)
+        .macSheetSize(width: 460, height: 560)
     }
 
     private var providerSignInFlow: some View {
@@ -591,10 +651,15 @@ struct AddSecondCopySheet: View {
     }
 
     private func connectTargetAndFinish() async {
-        if isTelegramTarget {
+        switch targetKind {
+        case .telegram:
             await multiCopy.connectTelegramSecondCopy(startMirroring: true)
-        } else {
+        case .drive:
             await multiCopy.connectGoogleDriveSecondCopy(startMirroring: true)
+        case .dropbox, .onedrive:
+            await multiCopy.connectCloudSecondCopy(kind: targetKind, startMirroring: true)
+        case .lelvoCloud:
+            break
         }
         if multiCopy.secondaryDestination != nil {
             Haptics.success()
@@ -602,31 +667,11 @@ struct AddSecondCopySheet: View {
         }
     }
 
-    private var targetStatusText: String {
-        guard providerAvailable else { return "Unavailable" }
-        if isTelegramTarget {
-            switch tdAuth {
-            case .ready: return "Signed in"
-            case .starting, .closed, .needsCredentials: return "Checking…"
-            default: return "Not signed in"
-            }
-        }
-        return GoogleSignIn.isSignedIn ? "Signed in" : "Not signed in"
-    }
-
-    private var targetStatusTint: Color {
-        guard providerAvailable else { return .secondary }
-        return targetSignedIn ? DS.ColorToken.verified : .secondary
-    }
-
     private var primaryButtonTitle: String {
         if multiCopy.isConnecting {
-            return isTelegramTarget ? "Connecting Telegram…" : "Connecting Google Drive…"
+            return "Connecting \(targetName)…"
         }
-        if isTelegramTarget {
-            return targetSignedIn ? "Connect Telegram & Start Copying" : "Sign in to Telegram"
-        }
-        return targetSignedIn ? "Connect Google Drive & Start Copying" : "Sign in to Google Drive"
+        return targetSignedIn ? "Connect \(targetName) & Start Copying" : "Sign in to \(targetName)"
     }
 
     private var bottomBar: some View {
@@ -675,10 +720,7 @@ struct AddSecondCopySheet: View {
         connected: Bool
     ) -> some View {
         HStack(spacing: 14) {
-            Image(systemName: MultiCopyCopy.icon(for: kind))
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(Color.primary.opacity(0.72))
-                .frame(width: 24, height: 24)
+            StorageProviderIcon(kind: kind, size: 32)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                 Text(subtitle)
@@ -697,7 +739,7 @@ struct AddSecondCopySheet: View {
             .foregroundStyle(statusTint)
         }
         .padding(.vertical, 2)
-        .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] + 38 }
+        .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] + 46 }
         .accessibilityElement(children: .combine)
     }
 
@@ -862,7 +904,9 @@ struct SecondCopyView: View {
                         .foregroundStyle(DS.ColorToken.attention)
                     Button("Reconnect \(name)") {
                         if (secondaryKind == .telegram && !AppEnvironment.shared.td.isReady)
-                            || (secondaryKind == .drive && !GoogleSignIn.isSignedIn) {
+                            || (secondaryKind == .drive && !GoogleSignIn.isSignedIn)
+                            || (secondaryKind == .dropbox && !DropboxSignIn.isSignedIn)
+                            || (secondaryKind == .onedrive && !OneDriveSignIn.isSignedIn) {
                             showProviderReconnect = true
                         } else {
                             Task { await multiCopy.reconnectSecondary() }

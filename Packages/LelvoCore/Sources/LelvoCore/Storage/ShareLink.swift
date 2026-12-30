@@ -10,7 +10,7 @@ public enum ShareHostKind: String, Codable, Equatable, Sendable {
     public static func from(storageKind: StorageKind) -> ShareHostKind? {
         switch storageKind {
         case .drive: return .drive
-        case .telegram, .lelvoCloud: return nil
+        case .telegram, .dropbox, .onedrive, .lelvoCloud: return nil
         }
     }
 }

@@ -105,16 +105,14 @@ struct TurnOnBackupCard: View {
     }
 }
 
-/// "Choose where to back up": one rich card per storage kind this build can sign in to, each with an `(i)` info sheet
-/// that explains how it works and its honest trade-offs (D-009: no disabled or "coming soon" rows).
+/// "Choose where to back up": one clean Apple-native grouped list showing every working storage provider at a glance
+/// (Google Drive first, then Telegram, then Plus clouds with a crisp PLUS badge; D-009: never show non-working rows).
 struct StorageChooserSheet: View {
     let choose: (StorageKind) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var selected: StorageKind?
-    @State private var infoKind: StorageKind?
     @State private var showS3Setup = false
     @State private var showPlusPaywall = false
-    @State private var showWhyPlus = false
     @ObservedObject private var plus = PlusStore.shared
     /// Measured heights so the sheet opens tall enough for the whole card + button on compact screens and large fonts.
     @State private var contentHeight: CGFloat = 0
@@ -122,26 +120,45 @@ struct StorageChooserSheet: View {
     private let copy = OnboardingCopy.current
 
     private var sheetHeight: CGFloat {
-        guard contentHeight > 0 else { return 580 }
+        guard contentHeight > 0 else { return 610 }
         // 68pt covers the sheet drag indicator and navigation bar above the ScrollView.
         return ceil(contentHeight + footerHeight + 68)
     }
-    /// Kinds with a working sign-in in this build. Drive needs this build's Google client id (and shows only where
-    /// `OnboardingCopy` lists it: Debug with `-storageKinds telegram,drive` until 3.9).
+
+    /// Preferred display order: Google Drive first, then Telegram, then Plus clouds (Dropbox, OneDrive).
+    private static let displayOrder: [StorageKind] = [.drive, .telegram, .dropbox, .onedrive]
+
+    /// Kinds with a working sign-in in this build (D-009: never show an unconfigured or non-working provider).
     private static var signInReady: Set<StorageKind> {
-        GoogleSignIn.oauth != nil ? [.telegram, .drive] : [.telegram]
+        var ready: Set<StorageKind> = [.telegram]
+        if GoogleSignIn.oauth != nil { ready.insert(.drive) }
+        if PlusStore.offered {
+            if DropboxSignIn.oauth != nil { ready.insert(.dropbox) }
+            if OneDriveSignIn.oauth != nil { ready.insert(.onedrive) }
+        }
+        return ready
+    }
+
+    private static func shortSubtitle(for kind: StorageKind) -> String {
+        switch kind {
+        case .drive: "Uses your Google storage"
+        case .telegram: "No storage bill"
+        case .dropbox: "Private Apps/Lelvo folder"
+        case .onedrive: "Private Apps/Lelvo folder"
+        case .lelvoCloud: "Managed encrypted storage"
+        }
     }
 
     private var legalNotice: AttributedString {
-        var text = AttributedString("By continuing, you agree to the ")
-        var terms = AttributedString("Terms\u{00A0}of\u{00A0}use")
+        var text = AttributedString("Independent app. By continuing, you agree to the ")
+        var terms = AttributedString("Terms")
         terms.link = AppLinks.termsOfUse
-        terms.foregroundColor = Color.brandAccent
-        terms.font = .caption.weight(.semibold)
-        var privacy = AttributedString("Privacy\u{00A0}policy")
+        terms.foregroundColor = Color.primary.opacity(0.72)
+        terms.font = .caption.weight(.medium)
+        var privacy = AttributedString("Privacy\u{00A0}Policy")
         privacy.link = AppLinks.privacyPolicy
-        privacy.foregroundColor = Color.brandAccent
-        privacy.font = .caption.weight(.semibold)
+        privacy.foregroundColor = Color.primary.opacity(0.72)
+        privacy.font = .caption.weight(.medium)
         text.append(terms)
         text.append(AttributedString(" and "))
         text.append(privacy)
@@ -150,24 +167,29 @@ struct StorageChooserSheet: View {
     }
 
     var body: some View {
-        let rows = copy.storageRows.filter { Self.signInReady.contains($0.kind) }
-        let hasDrive = rows.contains { $0.kind == .drive }
-        let activeKind = selected ?? rows.first?.kind
-        let activeRow = rows.first { $0.kind == activeKind } ?? rows.first
+        let rowByKind = Dictionary(uniqueKeysWithValues: copy.storageRows.map { ($0.kind, $0) })
+        let orderedRows = Self.displayOrder.compactMap { kind -> OnboardingCopy.StorageRow? in
+            guard Self.signInReady.contains(kind) else { return nil }
+            return rowByKind[kind]
+        }
+        let activeKind = (selected.flatMap { sel in orderedRows.contains { $0.kind == sel } ? sel : nil }) ?? orderedRows.first?.kind
+        let activeRow = orderedRows.first { $0.kind == activeKind } ?? orderedRows.first
+        let needsPlusUnlock = (activeRow?.kind.requiresPlus == true) && !plus.isPlus
+
         NavigationStack {
             ScrollView {
                 VStack(spacing: DS.Spacing.lg) {
                     VStack(spacing: DS.Spacing.xs) {
-                        Image(systemName: "lock.icloud.fill")
-                            .font(.system(size: 38, weight: .medium))
-                            .foregroundStyle(DS.ColorToken.brand)
+                        Image(systemName: "lock.shield.fill")
+                            .font(.system(size: 32, weight: .medium))
+                            .foregroundStyle(.primary)
                             .symbolRenderingMode(.hierarchical)
                             .accessibilityHidden(true)
                         Text(copy.chooserTitle)
                             .font(.title2.bold())
                             .multilineTextAlignment(.center)
-                            .padding(.top, 4)
-                        Text(copy.chooserSubtitle)
+                            .padding(.top, 2)
+                        Text("End-to-end encrypted on your \(Device.name) before upload.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -176,179 +198,95 @@ struct StorageChooserSheet: View {
                     .frame(maxWidth: .infinity)
                     .padding(.top, 4)
 
-                    VStack(alignment: .leading, spacing: DS.Spacing.md) {
-                        VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-                            Text("INCLUDED FREE")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 4)
-
-                            VStack(spacing: 0) {
-                                ForEach(Array(rows.enumerated()), id: \.element.kind) { index, row in
-                                    let isSelected = row.kind == activeKind
-                                    HStack(spacing: DS.Spacing.sm) {
-                                        Button {
-                                            Haptics.selection()
-                                            selected = row.kind
-                                        } label: {
-                                            HStack(spacing: DS.Spacing.sm) {
-                                                Image(systemName: row.kind == .drive ? "folder.fill" : "paperplane.fill")
-                                                    .font(.system(size: 17, weight: .semibold))
-                                                    .foregroundStyle(DS.ColorToken.brand)
-                                                    .frame(width: 40, height: 40)
-                                                    .background(DS.ColorToken.brandSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                                    .accessibilityHidden(true)
-                                                VStack(alignment: .leading, spacing: 2) {
-                                                    Text(row.chooserTitle)
-                                                        .font(.body.weight(.semibold))
-                                                        .foregroundStyle(.primary)
-                                                    Text(row.chooserDetail)
-                                                        .font(.footnote)
-                                                        .foregroundStyle(.secondary)
-                                                        .multilineTextAlignment(.leading)
-                                                        .fixedSize(horizontal: false, vertical: true)
-                                                }
-                                                Spacer(minLength: 4)
-                                            }
-                                            .contentShape(Rectangle())
-                                        }
-                                        .buttonStyle(.plain)
-                                        .accessibilityElement(children: .combine)
-                                        .accessibilityAddTraits(isSelected ? .isSelected : [])
-                                        .accessibilityIdentifier("storage-\(row.kind.rawValue)")
-
-                                        Button {
-                                            Haptics.selection()
-                                            infoKind = row.kind
-                                        } label: {
-                                            Image(systemName: "info.circle")
-                                                .font(.system(size: 17))
-                                                .foregroundStyle(.secondary)
-                                                .frame(width: 34, height: 34)
-                                                .contentShape(Rectangle())
-                                        }
-                                        .buttonStyle(.plain)
-                                        .accessibilityLabel("How \(row.chooserTitle) works")
-                                        .accessibilityIdentifier("storage-info-\(row.kind.rawValue)")
-
-                                        Button {
-                                            Haptics.selection()
-                                            selected = row.kind
-                                        } label: {
-                                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                                .font(.system(size: 22))
-                                                .foregroundStyle(isSelected ? DS.ColorToken.brand : Color.secondary.opacity(0.4))
-                                                .frame(width: 28, height: 28)
-                                                .contentShape(Rectangle())
-                                        }
-                                        .buttonStyle(.plain)
-                                        .accessibilityHidden(true)
-                                    }
-                                    .padding(.horizontal, DS.Spacing.md)
-                                    .padding(.vertical, 14)
-
-                                    if index + 1 < rows.count {
-                                        Divider().padding(.leading, 68)
-                                    }
-                                }
-                            }
-                            .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
-                                    .strokeBorder(DS.ColorToken.hairline, lineWidth: 0.75)
-                            )
-                        }
-
-                        if PlusStore.offered && PlusReleaseFlags.s3Storage {
-                            VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-                                HStack(spacing: 6) {
-                                    Text("MORE CLOUDS")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                    Spacer()
-                                    Button {
-                                        Haptics.selection()
-                                        showWhyPlus = true
-                                    } label: {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: "info.circle")
-                                            Text("Why Plus?")
-                                        }
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("Why Lelvo Plus is paid")
-                                }
-                                .padding(.horizontal, 4)
-
-                                Button {
-                                    Haptics.selection()
-                                    if plus.isPlus { showS3Setup = true } else { showPlusPaywall = true }
-                                } label: {
-                                    HStack(spacing: DS.Spacing.sm) {
-                                        Image(systemName: "externaldrive.badge.icloud")
-                                            .font(.system(size: 17, weight: .semibold))
-                                            .foregroundStyle(DS.ColorToken.brand)
-                                            .frame(width: 40, height: 40)
-                                            .background(DS.ColorToken.brandSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                            .accessibilityHidden(true)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            HStack(spacing: 6) {
-                                                Text("Your own S3 cloud")
-                                                    .font(.body.weight(.semibold))
-                                                    .foregroundStyle(.primary)
-                                                if !plus.isPlus { PlusBadge() }
-                                            }
-                                            Text("Cloudflare R2, Backblaze B2, Amazon S3, or MinIO.")
-                                                .font(.footnote)
-                                                .foregroundStyle(.secondary)
-                                                .multilineTextAlignment(.leading)
-                                        }
-                                        Spacer(minLength: DS.Spacing.xs)
-                                        Image(systemName: "chevron.right")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(.tertiary)
-                                    }
-                                    .padding(.horizontal, DS.Spacing.md)
-                                    .padding(.vertical, 14)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
-                                        .strokeBorder(DS.ColorToken.hairline, lineWidth: 0.75)
-                                )
-                                .platformHover()
-                                .accessibilityIdentifier("storage-s3-plus")
-                            }
-                        } else if PlusStore.offered {
+                    VStack(spacing: 0) {
+                        ForEach(Array(orderedRows.enumerated()), id: \.element.kind) { index, row in
+                            let isSelected = row.kind == activeKind
                             Button {
                                 Haptics.selection()
-                                showWhyPlus = true
+                                selected = row.kind
                             } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "info.circle")
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                    Text("Telegram & Google Drive are free · About Lelvo Plus")
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.tertiary)
+                                HStack(spacing: DS.Spacing.sm) {
+                                    StorageProviderIcon(kind: row.kind, size: 36)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(row.chooserTitle)
+                                                .font(.body.weight(.semibold))
+                                                .foregroundStyle(.primary)
+                                            if row.kind.requiresPlus && !plus.isPlus {
+                                                PlusBadge()
+                                            }
+                                        }
+                                        Text(Self.shortSubtitle(for: row.kind))
+                                            .font(.footnote)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 8)
+                                    if isSelected {
+                                        Image(systemName: "checkmark")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                            .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                                    }
                                 }
                                 .padding(.horizontal, DS.Spacing.md)
-                                .padding(.vertical, 12)
-                                .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                                .padding(.vertical, 13)
+                                .background(isSelected ? Color.primary.opacity(0.05) : Color.clear)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel("About free storage and Lelvo Plus")
+                            .animation(.easeOut(duration: 0.14), value: isSelected)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
+                            .accessibilityIdentifier("storage-\(row.kind.rawValue)")
+
+                            if index + 1 < orderedRows.count || (PlusStore.offered && PlusReleaseFlags.s3Storage) {
+                                Divider().padding(.leading, 64)
+                            }
+                        }
+
+                        if PlusStore.offered && PlusReleaseFlags.s3Storage {
+                            Button {
+                                Haptics.selection()
+                                if plus.isPlus { showS3Setup = true } else { showPlusPaywall = true }
+                            } label: {
+                                HStack(spacing: DS.Spacing.sm) {
+                                    Image(systemName: "server.rack")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 36, height: 36)
+                                        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 9.5, style: .continuous))
+                                        .accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text("Other cloud or server")
+                                                .font(.body.weight(.semibold))
+                                                .foregroundStyle(.primary)
+                                            if !plus.isPlus { PlusBadge() }
+                                        }
+                                        Text("Cloudflare R2, S3, NAS, or WebDAV")
+                                            .font(.footnote)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 8)
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .padding(.horizontal, DS.Spacing.md)
+                                .padding(.vertical, 13)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("storage-s3-plus")
                         }
                     }
+                    .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
+                            .strokeBorder(DS.ColorToken.hairline, lineWidth: 0.75)
+                    )
                 }
                 .padding(.horizontal, DS.Spacing.lg)
                 .padding(.bottom, DS.Spacing.md)
@@ -357,27 +295,32 @@ struct StorageChooserSheet: View {
             .safeAreaInset(edge: .bottom) {
                 if let activeRow {
                     VStack(spacing: DS.Spacing.sm) {
-                        PrimaryActionButton(title: "Continue with \(activeRow.chooserTitle)") {
+                        Button {
                             Haptics.start()
-                            choose(activeRow.kind)
+                            if needsPlusUnlock {
+                                showPlusPaywall = true
+                            } else {
+                                choose(activeRow.kind)
+                            }
+                        } label: {
+                            Text(needsPlusUnlock
+                                 ? "Unlock Plus for \(activeRow.chooserTitle)"
+                                 : "Continue with \(activeRow.chooserTitle)")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(Color.monochromeCTAText)
+                                .frame(maxWidth: .infinity)
+                                .frame(minHeight: 50)
+                                .background(Color.monochromeCTABackground, in: Capsule())
+                                .contentShape(Capsule())
                         }
+                        .buttonStyle(.plain)
                         .accessibilityIdentifier("storage-continue")
 
-                        VStack(spacing: 4) {
-                            Text(legalNotice)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
-                                .fixedSize(horizontal: false, vertical: true)
-
-                            Text(hasDrive
-                                 ? "Not affiliated with or endorsed by Telegram or Google."
-                                 : "Not affiliated with or endorsed by Telegram.")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                                .multilineTextAlignment(.center)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+                        Text(legalNotice)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(.horizontal, DS.Spacing.lg)
                     .padding(.top, DS.Spacing.sm)
@@ -397,95 +340,37 @@ struct StorageChooserSheet: View {
                     Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 }
             }
-            .sheet(item: $infoKind) { kind in
-                StorageProviderInfoSheet(kind: kind, hasDrive: hasDrive)
-            }
             .sheet(isPresented: $showS3Setup) {
                 S3SetupView()
             }
             .sheet(isPresented: $showPlusPaywall) {
-                PlusPaywallView(context: .s3Storage)
-            }
-            .sheet(isPresented: $showWhyPlus) {
-                WhyPlusIsPaidSheet()
+                PlusPaywallView(context: .extraClouds)
             }
         }
-        .tint(Color.brandAccent)
         .presentationDetents([.height(sheetHeight), .large])
-        .macSheetSize(width: 480, height: 480)
+        .macSheetSize(width: 460, height: 500)
+    }
+}
+
+private extension Color {
+    /// High-contrast Apple-native primary CTA surface: pure white in Dark Mode, near-black in Light Mode.
+    static var monochromeCTABackground: Color {
+        #if canImport(UIKit)
+        Color(UIColor { $0.userInterfaceStyle == .dark ? .white : .label })
+        #else
+        Color(NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .white : .labelColor })
+        #endif
+    }
+
+    static var monochromeCTAText: Color {
+        #if canImport(UIKit)
+        Color(UIColor { $0.userInterfaceStyle == .dark ? .black : .systemBackground })
+        #else
+        Color(NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .black : .windowBackgroundColor })
+        #endif
     }
 }
 
 extension StorageKind: @retroactive Identifiable {
     public var id: String { rawValue }
-}
-
-/// Honest, plain-language overview of how a storage option works and what to keep in mind.
-private struct StorageProviderInfoSheet: View {
-    let kind: StorageKind
-    let hasDrive: Bool
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            List {
-                switch kind {
-                case .telegram:
-                    Section("How it works") {
-                        infoRow("lock.shield", "Encrypted on this device", "Photos and videos are encrypted before upload and stored in a private channel in your own Telegram account.")
-                        infoRow("photo.on.rectangle", "Original quality", "Files are stored as documents without Telegram compression.")
-                    }
-                    Section("Things to keep in mind") {
-                        infoRow("exclamationmark.triangle", "Account and channel access", "If you delete the channel or lose access to your Telegram account, Lelvo cannot recover those files.")
-                        infoRow("key.fill", "Keep your recovery key", "Without your passphrase or recovery key, an encrypted library cannot be opened.")
-                        infoRow("gauge.with.dots.needle.33percent", "Telegram speed limits", "Free Telegram accounts have slower upload and download speeds and occasional rate limits.")
-                        if hasDrive {
-                            infoRow("square.on.square", "Second copy available", "You can also back up to Google Drive, or keep a second copy across both in Backup settings.")
-                        }
-                    }
-                case .drive:
-                    Section("How it works") {
-                        infoRow("folder.fill", "Private Lelvo folder", "Files are encrypted on this device and saved in a Lelvo folder in your Google Drive. Lelvo only sees files it created.")
-                        infoRow("bolt.fill", "Fast loading", "Google Drive delivers high download speeds for viewing and restoring originals.")
-                    }
-                    Section("Things to keep in mind") {
-                        infoRow("internaldrive", "Uses your Drive quota", "Backups count toward your Google Drive storage plan.")
-                        infoRow("key.fill", "Keep your recovery key", "Without your passphrase or recovery key, an encrypted library cannot be opened.")
-                        infoRow("square.on.square", "Single-account reliance", "Storing photos in one cloud account still depends on that account. You can keep a second copy across two providers in Backup settings.")
-                    }
-                default:
-                    Section("How it works") {
-                        infoRow("lock.shield", "Encrypted on this device", "Photos and videos are encrypted before upload. Only you hold the keys.")
-                    }
-                }
-            }
-            .platformGroupedForm()
-            .navigationTitle(kind == .drive ? "About Google Drive" : "About Telegram")
-            .inlineNavigationTitle()
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-                }
-            }
-        }
-        .tint(Color.brandAccent)
-        .presentationDetents([.medium, .large])
-        .macSheetSize(width: 440, height: 420)
-    }
-
-    private func infoRow(_ symbol: String, _ title: String, _ body: String) -> some View {
-        HStack(alignment: .top, spacing: DS.Spacing.sm) {
-            Image(systemName: symbol)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(DS.ColorToken.brand)
-                .frame(width: 24, alignment: .center)
-                .padding(.top, 2)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.subheadline.weight(.semibold))
-                Text(body).font(.footnote).foregroundStyle(.secondary)
-            }
-        }
-        .padding(.vertical, 2)
-    }
 }

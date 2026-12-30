@@ -28,6 +28,12 @@ final class AppEnvironment: @unchecked Sendable {
             case .drive(let folderId, _):
                 guard let drive = makeDriveProvider(folderId: folderId) else { return nil }
                 made = drive
+            case .dropbox(let folderId, _):
+                guard let dropbox = makeDropboxProvider(folderId: folderId) else { return nil }
+                made = dropbox
+            case .onedrive(let folderId, _):
+                guard let onedrive = makeOneDriveProvider(folderId: folderId) else { return nil }
+                made = onedrive
             case .s3:
                 guard let s3 = s3Provider() else { return nil }
                 made = s3
@@ -59,7 +65,25 @@ final class AppEnvironment: @unchecked Sendable {
     /// library, use `storage`.
     func driveProvider(folderId: String) -> DriveProvider? { makeDriveProvider(folderId: folderId) }
 
-    /// A provider for a secondary Telegram copy channel (Multi-Copy when Google Drive is primary).
+    /// A Dropbox client for this device's Dropbox sign-in; nil when not signed in or the build has no App key.
+    func dropboxClient() -> DropboxClient? {
+        guard let tokens = DropboxSignIn.tokenSource() else { return nil }
+        return DropboxClient(transport: DropboxSignIn.transport, tokens: tokens)
+    }
+
+    /// A provider for a Dropbox library folder.
+    func dropboxProvider(folderId: String) -> DropboxProvider? { makeDropboxProvider(folderId: folderId) }
+
+    /// A OneDrive client for this device's Microsoft sign-in; nil when not signed in or the build has no Client ID.
+    func onedriveClient() -> OneDriveClient? {
+        guard let tokens = OneDriveSignIn.tokenSource() else { return nil }
+        return OneDriveClient(transport: OneDriveSignIn.transport, tokens: tokens)
+    }
+
+    /// A provider for a OneDrive library folder.
+    func onedriveProvider(folderId: String) -> OneDriveProvider? { makeOneDriveProvider(folderId: folderId) }
+
+    /// A provider for a secondary Telegram copy channel (Multi-Copy when a cloud provider is primary).
     func telegramProvider(chatId: Int64) -> TelegramProvider {
         TelegramProvider(td: td, library: library, chatId: chatId, pacer: uploadPacer, pinToCurrentLibrary: false)
     }
@@ -82,6 +106,28 @@ final class AppEnvironment: @unchecked Sendable {
                                  return (c[.backedUp] ?? 0) + (c[.trashed] ?? 0) > 0
                              },
                              forgetSignIn: { GoogleSignIn.forget() })
+    }
+
+    private func makeDropboxProvider(folderId: String) -> DropboxProvider? {
+        guard let client = dropboxClient() else { return nil }
+        let store = self.store
+        return DropboxProvider(client: client, folderId: folderId,
+                               hadItems: {
+                                   guard let c = try? store.counts() else { return true }
+                                   return (c[.backedUp] ?? 0) + (c[.trashed] ?? 0) > 0
+                               },
+                               forgetSignIn: { DropboxSignIn.forget() })
+    }
+
+    private func makeOneDriveProvider(folderId: String) -> OneDriveProvider? {
+        guard let client = onedriveClient() else { return nil }
+        let store = self.store
+        return OneDriveProvider(client: client, folderId: folderId,
+                                hadItems: {
+                                    guard let c = try? store.counts() else { return true }
+                                    return (c[.backedUp] ?? 0) + (c[.trashed] ?? 0) > 0
+                                },
+                                forgetSignIn: { OneDriveSignIn.forget() })
     }
     private(set) var uploadPacer: TelegramUploadPacer!
     private(set) var reader: MediaReader!
@@ -137,9 +183,13 @@ final class AppEnvironment: @unchecked Sendable {
         SemanticModelManager.activateInstalledMobileCLIPIfReady()
     }
 
-    /// False only for a library somewhere else (Drive): then nothing talks to Telegram, and Telegram's sign-in state
-    /// says nothing about the library.
-    var usesTelegram: Bool { library.location?.kind != .drive && !library.hasUnreadableLocation }
+    /// True only for a Telegram library (or when no cloud folder location is set yet): cloud providers (Drive,
+    /// Dropbox, OneDrive) never start TDLib or depend on Telegram's sign-in state (D-008).
+    var usesTelegram: Bool {
+        guard !library.hasUnreadableLocation else { return false }
+        guard let kind = library.location?.kind else { return true }
+        return kind == .telegram
+    }
 
     /// Forgets the provider made for the current library, so the next call makes a new one (after a Google sign-in or
     /// sign-out: a cached Drive provider would keep the old account's token until it expired).
@@ -334,6 +384,9 @@ final class AppEnvironment: @unchecked Sendable {
         let recovery: RecoveryKey?
         if usesTelegram {
             recovery = try await library.createLibrary(title: title, passphrase: passphrase).recoveryKey
+        } else if let kind = library.location?.kind, kind == .dropbox || kind == .onedrive {
+            guard let passphrase else { throw LibraryError.locked }
+            recovery = try await library.createCloudLibrary(kind: kind, title: title, passphrase: passphrase).1
         } else {
             // A Drive library's new library goes in the same Google Drive; Drive libraries are always encrypted.
             guard let passphrase else { throw LibraryError.locked }
@@ -379,6 +432,37 @@ final class AppEnvironment: @unchecked Sendable {
             TrashSync.shared.startForegroundPolling()
         }
         appLog("Switched Drive library: \(summary.items) items")
+        Task.detached(priority: .utility) { [self] in
+            let linked = engine.relinkRestoredItems()
+            if linked > 0 { appLog("Linked \(linked) restored items to this \(Device.name)") }
+        }
+    }
+
+    /// Switches to another Dropbox or OneDrive library in the same account.
+    func switchLibrary(toCloud target: CloudFolderCatalog.Library, passphrase: String?) async throws {
+        guard let verified = try await library.verify(cloud: target, secret: passphrase) else { throw LibraryError.noLibrary }
+        engine.stopForLibrarySwitch()
+        for _ in 0..<40 where engine.isRunning { try? await Task.sleep(nanoseconds: 250_000_000) }
+        await TrashSync.shared.sendBeforeLeaving()
+        await MetaSync.shared.sendBeforeLeaving()
+        TrashSync.shared.resetState()
+        if let current = library.location?.key { LibrarySnapshots.saveChoices(libraryKey: current, store: store) }
+        reader.forgetCaches()
+        dropStorageCache()
+        library.use(verified)
+        try store.deleteAll()
+        let restoredWaiting = LibrarySnapshots.restoreChoices(libraryKey: verified.location.key, store: store)
+        let summary = try await library.scan(full: true)
+        _ = await TrashSync.shared.afterCatchUp()
+        if restoredWaiting { TrashSync.shared.schedule(); MetaSync.shared.schedule() }
+        await MainActor.run {
+            LockedFolderStore.shared.reloadForLibrary()
+            MultiCopyService.shared.reloadForCurrentLibrary()
+            BackupActivity.shared.lastSummary = nil
+            BackupActivity.shared.message = nil
+            TrashSync.shared.startForegroundPolling()
+        }
+        appLog("Switched \(StorageWords(kind: target.kind).name) library: \(summary.items) items")
         Task.detached(priority: .utility) { [self] in
             let linked = engine.relinkRestoredItems()
             if linked > 0 { appLog("Linked \(linked) restored items to this \(Device.name)") }

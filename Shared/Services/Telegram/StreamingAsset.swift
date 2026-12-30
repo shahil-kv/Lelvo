@@ -52,7 +52,7 @@ final class StreamingAsset: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
             try? await AppEnvironment.shared.waitForStorage(timeout: 30)
             let ready = Date().timeIntervalSince(opened)
             let lookup = await reader.warmUp(item, role: role)
-            let provider = AppEnvironment.shared.usesTelegram ? "Telegram" : "Drive"
+            let provider = StorageWords.current.name
             appLog(String(format: "Video timing: %@ [%@]: %@ ready %.2f s, warmUp +%.2f s", title, role, provider, ready, lookup))
         }
     }

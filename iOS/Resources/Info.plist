@@ -26,6 +26,8 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>DropboxAppKey</key>
+	<string>$(DROPBOX_APP_KEY)</string>
 	<key>GoogleClientID</key>
 	<string>$(GOOGLE_IOS_CLIENT_ID)</string>
 	<key>LSRequiresIPhoneOS</key>
@@ -38,6 +40,8 @@
 	<string>Lelvo saves photos you download from your cloud library back into your Photos library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Lelvo backs up your photos and videos to your own Telegram or Google Drive library and shows them in one timeline.</string>
+	<key>OneDriveClientID</key>
+	<string>$(ONEDRIVE_CLIENT_ID)</string>
 	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
 	<true/>
 	<key>TDAPIHash</key>

@@ -255,7 +255,7 @@ final class CloudMediaService: @unchecked Sendable {
         let key = Self.originalKey(item, role: role)
         let name = useScreenCopy ? "screen.jpg" : Self.displayedFilename(item)
         let ext = (name as NSString).pathExtension.lowercased()
-        let providerLabel = env.usesTelegram ? "telegram" : "drive"
+        let providerLabel = env.library.location?.kind.rawValue ?? (env.usesTelegram ? "telegram" : "drive")
 
         // 1. Already cached on disk (skip network completely).
         if item.locked != true, let cachedURL = env.originalsCache.url(for: key) {

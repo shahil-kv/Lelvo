@@ -349,8 +349,12 @@ struct BackupDashboardView: View {
                         switch cause {
                         case .sessionEnded:
                             PrimaryActionButton(title: label, symbol: "person.crop.circle.badge.exclamationmark", style: .prominent) {
-                                // Drive: sign in to Google again, never a reset (that would remove this library here).
-                                if AppEnvironment.shared.usesTelegram { app.reset(keepingChoices: true) } else { GoogleReconnect.start() }
+                                switch AppEnvironment.shared.library.location?.kind {
+                                case .drive: GoogleReconnect.start()
+                                case .dropbox: DropboxReconnect.start()
+                                case .onedrive: OneDriveReconnect.start()
+                                default: app.reset(keepingChoices: true)
+                                }
                             }
                             .listRowSeparator(.hidden)
                         case .channelUnavailable:
