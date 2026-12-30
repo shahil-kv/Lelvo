@@ -14,6 +14,7 @@ struct PlusPaywallView: View {
     @State private var selectedPlanId: String = PlusStore.yearlyId
     @State private var showRedeem = false
     @State private var showManageSubscriptions = false
+    @State private var showWhyPaid = false
 
     var body: some View {
         Group {
@@ -31,6 +32,9 @@ struct PlusPaywallView: View {
             }
         }
         .interactiveDismissDisabled(isModal && plus.busy)
+        .sheet(isPresented: $showWhyPaid) {
+            WhyPlusIsPaidSheet()
+        }
         #if os(iOS)
         .offerCodeRedemption(isPresented: $showRedeem) { result in
             if case .failure(let error) = result {
@@ -69,6 +73,30 @@ struct PlusPaywallView: View {
                 }
 
                 benefitsSection
+
+                Button {
+                    Haptics.selection()
+                    showWhyPaid = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "info.circle")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(DS.ColorToken.brand)
+                        Text("Why Lelvo Plus is paid")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, DS.Spacing.md)
+                    .padding(.vertical, 12)
+                    .background(DS.ColorToken.surfaceSubtle, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Why Lelvo Plus is paid")
 
                 if !plus.isPlus {
                     plansList
@@ -126,6 +154,20 @@ struct PlusPaywallView: View {
         VStack(spacing: DS.Spacing.sm) {
             if isModal {
                 HStack {
+                    Button {
+                        Haptics.selection()
+                        showWhyPaid = true
+                    } label: {
+                        Image(systemName: "info.circle")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 30, height: 30)
+                            .background(DS.ColorToken.surfaceSubtle, in: Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Why Lelvo Plus is paid")
                     Spacer()
                     Button {
                         dismiss()
@@ -696,5 +738,95 @@ struct PlusPaywallView: View {
         }
         .padding(DS.Spacing.sm)
         .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+    }
+}
+
+/// Transparent, human indie-developer note explaining why core backup stays free and why Plus features
+/// (extra clouds, Second Copy, Locked Folder, Smart Cleanup) are paid to keep Lelvo maintainable long-term.
+struct WhyPlusIsPaidSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    VStack(spacing: 8) {
+                        Image(systemName: "heart.text.square.fill")
+                            .font(.system(size: 36, weight: .medium))
+                            .foregroundStyle(DS.ColorToken.brand)
+                            .symbolRenderingMode(.hierarchical)
+                            .accessibilityHidden(true)
+                        Text("Why Lelvo Plus is paid")
+                            .font(.title3.weight(.semibold))
+                            .multilineTextAlignment(.center)
+                        Text("A short note on how Lelvo stays independent, private, and maintained.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                }
+
+                Section("Included free") {
+                    whyRow(
+                        symbol: "lock.shield",
+                        title: "Core backup stays free",
+                        detail: "Backing up your library to Telegram or Google Drive with full end-to-end encryption, fast playback, and full restore is free. No ads, no tracking, and no Lelvo servers."
+                    )
+                }
+
+                Section("Why Plus exists") {
+                    whyRow(
+                        symbol: "wrench.and.screwdriver",
+                        title: "Ongoing engineering and support",
+                        detail: "Features like Second Copy, bringing your own cloud storage, Locked Folder, and Smart Cleanup take continuous development and testing across iOS, macOS, and Android as operating systems and cloud APIs change."
+                    )
+                    whyRow(
+                        symbol: "hand.raised",
+                        title: "Built to last long-term",
+                        detail: "Because Lelvo never runs ads or sells data, Plus subscriptions directly fund long-term maintenance, bug fixes, and support so your photo backup stays dependable for years. Thank you for understanding."
+                    )
+                }
+            }
+            #if os(macOS)
+            .formStyle(.grouped)
+            #endif
+            .navigationTitle("About Lelvo Plus")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        #if os(iOS)
+        .presentationDetents([.medium, .large])
+        #else
+        .frame(minWidth: 420, idealWidth: 460, minHeight: 420, idealHeight: 480)
+        #endif
+    }
+
+    private func whyRow(symbol: String, title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: symbol)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(DS.ColorToken.brand)
+                .frame(width: 24, height: 24)
+                .padding(.top, 2)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                Text(detail)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
     }
 }
