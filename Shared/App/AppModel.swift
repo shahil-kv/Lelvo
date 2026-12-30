@@ -125,25 +125,46 @@ final class AppModel: ObservableObject {
     /// The wipe `reset()` started. It can still be running while the welcome screen is up.
     private var resetTask: Task<Void, Never>?
 
-    /// Shows the welcome screen at once, then wipes in the background. Waiting for the wipe first left Settings on
-    /// screen for seconds, because signing out waits for Telegram to answer.
-    func reset(keepingChoices: Bool = false) {
+    /// Signs out smoothly: stops background polling, wipes local index/caches/Keychain first (after any
+    /// presenting sheet finishes dismissing), then performs ONE clean animated transition to the signed-out
+    /// state while slower TDLib network teardown finishes in the background.
+    func reset(
+        keepingChoices: Bool = false,
+        afterSheetDismissal: Bool = false,
+        openStorageChooser: Bool = false
+    ) {
         TrashSync.shared.stopForegroundPolling()
         // Persist signed-out state synchronously so force-quitting during the async wipe never leaves the user signed in.
         UserDefaults.standard.set(false, forKey: Prefs.Key.onboardingComplete)
         LockedFolderStore.shared.lockSession()
-        onboardingComplete = false
-        needsSignIn = false
-        turningOnBackup = false
-        showFreeUpSpace = false
-        selectedTab = .gallery
-        sessionId = UUID()
+        let keepIntro = introDone
         let previous = resetTask
         resetTask = Task {
             await previous?.value
-            await AppEnvironment.shared.resetEverything(keepingChoices: keepingChoices)
-            // The wipe clears every setting; someone who has seen the welcome pages lands on their photos, not on them.
-            if self.introDone { UserDefaults.standard.set(true, forKey: Prefs.Key.introDone) }
+            if afterSheetDismissal {
+                // Let the Settings sheet complete its native iOS slide-down before tearing down the root TabView.
+                try? await Task.sleep(for: .milliseconds(280))
+            }
+            await AppEnvironment.shared.resetEverything(
+                keepingChoices: keepingChoices,
+                preserveIntroDone: keepIntro
+            ) { [weak self] in
+                guard let self else { return }
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    self.onboardingComplete = false
+                    self.needsSignIn = false
+                    self.turningOnBackup = false
+                    self.showFreeUpSpace = false
+                    self.selectedTab = .gallery
+                    self.sessionId = UUID()
+                }
+                if openStorageChooser {
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .milliseconds(260))
+                        self?.showStorageChooser = true
+                    }
+                }
+            }
         }
     }
 

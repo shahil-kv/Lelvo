@@ -385,15 +385,21 @@ final class AppEnvironment: @unchecked Sendable {
         }
     }
 
-    /// Wipes local state (sign out / reset). The Telegram channel is not touched.
+    /// Wipes local state (sign out / reset). The cloud library is not touched.
     /// `keepingChoices`: the user didn't ask for this (the session ended elsewhere), so signing in to the same library
     /// again must not undo their deletes.
-    func resetEverything(keepingChoices: Bool = false) async {
+    /// `onLocalWipeComplete`: invoked on the main actor the moment SQLite, caches, Keychain, and defaults are clean
+    /// (before waiting on slower TDLib network teardown) so the UI performs one clean, glitch-free transition.
+    func resetEverything(
+        keepingChoices: Bool = false,
+        preserveIntroDone: Bool = false,
+        onLocalWipeComplete: (@MainActor @Sendable () -> Void)? = nil
+    ) async {
         appLog("Reset this \(Device.name): signing out and removing Lelvo's local data")
         DemoMode.exit()
         // Stop uploads before the session goes; the paused flag is wiped with the other settings below.
         engine.pause()
-        for _ in 0..<20 where engine.isRunning { try? await Task.sleep(nanoseconds: 250_000_000) }
+        for _ in 0..<8 where engine.isRunning { try? await Task.sleep(nanoseconds: 100_000_000) }
         // The second copy's folder isn't touched; only the setting goes, with the others below.
         secondCopy.cancelRun()
         await MainActor.run { MultiCopyService.shared.resetAllLocalData() }
@@ -408,25 +414,37 @@ final class AppEnvironment: @unchecked Sendable {
         TrashSync.shared.resetState()
         dropStorageCache()
         if keepingChoices, let current = library.location?.key { LibrarySnapshots.saveChoices(libraryKey: current, store: store) }
-        // Clear library location and local index before waiting on TDLib so any in-flight scan or rebuilt UI sees an empty store.
+        // Clear library location, local SQLite index, in-memory thumbnail caches, disk caches, Keychain, and defaults
+        // BEFORE transitioning the UI so the signed-out Photos grid never flashes old cloud items or stale settings.
         library.forget()
         try? store.deleteAll()
-        await MainActor.run {
-            LockedFolderStore.shared.reloadForLibrary()
-            BackupActivity.shared.reset()
-            SecondCopyActivity.shared.reset()
-        }
-        await td.destroyLocalData()
+        ThumbnailPipeline.shared.clearMemory()
+        ThumbHashImages.shared.clearMemory()
         thumbnailCache.clear()
         originalsCache.clear()
         reader.forgetCaches()
         driveSessions.clearAll()
+        LocalMirrorHandoff.clearAll(in: stagingDirectory)
         try? FileManager.default.removeItem(at: stagingDirectory)
         try? FileManager.default.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
         let kept = KeychainStore.wipe()
         LibrarySnapshots.removeAll(keepingChoices: keepingChoices)
         // Every setting, not a list of them: anything left made the next start skip sign-in steps.
         if let id = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: id) }
+        // Immediately restore default preferences (`wifiOnly`, `streamingCopies`, `keepAwakeDuringBackup`, etc.)
+        // so the app never runs with all-false defaults until next launch.
+        Prefs.registerDefaults()
+        if preserveIntroDone {
+            UserDefaults.standard.set(true, forKey: Prefs.Key.introDone)
+        }
+        await MainActor.run {
+            LockedFolderStore.shared.reloadForLibrary()
+            BackupActivity.shared.reset()
+            SecondCopyActivity.shared.reset()
+            onLocalWipeComplete?()
+        }
+        // Finish slower TDLib local data teardown in the background after the UI has already transitioned cleanly.
+        await td.destroyLocalData()
         if kept.isEmpty {
             appLog("Reset finished")
         } else {

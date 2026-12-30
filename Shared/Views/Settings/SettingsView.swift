@@ -288,7 +288,7 @@ struct SettingsView: View {
             }
             .alert("Sign out of Lelvo?", isPresented: $confirmReset) {
                 Button("Cancel", role: .cancel) {}
-                Button("Sign Out", role: .destructive) { app.reset() }
+                Button("Sign Out", role: .destructive) { leave(chooseStorage: false) }
             } message: {
                 Text("This \(Device.name) is signed out of \(StorageWords.current.name) and Lelvo's local data is removed. Your backup in \(StorageWords.current.name) isn't touched; sign in again to get it back.")
             }
@@ -308,17 +308,10 @@ struct SettingsView: View {
         }
     }
 
-    /// Closes Settings, signs this device out and, when asked, opens the storage chooser once the reset is done.
+    /// Closes Settings smoothly, wipes local caches/session, and optionally opens the storage chooser afterward.
     private func leave(chooseStorage: Bool) {
         dismiss()
-        app.reset()
-        guard chooseStorage else { return }
-        Task {
-            await app.waitForReset()
-            // After Settings has gone: one sheet at a time.
-            try? await Task.sleep(for: .milliseconds(450))
-            app.showStorageChooser = true
-        }
+        app.reset(afterSheetDismissal: true, openStorageChooser: chooseStorage)
     }
 
     private var backupSummary: String {
