@@ -296,4 +296,69 @@ class RecoveryKeyTest {
         assertTrue(!key.toString().contains(key.text.take(4)))
         assertEquals("E2EKeys(hidden)", E2EKeys.random().toString())
     }
+
+    @Test
+    fun groupCheckMatchesCaseInsensitiveAndTypoRules() {
+        val key = RecoveryKey.random()
+        val groups = key.groups
+        assertEquals(13, groups.size)
+        assertEquals(listOf(0, 12), RecoveryKey.CONFIRMATION_INDICES)
+        assertTrue(key.matchesGroup(groups[0].lowercase(Locale.ROOT), 0))
+        assertTrue(key.matchesGroup(" ${groups[12]} ", 12))
+        val withTypos = groups[0].replace('O', '0').replace('I', '1').replace('B', '8')
+        assertTrue(key.matchesGroup(withTypos, 0))
+        assertTrue(!key.matchesGroup(groups[0], -1))
+        assertTrue(!key.matchesGroup(groups[0], 13))
+        assertTrue(!key.matchesGroup(groups[0].take(3), 0))
+    }
+
+    @Test
+    fun recoveryKeyQrPayloadRoundTripsAndChecksLibraryId() {
+        val key = RecoveryKey.random()
+        val withId = key.qrPayload("77E7")
+        assertEquals("lelvo-rk:1:${key.text}?id=77e7", withId)
+        val parsed = assertNotNull(RecoveryKey.parseQr(withId))
+        assertEquals(key, parsed.recoveryKey)
+        assertNull(parsed.masterKey)
+        assertEquals("77e7", parsed.shortId)
+        assertTrue(parsed.matchesLibrary("77e7"))
+        assertTrue(parsed.matchesLibrary("77E7"))
+        assertTrue(!parsed.matchesLibrary("bc71"))
+        assertTrue(parsed.matchesLibrary(null))
+        assertTrue(!parsed.toString().contains(key.text.take(4)))
+
+        val bare = assertNotNull(RecoveryKey.parseQr("  ${key.text}\n"))
+        assertEquals(key, bare.recoveryKey)
+        assertNull(bare.shortId)
+        assertTrue(bare.matchesLibrary("bc71"))
+
+        assertEquals("lelvo-rk:1:${key.text}", key.qrPayload(null))
+        assertEquals("lelvo-rk:1:${key.text}", key.qrPayload("   "))
+        assertNull(RecoveryKey.parseQr("lelvo-rk:2:${key.text}"))
+        assertNull(RecoveryKey.parseQr("https://lelvo.app"))
+        assertNull(RecoveryKey.parseQr(""))
+    }
+
+    @Test
+    fun masterKeyPairingQrPayloadRoundTripsAndRequiresShortId() {
+        val created = LibraryHeader.newLibrary("correct horse battery staple", testArgon2, cheapArgon)
+        val qr = assertNotNull(created.keys.pairingQrPayload("77E7"))
+        assertTrue(qr.startsWith("lelvo-mk:1:"))
+        assertTrue(qr.endsWith("?id=77e7"))
+
+        val parsed = assertNotNull(RecoveryKey.parseQr(qr))
+        assertNull(parsed.recoveryKey)
+        assertTrue(parsed.masterKey.contentEquals(created.keys.master))
+        assertEquals("77e7", parsed.shortId)
+        assertTrue(parsed.matchesLibrary("77e7"))
+        assertTrue(!parsed.matchesLibrary("bc71"))
+
+        val unlocked = assertNotNull(created.header.unlock(assertNotNull(parsed.masterKey)))
+        assertTrue(unlocked.master.contentEquals(created.keys.master))
+
+        val withoutId = qr.substringBefore('?')
+        assertNull(RecoveryKey.parseQr(withoutId))
+        assertNull(RecoveryKey.parseQr("lelvo-mk:2:${RecoveryKey.random().text}?id=77e7"))
+        assertNull(created.keys.pairingQrPayload("   "))
+    }
 }

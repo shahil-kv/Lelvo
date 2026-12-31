@@ -20,6 +20,8 @@ val StorageKind.wireName: String
     get() = when (this) {
         StorageKind.Telegram -> "telegram"
         StorageKind.OwnCloud -> "drive"
+        StorageKind.S3 -> "s3"
+        StorageKind.WebDAV -> "webdav"
         StorageKind.LelvoCloud -> "lelvoCloud"
     }
 
@@ -27,6 +29,8 @@ val StorageKind.wireName: String
 fun storageKindFromWire(name: String): StorageKind? = when (name) {
     "telegram" -> StorageKind.Telegram
     "drive", "ownCloud", "owncloud" -> StorageKind.OwnCloud
+    "s3" -> StorageKind.S3
+    "webdav" -> StorageKind.WebDAV
     "lelvoCloud", "lelvocloud" -> StorageKind.LelvoCloud
     else -> null
 }

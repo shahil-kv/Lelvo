@@ -81,19 +81,21 @@ public struct DriveFile: Equatable, Sendable {
     public var sha256: String?
     public var description: String?
     public var createdTime: Date?
+    public var modifiedTime: Date?
     public var trashed: Bool
     /// Lelvo's hidden tags. Only apps of Lelvo's Cloud project see them; the Drive website shows no way to edit them.
     public var appProperties: [String: String]
     public var parents: [String]
 
     public init(id: String, name: String, size: Int64? = nil, sha256: String? = nil, description: String? = nil,
-                createdTime: Date? = nil, trashed: Bool = false, appProperties: [String: String] = [:], parents: [String] = []) {
+                createdTime: Date? = nil, modifiedTime: Date? = nil, trashed: Bool = false, appProperties: [String: String] = [:], parents: [String] = []) {
         self.id = id
         self.name = name
         self.size = size
         self.sha256 = sha256
         self.description = description
         self.createdTime = createdTime
+        self.modifiedTime = modifiedTime
         self.trashed = trashed
         self.appProperties = appProperties
         self.parents = parents
@@ -124,7 +126,7 @@ public struct DriveClient: Sendable {
     /// The 750 GB a day upload cap: pause backups this long.
     public static let dailyCapPause = 24 * 3600
     public static let folderMime = "application/vnd.google-apps.folder"
-    static let fileFields = "id,name,size,sha256Checksum,description,createdTime,trashed,appProperties,parents"
+    static let fileFields = "id,name,size,sha256Checksum,description,createdTime,modifiedTime,trashed,appProperties,parents"
 
     private final class IdPool: @unchecked Sendable {
         private let lock = NSLock()
@@ -734,7 +736,9 @@ public struct DriveClient: Sendable {
         guard let id = json["id"] as? String, !id.isEmpty else { throw StorageError.transientServerError }
         return DriveFile(id: id, name: json["name"] as? String ?? "", size: int64(json["size"]),
                          sha256: (json["sha256Checksum"] as? String)?.lowercased(), description: json["description"] as? String,
-                         createdTime: (json["createdTime"] as? String).flatMap(rfc3339), trashed: json["trashed"] as? Bool ?? false,
+                         createdTime: (json["createdTime"] as? String).flatMap(rfc3339),
+                         modifiedTime: (json["modifiedTime"] as? String).flatMap(rfc3339),
+                         trashed: json["trashed"] as? Bool ?? false,
                          appProperties: json["appProperties"] as? [String: String] ?? [:], parents: json["parents"] as? [String] ?? [])
     }
 

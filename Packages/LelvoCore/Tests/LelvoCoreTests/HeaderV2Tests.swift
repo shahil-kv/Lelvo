@@ -247,4 +247,88 @@ import Testing
         let emDashed = key.text.replacingOccurrences(of: "-", with: "\u{2014}")
         #expect(RecoveryKey(text: emDashed) == key)
     }
+
+    @Test func recoveryKeyGroupCheckMatchesCaseInsensitiveAndTypoRules() {
+        let key = RecoveryKey.random()
+        let groups = key.groups
+        #expect(groups.count == 13)
+        #expect(RecoveryKey.confirmationIndices == [0, 12])
+        #expect(key.matchesGroup(groups[0].lowercased(), at: 0))
+        #expect(key.matchesGroup(" \(groups[12]) ", at: 12))
+        let withTypos = groups[0]
+            .replacingOccurrences(of: "O", with: "0")
+            .replacingOccurrences(of: "I", with: "1")
+            .replacingOccurrences(of: "B", with: "8")
+        #expect(key.matchesGroup(withTypos, at: 0))
+        #expect(!key.matchesGroup(groups[0], at: -1))
+        #expect(!key.matchesGroup(groups[0], at: 13))
+        #expect(!key.matchesGroup(String(groups[0].prefix(3)), at: 0))
+    }
+
+    @Test func libraryLocationShortIdAndAutofillAccountDistinguishLibraries() {
+        let driveA = LibraryLocation.drive(folderId: "f1", libraryId: "0123456789abcdef0123456789abcde1")
+        let driveB = LibraryLocation.drive(folderId: "f2", libraryId: "0123456789abcdef0123456789abcde2")
+        #expect(driveA.shortId == "cde1")
+        #expect(driveB.shortId == "cde2")
+        #expect(driveA.autofillAccount(title: "Lelvo Library") == "Lelvo Library (#cde1)")
+        #expect(driveB.autofillAccount(title: "Lelvo Library") == "Lelvo Library (#cde2)")
+
+        let tg = LibraryLocation.telegram(chatId: -1001234567890)
+        #expect(tg.shortId == "7890")
+        #expect(tg.autofillAccount(title: "🚨 Family · Do not delete 🚨") == "Family (#7890)")
+        #expect(LibraryLocation.autofillAccount(title: "   ") == "Lelvo Library")
+    }
+
+    @Test func recoveryKeyQRPayloadRoundTripsAndChecksLibraryId() throws {
+        let key = RecoveryKey.random()
+        let withId = key.qrPayload(shortId: "77E7")
+        #expect(withId == "lelvo-rk:1:\(key.text)?id=77e7")
+        let parsed = try #require(RecoveryKey.parseQR(withId))
+        #expect(parsed.recoveryKey == key)
+        #expect(parsed.masterKeyData == nil)
+        #expect(parsed.shortId == "77e7")
+        #expect(parsed.matchesLibrary(shortId: "77e7"))
+        #expect(parsed.matchesLibrary(shortId: "77E7"))
+        #expect(!parsed.matchesLibrary(shortId: "bc71"))
+        #expect(parsed.matchesLibrary(shortId: nil))
+
+        // Bare key (without scheme) is also accepted by QR parser.
+        let bare = try #require(RecoveryKey.parseQR("  \(key.text)\n"))
+        #expect(bare.recoveryKey == key)
+        #expect(bare.shortId == nil)
+        #expect(bare.matchesLibrary(shortId: "bc71"))
+
+        // Without shortId, no query string is added.
+        #expect(key.qrPayload(shortId: nil) == "lelvo-rk:1:\(key.text)")
+        #expect(key.qrPayload(shortId: "   ") == "lelvo-rk:1:\(key.text)")
+
+        // Unknown versions and unrelated QR codes are rejected cleanly.
+        #expect(RecoveryKey.parseQR("lelvo-rk:2:\(key.text)") == nil)
+        #expect(RecoveryKey.parseQR("https://lelvo.app") == nil)
+        #expect(RecoveryKey.parseQR("") == nil)
+    }
+
+    @Test func masterKeyPairingQRPayloadRoundTripsAndRequiresShortId() throws {
+        let (header, keys, _) = try LibraryHeader.newLibrary(passphrase: "correct horse battery staple", argon: cheap)
+        let qr = try #require(keys.pairingQRPayload(shortId: "77E7"))
+        #expect(qr.hasPrefix("lelvo-mk:1:"))
+        #expect(qr.hasSuffix("?id=77e7"))
+
+        let parsed = try #require(RecoveryKey.parseQR(qr))
+        #expect(parsed.recoveryKey == nil)
+        #expect(parsed.masterKeyData == keys.masterData)
+        #expect(parsed.shortId == "77e7")
+        #expect(parsed.matchesLibrary(shortId: "77e7"))
+        #expect(!parsed.matchesLibrary(shortId: "bc71"))
+
+        let mk = try #require(parsed.masterKeyData)
+        let unlocked = try #require(header.unlock(masterKey: mk))
+        #expect(unlocked.masterData == keys.masterData)
+
+        // Master-key pairing QR without shortId or with unknown version is rejected.
+        let withoutId = String(qr.prefix(while: { $0 != "?" }))
+        #expect(RecoveryKey.parseQR(withoutId) == nil)
+        #expect(RecoveryKey.parseQR("lelvo-mk:2:\(RecoveryKey.random().text)?id=77e7") == nil)
+        #expect(keys.pairingQRPayload(shortId: "   ") == nil)
+    }
 }

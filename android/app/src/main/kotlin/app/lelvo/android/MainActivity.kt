@@ -50,8 +50,11 @@ import app.lelvo.android.library.ScanningScreen
 import app.lelvo.android.library.LibrarySetup
 import app.lelvo.android.library.RecoveryKeyScreen
 import app.lelvo.android.settings.LibrariesScreen
+import app.lelvo.android.settings.OtherStorageSheet
+import app.lelvo.android.settings.PlusPaywallSheet
 import app.lelvo.android.settings.SettingsInfo
 import app.lelvo.android.settings.SettingsScreen
+import app.lelvo.data.PlusFeature
 import app.lelvo.android.brand.LaunchHost
 import app.lelvo.android.collections.AllCollectionsScreen
 import app.lelvo.core.index.GalleryFilter
@@ -319,6 +322,7 @@ class MainActivity : ComponentActivity() {
                 val resetting by app.model.resetting.collectAsState()
                 val session by app.model.sessionId.collectAsState()
                 val driveSignedIn by app.model.driveSignedIn.collectAsState()
+                val customKind by app.model.customStorageKind.collectAsState()
                 val copy = if (BuildConfig.DEBUG) {
                     onboardingCopyOverride.value ?: OnboardingCopy.release
                 } else {
@@ -326,13 +330,13 @@ class MainActivity : ComponentActivity() {
                 }
                 // A new session id rebuilds everything below, so nothing of the old account stays in memory.
                 key(session) {
-                    val hasDriveLibrary = !app.library.usesTelegram && app.library.isConfigured
+                    val hasCloudLibrary = !app.library.usesTelegram && app.library.isConfigured
                     when {
                         // Sign-in shows at once while the wipe finishes; it waits there until reset finishes.
                         resetting -> SignInScreen(app.telegram, AuthStep.LoggingOut, app.demo)
                         // In the demo nothing talks to Telegram, so its sign-in state doesn't matter.
                         demo -> Library(app)
-                        step == AuthStep.Ready || driveSignedIn || hasDriveLibrary -> LibraryFlow(app)
+                        step == AuthStep.Ready || driveSignedIn || customKind != null || hasCloudLibrary -> LibraryFlow(app)
                         else -> SignedOut(app, step, copy)
                     }
                 }
@@ -361,6 +365,9 @@ class MainActivity : ComponentActivity() {
 private fun SignedOut(app: LelvoApp, step: AuthStep, copy: OnboardingCopy) {
     var page by rememberSaveable { mutableIntStateOf(0) }
     var showChooser by rememberSaveable { mutableStateOf(false) }
+    var showOtherStorage by rememberSaveable { mutableStateOf(false) }
+    var showPlusPaywall by rememberSaveable { mutableStateOf(false) }
+    val isPlus by app.plus.isPlus.collectAsState()
     // Change storage and Delete library sign out first, then open the chooser here (iOS `showStorageChooser`).
     val chooserRequested by app.model.storageChooserRequested.collectAsState()
     LaunchedEffect(chooserRequested) {
@@ -415,11 +422,12 @@ private fun SignedOut(app: LelvoApp, step: AuthStep, copy: OnboardingCopy) {
                 StorageChooserSheet(
                     copy = copy,
                     driveAvailable = app.drive.isAvailable,
+                    isPlus = isPlus,
                     onSelect = { kind ->
                         showChooser = false
                         when (kind) {
                             StorageKind.Telegram -> {
-                                app.model.librarySetup.forDrive = false
+                                app.model.librarySetup.storageKind = StorageKind.Telegram
                                 app.telegram.start()
                                 app.model.telegramSignInRequested.value = true
                             }
@@ -430,12 +438,45 @@ private fun SignedOut(app: LelvoApp, step: AuthStep, copy: OnboardingCopy) {
                                     Messages.show(Messages.Style.Info, "Not available in this build yet")
                                 }
                             }
+                            StorageKind.S3, StorageKind.WebDAV -> {
+                                if (isPlus) {
+                                    showOtherStorage = true
+                                } else {
+                                    showPlusPaywall = true
+                                }
+                            }
                             StorageKind.LelvoCloud -> {
                                 Messages.show(Messages.Style.Info, "Not available in this build yet")
                             }
                         }
                     },
                     onDismiss = { showChooser = false },
+                    onSelectOther = {
+                        showChooser = false
+                        if (isPlus) {
+                            showOtherStorage = true
+                        } else {
+                            showPlusPaywall = true
+                        }
+                    },
+                )
+            }
+            if (showOtherStorage) {
+                OtherStorageSheet(
+                    app = app,
+                    onConnected = { kind ->
+                        showOtherStorage = false
+                        app.model.librarySetup.storageKind = kind
+                        app.model.customStorageKind.value = kind
+                    },
+                    onDismiss = { showOtherStorage = false },
+                )
+            }
+            if (showPlusPaywall) {
+                PlusPaywallSheet(
+                    app = app,
+                    feature = PlusFeature.S3Storage,
+                    onDismiss = { showPlusPaywall = false },
                 )
             }
         }
@@ -464,7 +505,13 @@ private fun LibraryFlow(app: LelvoApp) {
     changes.let {
         val key = recovery
         when {
-            key != null -> RecoveryKeyScreen(key, onSaveOnDevice = { app.library.saveRecoveryKey(key) }) { app.model.pendingRecoveryKey.value = null; changes++ }
+            key != null -> RecoveryKeyScreen(
+                key,
+                initiallySaved = app.library.hasSavedRecoveryKey,
+                cloudBackupSupported = app.library.isCloudKeyBackupKnownAvailable,
+                doneTitle = "Continue",
+                onSaveOnDevice = { app.library.saveRecoveryKeyWithCloud(key) },
+            ) { app.model.pendingRecoveryKey.value = null; changes++ }
             !app.library.isConfigured -> LibraryScreen(
                 setup = setup,
                 onChosen = { changes++ },

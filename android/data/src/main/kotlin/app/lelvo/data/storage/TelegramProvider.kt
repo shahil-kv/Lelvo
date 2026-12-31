@@ -439,6 +439,7 @@ class ActiveStorage(
     val pacer: TelegramUploadPacer,
     private val drive: DriveBridge? = null,
     private val s3Provider: () -> StorageProvider? = { null },
+    private val webdavProvider: () -> StorageProvider? = { null },
     private val hadItems: () -> Boolean = { true },
 ) {
     private val lock = Any()
@@ -500,6 +501,7 @@ class ActiveStorage(
         )
         is LibraryLocation.Drive -> drive?.takeIf { it.isAvailable }?.provider(loc.folderId, hadItems)
         is LibraryLocation.S3 -> s3Provider()
+        is LibraryLocation.WebDAV -> webdavProvider()
     }
 
     fun requireCurrent(): StorageProvider = current() ?: throw StorageError.NoLibrary

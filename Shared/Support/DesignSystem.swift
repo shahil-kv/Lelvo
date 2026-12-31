@@ -27,8 +27,24 @@ enum DS {
     }
 
     enum ColorToken {
-        /// Lelvo's Electric Violet (`AccentColor` asset: #4E01F1 light / #9B7BFF dark).
+        /// Lelvo's Electric Violet (`AccentColor` asset: #4E01F1 light / #9B7BFF dark) for icons, links, and borders.
         static var brand: Color { Color.brandAccent }
+        /// High-contrast filled violet for primary buttons with white text (#4E01F1 light / #6E3DFF dark, WCAG AA).
+        static var brandFill: Color {
+            #if os(macOS)
+            Color(nsColor: NSColor(name: nil) { appearance in
+                appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                    ? NSColor(srgbRed: 0.43, green: 0.24, blue: 1.0, alpha: 1)
+                    : NSColor(srgbRed: 0.306, green: 0.004, blue: 0.945, alpha: 1)
+            })
+            #else
+            Color(uiColor: UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.43, green: 0.24, blue: 1.0, alpha: 1)
+                    : UIColor(red: 0.306, green: 0.004, blue: 0.945, alpha: 1)
+            })
+            #endif
+        }
         /// Soft brand wash for subtle icon badges and active highlights.
         static var brandSoft: Color { Color.brandAccent.opacity(0.12) }
 
@@ -153,7 +169,7 @@ struct PrimaryActionButton: View {
 
     private var background: Color {
         switch style {
-        case .prominent: DS.ColorToken.brand
+        case .prominent: DS.ColorToken.brandFill
         case .secondary: DS.ColorToken.surfaceSubtle
         case .destructive: DS.ColorToken.destructive.opacity(0.14)
         }

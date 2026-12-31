@@ -133,7 +133,7 @@ struct GalleryView: View {
                 // No storage yet: the photos are this iPhone's, and this is how backup starts (D-008).
                 if !app.onboardingComplete && !backupCardDismissed && activeFilter == nil && !selecting {
                     TurnOnBackupCard(onDismiss: { withAnimation { backupCardDismissed = true } }) {
-                        app.showStorageChooser = true
+                        app.openStorageChooser()
                     }
                     .padding(.horizontal)
                     .padding(.vertical, 8)
@@ -630,7 +630,7 @@ struct GalleryView: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 22)
                             .frame(height: 50)
-                            .background(Color.accentColor, in: Capsule())
+                            .background(DS.ColorToken.brandFill, in: Capsule())
                             .contentShape(Capsule())
                     }
                     .accessibilityLabel("Back up \(notBackedUp.count) to \(StorageWords.current.yourLibrary)")
@@ -938,11 +938,13 @@ struct GalleryView: View {
     private func backUp(_ chosen: [GalleryEntry]) {
         guard AppModel.shared.storageReadyForBackup() else { return }
         let ids = chosen.compactMap { $0.asset?.localIdentifier }
+        guard !ids.isEmpty else { return }
+        // Dismiss selection immediately so large "Select All" taps can't be double-tapped while queueing runs.
+        Haptics.success()
+        selecting = false
+        selection.removeAll()
         Task {
             let n = await Task.detached { AppEnvironment.shared.engine.enqueue(localIdentifiers: ids) }.value
-            Haptics.success()
-            selecting = false
-            selection.removeAll()
             ContinuedBackup.start()
             alert = GalleryAlert(title: "Backing up \(n) item\(n == 1 ? "" : "s")", message: "Progress is on the Backup tab.")
         }

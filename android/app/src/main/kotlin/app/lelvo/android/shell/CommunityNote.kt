@@ -89,30 +89,35 @@ internal fun CommunityNote(app: LelvoApp) {
                 style = body, color = muted,
             )
             Text(
-                "So tell us. Join the Lelvo community on WhatsApp or Telegram to report a bug or ask for a feature. I read every message myself, reply, and fix what you find fast.",
+                "So tell us. Join the Lelvo community on WhatsApp, Discord or Telegram to report a bug or ask for a feature. I read every message myself, reply, and fix what you find fast.",
                 style = body, color = muted,
             )
             Text("No ads or promotions there. Only updates and your questions.", style = body, color = muted)
             Text("${AppLinks.DEVELOPER_NAME}, founder", style = MaterialTheme.typography.bodyMedium, color = muted)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = { done(); openLink(context, AppLinks.WHATSAPP_COMMUNITY) },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Lelvo.colors.accent),
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                androidx.compose.foundation.layout.Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(painterResource(R.drawable.ic_social_whatsapp), contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Join on WhatsApp")
+                    listOf(
+                        Triple("WhatsApp", R.drawable.ic_social_whatsapp, AppLinks.WHATSAPP_COMMUNITY),
+                        Triple("Discord", R.drawable.ic_social_discord, AppLinks.DISCORD),
+                        Triple("Telegram", R.drawable.ic_social_telegram, AppLinks.COMMUNITY),
+                    ).forEach { (label, iconRes, url) ->
+                        OutlinedButton(
+                            onClick = { done(); openLink(context, url) },
+                            modifier = Modifier.weight(1f),
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp, horizontal = 4.dp),
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(painterResource(iconRes), contentDescription = null, modifier = Modifier.size(20.dp), tint = Lelvo.colors.accent)
+                                Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
+                            }
+                        }
+                    }
                 }
-                OutlinedButton(
-                    onClick = { done(); openLink(context, AppLinks.COMMUNITY) },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                ) {
-                    Icon(painterResource(R.drawable.ic_social_telegram), contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Join on Telegram")
-                }
-                TextButton(onClick = { close() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Not now") }
+                TextButton(onClick = { close() }, modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)) { Text("Not now") }
             }
         }
     }

@@ -280,7 +280,7 @@ public enum MultiCopyPlan {
     /// Supports any pair across Telegram, Google Drive, Dropbox, and OneDrive.
     public static func supportsAutomaticSecondCopy(from primaryKind: StorageKind) -> Bool {
         switch primaryKind {
-        case .telegram, .drive, .dropbox, .onedrive: true
+        case .telegram, .drive, .dropbox, .onedrive, .s3, .webdav: true
         case .lelvoCloud: false
         }
     }
@@ -290,8 +290,7 @@ public enum MultiCopyPlan {
         switch primaryKind {
         case .telegram: return .drive
         case .drive: return .telegram
-        case .dropbox: return .drive
-        case .onedrive: return .drive
+        case .dropbox, .onedrive, .s3, .webdav: return .drive
         case .lelvoCloud: return nil
         }
     }

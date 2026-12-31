@@ -15,6 +15,8 @@ public struct StorageWords: Equatable, Sendable {
         case .drive?: "Google Drive"
         case .dropbox?: "Dropbox"
         case .onedrive?: "OneDrive"
+        case .s3?: "S3 Storage"
+        case .webdav?: "WebDAV Server"
         case .lelvoCloud?: "Lelvo Cloud"
         case nil: "your storage"
         }
@@ -27,6 +29,8 @@ public struct StorageWords: Equatable, Sendable {
         case .drive?: "your Google Drive library"
         case .dropbox?: "your Dropbox library"
         case .onedrive?: "your OneDrive library"
+        case .s3?: "your S3 library"
+        case .webdav?: "your server library"
         case .lelvoCloud?: "your Lelvo Cloud library"
         case nil: "your library"
         }
@@ -50,6 +54,8 @@ public struct StorageWords: Equatable, Sendable {
         case .drive?: "your Google Drive"
         case .dropbox?: "your Dropbox"
         case .onedrive?: "your OneDrive"
+        case .s3?: "your S3 bucket"
+        case .webdav?: "your server"
         case .lelvoCloud?: "Lelvo Cloud"
         case nil: "your storage"
         }
@@ -62,6 +68,8 @@ public struct StorageWords: Equatable, Sendable {
         case .drive?: "Checking your Google Drive"
         case .dropbox?: "Checking your Dropbox"
         case .onedrive?: "Checking your OneDrive"
+        case .s3?: "Checking your S3 bucket"
+        case .webdav?: "Checking your server"
         case .lelvoCloud?: "Checking Lelvo Cloud"
         case nil: "Checking your storage"
         }
@@ -74,6 +82,8 @@ public struct StorageWords: Equatable, Sendable {
         case .drive?: "Lelvo makes a folder named Lelvo in your Google Drive, with your library inside. Only you can open what's in it."
         case .dropbox?: "Lelvo keeps your encrypted library in its own Apps/Lelvo folder in your Dropbox. Only you can open what's in it."
         case .onedrive?: "Lelvo keeps your encrypted library in its own Apps/Lelvo folder in your OneDrive. Only you can open what's in it."
+        case .s3?: "Lelvo stores your encrypted library inside your S3 bucket. Only you can open what's in it."
+        case .webdav?: "Lelvo stores your encrypted library in a folder on your WebDAV server. Only you can open what's in it."
         case .lelvoCloud?: "Lelvo creates an encrypted library in Lelvo Cloud. Only you can open what's in it."
         case nil: "Lelvo creates an encrypted library in your storage. Only you can open what's in it."
         }
@@ -88,6 +98,10 @@ public struct StorageWords: Equatable, Sendable {
             "Removes “\(libraryName)” and every photo in it from your Dropbox app folder. Photos on this \(deviceName) stay."
         case .onedrive?:
             "Moves “\(libraryName)” and every photo in it to your OneDrive recycle bin. Photos on this \(deviceName) stay."
+        case .s3?:
+            "Deletes “\(libraryName)” and every encrypted file in it from your S3 bucket. Photos on this \(deviceName) stay."
+        case .webdav?:
+            "Deletes “\(libraryName)” and every encrypted file in it from your WebDAV server. Photos on this \(deviceName) stay."
         case .telegram?, .lelvoCloud?, nil:
             "Deletes “\(libraryName)” and every photo in it from \(yourLibrary). Photos on this \(deviceName) stay."
         }
@@ -102,6 +116,10 @@ public struct StorageWords: Equatable, Sendable {
             "“\(title)” was removed from your Dropbox app folder. Your photos are still on this \(deviceName)."
         case .onedrive?:
             "“\(title)” is in your OneDrive recycle bin. Your photos are still on this \(deviceName)."
+        case .s3?:
+            "“\(title)” was removed from your S3 bucket. Your photos are still on this \(deviceName)."
+        case .webdav?:
+            "“\(title)” was removed from your WebDAV server. Your photos are still on this \(deviceName)."
         case .telegram?, .lelvoCloud?, nil:
             "“\(title)” is gone from \(name). Your photos are still on this \(deviceName)."
         }
@@ -118,6 +136,10 @@ public struct StorageWords: Equatable, Sendable {
             "Lelvo backs up your photos to its own app folder in your Dropbox, end-to-end encrypted. No servers, no analytics, no ads."
         case .onedrive?:
             "Lelvo backs up your photos to its own app folder in your OneDrive, end-to-end encrypted. No servers, no analytics, no ads."
+        case .s3?:
+            "Lelvo backs up your photos to your own S3-compatible bucket, end-to-end encrypted. No Lelvo servers, no analytics, no ads."
+        case .webdav?:
+            "Lelvo backs up your photos to your own WebDAV server or NAS, end-to-end encrypted. No Lelvo servers, no analytics, no ads."
         case .lelvoCloud?:
             "Lelvo backs up your photos to Lelvo Cloud, end-to-end encrypted. No analytics, no ads."
         case nil:
@@ -129,7 +151,7 @@ public struct StorageWords: Equatable, Sendable {
     public var cachedFilesLabel: String {
         switch kind {
         case .telegram?: "Videos & Telegram files"
-        case .drive?, .dropbox?, .onedrive?, .lelvoCloud?, nil: "Videos & cached files"
+        case .drive?, .dropbox?, .onedrive?, .s3?, .webdav?, .lelvoCloud?, nil: "Videos & cached files"
         }
     }
 }

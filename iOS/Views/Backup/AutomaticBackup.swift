@@ -67,53 +67,67 @@ struct AutomaticBackupExplainerView: View {
                         if on { BackgroundTasks.scheduleAll() }
                     }
             } footer: {
-                if !autoBackup {
-                    Text("Automatic backup is off. New photos only back up when you tap Back Up Now.")
+                if autoBackup {
+                    Text("Lelvo backs up when you open the app, periodically in the background, and overnight while charging.")
+                } else {
+                    Text("New photos only back up when you tap Back up now.")
                 }
             }
-            if autoBackup {
-                Section {
-                    if working {
-                        Label("New photos back up within a minute of closing Camera.", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                            .padding(.vertical, 4)
-                    } else {
-                        BackupTimingComparison()
-                    }
-                }
-            }
+
             if case .seemsOff = status.health {
                 Section {
-                    Label("Your Camera automation hasn't run for a while. It may have been turned off.",
+                    Label("Your Camera automation hasn't run recently. It may be turned off in Shortcuts.",
                           systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
-                    Button("Fix") { showSetup = true }.fontWeight(.semibold)
+                    Button("Review setup") { showSetup = true }
+                        .fontWeight(.semibold)
                 }
             }
-            Section("Lelvo backs up") {
-                row("iphone", "When you open Lelvo", "Starts at once and keeps going after you leave")
-                row("clock", "Now and then", "In short moments iPhone gives Lelvo")
-                row("moon.zzz", "Overnight", "Everything left, videos too")
+
+            Section("When backup runs") {
+                row("iphone", "When you open Lelvo", "Starts immediately and finishes in the background")
+                row("clock", "Background refresh", "In brief windows allowed by iOS")
+                row("moon.zzz", "Overnight", "Full catch-up while charging, including videos")
             }
+
             Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label("Back up within a minute", systemImage: "bolt.fill").font(.headline)
-                    Text("Add a Camera automation once. Every time you close Camera, the photos you took go up. Videos wait for the moments above.")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                    Button { showSetup = true } label: {
-                        Text(working ? "Show the steps again" : "Set up, about 1 minute").frame(maxWidth: .infinity)
+                if working {
+                    Label("Camera automation is active. New photos back up right after you close Camera.", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                        .padding(.vertical, 2)
+                    Button("Show setup steps") { showSetup = true }
+                } else {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label("Back up after taking photos", systemImage: "bolt.fill")
+                            .font(.headline)
+                        Text("Use an Apple Shortcuts automation to back up new photos as soon as you close Camera. Videos still wait for Wi-Fi or overnight.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button { showSetup = true } label: {
+                            Text("Set up Camera automation")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity, minHeight: 46)
+                                .background(DS.ColorToken.brandFill, in: Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 2)
                     }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
-                    .padding(.top, 4)
+                    .padding(.vertical, 6)
                 }
-                .padding(.vertical, 6)
+            } header: {
+                Text("Faster photo backup")
             } footer: {
-                Text("You can remove it any time in the Shortcuts app.")
+                Text("Optional. Takes about a minute and can be removed anytime in the Shortcuts app.")
             }
+
             Section {
-                DisclosureGroup("Why does iPhone need this?") {
-                    Text("Your photos are encrypted on this iPhone and go straight to \(StorageWords.current.yourLibrary). There is no Lelvo server. iPhone pauses apps soon after you leave them, which closes the connection to \(StorageWords.current.name), so Lelvo backs up at the moments above instead.")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                DisclosureGroup("Why iOS needs this") {
+                    Text("Lelvo encrypts and uploads directly from your iPhone with no server in between. Because iOS pauses apps shortly after you leave them, background windows and Camera automation keep your library up to date.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
@@ -278,9 +292,13 @@ struct AutomationSetupView: View {
                         .buttonStyle(.bordered).disabled(step == 0)
                     Spacer()
                     if step < steps.count - 1 {
-                        Button("Next") { withAnimation { step += 1 } }.buttonStyle(.borderedProminent)
+                        Button("Next") { withAnimation { step += 1 } }
+                            .buttonStyle(.borderedProminent)
+                            .tint(DS.ColorToken.brandFill)
                     } else {
-                        Button("I've set it up") { showCheck = true }.buttonStyle(.borderedProminent)
+                        Button("I've set it up") { showCheck = true }
+                            .buttonStyle(.borderedProminent)
+                            .tint(DS.ColorToken.brandFill)
                     }
                 }
             }
@@ -426,12 +444,12 @@ struct AutomationCheckView: View {
                     }
                     .buttonStyle(.bordered)
                 }
-                Button("Done", action: finish).buttonStyle(.borderedProminent)
+                Button("Done", action: finish).buttonStyle(.borderedProminent).tint(DS.ColorToken.brandFill)
             } else if gaveUp {
                 Image(systemName: "questionmark.circle").font(.system(size: 56)).foregroundStyle(.secondary)
                 Text("Nothing yet. Check that the automation says **Is Opened**, **Is Closed** and **Run Immediately**.")
                     .multilineTextAlignment(.center)
-                Button("Show the steps again", action: showSteps).buttonStyle(.borderedProminent)
+                Button("Show the steps again", action: showSteps).buttonStyle(.borderedProminent).tint(DS.ColorToken.brandFill)
             } else {
                 ProgressView().controlSize(.large)
                 Text("Take a photo with Camera, close Camera, then come back here.")
@@ -498,7 +516,9 @@ struct AutomationOfferCard: View {
                         Text("Set up a Camera automation once. It takes about a minute.")
                             .font(.subheadline).foregroundStyle(.secondary)
                         HStack {
-                            Button("Show me how") { showGuide = true }.buttonStyle(.borderedProminent)
+                            Button("Show me how") { showGuide = true }
+                                .buttonStyle(.borderedProminent)
+                                .tint(DS.ColorToken.brandFill)
                             Spacer()
                             Button("Not now") {
                                 dismissals += 1
@@ -554,6 +574,7 @@ struct BackgroundRefreshCard: View {
                                 if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
                             }
                             .buttonStyle(.borderedProminent)
+                            .tint(DS.ColorToken.brandFill)
                         }
                     }
                     .padding(.vertical, 4)

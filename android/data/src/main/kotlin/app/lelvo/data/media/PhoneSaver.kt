@@ -29,7 +29,12 @@ class OutOfSpaceException(message: String) : SaveException(message)
  * Android keeps no edit beside an original and has no Live Photos, so the untouched original is saved, without its
  * edit or paired video (iOS restores both through `RestorePlan`).
  */
-class PhoneSaver(context: Context, private val reader: MediaReader, private val store: LibraryStore) {
+class PhoneSaver(
+    context: Context,
+    private val reader: MediaReader,
+    private val store: LibraryStore,
+    private val onSaved: () -> Unit = {},
+) {
     private val app = context.applicationContext
     private val work = File(app.cacheDir, "Saving")
 
@@ -97,6 +102,7 @@ class PhoneSaver(context: Context, private val reader: MediaReader, private val 
         }
         val id = ContentUris.parseId(uri).toString()
         store.item(item.id)?.let { store.upsert(listOf(it.copy(localId = id))) }
+        onSaved()
         return id
     }
 

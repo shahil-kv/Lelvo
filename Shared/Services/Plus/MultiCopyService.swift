@@ -247,6 +247,7 @@ final class MultiCopyService: ObservableObject {
         case .dropbox: name = "Dropbox"
         case .onedrive: name = "OneDrive"
         case .s3(let bucket, _): name = bucket.isEmpty ? "S3 Storage" : "S3 · \(bucket)"
+        case .webdav(let endpoint, _): name = URL(string: endpoint)?.host ?? "WebDAV Server"
         }
         return CopyDestination(location: loc, displayName: name, role: .primary, state: .active)
     }
@@ -278,6 +279,8 @@ final class MultiCopyService: ObservableObject {
         case .drive: return "Google Drive"
         case .dropbox: return "Dropbox"
         case .onedrive: return "OneDrive"
+        case .s3: return "S3 Storage"
+        case .webdav: return "WebDAV Server"
         case .telegram: return "Telegram"
         default: return "Second cloud"
         }
@@ -645,10 +648,10 @@ final class MultiCopyService: ObservableObject {
         }
     }
 
-    /// Connects Dropbox or Microsoft OneDrive as the secondary cloud copy, reusing any existing Copy 2 folder
-    /// carrying the exact same `LibraryHeader` (same recovery key) or creating a new one inside `/Apps/Lelvo`.
+    /// Connects Dropbox, OneDrive, S3, or WebDAV as the secondary cloud copy, reusing any existing Copy 2 library
+    /// carrying the exact same `LibraryHeader` (same recovery key) or writing the header to initialize Copy 2.
     func connectCloudSecondCopy(kind: StorageKind, startMirroring: Bool = true) async {
-        guard kind == .dropbox || kind == .onedrive else {
+        guard kind == .dropbox || kind == .onedrive || kind == .s3 || kind == .webdav else {
             if kind == .drive { await connectGoogleDriveSecondCopy(startMirroring: startMirroring) }
             else if kind == .telegram { await connectTelegramSecondCopy(startMirroring: startMirroring) }
             return
@@ -683,7 +686,33 @@ final class MultiCopyService: ObservableObject {
             let location: LibraryLocation
             let resumed: Bool
 
-            if kind == .dropbox {
+            if kind == .s3 {
+                guard let (cfg, _) = S3ConnectionService.loadSavedConfigAndCredentials(),
+                      let provider = AppEnvironment.shared.s3Provider() else {
+                    errorMessage = "Set up S3 storage first before attaching it as a second copy."
+                    return
+                }
+                if let existing = try? await provider.readHeader(), existing.lines.first == header.line {
+                    resumed = true
+                } else {
+                    try await provider.writeHeader(lines)
+                    resumed = false
+                }
+                location = .s3(bucket: cfg.bucket, prefix: cfg.prefix)
+            } else if kind == .webdav {
+                guard let (cfg, _) = WebDAVConnectionService.loadSavedConfigAndCredentials(),
+                      let provider = AppEnvironment.shared.webdavProvider() else {
+                    errorMessage = "Set up your WebDAV server first before attaching it as a second copy."
+                    return
+                }
+                if let existing = try? await provider.readHeader(), existing.lines.first == header.line {
+                    resumed = true
+                } else {
+                    try await provider.writeHeader(lines)
+                    resumed = false
+                }
+                location = cfg.location
+            } else if kind == .dropbox {
                 guard DropboxSignIn.oauth != nil else {
                     errorMessage = "Dropbox sign-in is not configured in this build."
                     return
@@ -1847,6 +1876,8 @@ final class MultiCopyService: ObservableObject {
             return env.onedriveProvider(folderId: folderId)
         case .s3:
             return env.s3Provider()
+        case .webdav:
+            return env.webdavProvider()
         case .telegram(let chatId):
             guard TDCredentials.load() != nil else { return nil }
             if !env.td.isReady && (env.td.auth == .closed || env.td.auth == .needsCredentials) {

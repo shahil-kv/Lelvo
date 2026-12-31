@@ -36,6 +36,8 @@ dependencies {
     ksp(libs.room.compiler)
     // Issue #148: Google Drive Authorization API (drive.file).
     implementation(libs.play.services.auth)
+    // E2EE cloud recovery key backup across Android phones (Google Block Store).
+    implementation(libs.play.services.blockstore)
     // Lelvo Plus (phase2_plus Step 0): Google Play Billing Library 8.x.
     api(libs.play.billing)
 

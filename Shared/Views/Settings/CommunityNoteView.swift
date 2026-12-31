@@ -22,7 +22,7 @@ struct CommunityNoteView: View {
                 Group {
                     Text("Lelvo collects nothing.").foregroundStyle(.primary).fontWeight(.medium)
                         + Text(" No account with us, no analytics, no tracking. That keeps your photos private, but it also means we never see when something goes wrong, and we have no way to reach you.")
-                    Text("So tell us. Join the Lelvo community on WhatsApp or Telegram to report a bug or ask for a feature. I read every message myself, reply, and fix what you find fast.")
+                    Text("So tell us. Join the Lelvo community on WhatsApp, Discord or Telegram to report a bug or ask for a feature. I read every message myself, reply, and fix what you find fast.")
                     Text("No ads or promotions there. Only updates and your questions.")
                 }
                 .font(.body)
@@ -31,33 +31,22 @@ struct CommunityNoteView: View {
                 Text("\(AppLinks.developerName), founder")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                VStack(spacing: 8) {
-                    Button {
-                        PlatformActions.open(AppLinks.whatsappCommunity)
-                        onClose()
-                    } label: {
-                        HStack(spacing: 8) {
-                            WhatsAppGlyph().frame(width: 18, height: 18)
-                            Text("Join on WhatsApp")
+                VStack(spacing: 12) {
+                    HStack(spacing: 10) {
+                        channelTile(title: "WhatsApp", url: AppLinks.whatsappCommunity) {
+                            WhatsAppGlyph().frame(width: 22, height: 22)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                    Button {
-                        PlatformActions.open(AppLinks.community)
-                        onClose()
-                    } label: {
-                        HStack(spacing: 8) {
-                            TelegramGlyph().frame(width: 18, height: 18)
-                            Text("Join on Telegram")
+                        channelTile(title: "Discord", url: AppLinks.discord) {
+                            DiscordGlyph().fill(style: FillStyle(eoFill: true)).frame(width: 22, height: 22)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        channelTile(title: "Telegram", url: AppLinks.community) {
+                            TelegramGlyph().fill(style: FillStyle(eoFill: true)).frame(width: 22, height: 22)
+                        }
                     }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
                     Button("Not now", action: onClose)
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 40)
                 }
                 .padding(.top, 4)
             }
@@ -70,6 +59,31 @@ struct CommunityNoteView: View {
         .onPreferenceChange(NoteHeight.self) { onHeight($0) }
         // Sheets don't always pick up the app's accent colour; Lelvo's purple, not the system blue.
         .tint(Color("AccentColor"))
+    }
+
+    private func channelTile<Glyph: View>(title: String, url: URL, @ViewBuilder glyph: () -> Glyph) -> some View {
+        Button {
+            PlatformActions.open(url)
+            onClose()
+        } label: {
+            VStack(spacing: 7) {
+                glyph()
+                    .foregroundStyle(DS.ColorToken.brand)
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
+                    .strokeBorder(DS.ColorToken.hairline, lineWidth: 0.75)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Join on \(title)")
     }
 }
 

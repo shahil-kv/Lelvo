@@ -130,6 +130,9 @@ interface ItemDao {
     suspend fun coordinates(): List<LatLon>
     @Query("SELECT * FROM items WHERE sha256 = :sha256") suspend fun withHash(sha256: String): List<ItemRow>
     @Query("SELECT * FROM items WHERE local_id = :localId LIMIT 1") suspend fun withLocalId(localId: String): ItemRow?
+    @Query("SELECT * FROM items WHERE local_id = :localId") suspend fun allWithLocalId(localId: String): List<ItemRow>
+    @Query("SELECT DISTINCT q.local_id FROM items q WHERE q.status = 'queued' AND q.local_id IS NOT NULL AND EXISTS (SELECT 1 FROM items o WHERE o.local_id = q.local_id AND o.id != q.id)")
+    suspend fun duplicateQueuedLocalIds(): List<String>
     @Transaction @Query("SELECT local_id FROM items WHERE local_id IS NOT NULL") suspend fun localIds(): List<String>
     @Query("DELETE FROM items WHERE id = :id AND status = 'queued'") suspend fun deleteIfQueued(id: String): Int
 

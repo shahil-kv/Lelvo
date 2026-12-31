@@ -92,7 +92,8 @@ public enum PlusReleaseFlags: Sendable {
     public static let freeUpSpace = true
     public static let multipleLibraries = true
     public static let multiCopy = true
-    public static let s3Storage = false
+    public static let s3Storage = true
+    public static let webdavStorage = true
     public static let encryptedSharing = false
     public static let smartSearch = false
     public static let smartCleanup = false

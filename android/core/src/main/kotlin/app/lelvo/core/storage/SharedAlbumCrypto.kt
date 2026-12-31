@@ -28,10 +28,10 @@ data class StorageCapabilities(
                 supportsSystemBackgroundUploads = false,
                 supportsMultiCopy = true,
             )
-            StorageKind.OwnCloud, StorageKind.LelvoCloud -> StorageCapabilities(
+            StorageKind.OwnCloud, StorageKind.S3, StorageKind.WebDAV, StorageKind.LelvoCloud -> StorageCapabilities(
                 kind = kind,
-                supportsPublicShareLinks = true,
-                supportsCollaborativeAlbums = true,
+                supportsPublicShareLinks = kind != StorageKind.WebDAV,
+                supportsCollaborativeAlbums = kind == StorageKind.OwnCloud || kind == StorageKind.LelvoCloud,
                 supportsSystemBackgroundUploads = true,
                 supportsMultiCopy = true,
             )

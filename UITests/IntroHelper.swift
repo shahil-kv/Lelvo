@@ -39,6 +39,8 @@ extension XCUIApplication {
         let telegram = buttons["storage-telegram"]
         XCTAssertTrue(telegram.waitForExistence(timeout: 5), "The chooser lists Telegram", file: file, line: line)
         telegram.tap()
+        let next = buttons["storage-continue"]
+        if next.waitForExistence(timeout: 3) { next.tap() }
     }
 
     /// The App Review sign-in (reserved number and code) into the bundled sample library.

@@ -5,224 +5,239 @@ import LelvoCore
 struct RecoveryKeyView: View {
     let key: RecoveryKey
     var initiallySavedToCloud = false
+    var doneTitle: String? = nil
+    var libraryTitle: String = AppEnvironment.shared.library.currentTitle
+    var shortId: String? = AppEnvironment.shared.library.location?.shortId
     let onDone: () -> Void
     @State private var copied = false
     @State private var savedToCloud = false
     @State private var cloudSaveFailed = false
     @State private var cloudBounce = 0
-    @State private var confirmSkipSave = false
+    @State private var confirmingOfflineCopy = false
     #if os(iOS)
     @State private var recoverySheetURL: URL?
     #endif
 
     private var isSavedToCloud: Bool { initiallySavedToCloud || savedToCloud }
-    private var hasSavedAnywhere: Bool { isSavedToCloud || copied }
 
     private var canSaveToCloud: Bool {
         KeychainStore.isCloudBackupAvailable && AppEnvironment.shared.library.location != nil
     }
 
-    /// Groups of four, in rows of four: easy to copy onto paper without losing your place.
-    private var groups: [String] { key.text.split(separator: "-").map(String.init) }
+    private var primaryButtonTitle: String {
+        if let doneTitle { return doneTitle }
+        if initiallySavedToCloud { return "Done" }
+        return isSavedToCloud ? "Continue" : "I've saved it"
+    }
+
+    /// Groups of four, arranged into three balanced rows (4 + 4 + remaining) so there is never an orphan chip.
+    private var keyLines: [String] {
+        let groups = key.groups
+        guard groups.count > 8 else { return [groups.joined(separator: "-")] }
+        let line1 = groups[0..<4].joined(separator: "-")
+        let line2 = groups[4..<8].joined(separator: "-")
+        let line3 = groups[8...].joined(separator: "-")
+        return [line1, line2, line3]
+    }
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 18) {
-                VStack(spacing: DS.Spacing.sm) {
-                    Image(systemName: isSavedToCloud ? "checkmark.shield.fill" : "key.horizontal.fill")
-                        .font(.system(size: 26, weight: .semibold))
-                        .foregroundStyle(isSavedToCloud ? DS.ColorToken.verified : DS.ColorToken.brand)
-                        .contentTransition(.symbolEffect(.replace))
-                        .frame(width: 60, height: 60)
-                        .background(
-                            (isSavedToCloud ? DS.ColorToken.verified.opacity(0.14) : DS.ColorToken.brandSoft),
-                            in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
-                                .strokeBorder((isSavedToCloud ? DS.ColorToken.verified : DS.ColorToken.brand).opacity(0.25), lineWidth: 0.75)
-                        )
-                        .accessibilityHidden(true)
-                    Text("Your recovery key").font(.title2.weight(.bold))
+            VStack(spacing: 20) {
+                VStack(spacing: DS.Spacing.xs) {
+                    LelvoLockMark(
+                        height: 48,
+                        tint: isSavedToCloud ? DS.ColorToken.verified : DS.ColorToken.brand,
+                        badgeSymbol: isSavedToCloud ? "checkmark" : "key.fill"
+                    )
+                    Text("Your recovery key")
+                        .font(.title2.weight(.bold))
+                        .padding(.top, 2)
                     Text("If you forget your passphrase or switch devices, this key is the only way back into your photos.")
-                        .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.top, DS.Spacing.xs)
+                .padding(.top, DS.Spacing.sm)
                 .animation(Motion.tap, value: isSavedToCloud)
 
-                if canSaveToCloud {
-                    cloudBackupCard
-                }
-
-                SurfaceCard(padding: DS.Spacing.md, radius: DS.Radius.xl) {
-                    VStack(spacing: DS.Spacing.sm) {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
-                            ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
-                                Text(group)
-                                    .font(.system(.callout, design: .monospaced).weight(.semibold))
-                                    .frame(maxWidth: .infinity).padding(.vertical, 10)
-                                    .background(DS.ColorToken.surfaceSubtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
-                            }
+                // Clean Apple-style monospace key card with compact side-by-side Copy & Save PDF actions.
+                VStack(spacing: 0) {
+                    VStack(spacing: 8) {
+                        ForEach(Array(keyLines.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.system(.callout, design: .monospaced).weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .tracking(0.6)
                         }
-                        .textSelection(.enabled)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Recovery key")
-                        .accessibilityValue(key.text.replacingOccurrences(of: "-", with: " "))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 18)
+                    .padding(.horizontal, 14)
+                    .textSelection(.enabled)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Recovery key")
+                    .accessibilityValue(key.text.replacingOccurrences(of: "-", with: " "))
+
+                    Divider()
+
+                    HStack(spacing: 0) {
                         Button {
                             PlatformActions.copySecret(key.text)
                             copied = true
                             Haptics.success()
                         } label: {
-                            Label(copied ? "Copied" : "Copy recovery key", systemImage: copied ? "checkmark" : "doc.on.doc")
-                                .font(.subheadline.weight(.semibold))
+                            Label(copied ? "Copied" : "Copy key", systemImage: copied ? "checkmark" : "doc.on.doc")
+                                .font(.subheadline.weight(.medium))
                                 .contentTransition(.symbolEffect(.replace))
-                                .foregroundStyle(copied ? DS.ColorToken.verified : Color.primary)
-                                .frame(maxWidth: .infinity).padding(.vertical, 11)
-                                .background(
-                                    (copied ? DS.ColorToken.verified.opacity(0.12) : DS.ColorToken.surfaceSubtle),
-                                    in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                                )
+                                .foregroundStyle(copied ? DS.ColorToken.verified : .primary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 13)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .motion(Motion.tap, value: copied)
+
                         #if os(iOS)
                         if let pdfURL = recoverySheetURL {
+                            Divider().frame(height: 22)
                             ShareLink(item: pdfURL) {
-                                Label("Save or print recovery sheet (PDF)", systemImage: "doc.richtext")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(DS.ColorToken.brand)
-                                    .frame(maxWidth: .infinity).padding(.vertical, 11)
-                                    .background(DS.ColorToken.brandSoft, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                                Label("Save PDF", systemImage: "doc.richtext")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 13)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         }
                         #endif
-                        Text(canSaveToCloud
-                             ? "Or paste it into a password manager or write it on paper."
-                             : "Keep it in a password manager or write it on paper.")
-                            .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }
                 }
+                .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
+                        .strokeBorder(DS.ColorToken.hairline, lineWidth: 0.75)
+                )
 
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(DS.ColorToken.attention)
-                    (Text("Lose both and your photos are gone. ").foregroundStyle(DS.ColorToken.attention).fontWeight(.semibold)
-                     + Text("Nobody can recover them. Not Lelvo, not \(StorageWords.current.name)."))
-                        .font(.subheadline).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
+                if canSaveToCloud {
+                    cloudBackupCard
                 }
-                .padding(DS.Spacing.sm)
-                .background(DS.ColorToken.attention.opacity(0.08), in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                .accessibilityElement(children: .combine)
+
+                Text("Keep a copy in a password manager or on paper. If you lose both your passphrase and recovery key, neither Lelvo nor \(StorageWords.current.name) can recover your photos.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 4)
             }
-            .padding(20)
-            .frame(maxWidth: 560)
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+            .padding(.bottom, 20)
+            .frame(maxWidth: 520)
             .frame(maxWidth: .infinity)
         }
         .safeAreaInset(edge: .bottom) {
-            PrimaryCapsuleButton(title: initiallySavedToCloud ? "Done" : (hasSavedAnywhere ? "Continue" : "I've saved it")) {
-                if hasSavedAnywhere {
-                    onDone()
-                } else {
-                    confirmSkipSave = true
+            VStack(spacing: 0) {
+                Divider()
+                PrimaryCapsuleButton(title: primaryButtonTitle) {
+                    if isSavedToCloud {
+                        onDone()
+                    } else {
+                        confirmingOfflineCopy = true
+                    }
                 }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
             }
-            .padding(20)
+            .background(.bar)
         }
-        .alert("Save your recovery key?", isPresented: $confirmSkipSave) {
-            if canSaveToCloud {
-                Button("Save to iCloud Keychain") {
-                    if saveToCloud() { onDone() }
+        .sheet(isPresented: $confirmingOfflineCopy) {
+            ConfirmRecoveryKeySheet(
+                key: key,
+                canSaveToCloud: canSaveToCloud,
+                onSaveToCloud: {
+                    if saveToCloud() {
+                        confirmingOfflineCopy = false
+                        onDone()
+                    }
+                },
+                onConfirmed: {
+                    confirmingOfflineCopy = false
+                    onDone()
                 }
-            }
-            Button("Copy recovery key") {
-                PlatformActions.copySecret(key.text)
-                copied = true
-                Haptics.success()
-            }
-            Button("I wrote it down") { onDone() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(canSaveToCloud
-                 ? "Saving to iCloud Keychain lets you reset a forgotten passphrase in one tap on this or a new iPhone."
-                 : "Make sure you have copied or written down your recovery key before continuing.")
+            )
         }
         #if os(iOS)
         .task(id: key.text) {
             let text = key.text
+            let qr = key.qrPayload(shortId: shortId)
             let provider = StorageWords.current.name
+            let title = libraryTitle
+            let idSuffix = shortId
             let url = await Task.detached(priority: .utility) {
-                RecoverySheetPDF.make(keyText: text, providerName: provider)
+                RecoverySheetPDF.make(keyText: text, qrPayload: qr, providerName: provider, libraryTitle: title, shortId: idSuffix)
             }.value
             recoverySheetURL = url
         }
         #endif
     }
 
-    /// Highlighted recommended action: plain explanation of what iCloud Keychain does + smooth saved transition.
+    /// Clean, single-row Apple grouped iCloud Keychain backup action (replaces the oversized purple box).
     private var cloudBackupCard: some View {
-        let tint: Color = isSavedToCloud ? DS.ColorToken.verified : DS.ColorToken.brand
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: isSavedToCloud ? "checkmark.icloud.fill" : "icloud.and.arrow.up.fill")
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(tint)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Image(systemName: isSavedToCloud ? "checkmark.icloud.fill" : "icloud.and.arrow.up")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(isSavedToCloud ? DS.ColorToken.verified : DS.ColorToken.brand)
                     .contentTransition(.symbolEffect(.replace))
                     .symbolEffect(.bounce, value: cloudBounce)
-                    .frame(width: 42, height: 42)
-                    .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .frame(width: 36, height: 36)
+                    .background((isSavedToCloud ? DS.ColorToken.verified.opacity(0.14) : DS.ColorToken.brandSoft), in: RoundedRectangle(cornerRadius: 9.5, style: .continuous))
                     .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(isSavedToCloud ? "Saved to iCloud Keychain" : "Back up to iCloud Keychain")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        if !isSavedToCloud {
-                            Text("Recommended")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(DS.ColorToken.brand)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(DS.ColorToken.brand.opacity(0.16), in: Capsule())
-                        }
-                    }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(isSavedToCloud ? "Saved to iCloud Keychain" : "Save to iCloud Keychain")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
                     Text(isSavedToCloud
-                         ? "Encrypted by Apple. If you forget your passphrase or get a new \(Device.name), you can get back in with one tap."
-                         : "Forget your passphrase or get a new \(Device.name)? Recover your photos in one tap. Encrypted by Apple.")
+                         ? "Encrypted by Apple for one-tap recovery"
+                         : "Recommended · Encrypted by Apple")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(2)
                 }
-                Spacer(minLength: 0)
-            }
 
-            if !isSavedToCloud {
-                Button {
-                    _ = saveToCloud()
-                } label: {
-                    Label("Save to iCloud Keychain", systemImage: "icloud.and.arrow.up")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
-                        .background(DS.ColorToken.brand, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                Spacer(minLength: 8)
+
+                if isSavedToCloud {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(DS.ColorToken.verified)
+                } else {
+                    Button("Save") {
+                        _ = saveToCloud()
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(DS.ColorToken.brandFill, in: Capsule())
+                    .foregroundStyle(.white)
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
 
             if cloudSaveFailed {
-                Text("Couldn't save to iCloud Keychain. Make sure iCloud Keychain is on in Settings, or copy the key below.")
+                Text("Couldn't save to iCloud Keychain. Make sure iCloud Keychain is on in Settings, or copy the key above.")
                     .font(.footnote)
                     .foregroundStyle(.red)
             }
         }
-        .padding(14)
-        .background(tint.opacity(isSavedToCloud ? 0.1 : 0.08), in: RoundedRectangle(cornerRadius: DS.Radius.xl, style: .continuous))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: DS.Radius.xl, style: .continuous)
-                .strokeBorder(tint.opacity(isSavedToCloud ? 0.45 : 0.3), lineWidth: 1)
+            RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
+                .strokeBorder(DS.ColorToken.hairline, lineWidth: 0.75)
         )
         .animation(Motion.tap, value: isSavedToCloud)
     }
@@ -254,6 +269,7 @@ struct ResetPassphraseSheet: View {
     @State private var confirm = ""
     @State private var busy = false
     @State private var error: String?
+    @State private var showingQRScanner = false
     private var library: LibraryService { AppEnvironment.shared.library }
     private var hasCloudKey: Bool { library.hasCloudRecoveryKey }
     private var needsUpgrade: Bool { library.needsHeaderUpgrade }
@@ -329,10 +345,17 @@ struct ResetPassphraseSheet: View {
 
                         if cloudRecoveryKey == nil {
                             OnboardingField(placeholder: "Recovery key (52 characters)", text: $recoveryText, secure: true, autofocus: !hasCloudKey)
+                            Button {
+                                showingQRScanner = true
+                            } label: {
+                                Label("Scan recovery QR", systemImage: "qrcode.viewfinder")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .disabled(busy)
                         }
 
                         PassphraseFields(
-                            account: "Lelvo Library",
+                            account: library.autofillAccount,
                             passphrasePlaceholder: "New passphrase",
                             confirmPlaceholder: "Confirm new passphrase",
                             passphrase: $newPassphrase,
@@ -362,6 +385,16 @@ struct ResetPassphraseSheet: View {
                 }
             }
             .interactiveDismissDisabled(busy)
+            .sheet(isPresented: $showingQRScanner) {
+                ScanRecoveryQRSheet(expectedShortId: library.location?.shortId) { payload in
+                    if let key = payload.recoveryKey {
+                        recoveryText = key.text
+                        error = nil
+                    } else {
+                        error = "That QR code links a device. To reset your passphrase, scan your Recovery Sheet PDF or type your 52-character recovery key."
+                    }
+                }
+            }
         }
     }
 
@@ -424,6 +457,7 @@ struct EncryptionSettingsView: View {
         }
     }
 
+    @ObservedObject private var linkedDevices = LinkedDevicesService.shared
     @State private var sheet: Sheet?
     @State private var current = ""
     @State private var new = ""
@@ -437,14 +471,27 @@ struct EncryptionSettingsView: View {
     private var library: LibraryService { AppEnvironment.shared.library }
 
     var body: some View {
+        let libraryLabel: String = {
+            if let shortId = library.location?.shortId {
+                return "\(library.currentTitle) · #\(shortId)"
+            }
+            return library.currentTitle
+        }()
         Form {
             Section {
                 VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-                    StatusPill(
-                        text: needsUpgrade ? "Recovery key missing" : "End-to-end encrypted",
-                        symbol: needsUpgrade ? "exclamationmark.triangle.fill" : "lock.shield.fill",
-                        tint: needsUpgrade ? DS.ColorToken.attention : DS.ColorToken.verified
-                    )
+                    HStack(spacing: 8) {
+                        StatusPill(
+                            text: needsUpgrade ? "Recovery key missing" : "End-to-end encrypted",
+                            symbol: needsUpgrade ? "exclamationmark.triangle.fill" : "lock.shield.fill",
+                            tint: needsUpgrade ? DS.ColorToken.attention : DS.ColorToken.verified
+                        )
+                        Spacer(minLength: 4)
+                        Text(libraryLabel)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                     Text(needsUpgrade
                          ? "This library has no recovery key yet: if you forget its passphrase, your photos can't be opened. Add one now. Your photos in \(StorageWords.current.name) stay exactly as they are."
                          : "Your photos are encrypted on your devices before upload. Your passphrase or recovery key unlocks them on a new device.")
@@ -455,35 +502,87 @@ struct EncryptionSettingsView: View {
                 .padding(.vertical, 4)
             }
             Section {
-                Button(needsUpgrade ? "Add a Recovery Key" : "New Recovery Key") { open(.newRecoveryKey) }
-                Button("Change Passphrase") { open(.changePassphrase) }
+                settingsActionRow(
+                    title: "Change passphrase",
+                    subtitle: needsUpgrade ? "Upgrades library and adds a recovery key" : "Your recovery key keeps working",
+                    symbol: "lock.rotation",
+                    tint: DS.ColorToken.brand,
+                    macButtonTitle: "Change…"
+                ) { open(.changePassphrase) }
+
+                settingsActionRow(
+                    title: needsUpgrade ? "Add recovery key" : "New recovery key",
+                    subtitle: needsUpgrade ? "Lets you recover if you forget your passphrase" : "Replaces your old recovery key",
+                    symbol: "key.horizontal",
+                    tint: DS.ColorToken.brand,
+                    macButtonTitle: needsUpgrade ? "Add…" : "Replace…"
+                ) { open(.newRecoveryKey) }
+
+                if !needsUpgrade {
+                    let count = max(1, linkedDevices.devices.count)
+                    NavigationLink {
+                        LinkedDevicesView()
+                    } label: {
+                        ToolLabel("Linked devices",
+                                  "\(count) \(count == 1 ? "device" : "devices") · Link with QR",
+                                  symbol: "laptopcomputer.and.iphone",
+                                  tint: DS.ColorToken.brand)
+                    }
+                }
                 if PlusStore.offered && PlusReleaseFlags.recoveryKeyDrill {
                     NavigationLink { RecoveryKeyDrillView() } label: {
-                        Text("Test recovery key or passphrase")
+                        ToolLabel("Test recovery key or passphrase", symbol: "checkmark.shield", tint: DS.ColorToken.verified)
                     }
                 }
             }
             if KeychainStore.isCloudBackupAvailable && !needsUpgrade {
                 Section {
-                    HStack {
-                        Label(hasCloudBackup ? "Saved in iCloud Keychain" : "Not saved in iCloud Keychain",
-                              systemImage: hasCloudBackup ? "checkmark.icloud.fill" : "icloud.slash")
-                            .foregroundStyle(hasCloudBackup ? DS.ColorToken.verified : .secondary)
-                        Spacer()
+                    LabeledContent {
+                        Text(hasCloudBackup ? "Saved" : "Not saved")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(hasCloudBackup ? DS.ColorToken.verified : DS.ColorToken.attention)
+                    } label: {
+                        ToolLabel("Recovery key", symbol: hasCloudBackup ? "checkmark.icloud" : "exclamationmark.icloud",
+                                  tint: hasCloudBackup ? DS.ColorToken.verified : DS.ColorToken.attention)
                     }
                     if hasCloudBackup {
-                        Button("View Recovery Key") { viewCloudRecoveryKey() }
-                        Button("Remove from iCloud Keychain", role: .destructive) { confirmRemoveCloud = true }
+                        settingsActionRow(
+                            title: "View recovery key",
+                            subtitle: nil,
+                            symbol: "eye",
+                            tint: .secondary,
+                            macButtonTitle: "View…"
+                        ) { viewCloudRecoveryKey() }
+
+                        settingsActionRow(
+                            title: "Remove from iCloud Keychain",
+                            subtitle: nil,
+                            symbol: "trash",
+                            tint: DS.ColorToken.destructive,
+                            macButtonTitle: "Remove",
+                            role: .destructive
+                        ) { confirmRemoveCloud = true }
+                    } else {
+                        settingsActionRow(
+                            title: "Create & back up key",
+                            subtitle: "Generates a new key and saves it to iCloud",
+                            symbol: "icloud.and.arrow.up",
+                            tint: DS.ColorToken.brand,
+                            macButtonTitle: "Create…"
+                        ) { open(.newRecoveryKey) }
                     }
                 } header: {
-                    Text("iCloud Keychain recovery")
+                    Text("iCloud Keychain")
                 } footer: {
                     Text(hasCloudBackup
-                         ? "An Apple-encrypted copy of your recovery key is stored in your iCloud Keychain so you can reset a forgotten passphrase on a new iPhone."
-                         : "To save a copy of your recovery key in iCloud Keychain, tap New Recovery Key above.")
+                         ? "An Apple-encrypted copy is stored in your iCloud Keychain so you can unlock or reset your passphrase in one tap on your Apple devices."
+                         : "Lelvo never keeps a readable copy of your existing recovery key. Creating a new one lets you back it up to iCloud Keychain right away.")
                 }
             }
         }
+        #if os(macOS)
+        .formStyle(.grouped)
+        #endif
         .navigationTitle("Passphrase & recovery")
         .inlineNavigationTitle()
         // What the library has now, not a copy saved earlier: decides between "Add" and "New Recovery Key".
@@ -506,6 +605,32 @@ struct EncryptionSettingsView: View {
             NavigationStack { content(for: s) }
                 .interactiveDismissDisabled(busy || { if case .show(_, let saved) = s { return !saved }; return false }())
         }
+    }
+
+    /// Native row style: full-row button on iOS, Apple System Settings `LabeledContent` + trailing button on macOS
+    /// (avoids chunky macOS bordered bevel boxes around full ToolLabel rows inside grouped Forms).
+    @ViewBuilder
+    private func settingsActionRow(
+        title: String,
+        subtitle: String?,
+        symbol: String,
+        tint: Color,
+        macButtonTitle: String,
+        role: ButtonRole? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        #if os(macOS)
+        LabeledContent {
+            Button(macButtonTitle, role: role, action: action)
+        } label: {
+            ToolLabel(title, subtitle, symbol: symbol, tint: tint)
+        }
+        #else
+        Button(role: role, action: action) {
+            ToolLabel(title, subtitle, symbol: symbol, tint: tint)
+        }
+        .foregroundStyle(role == .destructive ? DS.ColorToken.destructive : .primary)
+        #endif
     }
 
     private func open(_ s: Sheet) {
@@ -539,7 +664,7 @@ struct EncryptionSettingsView: View {
     @ViewBuilder private func content(for s: Sheet) -> some View {
         switch s {
         case .show(let key, let saved):
-            RecoveryKeyView(key: key, initiallySavedToCloud: saved) {
+            RecoveryKeyView(key: key, initiallySavedToCloud: saved, doneTitle: saved ? "Done" : "Continue") {
                 sheet = nil
                 needsUpgrade = library.needsHeaderUpgrade
                 hasCloudBackup = library.hasCloudRecoveryKey
@@ -605,7 +730,7 @@ struct EncryptionSettingsView: View {
                     }
                 }
                 PassphraseFields(
-                    account: "Lelvo Library",
+                    account: library.autofillAccount,
                     passphrasePlaceholder: "New passphrase",
                     confirmPlaceholder: "Confirm new passphrase",
                     customError: sameAsCurrent ? "Choose a different passphrase from your current one." : nil,
@@ -635,25 +760,157 @@ struct EncryptionSettingsView: View {
             .padding(20)
         }
         .safeAreaInset(edge: .bottom) {
-            PrimaryCapsuleButton(title: "Continue", enabled: ready && !busy, busy: busy) {
-                busy = true
-                error = nil
-                Task {
-                    defer { busy = false }
-                    do {
-                        if let key = try await action() { sheet = .show(key, savedToCloud: false) } else { sheet = nil }
-                        needsUpgrade = library.needsHeaderUpgrade
-                    } catch {
-                        Haptics.error()
-                        self.error = error.localizedDescription
+            VStack(spacing: 0) {
+                Divider()
+                PrimaryCapsuleButton(title: "Continue", enabled: ready && !busy, busy: busy) {
+                    busy = true
+                    error = nil
+                    Task {
+                        defer { busy = false }
+                        do {
+                            if let key = try await action() {
+                                sheet = .show(key, savedToCloud: library.hasCloudRecoveryKey)
+                            } else {
+                                sheet = nil
+                            }
+                            needsUpgrade = library.needsHeaderUpgrade
+                            hasCloudBackup = library.hasCloudRecoveryKey
+                        } catch {
+                            Haptics.error()
+                            self.error = error.localizedDescription
+                        }
                     }
                 }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
             }
-            .padding(20)
+            .background(.bar)
         }
+        #if os(iOS)
+        .presentationBackground(Color.screenBackground)
+        #endif
         .navigationTitle(title)
         .inlineNavigationTitle()
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { sheet = nil }.disabled(busy) } }
+    }
+}
+
+/// Quick 2-group confirmation shown only when the user skips iCloud Keychain backup, so nobody accidentally blows
+/// past the recovery key screen without saving a working copy.
+private struct ConfirmRecoveryKeySheet: View {
+    let key: RecoveryKey
+    let canSaveToCloud: Bool
+    let onSaveToCloud: () -> Void
+    let onConfirmed: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var firstGroup = ""
+    @State private var lastGroup = ""
+
+    private var firstIndex: Int { RecoveryKey.confirmationIndices[0] }
+    private var lastIndex: Int { RecoveryKey.confirmationIndices[1] }
+    private var firstMatches: Bool { key.matchesGroup(firstGroup, at: firstIndex) }
+    private var lastMatches: Bool { key.matchesGroup(lastGroup, at: lastIndex) }
+    private var ready: Bool { firstMatches && lastMatches }
+
+    private var firstValidation: FieldValidation {
+        if firstMatches { return .valid }
+        return firstGroup.trimmingCharacters(in: .whitespacesAndNewlines).count >= 4 ? .invalid : .neutral
+    }
+
+    private var lastValidation: FieldValidation {
+        if lastMatches { return .valid }
+        return lastGroup.trimmingCharacters(in: .whitespacesAndNewlines).count >= 4 ? .invalid : .neutral
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("Enter the first and last 4 characters from your saved recovery key to confirm you have a working copy.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("First 4")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            OnboardingField(placeholder: "ABCD", text: $firstGroup, autofocus: true, validation: firstValidation)
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Last 4")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            OnboardingField(placeholder: "WXYZ", text: $lastGroup, validation: lastValidation) {
+                                if ready { Haptics.success(); onConfirmed() }
+                            }
+                        }
+                    }
+
+                    if canSaveToCloud {
+                        Button(action: onSaveToCloud) {
+                            HStack(spacing: 12) {
+                                Image(systemName: "icloud.and.arrow.up")
+                                    .font(.system(size: 17, weight: .semibold))
+                                    .foregroundStyle(DS.ColorToken.brand)
+                                    .frame(width: 34, height: 34)
+                                    .background(DS.ColorToken.brandSoft, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("Save to iCloud Keychain instead")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Text("Encrypted by Apple · skip typing")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
+                                    .strokeBorder(DS.ColorToken.hairline, lineWidth: 0.75)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(20)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 0) {
+                    Divider()
+                    PrimaryCapsuleButton(title: "Confirm & continue", enabled: ready) {
+                        Haptics.success()
+                        onConfirmed()
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 14)
+                }
+                .background(.bar)
+            }
+            #if os(iOS)
+            .presentationBackground(Color.screenBackground)
+            #endif
+            .navigationTitle("Confirm recovery key")
+            .inlineNavigationTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Go back") { dismiss() }
+                }
+            }
+        }
+        #if os(iOS)
+        .presentationDetents([.medium, .large])
+        #else
+        .macSheetSize(width: 440, height: 380)
+        #endif
     }
 }
 
@@ -669,10 +926,11 @@ import UIKit
 /// Renders a clean 1-page printable Emergency Recovery Sheet PDF with the user's recovery key
 /// and plain-English restore steps so they (or family) never lose access to an encrypted library.
 enum RecoverySheetPDF {
-    static func make(keyText: String, providerName: String) -> URL? {
+    static func make(keyText: String, qrPayload: String? = nil, providerName: String, libraryTitle: String = LibraryService.titleDefault, shortId: String? = nil) -> URL? {
         let pageRect = CGRect(x: 0, y: 0, width: 612, height: 792)
         let renderer = UIGraphicsPDFRenderer(bounds: pageRect)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("Lelvo-Recovery-Sheet.pdf")
+        let qrImage = RecoveryQRImage.cgImage(for: qrPayload ?? keyText, scale: 10)
         let data = renderer.pdfData { ctx in
             ctx.beginPage()
             // Always draw explicit print-safe light-mode colors so Dark Mode on iPhone never produces white text on white paper.
@@ -692,14 +950,18 @@ enum RecoverySheetPDF {
             let contentW = pageRect.width - margin * 2
             var y: CGFloat = 56
 
-            // Brand header bar
+            // Brand header bar with real Lelvo camel-cloud mark
             let badgeRect = CGRect(x: margin, y: y, width: 32, height: 32)
             brandViolet.setFill()
             UIBezierPath(roundedRect: badgeRect, cornerRadius: 8).fill()
-            "L".draw(at: CGPoint(x: margin + 10.5, y: y + 5), withAttributes: [
-                .font: UIFont.systemFont(ofSize: 18, weight: .bold),
-                .foregroundColor: UIColor.white
-            ])
+            let markW: CGFloat = 22
+            let markH = markW / LelvoMark.aspectRatio
+            let markRect = CGRect(x: badgeRect.midX - markW / 2, y: badgeRect.midY - markH / 2, width: markW, height: markH)
+            UIColor.white.setFill()
+            ctx.cgContext.saveGState()
+            ctx.cgContext.addPath(LelvoMark().path(in: markRect).cgPath)
+            ctx.cgContext.fillPath()
+            ctx.cgContext.restoreGState()
             "Lelvo Emergency Recovery Sheet".draw(at: CGPoint(x: margin + 44, y: y + 2), withAttributes: [
                 .font: UIFont.systemFont(ofSize: 23, weight: .bold),
                 .foregroundColor: inkPrimary
@@ -707,11 +969,17 @@ enum RecoverySheetPDF {
             y += 44
 
             let dateStr = DateFormatter.localizedString(from: Date(), dateStyle: .long, timeStyle: .none)
-            "Created \(dateStr)  ·  Storage provider: \(providerName)".draw(at: CGPoint(x: margin, y: y), withAttributes: [
-                .font: UIFont.systemFont(ofSize: 12.5, weight: .medium),
+            let libraryLabel = shortId.map { "\(libraryTitle) (#\($0))" } ?? libraryTitle
+            "Library: \(libraryLabel)  ·  \(providerName)".draw(at: CGPoint(x: margin, y: y), withAttributes: [
+                .font: UIFont.systemFont(ofSize: 13, weight: .semibold),
+                .foregroundColor: inkPrimary
+            ])
+            y += 19
+            "Created \(dateStr)".draw(at: CGPoint(x: margin, y: y), withAttributes: [
+                .font: UIFont.systemFont(ofSize: 12, weight: .medium),
                 .foregroundColor: inkSecondary
             ])
-            y += 28
+            y += 26
 
             // Warning box
             let warnRect = CGRect(x: margin, y: y, width: contentW, height: 68)
@@ -726,30 +994,76 @@ enum RecoverySheetPDF {
                     .font: UIFont.systemFont(ofSize: 12, weight: .medium),
                     .foregroundColor: warnInk
                 ])
-            y += 92
+            y += 90
 
             let labelAttrs: [NSAttributedString.Key: Any] = [
                 .font: UIFont.systemFont(ofSize: 11.5, weight: .bold),
                 .foregroundColor: inkSecondary
             ]
-            "YOUR 52-CHARACTER RECOVERY KEY".draw(at: CGPoint(x: margin, y: y), withAttributes: labelAttrs)
+            "SCAN OR ENTER YOUR RECOVERY KEY".draw(at: CGPoint(x: margin, y: y), withAttributes: labelAttrs)
             y += 20
 
-            let keyRect = CGRect(x: margin, y: y, width: contentW, height: 86)
+            let cardH: CGFloat = 152
+            let keyRect = CGRect(x: margin, y: y, width: contentW, height: cardH)
             keyCardFill.setFill()
             let keyPath = UIBezierPath(roundedRect: keyRect, cornerRadius: 12)
             keyPath.fill()
             keyCardBorder.setStroke()
             keyPath.lineWidth = 1
             keyPath.stroke()
+
+            let textX: CGFloat
+            let textW: CGFloat
+            if let qrImage {
+                let qrFrame = CGRect(x: margin + 14, y: y + 14, width: 124, height: 124)
+                UIColor.white.setFill()
+                let qrBg = UIBezierPath(roundedRect: qrFrame, cornerRadius: 8)
+                qrBg.fill()
+                keyCardBorder.setStroke()
+                qrBg.lineWidth = 0.75
+                qrBg.stroke()
+
+                let cg = ctx.cgContext
+                cg.saveGState()
+                cg.interpolationQuality = .high
+                UIImage(cgImage: qrImage).draw(in: qrFrame.insetBy(dx: 4, dy: 4))
+                cg.restoreGState()
+
+                textX = qrFrame.maxX + 18
+                textW = keyRect.maxX - textX - 16
+            } else {
+                textX = margin + 18
+                textW = contentW - 36
+            }
+
+            let groups = keyText.split(separator: "-").map(String.init)
+            let formattedKey: String
+            if groups.count == 13 {
+                formattedKey = [
+                    groups[0..<4].joined(separator: "-"),
+                    groups[4..<8].joined(separator: "-"),
+                    groups[8..<13].joined(separator: "-")
+                ].joined(separator: "\n")
+            } else {
+                formattedKey = keyText
+            }
+            "52-CHARACTER KEY".draw(at: CGPoint(x: textX, y: y + 18), withAttributes: [
+                .font: UIFont.systemFont(ofSize: 10, weight: .bold),
+                .foregroundColor: inkSecondary
+            ])
             let keyStyle = NSMutableParagraphStyle()
             keyStyle.lineSpacing = 6
-            keyText.draw(in: keyRect.insetBy(dx: 18, dy: 18), withAttributes: [
-                .font: UIFont.monospacedSystemFont(ofSize: 15.5, weight: .bold),
+            formattedKey.draw(in: CGRect(x: textX, y: y + 36, width: textW, height: 80), withAttributes: [
+                .font: UIFont.monospacedSystemFont(ofSize: 13.5, weight: .bold),
                 .foregroundColor: inkPrimary,
                 .paragraphStyle: keyStyle
             ])
-            y += 114
+            "Scan the QR code in Lelvo on any device, or type the key above."
+                .draw(in: CGRect(x: textX, y: y + 112, width: textW, height: 30), withAttributes: [
+                    .font: UIFont.systemFont(ofSize: 10.5, weight: .medium),
+                    .foregroundColor: inkSecondary
+                ])
+            y += cardH + 26
 
             "HOW TO RESTORE YOUR PHOTOS ON A NEW DEVICE".draw(at: CGPoint(x: margin, y: y), withAttributes: labelAttrs)
             y += 22
@@ -757,7 +1071,7 @@ enum RecoverySheetPDF {
             let steps = [
                 "1.  Install Lelvo on an iPhone, Mac, or Android phone (lelvo.app).",
                 "2.  Sign in to the same \(providerName) account where your library is stored.",
-                "3.  When asked for your passphrase, tap “Forgot passphrase?” and enter the recovery key above.",
+                "3.  When asked for your passphrase, tap “Scan recovery QR” to scan this sheet, or tap “Forgot passphrase?” and type the key above.",
                 "4.  Your photos, videos, albums, and dates will load automatically. Use “Save all to Photos” or “Download a copy” anytime."
             ]
             let bodyStyle = NSMutableParagraphStyle()

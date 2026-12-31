@@ -31,17 +31,21 @@ enum class RunStopCause(val message: String, val actionLabel: String?) {
             SessionEnded -> when (kind) {
                 StorageKind.Telegram -> message
                 StorageKind.OwnCloud -> "Lelvo no longer has access to your Google Drive. Sign in to Google again. Your photos and the waiting list are kept."
+                StorageKind.S3 -> "Your S3 credentials were rejected. Check your keys in Settings and back up again. Your photos and the waiting list are kept."
+                StorageKind.WebDAV -> "Your server rejected the login. Check your server username and password in Settings, then back up again."
                 StorageKind.LelvoCloud, null -> "Lelvo no longer has access to ${words.yourPlace}. Sign in again. Your photos and the waiting list are kept."
             }
             ChannelUnavailable -> when (kind) {
                 StorageKind.Telegram -> message
                 StorageKind.OwnCloud -> "Lelvo can't add to your Google Drive library. If its folder is in Drive's trash, restore it from there, then back up again."
+                StorageKind.S3 -> "Lelvo can't reach your S3 bucket. Check the bucket name and permissions in Settings, then back up again."
+                StorageKind.WebDAV -> "Lelvo can't reach your server folder. Check your server address and connection, then back up again."
                 StorageKind.LelvoCloud, null -> "Lelvo can't write to ${words.yourLibrary}. Check your library settings, then back up again."
             }
             DeviceStorageFull -> message
             StorageFull -> when (kind) {
                 StorageKind.OwnCloud -> "Your Google Drive is full. Free up space there or get more storage, then back up again. Every photo stays on this device."
-                StorageKind.Telegram, StorageKind.LelvoCloud, null ->
+                StorageKind.Telegram, StorageKind.S3, StorageKind.WebDAV, StorageKind.LelvoCloud, null ->
                     "${words.YourLibrary} is full. Free up space there or get more storage, then back up again. Every photo stays on this device."
             }
         }

@@ -245,6 +245,39 @@ private fun Main(
             SettingRow("Storage on this phone", storage, icon = R.drawable.ic_storage, showChevron = true) { open(Page.Storage) }
         }
 
+        var showS3Sheet by remember { mutableStateOf(false) }
+        var showWebDAVSheet by remember { mutableStateOf(false) }
+        val s3State by app.s3.state.collectAsState()
+        val webdavState by app.webdav.state.collectAsState()
+
+        if (real && PlusStore.OFFERED && (s3State.savedConfig != null || webdavState.savedConfig != null || isPlus)) {
+            SettingsGroup(title = "Custom storage") {
+                if (PlusReleaseFlags.S3_STORAGE) {
+                    SettingRow(
+                        "Cloud Storage (S3)",
+                        s3State.savedConfig?.let { "${it.preset.title} · ${it.cleanBucket}" } ?: "Not configured",
+                        icon = R.drawable.ic_cloud,
+                        showChevron = true,
+                    ) { showS3Sheet = true }
+                }
+                if (PlusReleaseFlags.WEBDAV_STORAGE) {
+                    if (PlusReleaseFlags.S3_STORAGE) RowDivider()
+                    SettingRow(
+                        "Personal Server (WebDAV)",
+                        webdavState.savedConfig?.let { "${it.preset.title} · ${it.displayHost}" } ?: "Not configured",
+                        icon = R.drawable.ic_dns,
+                        showChevron = true,
+                    ) { showWebDAVSheet = true }
+                }
+            }
+        }
+        if (showS3Sheet) {
+            S3SetupSheet(app = app, onDismiss = { showS3Sheet = false })
+        }
+        if (showWebDAVSheet) {
+            WebDAVSetupSheet(app = app, onDismiss = { showWebDAVSheet = false })
+        }
+
         if (real) {
             SettingsGroup(title = "Your data", footer = "Your library is never locked in.") {
                 // Also under Backup → Tools; here so it's easy to find (owner, 2026-12-01).
@@ -420,6 +453,8 @@ private fun HelpSupportScreen(
             SettingRow("Questions and answers", icon = R.drawable.ic_help, showChevron = true) { openLink(context, AppLinks.FAQ) }
         }
         SettingsGroup(title = "Community") {
+            SettingRow("Discord community", icon = R.drawable.ic_social_discord, showChevron = true) { openLink(context, AppLinks.DISCORD) }
+            RowDivider()
             SettingRow("WhatsApp community", icon = R.drawable.ic_social_whatsapp, showChevron = true) { openLink(context, AppLinks.WHATSAPP_COMMUNITY) }
             RowDivider()
             SettingRow("Telegram community", icon = R.drawable.ic_social_telegram, showChevron = true) { openLink(context, AppLinks.COMMUNITY) }
@@ -439,6 +474,7 @@ private fun HelpSupportScreen(
 private fun SettingsFooter() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val socials = listOf(
+        Triple(R.drawable.ic_social_discord, "Discord", AppLinks.DISCORD),
         Triple(R.drawable.ic_social_telegram, "Telegram", AppLinks.COMMUNITY),
         Triple(R.drawable.ic_social_whatsapp, "WhatsApp", AppLinks.WHATSAPP_COMMUNITY),
         Triple(R.drawable.ic_social_instagram, "Instagram", AppLinks.INSTAGRAM),

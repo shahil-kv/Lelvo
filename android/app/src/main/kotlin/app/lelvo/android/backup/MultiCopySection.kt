@@ -51,6 +51,9 @@ import androidx.compose.ui.unit.dp
 import app.lelvo.android.LelvoApp
 import app.lelvo.android.R
 import app.lelvo.android.settings.PlusPaywallSheet
+import app.lelvo.android.settings.S3SetupSheet
+import app.lelvo.android.settings.WebDAVSetupSheet
+import app.lelvo.data.PlusReleaseFlags
 import app.lelvo.android.ui.PlusBadge
 import app.lelvo.android.ui.theme.Lelvo
 import app.lelvo.android.ui.theme.tabular
@@ -321,6 +324,8 @@ fun MultiCopySection(app: LelvoApp, backedUpCount: Int) {
 private fun iconForKind(kind: StorageKind): Int = when (kind) {
     StorageKind.Telegram -> R.drawable.ic_cloud_done
     StorageKind.OwnCloud -> R.drawable.ic_folder
+    StorageKind.S3 -> R.drawable.ic_cloud
+    StorageKind.WebDAV -> R.drawable.ic_dns
     StorageKind.LelvoCloud -> R.drawable.ic_cloud_done
 }
 
@@ -375,7 +380,49 @@ private fun AddSecondCopySheet(app: LelvoApp, onDismiss: () -> Unit) {
     val palette = Lelvo.colors
     val scope = rememberCoroutineScope()
     val libraryIsEncrypted = app.library.isEncrypted
-    val canConnect = libraryIsEncrypted && app.drive.isAvailable && !state.isConnecting
+    val primaryKind = state.primary?.location?.kind ?: StorageKind.Telegram
+
+    val availableTargets = remember(primaryKind, app.drive.isAvailable) {
+        val all = buildList {
+            if (app.drive.isAvailable) add(StorageKind.OwnCloud)
+            if (PlusReleaseFlags.S3_STORAGE) add(StorageKind.S3)
+            if (PlusReleaseFlags.WEBDAV_STORAGE) add(StorageKind.WebDAV)
+        }
+        MultiCopyPlan.candidateSecondaryKinds(primaryKind, all)
+    }
+    var selectedTarget by remember(availableTargets) { mutableStateOf(availableTargets.firstOrNull()) }
+    var serverSetupKind by remember { mutableStateOf<StorageKind?>(null) }
+
+    if (serverSetupKind == StorageKind.S3) {
+        S3SetupSheet(
+            app = app,
+            onConnected = {
+                serverSetupKind = null
+                scope.launch {
+                    if (app.multiCopy.connectCustomSecondCopy(StorageKind.S3, startMirroring = true)) {
+                        onDismiss()
+                    }
+                }
+            },
+            onDismiss = { serverSetupKind = null },
+        )
+        return
+    }
+    if (serverSetupKind == StorageKind.WebDAV) {
+        WebDAVSetupSheet(
+            app = app,
+            onConnected = {
+                serverSetupKind = null
+                scope.launch {
+                    if (app.multiCopy.connectCustomSecondCopy(StorageKind.WebDAV, startMirroring = true)) {
+                        onDismiss()
+                    }
+                }
+            },
+            onDismiss = { serverSetupKind = null },
+        )
+        return
+    }
 
     val consentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),
@@ -389,9 +436,28 @@ private fun AddSecondCopySheet(app: LelvoApp, onDismiss: () -> Unit) {
         }
     }
 
+    val activeTarget = selectedTarget ?: availableTargets.firstOrNull()
+    val canConnect = libraryIsEncrypted && activeTarget != null && !state.isConnecting
+
+    fun targetTitle(kind: StorageKind): String = when (kind) {
+        StorageKind.OwnCloud -> "Google Drive"
+        StorageKind.S3 -> "Cloud Storage (S3)"
+        StorageKind.WebDAV -> "Personal Server (WebDAV)"
+        StorageKind.Telegram -> "Telegram"
+        StorageKind.LelvoCloud -> "Lelvo Cloud"
+    }
+
+    fun targetSubtitle(kind: StorageKind): String = when (kind) {
+        StorageKind.OwnCloud -> "Encrypted folder inside your Google Drive"
+        StorageKind.S3 -> if (app.s3.isConfigured) "Connected · ${app.s3.state.value.savedConfig?.cleanBucket.orEmpty()}" else "Cloudflare R2, Backblaze B2, S3, or MinIO"
+        StorageKind.WebDAV -> if (app.webdav.isConfigured) "Connected · ${app.webdav.state.value.savedConfig?.displayHost.orEmpty()}" else "Nextcloud, Synology NAS, or HTTPS server"
+        else -> ""
+    }
+
     ModalBottomSheet(
         onDismissRequest = { if (!state.isConnecting) onDismiss() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(
             modifier = Modifier
@@ -417,20 +483,36 @@ private fun AddSecondCopySheet(app: LelvoApp, onDismiss: () -> Unit) {
             }
 
             Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = palette.surfaceContainer,
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(0.75.dp, palette.hairline),
             ) {
-                DestinationRow(
-                    icon = R.drawable.ic_folder,
-                    iconTint = palette.accent,
-                    iconBg = palette.accentSoft,
-                    title = "Google Drive",
-                    subtitle = "Lelvo only accesses the encrypted folder it creates in your Google Drive.",
-                    badgeText = if (app.drive.isAvailable) "Ready" else "Unavailable",
-                    badgeTint = if (app.drive.isAvailable) palette.green else palette.secondary,
-                )
+                Column {
+                    availableTargets.forEachIndexed { index, kind ->
+                        val isSelected = kind == activeTarget
+                        if (index > 0) {
+                            HorizontalDivider(modifier = Modifier.padding(start = 58.dp), thickness = 0.5.dp, color = palette.hairline)
+                        }
+                        DestinationRow(
+                            icon = iconForKind(kind),
+                            iconTint = palette.accent,
+                            iconBg = palette.accentSoft,
+                            title = targetTitle(kind),
+                            subtitle = targetSubtitle(kind),
+                            badgeText = if (isSelected) "Selected" else "",
+                            badgeTint = if (isSelected) palette.accent else Color.Transparent,
+                            onClick = { selectedTarget = kind },
+                        )
+                    }
+                }
             }
+
+            Text(
+                "Encrypted files copy automatically using your same passphrase and recovery key. Free up space waits until both clouds confirm every file.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
 
             if (!libraryIsEncrypted) {
                 Surface(
@@ -450,7 +532,7 @@ private fun AddSecondCopySheet(app: LelvoApp, onDismiss: () -> Unit) {
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            "Google Drive copies are always end-to-end encrypted. Switch to an encrypted library to add a second copy.",
+                            "Second-copy backups are always end-to-end encrypted. Switch to an encrypted library to add a second copy.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
@@ -458,40 +540,57 @@ private fun AddSecondCopySheet(app: LelvoApp, onDismiss: () -> Unit) {
                 }
             }
 
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = palette.surfaceContainer,
-                border = BorderStroke(0.75.dp, palette.hairline),
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("How two-copy backup works", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Text("• Same encryption key: encrypted on this phone before upload. One recovery key unlocks either cloud.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("• Free Up Space waits for both: photos are only offered for removal after both clouds confirm every part.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("• Independent recovery: if one account becomes unavailable, restore your library from the other.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-
             state.errorMessage?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = palette.red)
             }
 
+            val buttonLabel = when (activeTarget) {
+                StorageKind.OwnCloud -> if (state.isConnecting) "Connecting Google Drive…" else "Connect Google Drive & Start Copying"
+                StorageKind.S3 -> if (app.s3.isConfigured) "Connect S3 & Start Copying" else "Set up Cloud Storage (S3)"
+                StorageKind.WebDAV -> if (app.webdav.isConfigured) "Connect Server & Start Copying" else "Set up Personal Server"
+                else -> "Connect"
+            }
+
             Button(
                 onClick = {
-                    scope.launch {
-                        when (val step = app.multiCopy.beginConnectGoogleDriveSecondCopy()) {
-                            DriveSignInStep.SignedIn -> onDismiss()
-                            is DriveSignInStep.NeedsConsent -> {
-                                consentLauncher.launch(IntentSenderRequest.Builder(step.intentSender).build())
+                    when (activeTarget) {
+                        StorageKind.OwnCloud -> {
+                            scope.launch {
+                                when (val step = app.multiCopy.beginConnectGoogleDriveSecondCopy()) {
+                                    DriveSignInStep.SignedIn -> onDismiss()
+                                    is DriveSignInStep.NeedsConsent -> {
+                                        consentLauncher.launch(IntentSenderRequest.Builder(step.intentSender).build())
+                                    }
+                                    null -> Unit
+                                }
                             }
-                            null -> Unit
                         }
+                        StorageKind.S3 -> {
+                            if (app.s3.isConfigured) {
+                                scope.launch {
+                                    if (app.multiCopy.connectCustomSecondCopy(StorageKind.S3, startMirroring = true)) onDismiss()
+                                }
+                            } else {
+                                serverSetupKind = StorageKind.S3
+                            }
+                        }
+                        StorageKind.WebDAV -> {
+                            if (app.webdav.isConfigured) {
+                                scope.launch {
+                                    if (app.multiCopy.connectCustomSecondCopy(StorageKind.WebDAV, startMirroring = true)) onDismiss()
+                                }
+                            } else {
+                                serverSetupKind = StorageKind.WebDAV
+                            }
+                        }
+                        else -> Unit
                     }
                 },
                 enabled = canConnect,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp),
+                    .heightIn(min = 50.dp),
             ) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -504,7 +603,7 @@ private fun AddSecondCopySheet(app: LelvoApp, onDismiss: () -> Unit) {
                             color = MaterialTheme.colorScheme.onPrimary,
                         )
                     }
-                    Text(if (state.isConnecting) "Connecting Google Drive…" else "Connect Google Drive & Start Copying")
+                    Text(buttonLabel, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

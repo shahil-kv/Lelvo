@@ -182,6 +182,7 @@ internal fun SelectionActions(
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmMoveToLocked by remember { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
+    var backingUp by remember { mutableStateOf(false) }
     var addingToAlbum by remember { mutableStateOf(false) }
     val app = context.applicationContext as LelvoApp
     val isPlus by app.plus.isPlus.collectAsState()
@@ -258,16 +259,21 @@ internal fun SelectionActions(
                 Action(R.drawable.ic_send, "Share", enabled = chosen.isNotEmpty() && !sharing) { sharing = true }
                 // Phone photos not in the cloud yet: queued as chosen, so they go even with automatic backup off.
                 val toBackUp = chosen.filter { it.asset != null && it.badge != BackupBadge.BackedUp }
-                if (toBackUp.isNotEmpty()) Action(R.drawable.ic_cloud_upload, "Back up", enabled = true) {
+                if (toBackUp.isNotEmpty()) Action(R.drawable.ic_cloud_upload, "Back up", enabled = !backingUp) {
                     if (onTurnOnBackup != null) {
                         onDone()
                         onTurnOnBackup()
                     } else {
+                        backingUp = true
                         scope.launch {
-                            val n = app.backup.enqueue(toBackUp.mapNotNull { it.asset?.localId })
-                            Messages.show(Messages.Style.Info, if (n == 0) "Already backed up" else "Backing up $n item${if (n == 1) "" else "s"}")
-                            if (n > 0) app.startBackup(includeNew = false)
-                            onDone()
+                            try {
+                                val n = app.backup.enqueue(toBackUp.mapNotNull { it.asset?.localId })
+                                Messages.show(Messages.Style.Info, if (n == 0) "Already backed up" else "Backing up $n item${if (n == 1) "" else "s"}")
+                                if (n > 0) app.startBackup(includeNew = false)
+                                onDone()
+                            } finally {
+                                backingUp = false
+                            }
                         }
                     }
                 }

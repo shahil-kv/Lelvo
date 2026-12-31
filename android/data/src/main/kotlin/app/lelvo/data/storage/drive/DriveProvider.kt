@@ -69,6 +69,8 @@ class DriveProvider(
         val folderId: String,
         val libraryId: String,
         val title: String,
+        val createdTime: Instant? = null,
+        val modifiedTime: Instant? = null,
     )
 
     override val kind: StorageKind = StorageKind.OwnCloud
@@ -497,7 +499,7 @@ class DriveProvider(
             http.findTagged(DriveFormat.Tag.KIND, DriveFormat.Tag.LIBRARY)
                 .mapNotNull { f ->
                     val id = DriveFormat.libraryId(f.appProperties) ?: return@mapNotNull null
-                    Library(folderId = f.id, libraryId = id, title = f.name)
+                    Library(folderId = f.id, libraryId = id, title = f.name, createdTime = f.createdTime, modifiedTime = f.modifiedTime)
                 }
 
         /**
@@ -508,7 +510,7 @@ class DriveProvider(
             http.findTagged(DriveFormat.Tag.KIND, DriveFormat.Tag.LIBRARY, inTrash = true)
                 .mapNotNull { f ->
                     val id = DriveFormat.libraryId(f.appProperties) ?: return@mapNotNull null
-                    Library(folderId = f.id, libraryId = id, title = f.name)
+                    Library(folderId = f.id, libraryId = id, title = f.name, createdTime = f.createdTime, modifiedTime = f.modifiedTime)
                 }
 
         /**
@@ -554,7 +556,7 @@ class DriveProvider(
             } finally {
                 note.delete()
             }
-            return Library(folderId = folder.id, libraryId = libraryId, title = folder.name)
+            return Library(folderId = folder.id, libraryId = libraryId, title = folder.name, createdTime = folder.createdTime, modifiedTime = folder.modifiedTime)
         }
 
         /** Same library header: the line readers use, not the text (the decoy line is random on every write). */

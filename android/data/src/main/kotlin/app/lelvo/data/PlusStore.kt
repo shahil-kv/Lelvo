@@ -36,7 +36,8 @@ object PlusReleaseFlags {
     const val FREE_UP_SPACE = true
     const val MULTIPLE_LIBRARIES = true
     const val MULTI_COPY = true
-    const val S3_STORAGE = false
+    const val S3_STORAGE = true
+    const val WEBDAV_STORAGE = true
     const val ENCRYPTED_SHARING = false
     const val SMART_SEARCH = false
     const val SMART_CLEANUP = false
@@ -49,7 +50,7 @@ object PlusReleaseFlags {
 
     val isWave1Launch: Boolean
         get() = LOCKED_FOLDER && FREE_UP_SPACE && MULTIPLE_LIBRARIES && MULTI_COPY
-            && !S3_STORAGE && !ENCRYPTED_SHARING
+            && !S3_STORAGE && !WEBDAV_STORAGE && !ENCRYPTED_SHARING
             && !SMART_SEARCH && !SMART_CLEANUP && !PEOPLE && !MEMORIES_THEMES
             && !SELECTIVE_BACKUP && !OFFLINE_TRAVEL_AND_INSIGHTS
             && !METADATA_EDITOR && !RECOVERY_KEY_DRILL
@@ -117,10 +118,10 @@ enum class PlusFeature(
         benefitDetail = "Share encrypted links from your own storage and revoke anytime",
     ),
     S3Storage(
-        headline = "Back up to your own cloud",
-        subtitle = "Connect your Cloudflare R2, Backblaze B2, AWS S3 or MinIO bucket.",
-        benefitTitle = "Your own S3 cloud",
-        benefitDetail = "Connect Cloudflare R2, Backblaze B2, AWS S3 or MinIO",
+        headline = "Back up to your own cloud or server",
+        subtitle = "Connect Cloudflare R2, Backblaze B2, AWS S3, MinIO, Nextcloud, or your own NAS over WebDAV.",
+        benefitTitle = "More clouds & your own server",
+        benefitDetail = "Connect Cloudflare R2, Backblaze B2, S3, Nextcloud or WebDAV",
     ),
     SelectiveBackup(
         headline = "Choose what backs up and when",

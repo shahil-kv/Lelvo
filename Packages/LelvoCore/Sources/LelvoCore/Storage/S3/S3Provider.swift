@@ -5,11 +5,11 @@ import Foundation
 /// - Always E2E (D-010): stores only CGFE ciphertext with opaque object keys and Base64-encoded encrypted captions
 ///   in `x-amz-meta-lelvo` so no S3 gateway ever rejects header characters (rclone/restic prior-art lesson).
 public actor S3Provider: StorageProvider {
-    public nonisolated let kind: StorageKind = .drive // Uses own-cloud wire semantics until S3 StorageKind bump
+    public nonisolated let kind: StorageKind = .s3
     public nonisolated let limits = ProviderLimits(
         parallelUploads: 4,
-        maxObjectSize: 50 * 1024 * 1024,
-        partSize: 50 * 1024 * 1024,
+        maxObjectSize: DriveFormat.partLimit,
+        partSize: DriveFormat.partLimit,
         requiresChecksum: true
     )
 
@@ -186,17 +186,56 @@ public actor S3Provider: StorageProvider {
         let page = try await listRawPage(after: cursor?.value, pageSize: pageSize)
         var objects: [StoredObject] = []
         let headerKey = fullKey(for: Self.headerObjectName)
+        let catalogKey = fullKey(for: CloudFolderCatalog.catalogFileName)
+
+        // Load optional compacted catalog once so restoring 10,000+ photos takes 1 GET instead of 10,000 HEAD calls.
+        var catalog: [String: CloudFolderCatalog.Entry] = [:]
+        if let catURL = config.objectURL(key: catalogKey),
+           let catRes = try? await signedSend(method: "GET", url: catURL),
+           (200..<300).contains(catRes.statusCode) {
+            catalog = CloudFolderCatalog.decode(catRes.body)
+        }
+
+        var catalogDirty = false
         for entry in page.entries {
-            if entry.key == headerKey || entry.key == Self.headerObjectName || entry.key.hasSuffix("/") { continue }
+            if entry.key == headerKey || entry.key == Self.headerObjectName || entry.key == catalogKey || entry.key.hasSuffix("/") { continue }
+            if let cached = catalog[entry.key], cached.s == entry.size {
+                objects.append(StoredObject(
+                    ref: ObjectRef(provider: kind, id: entry.key),
+                    size: entry.size,
+                    sha256: nil,
+                    date: Self.parseISO8601(entry.lastModified) ?? Date(timeIntervalSince1970: cached.d),
+                    meta: .caption(cached.c)
+                ))
+                continue
+            }
             guard let head = try await headObject(key: entry.key) else { continue }
+            let date = Self.parseISO8601(entry.lastModified) ?? Date(timeIntervalSince1970: 0)
             objects.append(StoredObject(
                 ref: ObjectRef(provider: kind, id: entry.key),
                 size: entry.size,
                 sha256: head.sha256,
-                date: Self.parseISO8601(entry.lastModified) ?? Date(timeIntervalSince1970: 0),
+                date: date,
                 meta: .caption(head.caption)
             ))
+            if !head.caption.isEmpty {
+                catalog[entry.key] = CloudFolderCatalog.Entry(name: entry.key, id: entry.key, size: entry.size, date: date, caption: head.caption)
+                catalogDirty = true
+            }
         }
+
+        // Persist updated catalog cache when new entries were resolved (skip tiny 1-2 item batches unless needed? Keep best-effort).
+        if catalogDirty && catalog.count >= 10, let catURL = config.objectURL(key: catalogKey) {
+            let encoded = CloudFolderCatalog.encode(catalog)
+            _ = try? await signedSend(
+                method: "PUT",
+                url: catURL,
+                payloadSHA256: S3Signer.sha256Hex(encoded),
+                extraHeaders: ["content-type": "application/octet-stream"],
+                body: encoded
+            )
+        }
+
         return ObjectPage(
             objects: objects,
             next: page.nextContinuationToken.map { ListCursor($0) }

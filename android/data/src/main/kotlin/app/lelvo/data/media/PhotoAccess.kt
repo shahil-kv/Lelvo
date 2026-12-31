@@ -431,6 +431,13 @@ class PhotoAccess(context: Context) {
         if (asset.isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI, asset.localId.toLong(),
     )
 
+    /** Invalidates local caches and signals timeline flows immediately (e.g. right after Save to Photos). */
+    fun notifyChanged() {
+        rankCache = null
+        idCache = null
+        manualChanges.tryEmit(Unit)
+    }
+
     /**
      * Re-checks photo permission (call on ON_RESUME / pull-to-refresh). MediaStore's ContentObserver does not fire
      * when the user grants or expands permission in system Settings, so this invalidates caches and triggers a reload.

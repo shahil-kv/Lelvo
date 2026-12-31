@@ -10,7 +10,7 @@ struct NoStorageBackupView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    TurnOnBackupCard { app.showStorageChooser = true }
+                    TurnOnBackupCard { app.openStorageChooser() }
                     Text(copy.noStorageBackupBody)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)

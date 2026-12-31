@@ -204,6 +204,7 @@ private fun PlusPaywallBody(
     val busy by app.plus.busy.collectAsState()
     val error by app.plus.errorMessage.collectAsState()
     val status by app.plus.statusMessage.collectAsState()
+    var showWhyPaid by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val palette = Lelvo.colors
 
@@ -217,52 +218,90 @@ private fun PlusPaywallBody(
     }
 
     val benefitRows = remember(contextFeature, isPlus) {
-        if (PlusReleaseFlags.isWave1Launch) {
-            listOf(
-                PaywallBenefitRow(
-                    iconRes = R.drawable.ic_phone,
-                    title = "Free up space",
-                    detail = "Verify backed-up photos and reclaim storage on this phone in one tap",
-                    highlight = !isPlus && contextFeature == PlusFeature.FreeUpSpace,
-                ),
-                PaywallBenefitRow(
-                    iconRes = R.drawable.ic_lock,
-                    title = "Locked Folder",
-                    detail = "Hide sensitive photos behind your screen lock, synced encrypted across devices",
-                    highlight = !isPlus && contextFeature == PlusFeature.LockedFolder,
-                ),
-                PaywallBenefitRow(
-                    iconRes = R.drawable.ic_visibility_off,
-                    title = "App Lock & stealth mode",
-                    detail = "Auto-lock Lelvo when you leave, block screenshots, or hide the entry",
-                    highlight = false,
-                ),
-                PaywallBenefitRow(
-                    iconRes = R.drawable.ic_library_add,
-                    title = "Multiple libraries",
-                    detail = "Keep personal, work or family libraries separate and switch anytime",
-                    highlight = !isPlus && contextFeature == PlusFeature.MultipleLibraries,
-                ),
-            )
-        } else {
-            val defaults = buildList {
-                if (PlusReleaseFlags.MULTI_COPY) add(PlusFeature.MultiCopy)
-                if (PlusReleaseFlags.LOCKED_FOLDER) add(PlusFeature.LockedFolder)
-                if (PlusReleaseFlags.SMART_SEARCH) add(PlusFeature.SmartSearch)
-                if (PlusReleaseFlags.SMART_CLEANUP) add(PlusFeature.SmartCleanup)
-            }.ifEmpty { listOf(PlusFeature.LockedFolder) }
-            val ordered = if (contextFeature == null) defaults
-            else if (contextFeature in defaults) listOf(contextFeature) + defaults.filterNot { it == contextFeature }
-            else listOf(contextFeature) + defaults.take(3)
-            ordered.map { feature ->
-                PaywallBenefitRow(
-                    iconRes = featureIconRes(feature),
-                    title = feature.benefitTitle,
-                    detail = feature.benefitDetail,
-                    highlight = !isPlus && contextFeature == feature,
+        val rows = buildList {
+            if (PlusReleaseFlags.MULTI_COPY) {
+                add(
+                    PaywallBenefitRow(
+                        iconRes = R.drawable.ic_cloud_done,
+                        title = "Second cloud copy",
+                        detail = "Back up to two providers, verify every part and repair missing files",
+                        highlight = !isPlus && contextFeature == PlusFeature.MultiCopy,
+                    ),
+                )
+            }
+            if (PlusReleaseFlags.S3_STORAGE || PlusReleaseFlags.WEBDAV_STORAGE) {
+                add(
+                    PaywallBenefitRow(
+                        iconRes = R.drawable.ic_dns,
+                        title = "More clouds & your own server",
+                        detail = "Connect Cloudflare R2, Backblaze B2, AWS S3, MinIO, Nextcloud or WebDAV",
+                        highlight = !isPlus && contextFeature == PlusFeature.S3Storage,
+                    ),
+                )
+            }
+            if (PlusReleaseFlags.FREE_UP_SPACE) {
+                add(
+                    PaywallBenefitRow(
+                        iconRes = R.drawable.ic_phone,
+                        title = "Free up space",
+                        detail = "Verify backed-up photos and reclaim storage on this phone in one tap",
+                        highlight = !isPlus && contextFeature == PlusFeature.FreeUpSpace,
+                    ),
+                )
+            }
+            if (PlusReleaseFlags.LOCKED_FOLDER) {
+                add(
+                    PaywallBenefitRow(
+                        iconRes = R.drawable.ic_lock,
+                        title = "Locked Folder & App Lock",
+                        detail = "Hide private photos behind your screen lock, synced encrypted across devices",
+                        highlight = !isPlus && contextFeature == PlusFeature.LockedFolder,
+                    ),
+                )
+            }
+            if (PlusReleaseFlags.MULTIPLE_LIBRARIES) {
+                add(
+                    PaywallBenefitRow(
+                        iconRes = R.drawable.ic_library_add,
+                        title = "Multiple libraries",
+                        detail = "Keep personal, work or family libraries separate and switch anytime",
+                        highlight = !isPlus && contextFeature == PlusFeature.MultipleLibraries,
+                    ),
+                )
+            }
+            if (PlusReleaseFlags.SMART_SEARCH) {
+                add(
+                    PaywallBenefitRow(
+                        iconRes = featureIconRes(PlusFeature.SmartSearch),
+                        title = PlusFeature.SmartSearch.benefitTitle,
+                        detail = PlusFeature.SmartSearch.benefitDetail,
+                        highlight = !isPlus && contextFeature == PlusFeature.SmartSearch,
+                    ),
+                )
+            }
+            if (PlusReleaseFlags.SMART_CLEANUP) {
+                add(
+                    PaywallBenefitRow(
+                        iconRes = featureIconRes(PlusFeature.SmartCleanup),
+                        title = PlusFeature.SmartCleanup.benefitTitle,
+                        detail = PlusFeature.SmartCleanup.benefitDetail,
+                        highlight = !isPlus && contextFeature == PlusFeature.SmartCleanup,
+                    ),
+                )
+            }
+            if (PlusReleaseFlags.PEOPLE) {
+                add(
+                    PaywallBenefitRow(
+                        iconRes = featureIconRes(PlusFeature.People),
+                        title = PlusFeature.People.benefitTitle,
+                        detail = PlusFeature.People.benefitDetail,
+                        highlight = !isPlus && contextFeature == PlusFeature.People,
+                    ),
                 )
             }
         }
+        val ctxIdx = rows.indexOfFirst { it.highlight }
+        if (ctxIdx > 0) listOf(rows[ctxIdx]) + rows.filterIndexed { i, _ -> i != ctxIdx } else rows
     }
 
     Column(
@@ -327,16 +366,20 @@ private fun PlusPaywallBody(
             )
             Text(
                 when {
-                    isPlus && PlusReleaseFlags.isWave1Launch -> "Free Up Space, Locked Folder, App Lock and Multiple Libraries are active on this phone."
-                    isPlus -> "All Plus tools are active on this phone."
-                    PlusReleaseFlags.isWave1Launch -> contextFeature?.subtitle ?: "Backup, restore and encryption are always free. Plus adds Free Up Space, Locked Folder, App Lock and Multiple Libraries."
+                    isPlus -> "Second Copy, Custom Storage, Free Up Space, Locked Folder, and Multiple Libraries are active on this phone."
                     contextFeature != null -> contextFeature.subtitle
-                    else -> "Backup, restore and encryption are always free. Plus adds extra copies, privacy tools and smarter search."
+                    else -> "Backup, restore and encryption are always free. Plus adds Second Copy, extra clouds & servers, Free Up Space, and Locked Folder."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
+            TextButton(onClick = { showWhyPaid = true }) {
+                Text("Why Lelvo Plus is paid", color = palette.accent, fontWeight = FontWeight.Medium)
+            }
+        }
+        if (showWhyPaid) {
+            WhyPlusIsPaidDialog(onDismiss = { showWhyPaid = false })
         }
 
         if (isPlus) {
@@ -843,4 +886,31 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+@Composable
+private fun WhyPlusIsPaidDialog(onDismiss: () -> Unit) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Why Lelvo Plus is paid", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "Core backup stays free: backing up your library to Telegram or Google Drive with full end-to-end encryption, fast playback, and full restore is free. No ads, no tracking, and no Lelvo servers.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    "Features like Second Copy, bringing your own cloud or server (S3, WebDAV), Locked Folder, and privacy-first on-device AI/ML tools take continuous engineering and testing across iOS, macOS, and Android.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    "Because Lelvo never runs ads or sells data, Plus subscriptions fund long-term maintenance, bug fixes, and support so your photo backup stays dependable for years.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done") }
+        },
+    )
 }

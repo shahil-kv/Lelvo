@@ -9,6 +9,8 @@ package app.lelvo.core.onboarding
 enum class StorageKind {
     Telegram,
     OwnCloud,
+    S3,
+    WebDAV,
     LelvoCloud,
 }
 
@@ -176,6 +178,16 @@ data class OnboardingCopy(
                 name = "Your own cloud",
                 detail = "Not affiliated with or endorsed by Google or any other cloud provider.",
             )
+            StorageKind.S3 -> IndependenceProvider(
+                kind = kind,
+                name = "Cloud Storage (S3)",
+                detail = "Connect your own Cloudflare R2, Backblaze B2, Amazon S3, Wasabi, or MinIO bucket.",
+            )
+            StorageKind.WebDAV -> IndependenceProvider(
+                kind = kind,
+                name = "Personal Server (WebDAV)",
+                detail = "Connect your own Nextcloud, Synology NAS, Hetzner Storage Box, or WebDAV server.",
+            )
             StorageKind.LelvoCloud -> IndependenceProvider(
                 kind = kind,
                 name = "Lelvo Cloud",
@@ -208,6 +220,8 @@ data class OnboardingCopy(
             when (kind) {
                 StorageKind.Telegram -> "an account you already have"
                 StorageKind.OwnCloud -> "your own cloud"
+                StorageKind.S3 -> "your own S3 bucket"
+                StorageKind.WebDAV -> "your own server or NAS"
                 StorageKind.LelvoCloud -> "Lelvo Cloud"
             }
         }
@@ -402,8 +416,22 @@ data class OnboardingCopy(
                 kind = kind,
                 title = "Your own cloud",
                 detail = "Uses the storage plan you have there.",
-                badge = "Plus",
+                badge = "Your storage",
                 chooserTitle = "Google Drive",
+            )
+            StorageKind.S3 -> StorageCardCopy(
+                kind = kind,
+                title = "Cloud Storage (S3)",
+                detail = "Cloudflare R2, Backblaze B2, Amazon S3, Wasabi, or MinIO.",
+                badge = "Plus",
+                chooserTitle = "Cloud Storage (S3)",
+            )
+            StorageKind.WebDAV -> StorageCardCopy(
+                kind = kind,
+                title = "Personal Server (WebDAV)",
+                detail = "Nextcloud, Synology NAS, Hetzner Storage Box, or custom server.",
+                badge = "Plus",
+                chooserTitle = "Personal Server",
             )
             StorageKind.LelvoCloud -> StorageCardCopy(
                 kind = kind,

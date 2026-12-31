@@ -51,6 +51,7 @@ data class DriveFileMeta(
     val sha256Checksum: String?,
     val description: String?,
     val createdTime: Instant?,
+    val modifiedTime: Instant? = null,
     val trashed: Boolean = false,
     val appProperties: Map<String, String> = emptyMap(),
     val parents: List<String> = emptyList(),
@@ -1116,6 +1117,7 @@ class DriveHttp(
         val sha256 = (obj["sha256Checksum"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.lowercase()
         val description = (obj["description"] as? JsonPrimitive)?.contentOrNull
         val created = (obj["createdTime"] as? JsonPrimitive)?.contentOrNull?.let(DriveFormat::date)
+        val modified = (obj["modifiedTime"] as? JsonPrimitive)?.contentOrNull?.let(DriveFormat::date)
         val trashed = (obj["trashed"] as? JsonPrimitive)?.booleanOrNull ?: false
         val appProps = (obj["appProperties"] as? JsonObject)?.entries
             ?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }
@@ -1131,6 +1133,7 @@ class DriveHttp(
             sha256Checksum = sha256,
             description = description,
             createdTime = created,
+            modifiedTime = modified,
             trashed = trashed,
             appProperties = appProps,
             parents = parents,
@@ -1190,7 +1193,7 @@ class DriveHttp(
         private const val JSON_CONTENT_TYPE: String = "application/json; charset=UTF-8"
         private const val OCTET_STREAM: String = "application/octet-stream"
         private const val FILE_FIELDS: String =
-            "id,name,size,sha256Checksum,description,createdTime,trashed,appProperties,parents"
+            "id,name,size,sha256Checksum,description,createdTime,modifiedTime,trashed,appProperties,parents"
         private const val LIST_FIELDS: String = "nextPageToken,files($FILE_FIELDS)"
     }
 }

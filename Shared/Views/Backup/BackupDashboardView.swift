@@ -368,7 +368,7 @@ struct BackupDashboardView: View {
                                 .foregroundStyle(.white)
                                 .frame(maxWidth: .infinity)
                                 .frame(minHeight: 48)
-                                .background(DS.ColorToken.brand, in: Capsule())
+                                .background(DS.ColorToken.brandFill, in: Capsule())
                             }
                             .listRowSeparator(.hidden)
                         case .deviceStorageFull, .storageFull:
@@ -606,38 +606,31 @@ struct BackupDashboardView: View {
                 Section("Tools") {
                     NavigationLink { FreeUpSpaceView() } label: {
                         HStack(spacing: DS.Spacing.xs) {
-                            ToolLabel("Free up space", "Remove backed-up photos from this \(Device.name)", symbol: "internaldrive", tint: DS.ColorToken.brand)
+                            ToolLabel("Free up space", "Remove backed-up photos from this \(Device.name)", symbol: "internaldrive", tint: .secondary)
                             if PlusStore.offered && PlusReleaseFlags.freeUpSpace && !plus.isPlus { PlusBadge() }
                         }
                     }
                     if PlusStore.offered && PlusReleaseFlags.smartCleanup {
                         NavigationLink { DuplicatesView() } label: {
                             HStack(spacing: DS.Spacing.xs) {
-                                ToolLabel("Smart Cleanup", "Similar shots, screenshots, large videos and more", symbol: "wand.and.stars", tint: DS.ColorToken.brand)
+                                ToolLabel("Smart Cleanup", "Similar shots, screenshots, large videos and more", symbol: "wand.and.stars", tint: .secondary)
                                 if !plus.isPlus { PlusBadge() }
                             }
                         }
                     }
                     NavigationLink { SaveAllToPhotosView() } label: {
-                        ToolLabel("Save all to Photos", "Download \(StorageWords.current.yourLibrary) here", symbol: "square.and.arrow.down.on.square", tint: .teal)
+                        ToolLabel("Save all to Photos", "Download \(StorageWords.current.yourLibrary) here", symbol: "square.and.arrow.down.on.square", tint: .secondary)
                     }
                     NavigationLink { ImportSourcesView() } label: {
-                        ToolLabel("Import", "From a folder, drive or Google Photos", symbol: "photo.stack", tint: DS.ColorToken.attention)
+                        ToolLabel("Import", "From a folder, drive or Google Photos", symbol: "photo.stack", tint: .secondary)
                     }
                     #if os(iOS)
-                    NavigationLink { AutomaticBackupExplainerView() } label: {
-                        ToolLabel("Automatic backup", "Back up without opening Lelvo", symbol: "bolt.fill", tint: DS.ColorToken.verified)
+                    if !autoBackup {
+                        NavigationLink { AutomaticBackupExplainerView() } label: {
+                            ToolLabel("Automatic backup", "Back up without opening Lelvo", symbol: "bolt.fill", tint: .secondary)
+                        }
                     }
                     #endif
-                    Button {
-                        Task {
-                            await LibraryRescan.run()
-                            stats.refresh()
-                        }
-                    } label: {
-                        ToolLabel("Re-scan \(StorageWords.current.theLibrary)", "Rebuild this list from \(StorageWords.current.yourLibrary)", symbol: "arrow.triangle.2.circlepath", tint: .gray)
-                    }
-                    .foregroundStyle(.primary)
                 }
             }
             .navigationTitle("Backup")

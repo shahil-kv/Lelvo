@@ -26,7 +26,8 @@ enum class ShareHostKind(val code: String) {
         fun fromCode(code: String): ShareHostKind? = entries.firstOrNull { it.code == code }
         fun fromStorageKind(kind: StorageKind): ShareHostKind? = when (kind) {
             StorageKind.OwnCloud -> Drive
-            StorageKind.Telegram, StorageKind.LelvoCloud -> null
+            StorageKind.S3 -> S3
+            StorageKind.Telegram, StorageKind.WebDAV, StorageKind.LelvoCloud -> null
         }
     }
 }

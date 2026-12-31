@@ -1,11 +1,5 @@
 package app.lelvo.android.settings
 
-import android.app.KeyguardManager
-import android.content.Context
-import android.hardware.biometrics.BiometricManager
-import android.hardware.biometrics.BiometricPrompt
-import android.os.Build
-import android.os.CancellationSignal
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
@@ -16,8 +10,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.platform.LocalContext
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlin.coroutines.resume
 import app.lelvo.android.R
 import app.lelvo.android.ui.theme.Lelvo
 import app.lelvo.android.ui.theme.LelvoSectionCard
@@ -25,6 +17,7 @@ import app.lelvo.android.ui.theme.LelvoSpacing
 import app.lelvo.android.ui.theme.LelvoStatusPill
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import app.lelvo.android.LelvoApp
 import app.lelvo.android.library.LibrarySetup
 import app.lelvo.android.library.RecoveryKeyScreen
+import app.lelvo.android.library.confirmDeviceLock
 import app.lelvo.android.shell.Messages
 import app.lelvo.core.crypto.Passphrase
 import app.lelvo.core.crypto.RecoveryKey
@@ -70,9 +64,12 @@ internal fun EncryptionScreen(app: LelvoApp, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var needsUpgrade by remember { mutableStateOf(library.needsHeaderUpgrade) }
     var hasSavedKey by remember { mutableStateOf(library.hasSavedRecoveryKey) }
+    var cloudBackupSupported by remember { mutableStateOf(library.isCloudKeyBackupKnownAvailable) }
     var change by rememberSaveable { mutableStateOf<Change?>(null) }
     var confirmRemoveSaved by rememberSaveable { mutableStateOf(false) }
     var showDrill by rememberSaveable { mutableStateOf(false) }
+    var showLinkedDevices by rememberSaveable { mutableStateOf(false) }
+    val linkedDevices by app.linkedDevices.devices.collectAsState()
     // Keep the recovery key in memory only (never rememberSaveable / savedInstanceState Bundle).
     var shownKeyText by remember { mutableStateOf<String?>(null) }
     var shownKeyAlreadySaved by remember { mutableStateOf(false) }
@@ -91,14 +88,20 @@ internal fun EncryptionScreen(app: LelvoApp, onBack: () -> Unit) {
     // What storage has now, not a copy saved earlier: decides between "Add" and "New recovery key".
     LaunchedEffect(Unit) {
         if (runCatching { library.refreshHeader() }.isSuccess) needsUpgrade = library.needsHeaderUpgrade
-        hasSavedKey = library.hasSavedRecoveryKey
+        cloudBackupSupported = library.isCloudKeyBackupAvailable()
+        hasSavedKey = library.refreshSavedRecoveryKeyForCurrent()
     }
 
+    if (showLinkedDevices) {
+        LinkedDevicesScreen(app) { showLinkedDevices = false }
+        return
+    }
     shownKeyText?.let(RecoveryKey::parse)?.let { key ->
         RecoveryKeyScreen(
             key = key,
             initiallySaved = shownKeyAlreadySaved,
-            onSaveOnDevice = if (shownKeyAlreadySaved) null else ({ library.saveRecoveryKey(key) }),
+            cloudBackupSupported = cloudBackupSupported,
+            onSaveOnDevice = if (shownKeyAlreadySaved) null else ({ library.saveRecoveryKeyWithCloud(key) }),
         ) {
             shownKeyText = null
             shownKeyAlreadySaved = false
@@ -134,17 +137,32 @@ internal fun EncryptionScreen(app: LelvoApp, onBack: () -> Unit) {
         SettingRow("Change passphrase", if (needsUpgrade) "Your library also gets a recovery key" else "Your recovery key keeps working", icon = R.drawable.ic_lock) {
             change = Change.Passphrase
         }
+        if (!needsUpgrade) {
+            val count = maxOf(1, linkedDevices.size)
+            SettingRow(
+                "Linked devices",
+                "$count ${if (count == 1) "device" else "devices"} · Link with QR",
+                icon = R.drawable.ic_devices,
+            ) {
+                showLinkedDevices = true
+            }
+        }
         if (PlusStore.OFFERED && PlusReleaseFlags.RECOVERY_KEY_DRILL) {
             SettingRow("Test recovery key or passphrase", "Prove your key unlocks this library locally", icon = R.drawable.ic_verified) {
                 showDrill = true
             }
         }
         if (!needsUpgrade && hasSavedKey) {
-            SettingRow("View recovery key", "Saved on this phone · locked behind your screen lock", icon = R.drawable.ic_key) {
+            val savedSubtitle = if (cloudBackupSupported) {
+                "Saved in Google Backup · locked behind your screen lock"
+            } else {
+                "Saved on this phone · locked behind your screen lock"
+            }
+            SettingRow("View recovery key", savedSubtitle, icon = R.drawable.ic_key) {
                 scope.launch {
-                    val ok = confirmRecoveryView(context)
+                    val ok = confirmDeviceLock(context, "View recovery key", "Confirm it's you")
                     if (!ok) return@launch
-                    val saved = library.savedRecoveryKey()
+                    val saved = library.loadSavedRecoveryKey()
                     if (saved != null) {
                         shownKeyAlreadySaved = true
                         shownKeyText = saved.text
@@ -220,10 +238,12 @@ internal fun EncryptionScreen(app: LelvoApp, onBack: () -> Unit) {
             text = { Text("Your recovery key still works, but you'll need your own copy if you forget your passphrase.") },
             confirmButton = {
                 TextButton(onClick = {
-                    library.deleteSavedRecoveryKey()
-                    hasSavedKey = false
                     confirmRemoveSaved = false
-                    Messages.show(Messages.Style.Success, "Removed saved recovery key")
+                    scope.launch {
+                        library.deleteSavedRecoveryKeyWithCloud()
+                        hasSavedKey = false
+                        Messages.show(Messages.Style.Success, "Removed saved recovery key")
+                    }
                 }) { Text("Remove") }
             },
             dismissButton = { TextButton(onClick = { confirmRemoveSaved = false }) { Text("Cancel") } },
@@ -341,30 +361,4 @@ private fun SecretDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !working) { Text("Cancel") } },
     )
-}
-
-/** Confirms screen lock (fingerprint, face or PIN) before showing the saved recovery key. Fails closed if no lock is set. */
-private suspend fun confirmRecoveryView(context: Context): Boolean {
-    val keyguard = context.getSystemService(KeyguardManager::class.java)
-    if (keyguard?.isDeviceSecure != true) return false
-    return suspendCancellableCoroutine { cont ->
-        val builder = BiometricPrompt.Builder(context)
-            .setTitle("View recovery key")
-            .setSubtitle("Confirm it's you")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
-        } else {
-            @Suppress("DEPRECATION") builder.setDeviceCredentialAllowed(true)
-        }
-        val signal = CancellationSignal()
-        cont.invokeOnCancellation { signal.cancel() }
-        builder.build().authenticate(signal, context.mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
-                if (cont.isActive) cont.resume(true)
-            }
-            override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
-                if (cont.isActive) cont.resume(false)
-            }
-        })
-    }
 }

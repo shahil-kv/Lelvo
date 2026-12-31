@@ -37,6 +37,9 @@ final class AppEnvironment: @unchecked Sendable {
             case .s3:
                 guard let s3 = s3Provider() else { return nil }
                 made = s3
+            case .webdav:
+                guard let webdav = webdavProvider() else { return nil }
+                made = webdav
             }
             currentStorage = (location, made)
             return made
@@ -93,6 +96,13 @@ final class AppEnvironment: @unchecked Sendable {
     func s3Provider() -> S3Provider? {
         guard let (config, credentials) = S3ConnectionService.loadSavedConfigAndCredentials() else { return nil }
         return S3Provider(config: config, credentials: credentials, transport: BackgroundS3Transport())
+    }
+
+    /// A ready-to-use WebDAV `StorageProvider` (Nextcloud, Synology NAS, Hetzner Storage Box, custom server)
+    /// using `BackgroundDriveTransport` so iOS uploads hand off to `nsurlsessiond`.
+    func webdavProvider() -> WebDAVProvider? {
+        guard let (config, credentials) = WebDAVConnectionService.loadSavedConfigAndCredentials() else { return nil }
+        return WebDAVProvider(config: config, credentials: credentials, transport: BackgroundDriveTransport())
     }
 
     private func makeDriveProvider(folderId: String) -> DriveProvider? {
@@ -305,11 +315,13 @@ final class AppEnvironment: @unchecked Sendable {
         lap("backup stopped, current index saved")
         await TrashSync.shared.sendBeforeLeaving()
         await MetaSync.shared.sendBeforeLeaving()
+        await LinkedDevicesService.shared.removeCurrentDeviceBeforeLeaving()
         TrashSync.shared.resetState()
         let previousChat = library.chatId
         if let previousChat { LibrarySnapshots.saveChoices(chatId: previousChat, store: store) }
         reader.forgetCaches()
         dropStorageCache()
+        clearCachesForLibrarySwitch()
         if let verified {
             library.use(verified)
         } else {
@@ -333,6 +345,8 @@ final class AppEnvironment: @unchecked Sendable {
             await MainActor.run {
                 LockedFolderStore.shared.reloadForLibrary()
                 MultiCopyService.shared.reloadForCurrentLibrary()
+                LinkedDevicesService.shared.reloadForCurrentLibrary()
+                SecondCopyActivity.shared.reset()
                 BackupActivity.shared.lastSummary = nil
                 BackupActivity.shared.message = nil
                 TrashSync.shared.startForegroundPolling()
@@ -370,6 +384,9 @@ final class AppEnvironment: @unchecked Sendable {
         if case .s3? = library.location {
             throw LibraryError.noLibrary
         }
+        if case .webdav? = library.location {
+            throw LibraryError.noLibrary
+        }
         engine.stopForLibrarySwitch()
         for _ in 0..<40 where engine.isRunning { try? await Task.sleep(nanoseconds: 250_000_000) }
         // Preserve the outgoing Telegram library's index snapshot so switching back later is instant.
@@ -378,6 +395,7 @@ final class AppEnvironment: @unchecked Sendable {
         }
         await TrashSync.shared.sendBeforeLeaving()
         await MetaSync.shared.sendBeforeLeaving()
+        await LinkedDevicesService.shared.removeCurrentDeviceBeforeLeaving()
         TrashSync.shared.resetState()
         if let current = library.location?.key { LibrarySnapshots.saveChoices(libraryKey: current, store: store) }
         // Made first: if that fails, the current library and its index stay exactly as they were.
@@ -414,10 +432,12 @@ final class AppEnvironment: @unchecked Sendable {
         for _ in 0..<40 where engine.isRunning { try? await Task.sleep(nanoseconds: 250_000_000) }
         await TrashSync.shared.sendBeforeLeaving()
         await MetaSync.shared.sendBeforeLeaving()
+        await LinkedDevicesService.shared.removeCurrentDeviceBeforeLeaving()
         TrashSync.shared.resetState()
         if let current = library.location?.key { LibrarySnapshots.saveChoices(libraryKey: current, store: store) }
         reader.forgetCaches()
         dropStorageCache()
+        clearCachesForLibrarySwitch()
         library.use(verified)
         try store.deleteAll()
         let restoredWaiting = LibrarySnapshots.restoreChoices(libraryKey: verified.location.key, store: store)
@@ -445,10 +465,12 @@ final class AppEnvironment: @unchecked Sendable {
         for _ in 0..<40 where engine.isRunning { try? await Task.sleep(nanoseconds: 250_000_000) }
         await TrashSync.shared.sendBeforeLeaving()
         await MetaSync.shared.sendBeforeLeaving()
+        await LinkedDevicesService.shared.removeCurrentDeviceBeforeLeaving()
         TrashSync.shared.resetState()
         if let current = library.location?.key { LibrarySnapshots.saveChoices(libraryKey: current, store: store) }
         reader.forgetCaches()
         dropStorageCache()
+        clearCachesForLibrarySwitch()
         library.use(verified)
         try store.deleteAll()
         let restoredWaiting = LibrarySnapshots.restoreChoices(libraryKey: verified.location.key, store: store)
@@ -467,6 +489,17 @@ final class AppEnvironment: @unchecked Sendable {
             let linked = engine.relinkRestoredItems()
             if linked > 0 { appLog("Linked \(linked) restored items to this \(Device.name)") }
         }
+    }
+
+    /// Clears all in-memory and on-disk decrypted media caches and in-flight handoff/upload sessions when switching
+    /// libraries so nothing from the previous library can linger or appear in the new one.
+    private func clearCachesForLibrarySwitch() {
+        ThumbnailPipeline.shared.clearMemory()
+        ThumbHashImages.shared.clearMemory()
+        thumbnailCache.clear()
+        originalsCache.clear()
+        driveSessions.clearAll()
+        LocalMirrorHandoff.clearAll(in: stagingDirectory)
     }
 
     /// Wipes local state (sign out / reset). The cloud library is not touched.
@@ -492,9 +525,11 @@ final class AppEnvironment: @unchecked Sendable {
         await MainActor.run { ShareLinkService.shared.reset() }
         await MainActor.run { SharedAlbumService.shared.reset() }
         await MainActor.run { S3ConnectionService.shared.clear() }
+        await MainActor.run { WebDAVConnectionService.shared.clear() }
         await MainActor.run { PeopleStore.shared.reset() }
         await TrashSync.shared.sendBeforeLeaving()
         await MetaSync.shared.sendBeforeLeaving()
+        await LinkedDevicesService.shared.removeCurrentDeviceBeforeLeaving()
         TrashSync.shared.resetState()
         dropStorageCache()
         if keepingChoices, let current = library.location?.key { LibrarySnapshots.saveChoices(libraryKey: current, store: store) }

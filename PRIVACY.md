@@ -1,8 +1,8 @@
 # Privacy policy
 
-Effective 28 December 2026. Applies to the Lelvo apps for iPhone, iPad, Mac and Android, and to lelvo.app.
+Effective 30 December 2026. Applies to the Lelvo apps for iPhone, iPad, Mac and Android, and to lelvo.app.
 
-**In one sentence:** Lelvo sends your photos directly from your device to your own storage provider (Telegram, Google Drive, or your own S3 bucket) and nowhere else; the people who make it never receive your photos, keys, or account data.
+**In one sentence:** Lelvo sends your photos directly from your device to your own storage provider (Telegram, Google Drive, Dropbox, Microsoft OneDrive, your own S3-compatible bucket, or your own WebDAV server/NAS) and nowhere else; the people who make it never receive your photos, keys, or account data.
 
 ## Who we are
 
@@ -17,8 +17,9 @@ crash-reporting SDKs, and it never sells or shares your data. We cannot see who 
 storage accounts, or your library.
 
 **Why the store labels list data:** the App Store privacy label and Google Play's Data safety section count anything
-an app's built-in code sends to another company. Lelvo uses Telegram's client library (TDLib), Google Sign-In/Drive
-APIs, and StoreKit/Google Play Billing so you can connect your own storage and optionally subscribe to Lelvo Plus.
+an app's built-in code sends to another company. Lelvo uses Telegram's client library (TDLib), OAuth/API connections
+to storage providers you choose (Google Drive, Dropbox, Microsoft OneDrive, S3-compatible storage, or WebDAV), and
+StoreKit/Google Play Billing so you can connect your own storage and optionally subscribe to Lelvo Plus.
 Those items are used only to run the features you turn on, never to track you or for ads, and we never receive them.
 
 ## What each provider can and cannot see
@@ -40,10 +41,31 @@ service Lelvo can talk to:
   Folder membership, or encryption key. Google **can see** your Google account, your IP address, the `Lelvo` folder,
   encrypted object sizes, upload and modification timestamps, and the number of objects stored.
   [Google's privacy policy](https://policies.google.com/privacy) applies.
+- **Your own Dropbox account (`Apps/Lelvo` folder):** Lelvo requests Dropbox's restricted App Folder scope, so it can
+  access **only** its own private `Apps/Lelvo` folder—never the rest of your Dropbox. Dropbox **cannot see** your photo
+  or video contents, original filenames, dates, locations, albums, favorites, Locked Folder membership, or encryption
+  key. Dropbox **can see** your Dropbox account, your IP address, the `Apps/Lelvo` folder, encrypted file sizes, upload
+  and modification timestamps, and the number of files stored. [Dropbox's privacy policy](https://www.dropbox.com/privacy)
+  applies.
+- **Your own Microsoft OneDrive account (`Apps/Lelvo` folder):** Lelvo requests OneDrive's restricted App Folder scope
+  (`Files.ReadWrite.AppFolder`), so it can access **only** its own private `Apps/Lelvo` folder—never the rest of your
+  OneDrive or Microsoft 365 files. Microsoft **cannot see** your photo or video contents, original filenames, dates,
+  locations, albums, favorites, Locked Folder membership, or encryption key. Microsoft **can see** your Microsoft
+  account, your IP address, the `Apps/Lelvo` folder, encrypted file sizes, upload and modification timestamps, and the
+  number of files stored. [Microsoft's privacy statement](https://privacy.microsoft.com/privacystatement) applies.
 - **Your own S3-compatible bucket (Cloudflare R2, Backblaze B2, AWS S3, Wasabi, MinIO):** Your S3 provider **cannot
   see** your photo or video contents, encrypted metadata headers, filenames, dates, locations, or encryption key. Your
   S3 provider **can see** your bucket name, opaque object keys, approximate encrypted object sizes, request timestamps,
   and your IP address. Your chosen storage provider's privacy policy applies.
+- **Your own WebDAV server or NAS (Nextcloud, Synology, QNAP, Hetzner Storage Box, or custom WebDAV):** Your server or
+  hosting provider **cannot see** your photo or video contents, encrypted metadata headers, filenames, dates, locations,
+  or encryption key. Your server **can see** the WebDAV path, your server username, opaque object names, approximate
+  encrypted file sizes, request timestamps, and your IP address. Your chosen host's privacy policy (or your own server
+  setup) applies.
+- **Second Copy (Multi-Copy):** If you enable Second Copy across two independent providers, Lelvo encrypts files on
+  your device and uploads directly from your device to both providers. Neither provider receives credentials for the
+  other, and each provider sees only the metadata listed above for its own copies. Temporary local handoff files used
+  to avoid re-downloading from your primary provider stay on your device and are cleared automatically.
 - **Encrypted Share Links (`lelvo.app/s/...#<key>`):** When you create an encrypted share link (hosted in your own
   Google Drive), the decryption key stays in the URL `#fragment`, which web browsers never send over HTTP to any
   server. The `lelvo.app` Cloudflare Worker **cannot see** the decryption key, the photo or video contents, filenames,
@@ -96,38 +118,45 @@ shared or sold. To be removed, email [support@lelvo.app](mailto:support@lelvo.ap
 
 ## What stays on your device
 
-- Your Telegram session (in an encrypted database), Google Drive refresh token (if connected), S3 access keys (if
-  connected), and library encryption key—stored in the Apple Keychain or Android Keystore, readable only by Lelvo on
-  this device.
+- Your Telegram session (in an encrypted database), OAuth refresh tokens (Google Drive, Dropbox, or OneDrive, if
+  connected), S3 access keys or WebDAV credentials (if connected), and library encryption key—stored in the Apple
+  Keychain or Android Keystore, readable only by Lelvo on this device. If you choose to save your library passphrase
+  using Apple Passwords / iCloud Keychain AutoFill, Apple stores that entry in your own Passwords vault under
+  [Apple's privacy policy](https://www.apple.com/legal/privacy/).
 - A local SQLite index of your library (names, dates, sizes, places, cloud file IDs) plus local caches for thumbnails,
-  viewed items, offline travel favorites, search labels, People & Pets groups, and active share-link records. These are
-  excluded from device cloud backups because your library can be rebuilt from your storage provider.
+  viewed items, temporary Second Copy handoff files, offline travel favorites, search labels, People & Pets groups, and
+  active share-link records. These are excluded from device cloud backups because your library can be rebuilt from your
+  storage provider.
 - A diagnostic log that never leaves your device unless you choose to share it. Phone numbers, API secrets, keys,
-  channel IDs, and file IDs are redacted from it.
+  passwords, channel IDs, and file IDs are redacted from it.
 
-**Settings → Sign out and reset** deletes all local data, caches, S3 keys, share-link records, and People & Pets data
-from the device, and so does uninstalling the app. It never deletes your library from Telegram, Google Drive, or S3.
+**Settings → Sign out and reset** deletes all local data, caches, provider tokens and keys, share-link records, and
+People & Pets data from the device, and so does uninstalling the app. It never deletes your libraries from Telegram,
+Google Drive, Dropbox, OneDrive, S3, or WebDAV.
 
 ## Keeping and deleting your data
 
 - **On your device:** data stays until you use **Settings → Sign out and reset** or delete the app.
-- **In your storage provider:** your library stays in your own Telegram, Google Drive, or S3 account until you delete
-  it. You can delete your library from **Settings → Delete library** in Lelvo (on Telegram this deletes the private
-  channel; on Google Drive this moves the `Lelvo` folder to Drive's Trash for 30 days; on S3 this deletes the library
-  objects under your prefix), or manage it directly in your provider's dashboard.
+- **In your storage provider:** your library stays in your own storage account until you delete it. You can delete your
+  library from **Settings → Delete library** in Lelvo (on Telegram this deletes the private channel; on Google Drive
+  this moves the `Lelvo` folder to Drive's Trash for 30 days; on Dropbox, OneDrive, S3, and WebDAV this deletes the
+  library files under your app folder or prefix), or manage it directly in your provider's dashboard.
 - **Revoking access:** signing out removes this device's credentials without signing out other devices. You can revoke
   Lelvo completely anytime in Telegram (**Settings → Devices**), your Google Account (**Security → Third-party apps &
-  services**), or by rotating/deleting your S3 access key. Turning off Photos access in device settings stops new
+  services**), Dropbox (**Settings → Connected apps**), your Microsoft Account (**Privacy → Apps and services**), or by
+  rotating/deleting your S3 access key or WebDAV password. Turning off Photos access in device settings stops new
   backups.
 
 ## Permissions
 
 - **Photos:** to read photos you choose to back up and save restored originals back. Limited access—or no Photos
   access—still lets you browse your cloud library.
-- **Biometrics / device passcode (optional):** used locally by iOS, macOS, or Android to unlock Locked Folder or App
-  Lock. Lelvo never sees your biometric data or device passcode.
-- **Network:** to connect directly to your chosen storage provider (Telegram, Google Drive, or S3), map tiles, and
-  optional model downloads.
+- **Biometrics / device passcode (optional):** used locally by iOS, macOS, or Android to unlock Locked Folder, App
+  Lock, saved recovery keys, or confirm library deletion. Lelvo never sees your biometric data or device passcode.
+- **Network:** to connect directly to your chosen storage providers (Telegram, Google Drive, Dropbox, OneDrive, S3, or
+  WebDAV), map tiles, and optional model downloads.
+- **Local Network (optional, iOS/macOS):** used only if you connect a self-hosted S3 (such as MinIO) or WebDAV server
+  or NAS on your home or local network.
 - **Notifications (optional):** generated locally on your device to show backup progress or completion counts.
 - **Android location in photos (`ACCESS_MEDIA_LOCATION`):** used locally to read GPS EXIF from your own photos for
   Places and the Map.

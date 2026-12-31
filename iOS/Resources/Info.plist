@@ -34,12 +34,21 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Lelvo uses the camera to scan your recovery key QR code when linking another device or restoring from a recovery sheet.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Lelvo uses Face ID to unlock your Locked Folder, access your saved recovery key, and confirm before deleting a library.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Lelvo connects to your local server or NAS when you back up to a server on your home network.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Lelvo saves photos you download from your cloud library back into your Photos library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Lelvo backs up your photos and videos to your own Telegram or Google Drive library and shows them in one timeline.</string>
+	<string>Lelvo backs up your photos and videos to your own cloud library and shows them in one timeline.</string>
 	<key>OneDriveClientID</key>
 	<string>$(ONEDRIVE_CLIENT_ID)</string>
 	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>

@@ -20,6 +20,8 @@ enum AppLinks {
     static let community = URL.literal("https://t.me/lelvo_chat")
     /// The Lelvo community on WhatsApp.
     static let whatsappCommunity = URL.literal("https://chat.whatsapp.com/D9CeS2TPXwQ5HZU4QgffXi")
+    /// The Lelvo community on Discord.
+    static let discord = URL.literal("https://discord.gg/dGbG776T6P")
     /// Official Instagram page (tracking params stripped).
     static let instagram = URL.literal("https://www.instagram.com/lelvo.app")
     /// Founder's X profile (tracking params stripped).

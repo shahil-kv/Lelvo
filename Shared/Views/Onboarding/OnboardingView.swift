@@ -53,6 +53,9 @@ final class OnboardingModel: ObservableObject {
     @Published var passphraseConfirm = ""
     /// A new encrypted library's recovery key, shown once on its own step.
     @Published var recoveryKey: RecoveryKey?
+    /// Automatic Apple-encrypted recovery key backup during first setup (default ON where supported).
+    @Published var saveRecoveryToCloud = KeychainStore.isCloudBackupAvailable
+    @Published var recoveryKeySavedToCloud = false
     @Published var acknowledgedRisk = false
     @Published var scanned = 0
     @Published var busy = false
@@ -240,6 +243,9 @@ final class OnboardingModel: ObservableObject {
             case .onedrive:
                 if OneDriveSignIn.isSignedIn { goToLibrary() } else { step = .google }
                 return
+            case .s3, .webdav:
+                goToLibrary()
+                return
             case .telegram, .lelvoCloud:
                 break
             }
@@ -315,6 +321,7 @@ final class OnboardingModel: ObservableObject {
 
     /// Steps with a back button, like every sign-in flow people know.
     var canGoBack: Bool {
+        if step == .library { return leaveSignIn != nil }
         if signInOnly, leaveSignIn == nil, [.credentials, .phone, .google].contains(step) { return false }
         return [.credentials, .phone, .code, .password, .otherDevice, .noAccount, .google, .unlock].contains(step)
     }
@@ -376,6 +383,8 @@ final class OnboardingModel: ObservableObject {
             env.library.forget()
             clearPassphraseDraft()
             goToLibrary()
+        case .library:
+            leaveSignIn?()
         default: break
         }
     }
@@ -450,7 +459,7 @@ final class OnboardingModel: ObservableObject {
                     let found: [LibraryService.ChannelChoice] = try await withDeadline(seconds: 20) {
                         switch kind {
                         case .drive: try await self.env.library.driveChoices()
-                        case .dropbox, .onedrive: try await self.env.library.cloudChoices(for: kind)
+                        case .dropbox, .onedrive, .s3, .webdav: try await self.env.library.cloudChoices(for: kind)
                         default: try await self.env.library.candidateChannels()
                         }
                     }
@@ -510,21 +519,34 @@ final class OnboardingModel: ObservableObject {
                 let made = try await self.env.library.createDriveLibrary(title: name.isEmpty ? LibraryService.titleDefault : String(name.prefix(128)),
                                                                           passphrase: self.passphrase)
                 Haptics.success()
-                if let key = made.1 { self.recoveryKey = key; self.step = .recoveryKey } else { self.step = .photos }
+                if let key = made.1 {
+                    self.recoveryKeySavedToCloud = self.saveRecoveryToCloud && self.env.library.saveCloudRecoveryKey(key)
+                    self.recoveryKey = key
+                    self.step = .recoveryKey
+                } else {
+                    self.step = .photos
+                }
                 return
             }
-            if self.storageKind == .dropbox || self.storageKind == .onedrive {
+            if self.storageKind == .dropbox || self.storageKind == .onedrive || self.storageKind == .s3 || self.storageKind == .webdav {
                 let made = try await self.env.library.createCloudLibrary(kind: self.storageKind,
                                                                          title: name.isEmpty ? LibraryService.titleDefault : String(name.prefix(128)),
                                                                          passphrase: self.passphrase)
                 Haptics.success()
-                if let key = made.1 { self.recoveryKey = key; self.step = .recoveryKey } else { self.step = .photos }
+                if let key = made.1 {
+                    self.recoveryKeySavedToCloud = self.saveRecoveryToCloud && self.env.library.saveCloudRecoveryKey(key)
+                    self.recoveryKey = key
+                    self.step = .recoveryKey
+                } else {
+                    self.step = .photos
+                }
                 return
             }
             let created = try await self.env.library.createLibrary(title: name.isEmpty ? LibraryService.titleDefault : String(name.prefix(128)),
                                                                    passphrase: self.passphrase)
             Haptics.success()
             if let key = created.recoveryKey {
+                self.recoveryKeySavedToCloud = self.saveRecoveryToCloud && self.env.library.saveCloudRecoveryKey(key)
                 self.recoveryKey = key
                 self.step = .recoveryKey
             } else {
@@ -537,8 +559,8 @@ final class OnboardingModel: ObservableObject {
         clearPassphraseDraft()
         run {
             if let drive = channel.drive {
-                // Drive libraries are always end-to-end encrypted: the passphrase comes next.
-                _ = try await self.env.library.useExisting(drive: drive)
+                // Drive libraries are always end-to-end encrypted: reuse discovery's verified header for instant open.
+                _ = try await self.env.library.useExisting(drive: drive, cachedHeader: channel.cachedHeader)
                 let env = self.env
                 let key = LibraryLocation.drive(folderId: drive.folderId, libraryId: drive.libraryId).key
                 let waiting = await Task.detached(priority: .userInitiated) { LibrarySnapshots.restoreChoices(libraryKey: key, store: env.store) }.value
@@ -570,6 +592,104 @@ final class OnboardingModel: ObservableObject {
             self.passphrase = ""
             self.step = .scanning
             self.scan()
+        }
+    }
+
+    /// Selects a library and unlocks it immediately with a scanned pairing/recovery QR (one-step pairing from Welcome
+    /// back or auto-switch on Unlock when the user tapped a sibling library in the same account).
+    func chooseAndUnlock(_ channel: LibraryService.ChannelChoice, payload: RecoveryKey.QRPayload) {
+        clearPassphraseDraft()
+        error = nil
+        run {
+            if let drive = channel.drive {
+                _ = try await self.env.library.useExisting(drive: drive, cachedHeader: channel.cachedHeader)
+                let env = self.env
+                let key = LibraryLocation.drive(folderId: drive.folderId, libraryId: drive.libraryId).key
+                let waiting = await Task.detached(priority: .userInitiated) { LibrarySnapshots.restoreChoices(libraryKey: key, store: env.store) }.value
+                if waiting { TrashSync.shared.schedule(); MetaSync.shared.schedule() }
+            } else if let cloud = channel.cloud {
+                _ = try await self.env.library.useExisting(cloud: cloud)
+                let env = self.env
+                let key = cloud.location.key
+                let waiting = await Task.detached(priority: .userInitiated) { LibrarySnapshots.restoreChoices(libraryKey: key, store: env.store) }.value
+                if waiting { TrashSync.shared.schedule(); MetaSync.shared.schedule() }
+            } else {
+                let header = try await self.env.library.useExisting(chatId: channel.id)
+                let env = self.env
+                let waiting = await Task.detached(priority: .userInitiated) { LibrarySnapshots.restoreChoices(chatId: channel.id, store: env.store) }.value
+                if waiting { TrashSync.shared.schedule() }
+                if !header.encrypted {
+                    self.step = .scanning
+                    self.scan()
+                    return
+                }
+            }
+            try await self.env.library.unlock(secret: payload.unlockSecret)
+            if let recoveryKey = payload.recoveryKey, KeychainStore.isCloudBackupAvailable && !self.env.library.hasCloudRecoveryKey {
+                _ = self.env.library.saveCloudRecoveryKey(recoveryKey)
+            }
+            Haptics.success()
+            self.passphrase = ""
+            self.step = .scanning
+            self.scan()
+        }
+    }
+
+    /// Finds the library in `channels` matching a scanned QR payload's `#shortId`, falling back to `fallback` when the
+    /// QR carries no `#shortId`. Returns `nil` if the QR specifies a `#shortId` not present in this account.
+    func matchingLibrary(for payload: RecoveryKey.QRPayload, fallback: LibraryService.ChannelChoice? = nil) -> LibraryService.ChannelChoice? {
+        let libs = channels.filter(\.isLibrary)
+        if let wanted = payload.shortId?.lowercased(), !wanted.isEmpty {
+            return libs.first { $0.shortId.lowercased() == wanted }
+        }
+        return fallback ?? libs.first
+    }
+
+    /// Unlocks with a scanned pairing/recovery QR code and mirrors a recovery key to iCloud Keychain when available.
+    func unlock(payload: RecoveryKey.QRPayload) {
+        error = nil
+        run {
+            try await self.env.library.unlock(secret: payload.unlockSecret)
+            if let recoveryKey = payload.recoveryKey, KeychainStore.isCloudBackupAvailable && !self.env.library.hasCloudRecoveryKey {
+                _ = self.env.library.saveCloudRecoveryKey(recoveryKey)
+            }
+            Haptics.success()
+            self.passphrase = ""
+            self.step = .scanning
+            self.scan()
+        }
+    }
+
+    /// One-tap unlock using the opt-in iCloud Keychain recovery key, behind Face ID / Touch ID.
+    func unlockWithCloudKeychain() {
+        error = nil
+        run {
+            guard BiometricGate.canEvaluate else {
+                throw CloudUnlockError.noPasscode
+            }
+            do {
+                try await BiometricGate.unlock(reason: "Unlock your library with iCloud Keychain")
+            } catch BiometricGate.Failure.cancelled {
+                return
+            }
+            guard let key = self.env.library.cloudRecoveryKey() else {
+                throw CloudUnlockError.missingKey
+            }
+            try await self.env.library.unlock(secret: key.text)
+            Haptics.success()
+            self.passphrase = ""
+            self.step = .scanning
+            self.scan()
+        }
+    }
+
+    private enum CloudUnlockError: LocalizedError {
+        case noPasscode, missingKey
+        var errorDescription: String? {
+            switch self {
+            case .noPasscode: "Set a device passcode or biometric lock in Settings before using your iCloud Keychain recovery key."
+            case .missingKey: "Couldn't read the recovery key from iCloud Keychain. Enter your passphrase or recovery key below."
+            }
         }
     }
 
@@ -653,6 +773,7 @@ struct OnboardingView: View {
     @StateObject private var m: OnboardingModel
     @EnvironmentObject private var app: AppModel
     @State private var showingForgotPassphrase = false
+    @State private var showingQRScanner = false
     /// Opens on storage sign-in instead of the welcome pages ("Turn on backup", or a session that ended).
     var signInOnly = false
     /// Overrides `app.chosenStorage` when a specific provider must sign in (e.g. expired Telegram session).
@@ -706,8 +827,9 @@ struct OnboardingView: View {
                 case .unlock: unlock
                 case .recoveryKey:
                     if let key = m.recoveryKey {
-                        RecoveryKeyView(key: key) {
+                        RecoveryKeyView(key: key, initiallySavedToCloud: m.recoveryKeySavedToCloud, doneTitle: "Continue") {
                             m.recoveryKey = nil
+                            m.recoveryKeySavedToCloud = false
                             m.step = .photos
                         }
                     }
@@ -790,25 +912,87 @@ struct OnboardingView: View {
     private var library: some View { LibraryScreen(m: m) }
 
     private var unlock: some View {
-        OnboardingPage(icon: "lock.shield.fill", title: "Unlock your library",
-                       subtitle: "This library is end-to-end encrypted. Enter its passphrase, or reset it with your recovery key.",
-                       m: m, button: .init(title: "Unlock", enabled: !m.passphrase.isEmpty, busyTitle: "Unlocking your library…") { m.unlock() }) {
+        let hasCloudKey = AppEnvironment.shared.library.hasCloudRecoveryKey
+        let useCloudButton = hasCloudKey && m.passphrase.isEmpty
+        return OnboardingPage(icon: "lock.shield.fill", title: "Unlock your library",
+                       subtitle: hasCloudKey
+                         ? "Your recovery key is saved in iCloud Keychain. Unlock with \(BiometricGate.biometryTitle), or enter your passphrase."
+                         : "This library is end-to-end encrypted. Enter its passphrase, or reset it with your recovery key.",
+                       m: m,
+                       button: .init(
+                           title: useCloudButton ? "Unlock with \(BiometricGate.biometryTitle)" : "Unlock",
+                           enabled: useCloudButton || !m.passphrase.isEmpty,
+                           busyTitle: "Unlocking your library…"
+                       ) {
+                           if useCloudButton { m.unlockWithCloudKeychain() } else { m.unlock() }
+                       },
+                       art: AnyView(LelvoLockMark(height: 48, tint: hasCloudKey ? DS.ColorToken.verified : DS.ColorToken.brand, badgeSymbol: hasCloudKey ? "checkmark" : "lock.fill"))) {
             VStack(alignment: .leading, spacing: 14) {
-                OnboardingField(placeholder: "Passphrase or recovery key", text: $m.passphrase, secure: true, content: .password, autofocus: true) {
+                if hasCloudKey {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.icloud.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DS.ColorToken.verified)
+                        Text("Recovery key saved in iCloud Keychain")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .background(DS.ColorToken.verified.opacity(0.12), in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
+                            .strokeBorder(DS.ColorToken.verified.opacity(0.28), lineWidth: 0.75)
+                    )
+                }
+                OnboardingField(placeholder: hasCloudKey ? "Or enter passphrase" : "Passphrase or recovery key", text: $m.passphrase, secure: true, content: .password, autofocus: !hasCloudKey) {
                     if !m.passphrase.isEmpty { m.unlock() }
                 }
-                Button {
-                    showingForgotPassphrase = true
-                } label: {
-                    Label("Forgot passphrase?", systemImage: "key.horizontal")
-                        .font(.subheadline.weight(.semibold))
+                HStack(spacing: 12) {
+                    Button {
+                        showingQRScanner = true
+                    } label: {
+                        Label("Scan recovery QR", systemImage: "qrcode.viewfinder")
+                            .font(.footnote.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .disabled(m.busy)
+                    Spacer(minLength: 8)
+                    Button {
+                        showingForgotPassphrase = true
+                    } label: {
+                        Label("Forgot passphrase?", systemImage: "key.horizontal")
+                            .font(.footnote.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .disabled(m.busy)
                 }
-                .disabled(m.busy)
             }
         }
         .sheet(isPresented: $showingForgotPassphrase) {
             ResetPassphraseSheet {
                 m.finishPassphraseReset()
+            }
+        }
+        .sheet(isPresented: $showingQRScanner) {
+            let currentShortId = AppEnvironment.shared.library.location?.shortId
+            let libs = m.channels.filter(\.isLibrary)
+            let allowedIds = Set(libs.map(\.shortId) + (currentShortId.map { [$0] } ?? []))
+            ScanRecoveryQRSheet(
+                expectedShortId: currentShortId,
+                allowedShortIds: allowedIds,
+                providerName: StorageWords(kind: m.storageKind).name
+            ) { payload in
+                if !payload.matchesLibrary(shortId: currentShortId),
+                   let sibling = m.matchingLibrary(for: payload) {
+                    ToastCenter.shared.show(.success, "Matched “\(sibling.title)”", detail: "Unlocking with your QR code.")
+                    m.chooseAndUnlock(sibling, payload: payload)
+                } else {
+                    m.unlock(payload: payload)
+                }
             }
         }
     }
@@ -944,6 +1128,9 @@ private struct LibraryScreen: View {
     @State private var renaming: LibraryService.ChannelChoice?
     @State private var renameText = ""
     @State private var editingName = false
+    @State private var showCreateValidation = false
+    @State private var showNewSheetValidation = false
+    @State private var showingWelcomeQR = false
 
     private var libraries: [LibraryService.ChannelChoice] { m.channels.filter(\.isLibrary) }
     private var words: StorageWords { StorageWords(kind: m.storageKind) }
@@ -965,14 +1152,31 @@ private struct LibraryScreen: View {
                                subtitle: libraries.count == 1
                                  ? "We found your library in \(place). Restore it to see everything you've backed up."
                                  : "We found \(libraries.count) libraries in \(place). Choose the one to use on this \(Device.name).",
-                               m: m, button: .init(title: "Restore “\(chosen.title)”", enabled: true, busyTitle: "Opening library…") { m.choose(chosen) }) {
+                               m: m, button: .init(title: "Restore “\(chosen.title)”", enabled: true, busyTitle: "Opening library…") { m.choose(chosen) },
+                               art: AnyView(LelvoLockMark(height: 48))) {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(libraries) { c in
                             LibraryCard(title: c.title, encrypted: c.encrypted, selected: c.id == chosen.id,
+                                        shortId: libraries.count > 1 ? c.shortId : nil,
+                                        createdAt: c.createdAt,
+                                        modifiedAt: c.modifiedAt,
+                                        hasSavedKey: c.hasCloudRecoveryKey,
                                         onRename: { renameText = c.title; renaming = c })
                                 .onTapGesture { Haptics.selection(); selectedId = c.id }
                         }
-                        secondaryLinks(showCreate: true)
+                        secondaryLinks(showCreate: true, showScanQR: libraries.contains(where: \.encrypted))
+                    }
+                }
+                .sheet(isPresented: $showingWelcomeQR) {
+                    ScanRecoveryQRSheet(
+                        allowedShortIds: Set(libraries.map(\.shortId)),
+                        providerName: words.name
+                    ) { payload in
+                        if let matched = m.matchingLibrary(for: payload, fallback: chosen) {
+                            m.chooseAndUnlock(matched, payload: payload)
+                        } else if let scannedId = payload.shortId {
+                            m.error = "No library #\(scannedId) was found in this \(words.name) account. Check that you signed into the same account."
+                        }
                     }
                 }
             } else {
@@ -980,14 +1184,22 @@ private struct LibraryScreen: View {
                 OnboardingPage(icon: "lock.shield.fill", title: "Your library",
                                subtitle: words.createLibraryDescription,
                                m: m, button: .init(title: "Create my library",
-                                                   enabled: m.newPassphraseProblem == nil && !m.newLibraryName.trimmingCharacters(in: .whitespaces).isEmpty,
+                                                   enabled: true,
                                                    busyTitle: "Creating encrypted library…") {
+                                   let valid = m.newPassphraseProblem == nil && !m.newLibraryName.trimmingCharacters(in: .whitespaces).isEmpty
+                                   guard valid else {
+                                       withAnimation(Motion.tap) { showCreateValidation = true }
+                                       Haptics.error()
+                                       return
+                                   }
+                                   showCreateValidation = false
                                    m.createLibrary()
-                               }) {
+                               },
+                               art: AnyView(LelvoLockMark(height: 48))) {
                     VStack(alignment: .leading, spacing: 18) {
                         nameRow
-                        PassphraseSetup(account: m.newLibraryName, passphrase: $m.passphrase, confirm: $m.passphraseConfirm, acknowledged: $m.acknowledgedRisk)
-                        secondaryLinks(showCreate: false)
+                        PassphraseSetup(account: "\(m.newLibraryName) (\(words.name))", passphrase: $m.passphrase, confirm: $m.passphraseConfirm, acknowledged: $m.acknowledgedRisk, showValidation: showCreateValidation, saveToCloud: $m.saveRecoveryToCloud)
+                        secondaryLinks(showCreate: false, emphasizeWrongAccount: true)
                     }
                 }
             }
@@ -998,27 +1210,61 @@ private struct LibraryScreen: View {
             Button("Save") { if let c = renaming { m.renameLibrary(c, to: renameText) }; renaming = nil }
         } message: { Text("Only the name changes. Your photos stay where they are.") }
         .sheet(isPresented: $creating, onDismiss: {
+            showNewSheetValidation = false
             if !m.busy && m.step == .library { m.clearPassphraseDraft() }
         }) {
+            let nameMissing = showNewSheetValidation && m.newLibraryName.trimmingCharacters(in: .whitespaces).isEmpty
             NavigationStack {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        Text("A new, empty library is created next to your current one.").foregroundStyle(.secondary)
-                        OnboardingField(placeholder: "Library name", text: $m.newLibraryName)
-                        PassphraseSetup(account: m.newLibraryName, passphrase: $m.passphrase, confirm: $m.passphraseConfirm, acknowledged: $m.acknowledgedRisk)
-                        // Inside the scroll content instead of a bottom inset so it never covers the passphrase fields while the keyboard is up (I6).
-                        PrimaryCapsuleButton(title: "Create library",
-                                             enabled: m.newPassphraseProblem == nil && !m.newLibraryName.trimmingCharacters(in: .whitespaces).isEmpty,
-                                             busy: m.busy,
-                                             busyTitle: "Locking your library…") {
-                            creating = false
-                            m.createLibrary()
+                        Text("Most people only need one library. Create a new, empty library only if you want a separate photo collection next to your current one.").foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 6) {
+                            OnboardingField(
+                                placeholder: "Library name",
+                                text: $m.newLibraryName,
+                                validation: nameMissing ? .invalid : .neutral
+                            )
+                            if nameMissing {
+                                Text("Enter a library name")
+                                    .font(.footnote)
+                                    .foregroundStyle(DS.ColorToken.destructive)
+                                    .padding(.horizontal, 4)
+                            }
                         }
-                        .padding(.top, 8)
+                        PassphraseSetup(account: "\(m.newLibraryName) (\(words.name))", passphrase: $m.passphrase, confirm: $m.passphraseConfirm, acknowledged: $m.acknowledgedRisk, showValidation: showNewSheetValidation, saveToCloud: $m.saveRecoveryToCloud)
                     }
                     .padding(20)
                 }
                 .scrollDismissesKeyboard(.interactively)
+                .safeAreaInset(edge: .bottom) {
+                    PrimaryCapsuleButton(title: "Create library",
+                                         enabled: true,
+                                         busy: m.busy,
+                                         busyTitle: "Locking your library…") {
+                        let valid = m.newPassphraseProblem == nil && !m.newLibraryName.trimmingCharacters(in: .whitespaces).isEmpty
+                        guard valid else {
+                            withAnimation(Motion.tap) { showNewSheetValidation = true }
+                            Haptics.error()
+                            return
+                        }
+                        showNewSheetValidation = false
+                        creating = false
+                        m.createLibrary()
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    .background {
+                        Color.screenBackground
+                            .overlay(alignment: .top) {
+                                LinearGradient(colors: [.clear, .screenBackground], startPoint: .top, endPoint: .bottom)
+                                    .frame(height: 24).offset(y: -24)
+                            }
+                            .ignoresSafeArea(edges: .bottom)
+                    }
+                }
+                #if os(iOS)
+                .presentationBackground(Color.screenBackground)
+                #endif
                 .navigationTitle("New library")
                 .inlineNavigationTitle()
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { creating = false } } }
@@ -1071,10 +1317,19 @@ private struct LibraryScreen: View {
         .frame(maxWidth: .infinity)
     }
 
-    @ViewBuilder private func secondaryLinks(showCreate: Bool) -> some View {
+    @ViewBuilder private func secondaryLinks(showCreate: Bool, showScanQR: Bool = false, emphasizeWrongAccount: Bool = false) -> some View {
         let needsPlusToCreate = PlusStore.offered && PlusReleaseFlags.multipleLibraries &&
             !MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount: libraries.count, isPlus: plus.isPlus)
+        let allHaveCloudKey = !libraries.isEmpty && libraries.allSatisfy(\.hasCloudRecoveryKey)
         VStack(alignment: .leading, spacing: 14) {
+            if showScanQR {
+                Button {
+                    showingWelcomeQR = true
+                } label: {
+                    Label("Scan QR from another device", systemImage: "qrcode.viewfinder")
+                }
+                .foregroundStyle(allHaveCloudKey ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
+            }
             if showCreate {
                 Button {
                     if needsPlusToCreate {
@@ -1088,6 +1343,7 @@ private struct LibraryScreen: View {
                         if needsPlusToCreate { PlusBadge() }
                     }
                 }
+                .foregroundStyle(.secondary)
             }
             // Straight to the phone step; sign-out runs behind it and submitPhone waits for it. Waiting here kept the
             // library screen and its busy button up for the whole sign-out.
@@ -1097,15 +1353,17 @@ private struct LibraryScreen: View {
                 case .onedrive: "Microsoft"
                 default: "Google"
                 }
-                Button { m.useDifferentGoogleAccount() } label: { Label("Use a different \(accountName) account", systemImage: "person.crop.circle") }
-            } else {
-                Button { m.useDifferentAccount(inBackground: true) } label: { Label("Use a different Telegram account", systemImage: "person.crop.circle") }
-            }
-            if let leave = m.leaveSignIn {
-                Button(action: leave) {
-                    Label("Choose another storage", systemImage: "chevron.left")
-                }
-                .foregroundStyle(.secondary)
+                let accountLabel = emphasizeWrongAccount
+                    ? "Already have a library? Try another \(accountName) account"
+                    : "Use a different \(accountName) account"
+                Button { m.useDifferentGoogleAccount() } label: { Label(accountLabel, systemImage: "person.crop.circle") }
+                    .foregroundStyle(emphasizeWrongAccount ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+            } else if m.storageKind == .telegram {
+                let accountLabel = emphasizeWrongAccount
+                    ? "Already have a library? Try another Telegram account"
+                    : "Use a different Telegram account"
+                Button { m.useDifferentAccount(inBackground: true) } label: { Label(accountLabel, systemImage: "person.crop.circle") }
+                    .foregroundStyle(emphasizeWrongAccount ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
             }
         }
         .font(.subheadline.weight(.medium))
@@ -1114,55 +1372,108 @@ private struct LibraryScreen: View {
     }
 }
 
-/// A library as a selectable card: name, Standard/Encrypted, and a rename button when selected.
+/// A library as a selectable card: crisp Apple-native surface, single-line metadata that never wraps awkwardly,
+/// subtle hairline, clean rename action and checkmark.
 struct LibraryCard: View {
     let title: String
     let encrypted: Bool
     var selected = false
     var badge: String? = nil
+    var shortId: String? = nil
+    var createdAt: Date? = nil
+    var modifiedAt: Date? = nil
+    var hasSavedKey = false
+    /// When true, renders as a native `Form` row so the surrounding grouped section provides the container and corners
+    /// without double-card clipping.
+    var embeddedInForm = false
     var onRename: (() -> Void)? = nil
 
-    var body: some View {
-        HStack(spacing: 14) {
-            Image(systemName: encrypted ? "lock.shield.fill" : "photo.stack.fill")
-                .font(.title3).foregroundStyle(encrypted ? Color.white : Color.secondary)
-                .frame(width: 52, height: 52)
-                .background {
-                    if encrypted {
-                        RoundedRectangle(cornerRadius: 15, style: .continuous).fill(Brand.gradient)
-                    } else {
-                        RoundedRectangle(cornerRadius: 15, style: .continuous).fill(DS.ColorToken.surfaceSubtle)
-                    }
-                }
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(title).font(.headline).lineLimit(1)
-                    if let badge {
-                        Text(badge).font(.caption2.weight(.bold)).padding(.horizontal, 7).padding(.vertical, 2)
-                            .background(Color.accentColor.opacity(0.25), in: Capsule()).foregroundStyle(.tint)
-                    }
-                }
-                Label(encrypted ? "End-to-end encrypted" : "Standard · private channel", systemImage: encrypted ? "lock.fill" : "eye.slash")
-                    .font(.caption).foregroundStyle(.secondary)
+    private var subtitleText: String {
+        var parts: [String] = []
+        if let badge {
+            parts.append(badge.capitalized)
+        }
+        if !encrypted {
+            parts.append("Standard · private channel")
+        } else {
+            let createdLabel = createdAt.map { $0.formatted(.dateTime.month(.abbreviated).year()) }
+            let updatedLabel = modifiedAt.map { $0.formatted(.dateTime.month(.abbreviated).year()) }
+            let datePart: String? = if let updatedLabel, updatedLabel != createdLabel {
+                "Updated \(updatedLabel)"
+            } else if let createdLabel {
+                createdLabel
+            } else {
+                nil
             }
-            Spacer(minLength: 0)
+            if badge == nil && shortId == nil { parts.append("Encrypted") }
+            if let datePart { parts.append(datePart) }
+            if let shortId { parts.append("#\(shortId)") }
+        }
+        return parts.isEmpty ? "End-to-end encrypted" : parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        let row = HStack(spacing: 14) {
+            Image(systemName: encrypted ? "lock.shield.fill" : "photo.stack.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(selected ? DS.ColorToken.brand : (encrypted ? .primary : .secondary))
+                .frame(width: 42, height: 42)
+                .background(selected ? DS.ColorToken.brandSoft : Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text(subtitleText)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if hasSavedKey {
+                    HStack(spacing: 4) {
+                        Image(systemName: "checkmark.icloud.fill")
+                            .font(.caption2.weight(.semibold))
+                        Text("Key in iCloud")
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(DS.ColorToken.verified)
+                    .padding(.top, 1)
+                }
+            }
+            Spacer(minLength: 4)
             if selected, let onRename {
                 Button(action: onRename) {
-                    Image(systemName: "pencil").font(.subheadline.weight(.semibold))
-                        .frame(width: 34, height: 34).background(Color.primary.opacity(0.1), in: Circle())
+                    Image(systemName: "pencil").font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 32, height: 32)
+                        .background(Color.primary.opacity(0.08), in: Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Rename \(title)")
             }
-            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                .font(.title3).foregroundStyle(selected ? Color.accentColor : .secondary)
+            if selected {
+                Image(systemName: "checkmark")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DS.ColorToken.brand)
+                    .padding(.leading, 2)
+            }
         }
-        .padding(16)
-        .background(Color.primary.opacity(selected ? 0.1 : 0.05), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(selected ? Color.accentColor : .clear, lineWidth: 1.5))
         .contentShape(Rectangle())
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(selected ? .isSelected : [])
+
+        if embeddedInForm {
+            row.padding(.vertical, 4)
+        } else {
+            row
+                .padding(.horizontal, 14)
+                .padding(.vertical, 13)
+                .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
+                        .strokeBorder(selected ? Color.primary.opacity(0.32) : DS.ColorToken.hairline, lineWidth: selected ? 1 : 0.75)
+                )
+        }
     }
 }
 
@@ -1174,67 +1485,138 @@ struct PassphraseSetup: View {
     @Binding var passphrase: String
     @Binding var confirm: String
     @Binding var acknowledged: Bool
+    var showValidation = false
+    /// When provided on platforms that support iCloud Keychain sync, keeps automatic recovery backup ON by default.
+    var saveToCloud: Binding<Bool>? = nil
 
     /// Why the passphrase isn't ready yet (nil = ready).
     static func problem(passphrase: String, confirm: String, acknowledged: Bool) -> String? {
         PassphraseValidation.evaluate(passphrase: passphrase, confirm: confirm).problem(acknowledged: acknowledged)
     }
 
+    private var cloudBackupEnabled: Bool {
+        KeychainStore.isCloudBackupAvailable && (saveToCloud?.wrappedValue == true)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            PassphraseFields(account: account, passphrase: $passphrase, confirm: $confirm)
+        VStack(alignment: .leading, spacing: 14) {
+            PassphraseFields(account: account, passphrase: $passphrase, confirm: $confirm, showValidation: showValidation)
             warning
         }
     }
 
-    /// Three short lines and a tick that has to be tapped. A paragraph next to a switch read like terms and conditions:
-    /// people flipped the switch without reading it, and this is the one thing they must know.
-    private var warning: some View {
-        let tint: Color = acknowledged ? DS.ColorToken.verified : DS.ColorToken.attention
-        return VStack(alignment: .leading, spacing: 14) {
-            Label("Only you can unlock your photos", systemImage: acknowledged ? "checkmark.shield.fill" : "lock.shield.fill")
-                .font(.headline)
-                .labelStyle(WarningTitleStyle(tint: tint))
-            VStack(alignment: .leading, spacing: 10) {
-                point("key.fill", "Your passphrase opens your library on every device.", tint: .secondary)
-                point("key.horizontal.fill", "Next you'll get a recovery key, for when you forget it.", tint: .secondary)
-                point("exclamationmark.triangle.fill", "**Lose both, and your photos are gone for good.** Nobody can reset them. Not Lelvo, not \(StorageWords.current.name).", tint: tint)
-            }
-            Button {
-                Haptics.selection()
-                withAnimation(.snappy(duration: 0.24)) { acknowledged.toggle() }
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: acknowledged ? "checkmark.circle.fill" : "circle")
-                        .font(.title3)
-                        .foregroundStyle(acknowledged ? DS.ColorToken.verified : .secondary)
-                        .contentTransition(.symbolEffect(.replace))
-                    Text("I understand. I'll keep both safe.")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(acknowledged ? DS.ColorToken.verified : .primary)
-                    Spacer(minLength: 0)
-                }
-                .padding(12)
-                .background(
-                    acknowledged ? DS.ColorToken.verified.opacity(0.12) : DS.ColorToken.surfaceSubtle,
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                )
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(acknowledged ? .isSelected : [])
-        }
-        .padding(16)
-        .background(DS.ColorToken.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .motion(Motion.tap, value: acknowledged)
+    private var cloudBackupOptedOut: Bool {
+        KeychainStore.isCloudBackupAvailable && (saveToCloud?.wrappedValue == false)
     }
 
-    private func point(_ symbol: String, _ text: String, tint: Color) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: symbol).font(.subheadline).foregroundStyle(tint).frame(width: 20)
-            Text(LocalizedStringKey(text)).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+    private var ackMissing: Bool { showValidation && !acknowledged }
+
+    /// Single unified Apple grouped card: iCloud Keychain recovery toggle (when available), red opt-out warning when
+    /// turned off, safety note, and confirmation.
+    private var warning: some View {
+        let cardBorder: Color = if ackMissing {
+            DS.ColorToken.destructive.opacity(0.85)
+        } else if cloudBackupOptedOut {
+            DS.ColorToken.destructive.opacity(0.45)
+        } else {
+            DS.ColorToken.hairline
         }
-        .accessibilityElement(children: .combine)
+        return VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 0) {
+                if let saveToCloud, KeychainStore.isCloudBackupAvailable {
+                    let on = saveToCloud.wrappedValue
+                    Toggle(isOn: saveToCloud.animation(Motion.tap)) {
+                        HStack(spacing: 10) {
+                            Image(systemName: on ? "checkmark.icloud.fill" : "exclamationmark.icloud.fill")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(on ? DS.ColorToken.verified : DS.ColorToken.destructive)
+                                .contentTransition(.symbolEffect(.replace))
+                                .frame(width: 22)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Back up key to iCloud Keychain")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                Text(on ? "Encrypted by Apple · one-tap recovery" : "Off · manual recovery key only")
+                                    .font(.caption)
+                                    .foregroundStyle(on ? AnyShapeStyle(.secondary) : AnyShapeStyle(DS.ColorToken.destructive))
+                            }
+                        }
+                    }
+                    .tint(DS.ColorToken.verified)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+
+                    if !on {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(DS.ColorToken.destructive)
+                                .padding(.top, 2)
+                            Text("Without automatic backup, if you forget your passphrase and lose your recovery key, your photos are gone permanently. Lelvo never sees your photos — this only keeps a locked copy of your key in Apple's iCloud Keychain.")
+                                .font(.caption)
+                                .foregroundStyle(DS.ColorToken.destructive)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(DS.ColorToken.destructive.opacity(0.09))
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+
+                    Divider().padding(.leading, 14)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Only you can unlock your photos")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text(cloudBackupEnabled
+                         ? "Your passphrase opens your library on every device, and your recovery key backs up to iCloud Keychain. **Lose both, and your photos are gone for good** — neither Lelvo nor \(StorageWords.current.name) can reset them."
+                         : "Your passphrase opens your library on every device, and next you'll get a recovery key if you ever forget it. **Lose both, and your photos are gone for good** — neither Lelvo nor \(StorageWords.current.name) can reset them.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(14)
+
+                Divider().padding(.leading, 14)
+
+                Button {
+                    Haptics.selection()
+                    withAnimation(.easeOut(duration: 0.16)) { acknowledged.toggle() }
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: acknowledged ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 21))
+                            .foregroundStyle(acknowledged ? DS.ColorToken.brand : (ackMissing ? DS.ColorToken.destructive : Color.secondary.opacity(0.5)))
+                            .contentTransition(.symbolEffect(.replace))
+                        Text("I understand. I'll keep both safe.")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 13)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(acknowledged ? .isSelected : [])
+            }
+            .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
+                    .strokeBorder(cardBorder, lineWidth: ackMissing ? 1.25 : 0.75)
+            )
+            .animation(Motion.tap, value: cloudBackupOptedOut)
+
+            if ackMissing {
+                Text("Confirm you've read this before continuing")
+                    .font(.footnote)
+                    .foregroundStyle(DS.ColorToken.destructive)
+                    .padding(.horizontal, 4)
+            }
+        }
     }
 }
 
@@ -1340,7 +1722,7 @@ private struct OnboardingPage<Content: View>: View {
     }
 }
 
-/// Large capsule in the text colour (white in dark mode, black in light), like Apple's and Telegram's onboarding.
+/// Primary action button in Lelvo's brand violet (matching the Plus paywall), with crisp white text.
 struct PrimaryCapsuleButton: View {
     let title: String
     var enabled = true
@@ -1357,21 +1739,25 @@ struct PrimaryCapsuleButton: View {
                 Text(title).opacity(busy ? 0 : 1)
                 if busy {
                     HStack(spacing: 10) {
-                        ProgressView().tint(Color.screenBackground)
+                        ProgressView().tint(.white)
                         if let busyTitle { Text(busyTitle) }
                     }
-                    .foregroundStyle(Color.screenBackground)
+                    .foregroundStyle(.white)
                 }
             }
-            .font(.headline)
+            .font(.headline.weight(.semibold))
             .multilineTextAlignment(.center)
-            .foregroundStyle(enabled ? Color.screenBackground : Color.primary.opacity(0.4))
+            .foregroundStyle(enabled || busy ? Color.white : Color.primary.opacity(0.4))
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
             .frame(maxWidth: 520)
-            .frame(minHeight: 54)
+            .frame(minHeight: 50)
             // Solid when disabled too: a see-through button shows whatever scrolls under it.
-            .background(enabled || busy ? Color.primary : Color.primary.opacity(0.12), in: Capsule())
+            .background(
+                enabled || busy ? DS.ColorToken.brandFill : Color.primary.opacity(0.12),
+                in: Capsule()
+            )
+            .contentShape(Capsule())
         }
         .buttonStyle(PressScaleStyle())
         .disabled(!enabled || busy)
@@ -1401,6 +1787,7 @@ struct PassphraseFields: View {
     var customError: String? = nil
     @Binding var passphrase: String
     @Binding var confirm: String
+    var showValidation = false
 
     @State private var passphraseEdited = false
     @State private var confirmEdited = false
@@ -1412,6 +1799,7 @@ struct PassphraseFields: View {
     private var showPassphraseError: Bool {
         if customError != nil { return true }
         if state.hasEdgeWhitespace { return true }
+        if showValidation && !state.meetsLength { return true }
         return !state.isEmpty && !state.meetsLength && (passphraseEdited || !state.isConfirmEmpty)
     }
 
@@ -1422,8 +1810,9 @@ struct PassphraseFields: View {
     }
 
     private var showConfirmError: Bool {
-        guard !state.isConfirmEmpty else { return false }
         if state.matches { return false }
+        if showValidation { return true }
+        guard !state.isConfirmEmpty else { return false }
         return state.confirmDiverges || confirmEdited
     }
 
@@ -1466,7 +1855,7 @@ struct PassphraseFields: View {
                 requirementRow(
                     text: "At least \(PassphraseValidation.minimumLength) characters",
                     met: state.meetsLength,
-                    failed: !state.isEmpty && !state.meetsLength && (passphraseEdited || !state.isConfirmEmpty)
+                    failed: showPassphraseError && !state.meetsLength
                 )
                 if state.hasEdgeWhitespace {
                     requirementRow(text: "Remove spaces at the start or end", met: false, failed: true)
@@ -1492,7 +1881,7 @@ struct PassphraseFields: View {
                 requirementRow(text: "Passphrases match", met: true, failed: false)
                     .padding(.horizontal, 4)
             } else if showConfirmError {
-                requirementRow(text: "Passphrases don't match", met: false, failed: true)
+                requirementRow(text: state.isConfirmEmpty ? "Confirm your passphrase" : "Passphrases don't match", met: false, failed: true)
                     .padding(.horizontal, 4)
             }
         }
@@ -1575,14 +1964,13 @@ struct OnboardingField: View {
 
     private var borderColor: Color {
         switch validation {
-        case .invalid: .red
-        case .valid: DS.ColorToken.verified
-        case .neutral: focused ? Color.accentColor : Color.primary.opacity(0.14)
+        case .invalid: .red.opacity(0.85)
+        case .valid, .neutral: focused ? Color.primary.opacity(0.35) : Color.primary.opacity(0.12)
         }
     }
 
     private var borderWidth: CGFloat {
-        (validation != .neutral || focused) ? 1.5 : 1
+        (validation == .invalid || focused) ? 1.25 : 0.75
     }
 
     var body: some View {
@@ -1604,7 +1992,7 @@ struct OnboardingField: View {
             .focused($focused)
             .onSubmit(onSubmit)
             .accessibilityLabel(placeholder)
-            if !text.isEmpty {
+            if !text.isEmpty && !secure {
                 Button { text = "" } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.tertiary)
@@ -1612,11 +2000,7 @@ struct OnboardingField: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Clear")
             }
-            if validation == .valid {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(DS.ColorToken.verified)
-                    .accessibilityHidden(true)
-            } else if validation == .invalid {
+            if validation == .invalid {
                 Image(systemName: "exclamationmark.circle.fill")
                     .foregroundStyle(.red)
                     .accessibilityHidden(true)
@@ -1628,11 +2012,11 @@ struct OnboardingField: View {
             }
         }
         .font(.body)
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .frame(minHeight: 54)
-        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(borderColor, lineWidth: borderWidth))
+        .frame(minHeight: 50)
+        .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(borderColor, lineWidth: borderWidth))
         .onChange(of: focused) { _, newValue in onFocusChange?(newValue) }
         .task {
             guard autofocus else { return }

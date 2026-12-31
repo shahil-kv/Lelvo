@@ -6,5 +6,10 @@
 	<array>
 		<string>webcredentials:lelvo.app</string>
 	</array>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)app.lelvo.shared</string>
+		<string>$(AppIdentifierPrefix)app.lelvo.ios</string>
+	</array>
 </dict>
 </plist>

@@ -127,17 +127,21 @@ fun TurnOnBackupCard(
 fun StorageChooserSheet(
     copy: OnboardingCopy,
     driveAvailable: Boolean = false,
+    isPlus: Boolean = false,
     onSelect: (StorageKind) -> Unit,
     onDismiss: () -> Unit,
     onSelectS3: (() -> Unit)? = null,
+    onSelectOther: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var infoKind by remember { mutableStateOf<StorageKind?>(null) }
-    val visibleCards = copy.storageCards.filter {
-        it.kind == StorageKind.Telegram || (it.kind == StorageKind.OwnCloud && driveAvailable)
-    }
+    // Show Google Drive first (when available), then Telegram.
+    val visibleCards = copy.storageCards
+        .filter { it.kind == StorageKind.Telegram || (it.kind == StorageKind.OwnCloud && driveAvailable) }
+        .sortedBy { if (it.kind == StorageKind.OwnCloud) 0 else 1 }
     var selectedKind by remember(visibleCards) { mutableStateOf(visibleCards.firstOrNull()?.kind) }
     val activeCard = visibleCards.firstOrNull { it.kind == selectedKind } ?: visibleCards.firstOrNull()
+    val otherHandler = onSelectOther ?: onSelectS3
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -179,14 +183,14 @@ fun StorageChooserSheet(
                     onInfo = { infoKind = card.kind },
                 )
             }
-            if (app.lelvo.android.BuildConfig.DEBUG && PlusStore.OFFERED && PlusReleaseFlags.S3_STORAGE && onSelectS3 != null) {
+            if (PlusStore.OFFERED && (PlusReleaseFlags.S3_STORAGE || PlusReleaseFlags.WEBDAV_STORAGE) && otherHandler != null) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .clickable { onSelectS3() },
+                        .clickable { otherHandler() },
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -201,7 +205,7 @@ fun StorageChooserSheet(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                painterResource(R.drawable.ic_cloud),
+                                painterResource(R.drawable.ic_dns),
                                 contentDescription = null,
                                 tint = Lelvo.colors.accent,
                                 modifier = Modifier.size(20.dp),
@@ -212,11 +216,11 @@ fun StorageChooserSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text("Your own S3 cloud", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                PlusBadge()
+                                Text("Other cloud or server", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                if (!isPlus) PlusBadge()
                             }
                             Text(
-                                "Cloudflare R2, Backblaze B2, Amazon S3, Wasabi, or MinIO.",
+                                "Cloudflare R2, Backblaze B2, S3, Nextcloud, or NAS",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -449,5 +453,7 @@ internal fun StorageOptionRow(
 internal fun storageIcon(kind: StorageKind): Int = when (kind) {
     StorageKind.Telegram -> R.drawable.ic_send
     StorageKind.OwnCloud -> R.drawable.ic_cloud
+    StorageKind.S3 -> R.drawable.ic_cloud
+    StorageKind.WebDAV -> R.drawable.ic_cloud_done
     StorageKind.LelvoCloud -> R.drawable.ic_cloud_done
 }

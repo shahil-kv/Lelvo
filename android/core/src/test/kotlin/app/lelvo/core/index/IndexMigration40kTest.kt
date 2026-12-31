@@ -66,11 +66,11 @@ class IndexMigration40kTest {
 
     @Test
     fun unknownProviderThrowsSoRowIsSkippedNeverMappedToTelegram() {
-        val futureExtras = """{"e":{"o":1},"enc":1,"p":{"o":[{"f":"","m":0,"oid":"s3-key-1","pr":"s3","s":4096,"u":""},{"f":"r1","m":42,"s":4096,"u":"u1"}]}}"""
+        val futureExtras = """{"e":{"o":1},"enc":1,"p":{"o":[{"f":"","m":0,"oid":"future-key-1","pr":"futureCloud","s":4096,"u":""},{"f":"r1","m":42,"s":4096,"u":"u1"}]}}"""
         val error = assertFailsWith<UnknownStorageProviderException> {
             ItemExtras.decode(futureExtras)
         }
-        assertEquals("s3", error.wireName)
+        assertEquals("futureCloud", error.wireName)
     }
 
     @Test

@@ -96,7 +96,7 @@ struct HowBackupWorksSheet: View {
                             .frame(maxWidth: .infinity)
                             .frame(minHeight: 50)
                             .foregroundStyle(.white)
-                            .background(DS.ColorToken.brand, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .background(DS.ColorToken.brandFill, in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }

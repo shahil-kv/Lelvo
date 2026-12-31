@@ -38,6 +38,8 @@ public enum CloudFolderCatalog {
             case .dropbox: return .dropbox(folderId: folderId, libraryId: libraryId)
             case .onedrive: return .onedrive(folderId: folderId, libraryId: libraryId)
             case .drive: return .drive(folderId: folderId, libraryId: libraryId)
+            case .s3: return .s3(bucket: folderId, prefix: libraryId)
+            case .webdav: return .webdav(endpoint: folderId, folder: libraryId)
             default: return .drive(folderId: folderId, libraryId: libraryId)
             }
         }

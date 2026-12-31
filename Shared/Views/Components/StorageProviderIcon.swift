@@ -1,6 +1,48 @@
 import SwiftUI
 import LelvoCore
 
+/// Lelvo's signature rounded-square brand tile (matching the app icon & Plus paywall) paired with a crisp badge.
+/// Keeps the brand unmistakable on hero onboarding, library, and recovery screens while staying Apple-native.
+struct LelvoLockMark: View {
+    var height: CGFloat = 52
+    var tint: Color = DS.ColorToken.brand
+    var badgeSymbol: String = "lock.fill"
+    var badgeBackground: Color? = nil
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let tile = max(44, height)
+        let corner = tile * 0.27
+        let badgeColor = badgeBackground ?? tint
+        ZStack(alignment: .bottomTrailing) {
+            ZStack {
+                RoundedRectangle(cornerRadius: corner, style: .continuous)
+                    .fill(tint == DS.ColorToken.brand ? AnyShapeStyle(Brand.gradient) : AnyShapeStyle(tint.gradient))
+                    .frame(width: tile, height: tile)
+                LelvoMark()
+                    .fill(.white)
+                    .aspectRatio(LelvoMark.aspectRatio, contentMode: .fit)
+                    .frame(width: tile * 0.62)
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: corner, style: .continuous)
+                    .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.14 : 0), lineWidth: 0.75)
+            )
+
+            Image(systemName: badgeSymbol)
+                .font(.system(size: max(9, tile * 0.20), weight: .bold))
+                .foregroundStyle(.white)
+                .padding(4.5)
+                .background(Circle().fill(badgeColor))
+                .overlay(Circle().strokeBorder(Color.screenBackground, lineWidth: 2))
+                .offset(x: 5, y: 5)
+        }
+        .padding(.bottom, 4)
+        .accessibilityHidden(true)
+    }
+}
+
 /// Crisp, native vector logos for each storage provider (Google Drive, Telegram, Dropbox, OneDrive, S3/Custom).
 /// Rendered purely with SwiftUI `Path` so they stay razor-sharp at any scale in light and dark mode with zero assets.
 struct StorageProviderIcon: View {
@@ -31,6 +73,8 @@ struct StorageProviderIcon: View {
             return Color(red: 0.16, green: 0.67, blue: 0.93)
         case .drive, .dropbox, .onedrive:
             return colorScheme == .dark ? Color.white.opacity(0.11) : Color.white
+        case .s3, .webdav:
+            return Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.07)
         case .lelvoCloud:
             return DS.ColorToken.brandSoft
         }
@@ -47,6 +91,14 @@ struct StorageProviderIcon: View {
             DropboxMark()
         case .onedrive:
             OneDriveMark()
+        case .s3:
+            Image(systemName: "externaldrive.badge.icloud")
+                .font(.system(size: size * 0.45, weight: .semibold))
+                .foregroundStyle(.primary)
+        case .webdav:
+            Image(systemName: "server.rack")
+                .font(.system(size: size * 0.45, weight: .semibold))
+                .foregroundStyle(.primary)
         case .lelvoCloud:
             Image(systemName: "lock.icloud.fill")
                 .font(.system(size: size * 0.45, weight: .semibold))

@@ -125,6 +125,8 @@ internal fun IndependenceSheet(copy: OnboardingCopy, onDismiss: () -> Unit) {
                                         when (provider.kind) {
                                             StorageKind.Telegram -> R.drawable.ic_cloud_upload
                                             StorageKind.OwnCloud -> R.drawable.ic_cloud
+                                            StorageKind.S3 -> R.drawable.ic_cloud
+                                            StorageKind.WebDAV -> R.drawable.ic_cloud_done
                                             StorageKind.LelvoCloud -> R.drawable.ic_cloud_done
                                         },
                                     ),

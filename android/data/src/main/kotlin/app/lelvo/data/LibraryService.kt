@@ -54,9 +54,15 @@ class LibraryService(
     private val secrets: SecretStore,
     private val drive: DriveBridge? = null,
     private val s3Provider: () -> app.lelvo.core.storage.S3Provider? = { null },
+    private val webdavProvider: () -> app.lelvo.core.storage.WebDAVProvider? = { null },
 ) {
     private val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
+    private val blockStore = BlockStoreRecovery(context)
+    private val cloudKnownKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var cloudBackupAvailable: Boolean? = null
     @Volatile private var cachedKeys: E2EKeys? = null
+    /** Called whenever this phone unlocks or creates a library so linked-device presence updates cleanly. */
+    var onLibraryUnlocked: ((LibraryLocation) -> Unit)? = null
 
     data class ChannelChoice(
         val id: Long,
@@ -64,7 +70,27 @@ class LibraryService(
         val isLibrary: Boolean,
         val encrypted: Boolean,
         val drive: DriveLibraryChoice? = null,
-    )
+        val hasSavedKey: Boolean = false,
+    ) {
+        val location: LibraryLocation
+            get() = drive?.let { LibraryLocation.Drive(it.folderId, it.libraryId) } ?: LibraryLocation.Telegram(id)
+        val shortId: String get() = location.shortId
+        val createdAt: java.time.Instant? get() = drive?.createdTime
+        val modifiedAt: java.time.Instant? get() = drive?.modifiedTime
+    }
+
+    /** Plain display title of the active library (kept locally for Autofill and recovery UI). */
+    val currentTitle: String
+        get() = prefs.getString(TITLE, null)?.trim()?.ifEmpty { null } ?: LibraryNames.DEFAULT
+
+    /** Distinct username for Android Autofill so two libraries never overwrite each other in Google Password Manager. */
+    val autofillAccount: String
+        get() = location?.autofillAccount(currentTitle) ?: LibraryLocation.autofillAccount(currentTitle)
+
+    private fun saveTitle(title: String) {
+        val plain = LibraryNames.plain(title)
+        if (plain.isNotEmpty()) prefs.edit().putString(TITLE, plain).apply()
+    }
 
     /**
      * Where the current library lives (`Telegram(chatId)` or `Drive(folderId, libraryId)`).
@@ -83,8 +109,8 @@ class LibraryService(
     /** Null for Drive libraries so every Telegram-only path stops on its own (bug #1). */
     val chatId: Long? get() = location?.telegramChatId
 
-    /** False for Drive libraries: nothing talks to Telegram, and Telegram's auth state says nothing about the library. */
-    val usesTelegram: Boolean get() = location?.kind != StorageKind.OwnCloud
+    /** False for Drive, S3, and WebDAV libraries: nothing talks to Telegram. */
+    val usesTelegram: Boolean get() = location?.kind == StorageKind.Telegram || (location == null && prefs.contains(CHAT_ID))
 
     /** Provider-aware words for UI copy ("your Google Drive library" / "your Telegram library" / "your library"). */
     val words: StorageWords get() = StorageWords(location?.kind)
@@ -119,21 +145,127 @@ class LibraryService(
     /** Drive libraries with a readable header, as choices for the library step (§10.1). */
     suspend fun driveChoices(): List<ChannelChoice> = withContext(Dispatchers.IO) {
         val d = drive ?: return@withContext emptyList()
+        val libs = d.libraries()
+        val secretNamesByLoc = libs.associate { lib ->
+            val locKey = LibraryLocation.Drive(lib.folderId, lib.libraryId).key
+            locKey to recoverySecretName(locKey)
+        }
+        val restoredInCloud = blockStore.existingKeys(secretNamesByLoc.values)
+        cloudKnownKeys.addAll(restoredInCloud)
         val out = ArrayList<ChannelChoice>()
-        for ((i, lib) in d.libraries().withIndex()) {
+        for ((i, lib) in libs.withIndex()) {
             val lines = d.readHeaderLines(lib.folderId) ?: continue
             val parsed = LibraryHeader.parse(lines.joinToString("\n"))
             if (parsed is HeaderResult.Missing) continue
             val h = (parsed as? HeaderResult.Found)?.header
+            val locKey = LibraryLocation.Drive(lib.folderId, lib.libraryId).key
+            val enc = h?.encrypted == true
             out += ChannelChoice(
                 id = (i + 1).toLong(),
                 title = lib.title,
                 isLibrary = true,
-                encrypted = h?.encrypted == true,
+                encrypted = enc,
                 drive = lib,
+                hasSavedKey = enc && hasSavedRecoveryKey(locKey),
             )
         }
-        out
+        out.sortedWith(
+            compareByDescending<ChannelChoice> { it.hasSavedKey }
+                .thenByDescending { it.modifiedAt ?: it.createdAt ?: java.time.Instant.EPOCH }
+                .thenBy { it.title.lowercase() },
+        )
+    }
+
+    /** Existing library in the configured S3 bucket, if `library.cg` is present. */
+    suspend fun s3Choices(): List<ChannelChoice> = withContext(Dispatchers.IO) {
+        val provider = s3Provider() ?: return@withContext emptyList()
+        val record = provider.readHeader() ?: return@withContext emptyList()
+        val parsed = LibraryHeader.parse(record.lines.joinToString("\n"))
+        if (parsed is HeaderResult.Missing) return@withContext emptyList()
+        val h = (parsed as? HeaderResult.Found)?.header
+        listOf(
+            ChannelChoice(
+                id = 1L,
+                title = provider.title(),
+                isLibrary = true,
+                encrypted = h?.encrypted == true,
+            ),
+        )
+    }
+
+    /** Creates a new E2E library in the configured S3 bucket and makes it current. */
+    suspend fun createS3Library(passphrase: String): RecoveryKey {
+        val provider = s3Provider() ?: throw StorageError.NoLibrary
+        val made = withContext(Dispatchers.Default) { LibraryHeader.newLibrary(passphrase, argon2) }
+        return withContext(Dispatchers.IO) {
+            val lines = made.header.messageText.lines().filter { it.isNotBlank() }
+            provider.writeHeader(lines)
+            val loc = LibraryLocation.S3(bucket = provider.config.cleanBucket, prefix = provider.config.cleanPrefix)
+            saveLocation(loc, made.header, setupFinished = false)
+            storeKeys(made.keys)
+            AppLog.info("Created S3 library (E2E, header format ${made.header.version})")
+            made.recoveryKey
+        }
+    }
+
+    /** Selects the existing E2E library in the configured S3 bucket; caller unlocks it next. */
+    suspend fun useExistingS3() = withContext(Dispatchers.IO) {
+        val provider = s3Provider() ?: throw StorageError.NoLibrary
+        val record = provider.readHeader() ?: throw LibraryException.notALibrary
+        val header = parseAndRequireEncrypted(record.lines.joinToString("\n"))
+        val loc = LibraryLocation.S3(bucket = provider.config.cleanBucket, prefix = provider.config.cleanPrefix)
+        saveLocation(loc, header, setupFinished = false)
+    }
+
+    /** Existing library in the configured WebDAV folder, if `library.cg` is present. */
+    suspend fun webdavChoices(): List<ChannelChoice> = withContext(Dispatchers.IO) {
+        val provider = webdavProvider() ?: return@withContext emptyList()
+        val record = provider.readHeader() ?: return@withContext emptyList()
+        val parsed = LibraryHeader.parse(record.lines.joinToString("\n"))
+        if (parsed is HeaderResult.Missing) return@withContext emptyList()
+        val h = (parsed as? HeaderResult.Found)?.header
+        listOf(
+            ChannelChoice(
+                id = 1L,
+                title = provider.title(),
+                isLibrary = true,
+                encrypted = h?.encrypted == true,
+            ),
+        )
+    }
+
+    /** Creates a new E2E library in the configured WebDAV server folder and makes it current. */
+    suspend fun createWebDAVLibrary(passphrase: String): RecoveryKey {
+        val provider = webdavProvider() ?: throw StorageError.NoLibrary
+        val made = withContext(Dispatchers.Default) { LibraryHeader.newLibrary(passphrase, argon2) }
+        return withContext(Dispatchers.IO) {
+            val lines = made.header.messageText.lines().filter { it.isNotBlank() }
+            provider.writeHeader(lines)
+            val loc = LibraryLocation.WebDAV(endpoint = provider.config.cleanServerURL, folder = provider.config.cleanFolder)
+            saveLocation(loc, made.header, setupFinished = false)
+            storeKeys(made.keys)
+            AppLog.info("Created WebDAV library (E2E, header format ${made.header.version})")
+            made.recoveryKey
+        }
+    }
+
+    /** Selects the existing E2E library in the configured WebDAV folder; caller unlocks it next. */
+    suspend fun useExistingWebDAV() = withContext(Dispatchers.IO) {
+        val provider = webdavProvider() ?: throw StorageError.NoLibrary
+        val record = provider.readHeader() ?: throw LibraryException.notALibrary
+        val header = parseAndRequireEncrypted(record.lines.joinToString("\n"))
+        val loc = LibraryLocation.WebDAV(endpoint = provider.config.cleanServerURL, folder = provider.config.cleanFolder)
+        saveLocation(loc, header, setupFinished = false)
+    }
+
+    private fun parseAndRequireEncrypted(raw: String): LibraryHeader = when (val r = LibraryHeader.parse(raw)) {
+        is HeaderResult.Found -> {
+            if (!r.header.encrypted) throw LibraryException.notEncrypted
+            r.header
+        }
+        HeaderResult.Missing -> throw LibraryException.notALibrary
+        is HeaderResult.Newer -> throw LibraryException.newerVersion
+        HeaderResult.Damaged -> throw LibraryException.damaged
     }
 
     /** Creates a new E2E library in Google Drive (My Drive -> Lelvo -> [title]) and makes it current. */
@@ -199,6 +331,7 @@ class LibraryService(
         val loc = LibraryLocation.Drive(folderId = lib.folderId, libraryId = lib.libraryId)
         val switched = location?.isSameLibrary(loc) != true
         saveLocation(loc, header, setupFinished = false)
+        saveTitle(lib.title)
         if (switched) forgetKeys()
         header
     }
@@ -208,7 +341,9 @@ class LibraryService(
         val d = drive?.takeIf { it.isAvailable } ?: throw StorageError.Refused
         val clean = LibraryNames.plain(title).trim()
         if (clean.isEmpty()) return@withContext
-        d.renameFolder(folderId, clean.take(128))
+        val clipped = clean.take(128)
+        d.renameFolder(folderId, clipped)
+        if ((location as? LibraryLocation.Drive)?.folderId == folderId) saveTitle(clipped)
         AppLog.info("Renamed Google Drive library folder")
     }
 
@@ -217,7 +352,7 @@ class LibraryService(
         when (val loc = location) {
             is LibraryLocation.Telegram -> rename(loc.chatId, title)
             is LibraryLocation.Drive -> renameDrive(loc.folderId, title)
-            is LibraryLocation.S3 -> Unit
+            is LibraryLocation.S3, is LibraryLocation.WebDAV -> Unit
             null -> throw LibraryException.noLibrary
         }
     }
@@ -253,7 +388,9 @@ class LibraryService(
                 val header = try { readHeader(id, waitOutFlood = false) } catch (_: TelegramException) { HeaderResult.Damaged }
                 val h = (header as? HeaderResult.Found)?.header
                 val isLibrary = header !is HeaderResult.Missing
-                found += ChannelChoice(id, LibraryNames.plain(chat.title), isLibrary, h?.encrypted == true)
+                val enc = h?.encrypted == true
+                val locKey = LibraryLocation.Telegram(id).key
+                found += ChannelChoice(id, LibraryNames.plain(chat.title), isLibrary, enc, hasSavedKey = enc && hasSavedRecoveryKey(locKey))
             }
             return found
         }
@@ -312,6 +449,7 @@ class LibraryService(
                 .onFailure { AppLog.warn("Pinning the library header failed") }
             decorate(chat.id)
             saveLocation(LibraryLocation.Telegram(chat.id), made.header, setupFinished = false)
+            saveTitle(title)
             storeKeys(made.keys)
             AppLog.info("Created library channel (E2E, header format ${made.header.version})")
             made.recoveryKey
@@ -354,6 +492,7 @@ class LibraryService(
         val clean = title.trim()
         if (clean.isEmpty()) return@withContext
         td.send(TdApi.SetChatTitle(chatId, LibraryNames.channelTitle(clean)))
+        if (this@LibraryService.chatId == chatId) saveTitle(clean)
         AppLog.info("Renamed library channel")
     }
 
@@ -429,13 +568,14 @@ class LibraryService(
      */
     suspend fun unlock(secret: String) {
         val header = header ?: throw LibraryException.notALibrary
+        val shortId = location?.shortId
         try {
-            storeKeys(keysFor(header, secret))
+            storeKeys(keysFor(header, secret, expectedShortId = shortId))
         } catch (e: LibraryException) {
             if (e !== LibraryException.wrongPassphrase) throw e
             val fresh = runCatching { refreshHeader() }.getOrNull()
             if (fresh != null && fresh != header) {
-                storeKeys(keysFor(fresh, secret))
+                storeKeys(keysFor(fresh, secret, expectedShortId = shortId))
                 return
             }
             throw e
@@ -445,12 +585,26 @@ class LibraryService(
     /** Step 12 (Plus): Verifies a passphrase or recovery key against the library header without changing or storing anything. */
     suspend fun verifySecret(secret: String): Boolean {
         val h = header ?: return false
-        return runCatching { keysFor(h, secret); true }.getOrDefault(false)
+        return runCatching { keysFor(h, secret, expectedShortId = location?.shortId); true }.getOrDefault(false)
     }
 
-    private suspend fun keysFor(header: LibraryHeader, secret: String): E2EKeys = withContext(Dispatchers.Default) {
+    private suspend fun keysFor(header: LibraryHeader, secret: String, expectedShortId: String? = null): E2EKeys = withContext(Dispatchers.Default) {
+        val trimmed = secret.trim()
+        if (trimmed.lowercase(java.util.Locale.ROOT).startsWith("lelvo-mk:")) {
+            val payload = RecoveryKey.parseQr(trimmed)
+            val mk = payload?.masterKey
+            if (mk != null && payload.matchesLibrary(expectedShortId)) {
+                val unlocked = when (header) {
+                    is LibraryHeader.V2 -> header.unlock(mk)
+                    is LibraryHeader.V1 -> header.unlock(mk)
+                    else -> throw LibraryException.notEncrypted
+                }
+                if (unlocked != null) return@withContext unlocked
+            }
+            throw LibraryException.wrongPassphrase
+        }
         when (header) {
-            is LibraryHeader.V2 -> RecoveryKey.parse(secret)?.let { header.unlock(it) } ?: header.unlock(secret, argon2)
+            is LibraryHeader.V2 -> RecoveryKey.parseQr(trimmed)?.recoveryKey?.let { header.unlock(it) } ?: header.unlock(secret, argon2)
             is LibraryHeader.V1 -> header.unlock(secret)
             else -> throw LibraryException.notEncrypted
         } ?: throw LibraryException.wrongPassphrase
@@ -473,7 +627,8 @@ class LibraryService(
             HeaderResult.Missing -> throw LibraryException.notALibrary
         }
         if (!header.encrypted) throw LibraryException.notEncrypted
-        return Opened(LibraryLocation.Telegram(chatId), header, keysFor(header, secret))
+        val loc = LibraryLocation.Telegram(chatId)
+        return Opened(loc, header, keysFor(header, secret, expectedShortId = loc.shortId))
     }
 
     /** Reads another Drive library's header and checks [secret] against it, changing nothing here. */
@@ -487,7 +642,27 @@ class LibraryService(
             HeaderResult.Missing -> throw LibraryException.notALibrary
         }
         if (!header.encrypted) throw LibraryException.notEncrypted
-        Opened(LibraryLocation.Drive(lib.folderId, lib.libraryId), header, keysFor(header, secret))
+        val loc = LibraryLocation.Drive(lib.folderId, lib.libraryId)
+        Opened(loc, header, keysFor(header, secret, expectedShortId = loc.shortId))
+    }
+
+    /**
+     * Builds the QR payload for "Link a device". Prefers the saved 52-char recovery key (Keystore / Block Store);
+     * falls back to a master-key pairing QR (`lelvo-mk:1:`) when this phone unlocked via passphrase only, without
+     * modifying or invalidating the user's Recovery Sheet PDF.
+     */
+    suspend fun pairingQrPayload(): String? {
+        val loc = location ?: return null
+        val saved = loadSavedRecoveryKey(loc.key)
+        if (saved != null) return saved.qrPayload(loc.shortId)
+        return keys?.pairingQrPayload(loc.shortId)
+    }
+
+    /** True whenever this unlocked phone can show a "Link a device" QR code. */
+    suspend fun canShowPairingQr(): Boolean {
+        val loc = location ?: return false
+        if (header?.encrypted != true) return false
+        return refreshSavedRecoveryKeyForCurrent() || (keys != null && loc.shortId.isNotEmpty())
     }
 
     /** Uses an opened library from now on. Its index is rebuilt by the next scan (the scanner sees the new location). */
@@ -535,6 +710,16 @@ class LibraryService(
             is LibraryLocation.S3 -> {
                 val s3 = s3Provider() ?: throw StorageError.AuthExpired
                 val record = withContext(Dispatchers.IO) { s3.readHeader() } ?: throw LibraryException.notALibrary
+                when (val r = LibraryHeader.parse(record.lines.joinToString("\n"))) {
+                    is HeaderResult.Found -> r.header
+                    is HeaderResult.Newer -> throw LibraryException.newerVersion
+                    HeaderResult.Damaged -> throw LibraryException.damaged
+                    HeaderResult.Missing -> throw LibraryException.notALibrary
+                }
+            }
+            is LibraryLocation.WebDAV -> {
+                val dav = webdavProvider() ?: throw StorageError.AuthExpired
+                val record = withContext(Dispatchers.IO) { dav.readHeader() } ?: throw LibraryException.notALibrary
                 when (val r = LibraryHeader.parse(record.lines.joinToString("\n"))) {
                     is HeaderResult.Found -> r.header
                     is HeaderResult.Newer -> throw LibraryException.newerVersion
@@ -624,16 +809,52 @@ class LibraryService(
         return "recovery-$hex"
     }
 
-    val hasSavedRecoveryKey: Boolean
-        get() {
-            val key = location?.key ?: return false
-            return secrets.exists(recoverySecretName(key))
-        }
+    val isCloudKeyBackupKnownAvailable: Boolean
+        get() = cloudBackupAvailable == true
 
-    fun savedRecoveryKey(): RecoveryKey? {
-        val key = location?.key ?: return null
-        val bytes = (secrets.readAuthBound(recoverySecretName(key)) as? SecretStore.Read.Found)?.value ?: return null
+    suspend fun isCloudKeyBackupAvailable(): Boolean = withContext(Dispatchers.IO) {
+        blockStore.isCloudBackupAvailable().also { cloudBackupAvailable = it }
+    }
+
+    val hasSavedRecoveryKey: Boolean
+        get() = location?.key?.let(::hasSavedRecoveryKey) == true
+
+    fun hasSavedRecoveryKey(locationKey: String): Boolean {
+        val name = recoverySecretName(locationKey)
+        return secrets.exists(name) || name in cloudKnownKeys
+    }
+
+    /** Checks Google Block Store for the active library so a newly restored phone detects its key automatically. */
+    suspend fun refreshSavedRecoveryKeyForCurrent(): Boolean = withContext(Dispatchers.IO) {
+        val key = location?.key ?: return@withContext false
+        val name = recoverySecretName(key)
+        if (secrets.exists(name)) return@withContext true
+        val found = blockStore.existingKeys(listOf(name))
+        cloudKnownKeys.addAll(found)
+        name in cloudKnownKeys
+    }
+
+    fun savedRecoveryKey(): RecoveryKey? = location?.key?.let(::savedRecoveryKey)
+
+    fun savedRecoveryKey(locationKey: String): RecoveryKey? {
+        val bytes = (secrets.readAuthBound(recoverySecretName(locationKey)) as? SecretStore.Read.Found)?.value ?: return null
         return RecoveryKey.parse(bytes.toString(Charsets.UTF_8))
+    }
+
+    /**
+     * Reads the recovery key from local auth-bound storage first, falling back to Google Block Store (e.g. after
+     * restoring onto a new Android phone). Call only after verifying the user's screen lock / biometric prompt.
+     */
+    suspend fun loadSavedRecoveryKey(locationKey: String? = location?.key): RecoveryKey? = withContext(Dispatchers.IO) {
+        val key = locationKey ?: return@withContext null
+        val name = recoverySecretName(key)
+        savedRecoveryKey(key)?.let { return@withContext it }
+        val restored = blockStore.read(name) ?: return@withContext null
+        val parsed = RecoveryKey.parse(restored.toString(Charsets.UTF_8)) ?: return@withContext null
+        // Mirror locally so subsequent opens work offline behind the hardware Keystore lock.
+        secrets.writeAuthBound(name, parsed.text.toByteArray(Charsets.UTF_8))
+        cloudKnownKeys.add(name)
+        parsed
     }
 
     fun saveRecoveryKey(recovery: RecoveryKey): Boolean {
@@ -641,9 +862,33 @@ class LibraryService(
         return secrets.writeAuthBound(recoverySecretName(key), recovery.text.toByteArray(Charsets.UTF_8))
     }
 
+    /** Saves the recovery key both locally (hardware Keystore) and to Google Block Store (E2EE cloud backup). */
+    suspend fun saveRecoveryKeyWithCloud(recovery: RecoveryKey): Boolean = withContext(Dispatchers.IO) {
+        val key = location?.key ?: return@withContext false
+        val name = recoverySecretName(key)
+        val payload = recovery.text.toByteArray(Charsets.UTF_8)
+        val localOk = secrets.writeAuthBound(name, payload)
+        val cloudOk = blockStore.save(name, payload)
+        if (cloudOk) {
+            cloudKnownKeys.add(name)
+            cloudBackupAvailable = true
+        }
+        localOk || cloudOk
+    }
+
     fun deleteSavedRecoveryKey() {
         val key = location?.key ?: return
-        secrets.delete(recoverySecretName(key))
+        val name = recoverySecretName(key)
+        secrets.delete(name)
+        cloudKnownKeys.remove(name)
+    }
+
+    suspend fun deleteSavedRecoveryKeyWithCloud() = withContext(Dispatchers.IO) {
+        val key = location?.key ?: return@withContext
+        val name = recoverySecretName(key)
+        secrets.delete(name)
+        cloudKnownKeys.remove(name)
+        blockStore.delete(name)
     }
 
     /**
@@ -679,6 +924,19 @@ class LibraryService(
                 }
                 prefs.edit().putString(HEADER, new.line).apply()
             }
+            is LibraryLocation.WebDAV -> {
+                val dav = webdavProvider() ?: throw StorageError.AuthExpired
+                val lines = new.messageText.lines().filter { it.isNotBlank() }
+                try {
+                    dav.writeHeader(lines)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.error("Writing the WebDAV library header failed", e)
+                    throw LibraryException.headerNotSaved
+                }
+                prefs.edit().putString(HEADER, new.line).apply()
+            }
             is LibraryLocation.Telegram -> {
                 val chat = loc.chatId
                 try {
@@ -709,7 +967,7 @@ class LibraryService(
             putString(LOCATION, loc.toJson())
             when (loc) {
                 is LibraryLocation.Telegram -> putLong(CHAT_ID, loc.chatId)
-                is LibraryLocation.Drive, is LibraryLocation.S3 -> remove(CHAT_ID)
+                is LibraryLocation.Drive, is LibraryLocation.S3, is LibraryLocation.WebDAV -> remove(CHAT_ID)
             }
             putString(HEADER, header.line)
             putBoolean(SETUP_FINISHED, setupFinished)
@@ -731,6 +989,7 @@ class LibraryService(
             }.apply()
         }
         cachedKeys = keys
+        location?.let { onLibraryUnlocked?.invoke(it) }
         AppLog.info("Library unlocked")
     }
 
@@ -747,5 +1006,6 @@ class LibraryService(
         const val KEYS_LOCATION_KEY = "keysLocationKey"
         const val MASTER_KEY = "e2e-master-key"
         const val SETUP_FINISHED = "setupFinished"
+        const val TITLE = "title"
     }
 }

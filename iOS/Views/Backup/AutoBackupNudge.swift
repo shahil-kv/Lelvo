@@ -73,7 +73,7 @@ struct AutoBackupNudgeSheet: View {
         VStack(spacing: 6) {
             if turnedOn {
                 Button { dismiss() } label: { Text("Done").frame(maxWidth: .infinity) }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(DS.ColorToken.brandFill).controlSize(.large)
             } else {
                 Button {
                     autoBackup = true
@@ -82,7 +82,7 @@ struct AutoBackupNudgeSheet: View {
                     // Photos taken since the backup that just finished go up now.
                     ContinuedBackup.start(everything: true)
                 } label: { Text("Turn on automatic backup").frame(maxWidth: .infinity) }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(DS.ColorToken.brandFill).controlSize(.large)
                 Button("Not now") { dismiss() }
                     .controlSize(.large)
             }

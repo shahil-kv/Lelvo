@@ -4,12 +4,15 @@ import android.content.Intent
 import android.content.IntentSender
 import app.lelvo.core.storage.StorageProvider
 import java.io.File
+import java.time.Instant
 
 /** One Drive library discovered by its hidden `appProperties` tags (§10.1). */
 data class DriveLibraryChoice(
     val folderId: String,
     val libraryId: String,
     val title: String,
+    val createdTime: Instant? = null,
+    val modifiedTime: Instant? = null,
 )
 
 sealed interface DriveSignInStep {

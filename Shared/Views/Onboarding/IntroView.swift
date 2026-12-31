@@ -373,7 +373,7 @@ struct IntroButton: View {
                 .font(.headline)
                 .foregroundStyle(style == .primary ? Color.white : Color.primary)
                 .frame(maxWidth: .infinity, minHeight: 50)
-                .background(style == .primary ? Color.brandAccent : Color.cardBackground, in: Capsule())
+                .background(style == .primary ? DS.ColorToken.brandFill : Color.cardBackground, in: Capsule())
                 .contentShape(Capsule())
         }
         .buttonStyle(IntroPressStyle())
@@ -735,7 +735,11 @@ private struct PrivacyPage: View {
                         Text(row.title).font(.subheadline)
                         Spacer(minLength: 8)
                         if let badge = row.badge {
-                            Text(badge).font(.footnote).foregroundStyle(.secondary)
+                            if badge.caseInsensitiveCompare("Plus") == .orderedSame {
+                                PlusBadge()
+                            } else {
+                                Text(badge).font(.footnote).foregroundStyle(.secondary)
+                            }
                         }
                     }
                     .padding(.horizontal, 16)
@@ -763,6 +767,8 @@ private struct SealArt: View {
         ZStack(alignment: .topTrailing) {
             ZStack {
                 IntroTile(image: photo, index: 3)
+                    .frame(width: 150, height: 180)
+                    .clipped()
                     .opacity(sealed ? 0 : 1)
                 VStack(alignment: .leading, spacing: 6) {
                     Image(systemName: "doc.fill").font(.title2).foregroundStyle(.secondary)
@@ -772,8 +778,8 @@ private struct SealArt: View {
                     Spacer(minLength: 0)
                     Text(copy.sealCaption).font(.caption.weight(.semibold))
                 }
-                .padding(12)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .padding(14)
+                .frame(width: 150, height: 180, alignment: .topLeading)
                 .background(Color.cardBackground)
                 .opacity(sealed ? 1 : 0)
             }

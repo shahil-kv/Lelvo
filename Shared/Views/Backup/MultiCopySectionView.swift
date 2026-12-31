@@ -288,7 +288,7 @@ enum MultiCopyCopy {
         case .drive: return "externaldrive"
         case .dropbox: return "shippingbox"
         case .onedrive: return "icloud"
-        case .s3: return "server.rack"
+        case .s3, .webdav: return "server.rack"
         }
     }
 
@@ -298,6 +298,8 @@ enum MultiCopyCopy {
         case .drive: return "externaldrive"
         case .dropbox: return "shippingbox"
         case .onedrive: return "icloud"
+        case .s3: return "externaldrive.badge.icloud"
+        case .webdav: return "server.rack"
         default: return "icloud"
         }
     }
@@ -445,6 +447,7 @@ struct AddSecondCopySheet: View {
     @State private var tdAuth: TDService.AuthStep = AppEnvironment.shared.td.auth
     @State private var authObserverId: UUID?
     @State private var showProviderSignIn = false
+    @State private var serverSetupKind: StorageKind?
     @State private var selectedTarget: StorageKind?
 
     private var primaryKind: StorageKind { multiCopy.primaryDestination?.location.kind ?? .telegram }
@@ -452,10 +455,12 @@ struct AddSecondCopySheet: View {
 
     private var availableTargets: [StorageKind] {
         var all: [StorageKind] = []
-        if TDCredentials.load() != nil { all.append(.telegram) }
         if GoogleSignIn.oauth != nil { all.append(.drive) }
+        if TDCredentials.load() != nil { all.append(.telegram) }
         if DropboxSignIn.oauth != nil { all.append(.dropbox) }
         if OneDriveSignIn.oauth != nil { all.append(.onedrive) }
+        if PlusReleaseFlags.s3Storage { all.append(.s3) }
+        if PlusReleaseFlags.webdavStorage { all.append(.webdav) }
         return MultiCopyPlan.candidateSecondaryKinds(for: primaryKind, available: all)
     }
 
@@ -474,6 +479,8 @@ struct AddSecondCopySheet: View {
         case .drive: GoogleSignIn.oauth != nil
         case .dropbox: DropboxSignIn.oauth != nil
         case .onedrive: OneDriveSignIn.oauth != nil
+        case .s3: PlusReleaseFlags.s3Storage
+        case .webdav: PlusReleaseFlags.webdavStorage
         case .lelvoCloud: false
         }
     }
@@ -484,7 +491,28 @@ struct AddSecondCopySheet: View {
         case .drive: GoogleSignIn.isSignedIn
         case .dropbox: DropboxSignIn.isSignedIn
         case .onedrive: OneDriveSignIn.isSignedIn
+        case .s3: S3ConnectionService.shared.isConfigured
+        case .webdav: WebDAVConnectionService.shared.isConfigured
         case .lelvoCloud: false
+        }
+    }
+
+    private func rowTitle(for kind: StorageKind) -> String {
+        switch kind {
+        case .s3: "Cloud Storage (S3)"
+        case .webdav: "Personal Server (WebDAV)"
+        default: StorageWords(kind: kind).name
+        }
+    }
+
+    private func rowSubtitle(for kind: StorageKind, signedIn: Bool) -> String {
+        if signedIn {
+            return (kind == .s3 || kind == .webdav) ? "Connected" : "Signed in"
+        }
+        switch kind {
+        case .s3: return "Cloudflare R2, Backblaze B2, S3, or MinIO"
+        case .webdav: return "Nextcloud, Synology NAS, or server IP"
+        default: return "Sign in to connect"
         }
     }
 
@@ -498,17 +526,6 @@ struct AddSecondCopySheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Primary library") {
-                    cloudRow(
-                        kind: primaryKind,
-                        title: primaryName,
-                        subtitle: "Primary library",
-                        status: "Connected",
-                        statusTint: DS.ColorToken.verified,
-                        connected: true
-                    )
-                }
-
                 Section {
                     ForEach(availableTargets, id: \.self) { kind in
                         let isSelected = kind == targetKind
@@ -522,20 +539,24 @@ struct AddSecondCopySheet: View {
                             }
                         } label: {
                             HStack(spacing: 14) {
-                                StorageProviderIcon(kind: kind, size: 32)
+                                StorageProviderIcon(kind: kind, size: 34)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(StorageWords(kind: kind).name)
+                                    Text(rowTitle(for: kind))
+                                        .font(.body.weight(.medium))
                                         .foregroundStyle(.primary)
-                                    Text(signedIn ? "Signed in" : "Tap continue to sign in")
+                                    Text(rowSubtitle(for: kind, signedIn: signedIn))
                                         .font(.footnote)
                                         .foregroundStyle(signedIn ? DS.ColorToken.verified : .secondary)
+                                        .lineLimit(1)
                                 }
                                 Spacer(minLength: 8)
-                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 20))
-                                    .foregroundStyle(isSelected ? DS.ColorToken.brand : Color.secondary.opacity(0.4))
+                                if isSelected {
+                                    Image(systemName: "checkmark")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(DS.ColorToken.brand)
+                                }
                             }
-                            .padding(.vertical, 2)
+                            .padding(.vertical, 3)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -543,16 +564,7 @@ struct AddSecondCopySheet: View {
                 } header: {
                     Text("Choose second copy")
                 } footer: {
-                    switch targetKind {
-                    case .telegram:
-                        Text("Lelvo creates a separate private channel in your Telegram account using the same encryption key.")
-                    case .dropbox:
-                        Text("Lelvo keeps your second copy inside its own Apps/Lelvo folder in your Dropbox.")
-                    case .onedrive:
-                        Text("Lelvo keeps your second copy inside its own Apps/Lelvo folder in your personal OneDrive.")
-                    default:
-                        Text("Lelvo only accesses the encrypted folder it creates in your Google Drive.")
-                    }
+                    Text("Encrypted files copy automatically from \(primaryName) using your same passphrase and recovery key. Free up space waits until both clouds confirm every file.")
                 }
 
                 if !libraryIsEncrypted {
@@ -562,24 +574,6 @@ struct AddSecondCopySheet: View {
                             .font(.subheadline)
                             .foregroundStyle(DS.ColorToken.attention)
                     }
-                }
-
-                Section("How two-copy backup works") {
-                    benefitRow(
-                        "1.circle",
-                        "Backs up to \(primaryName) first",
-                        "New photos upload to your primary cloud right away, never slowed down by the second cloud."
-                    )
-                    benefitRow(
-                        "2.circle",
-                        "Copies encrypted files to \(targetName)",
-                        "Each confirmed file is copied automatically using the same recovery key."
-                    )
-                    benefitRow(
-                        "checkmark.shield",
-                        "Free up space waits for both",
-                        "Photos stay on this \(Device.name) until both clouds confirm every part."
-                    )
                 }
 
                 if let err = multiCopy.errorMessage {
@@ -604,6 +598,19 @@ struct AddSecondCopySheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", role: .cancel) { dismiss() }
                         .disabled(multiCopy.isConnecting)
+                }
+            }
+            .navigationDestination(item: $serverSetupKind) { kind in
+                if kind == .s3 {
+                    S3SetupView(embeddedInNavigation: true) {
+                        serverSetupKind = nil
+                        Task { await connectTargetAndFinish() }
+                    }
+                } else {
+                    WebDAVSetupView(embeddedInNavigation: true) {
+                        serverSetupKind = nil
+                        Task { await connectTargetAndFinish() }
+                    }
                 }
             }
             #if os(iOS)
@@ -633,6 +640,9 @@ struct AddSecondCopySheet: View {
                 }
             }
         }
+        #if os(iOS)
+        .presentationBackground(Color(.systemGroupedBackground))
+        #endif
         .interactiveDismissDisabled(multiCopy.isConnecting)
         .macSheetSize(width: 460, height: 560)
     }
@@ -656,7 +666,7 @@ struct AddSecondCopySheet: View {
             await multiCopy.connectTelegramSecondCopy(startMirroring: true)
         case .drive:
             await multiCopy.connectGoogleDriveSecondCopy(startMirroring: true)
-        case .dropbox, .onedrive:
+        case .dropbox, .onedrive, .s3, .webdav:
             await multiCopy.connectCloudSecondCopy(kind: targetKind, startMirroring: true)
         case .lelvoCloud:
             break
@@ -671,7 +681,13 @@ struct AddSecondCopySheet: View {
         if multiCopy.isConnecting {
             return "Connecting \(targetName)…"
         }
-        return targetSignedIn ? "Connect \(targetName) & Start Copying" : "Sign in to \(targetName)"
+        if targetSignedIn {
+            return "Connect \(targetName) & Start Copying"
+        }
+        if targetKind == .s3 || targetKind == .webdav {
+            return "Set up \(rowTitle(for: targetKind))"
+        }
+        return "Sign in to \(targetName)"
     }
 
     private var bottomBar: some View {
@@ -680,12 +696,16 @@ struct AddSecondCopySheet: View {
             Button {
                 Haptics.selection()
                 if !targetSignedIn {
-                    showProviderSignIn = true
+                    if targetKind == .s3 || targetKind == .webdav {
+                        serverSetupKind = targetKind
+                    } else {
+                        showProviderSignIn = true
+                    }
                 } else {
                     Task { await connectTargetAndFinish() }
                 }
             } label: {
-                let fill = MultiCopyCopy.ctaFillColor(for: colorScheme)
+                let fill = DS.ColorToken.brand
                 HStack(spacing: DS.Spacing.xs) {
                     if multiCopy.isConnecting {
                         ProgressView()
@@ -693,22 +713,26 @@ struct AddSecondCopySheet: View {
                             .tint(.white)
                     }
                     Text(primaryButtonTitle)
-                        .font(.headline)
+                        .font(.headline.weight(.semibold))
                 }
                 .frame(maxWidth: .infinity)
                 .frame(minHeight: 50)
                 .foregroundStyle(.white)
                 .background(
                     primaryButtonEnabled ? fill : fill.opacity(0.45),
-                    in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
                 )
             }
             .buttonStyle(.plain)
             .disabled(!primaryButtonEnabled)
             .padding(.horizontal, DS.Spacing.lg)
-            .padding(.vertical, DS.Spacing.md)
+            .padding(.vertical, DS.Spacing.sm)
         }
+        #if os(iOS)
+        .background(Color(.systemGroupedBackground))
+        #else
         .background(.bar)
+        #endif
     }
 
     private func cloudRow(

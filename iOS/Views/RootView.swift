@@ -94,15 +94,6 @@ struct RootView: View {
                 .fullScreenCover(isPresented: $model.needsSignIn) {
                     OnboardingView(signInOnly: true, forcedStorageKind: .telegram).environmentObject(model)
                 }
-                .sheet(isPresented: $model.showStorageChooser, onDismiss: {
-                    if signInAfterChooser { signInAfterChooser = false; model.turningOnBackup = true }
-                }) {
-                    StorageChooserSheet { kind in
-                        model.chosenStorage = kind
-                        signInAfterChooser = kind != .lelvoCloud
-                        model.showStorageChooser = false
-                    }
-                }
                 .fullScreenCover(isPresented: $model.turningOnBackup) {
                     OnboardingView(signInOnly: true, onLeave: { model.turningOnBackup = false }).environmentObject(model)
                 }
@@ -120,22 +111,28 @@ struct RootView: View {
                     try? await Task.sleep(for: .seconds(3))
                     if !Task.isCancelled, !model.needsSignIn { showingCommunityNote = true }
                 }
-                .sheet(isPresented: $showingHowBackupWorks, onDismiss: { howBackupWorksShown = true }) {
-                    HowBackupWorksSheet()
-                        .presentationDetents([.large])
+                .background {
+                    Color.clear
+                        .sheet(isPresented: $showingHowBackupWorks, onDismiss: { howBackupWorksShown = true }) {
+                            HowBackupWorksSheet()
+                                .presentationDetents([.large])
+                        }
                 }
                 .task(id: model.onboardingComplete) {
                     guard model.onboardingComplete, !howBackupWorksShown, !DemoMode.isActive, !UITestSupport.isRunning, !model.needsSignIn else { return }
                     try? await Task.sleep(for: .seconds(1.2))
                     if !Task.isCancelled, !model.needsSignIn, !showingCommunityNote { showingHowBackupWorks = true }
                 }
-                .sheet(isPresented: $showingCommunityNote, onDismiss: { communityNoteShown = true }) {
-                    CommunityNoteView(onClose: { showingCommunityNote = false }, onHeight: { communityNoteHeight = $0 })
-                        .presentationDetents([.height(communityNoteHeight), .large])
-                        // Solid: a part-height sheet is see-through glass on iOS 26, and the text over bright photos
-                        // was hard to read.
-                        .presentationBackground(Color(uiColor: .systemBackground))
-                        .presentationDragIndicator(.visible)
+                .background {
+                    Color.clear
+                        .sheet(isPresented: $showingCommunityNote, onDismiss: { communityNoteShown = true }) {
+                            CommunityNoteView(onClose: { showingCommunityNote = false }, onHeight: { communityNoteHeight = $0 })
+                                .presentationDetents([.height(communityNoteHeight), .large])
+                                // Solid: a part-height sheet is see-through glass on iOS 26, and the text over bright photos
+                                // was hard to read.
+                                .presentationBackground(Color(uiColor: .systemBackground))
+                                .presentationDragIndicator(.visible)
+                        }
                 }
             } else {
                 OnboardingView()
@@ -143,6 +140,17 @@ struct RootView: View {
         }
         .motion(Motion.standard, value: model.onboardingComplete)
         .motion(Motion.standard, value: model.introDone)
+        // Attached directly to RootView (not inside TabView's `.background { Color.clear }`) so SwiftUI never loses the
+        // sheet's UIKit presentation host after sign-out rebuilds RootView via `.id(model.sessionId)`.
+        .sheet(isPresented: $model.showStorageChooser, onDismiss: {
+            if signInAfterChooser { signInAfterChooser = false; model.turningOnBackup = true }
+        }) {
+            StorageChooserSheet { kind in
+                model.chosenStorage = kind
+                signInAfterChooser = kind != .lelvoCloud
+                model.showStorageChooser = false
+            }
+        }
 
         // Keep the screen awake anywhere in the app while a backup is actively running; when paused or finished,
         // the iPhone returns to its normal auto-lock setting.

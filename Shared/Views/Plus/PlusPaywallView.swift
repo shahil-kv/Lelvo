@@ -65,7 +65,7 @@ struct PlusPaywallView: View {
 
     private var paywallScaffold: some View {
         ScrollView {
-            VStack(spacing: DS.Spacing.xl) {
+            VStack(spacing: 16) {
                 heroSection
 
                 if plus.isPlus {
@@ -73,30 +73,6 @@ struct PlusPaywallView: View {
                 }
 
                 benefitsSection
-
-                Button {
-                    Haptics.selection()
-                    showWhyPaid = true
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "info.circle")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(DS.ColorToken.brand)
-                        Text("Why Lelvo Plus is paid")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .padding(.horizontal, DS.Spacing.md)
-                    .padding(.vertical, 12)
-                    .background(DS.ColorToken.surfaceSubtle, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Why Lelvo Plus is paid")
 
                 if !plus.isPlus {
                     plansList
@@ -190,16 +166,16 @@ struct PlusPaywallView: View {
 
             // Always use the rich dark-indigo brand gradient behind the white mark so contrast stays high in dark mode too.
             ZStack {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(Brand.gradient)
-                    .frame(width: 52, height: 52)
+                    .frame(width: 44, height: 44)
                 LelvoMark()
                     .fill(.white)
                     .aspectRatio(LelvoMark.aspectRatio, contentMode: .fit)
-                    .frame(width: 32)
+                    .frame(width: 27)
             }
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.14 : 0), lineWidth: 0.75)
             )
             .accessibilityHidden(true)
@@ -214,13 +190,13 @@ struct PlusPaywallView: View {
             .accessibilityLabel("Lelvo Plus")
 
             Text(heroTitle)
-                .font(.title.weight(.bold))
-                .tracking(-0.4)
+                .font(.title2.weight(.bold))
+                .tracking(-0.3)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
 
             Text(heroSubtitle)
-                .font(.subheadline)
+                .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
@@ -335,115 +311,142 @@ struct PlusPaywallView: View {
     }
 
     private var benefitRows: [BenefitRow] {
-        if PlusReleaseFlags.isWave1Launch {
-            let biometry = BiometricGate.biometryTitle
-            let secret = Device.isMac ? "Mac password" : "passcode"
-            let lockPhrase = biometry == "Passcode" ? "your \(secret)" : "\(biometry) or your \(secret)"
-            return [
-                BenefitRow(
-                    id: "multi-copy",
-                    symbol: "checkmark.shield.fill",
-                    title: "Second cloud copy",
-                    detail: "Back up to both Telegram and Google Drive, verify every part and repair missing files",
-                    highlight: !plus.isPlus && context == .multiCopy
-                ),
-                BenefitRow(
-                    id: "free-up-space",
-                    symbol: "internaldrive.fill",
-                    title: "Free up space",
-                    detail: "Verify backed-up photos and reclaim storage on this \(Device.name) in one tap",
-                    highlight: !plus.isPlus && context == .freeUpSpace
-                ),
-                BenefitRow(
-                    id: "locked-folder",
-                    symbol: "lock.fill",
-                    title: "Locked Folder",
-                    detail: "Hide sensitive photos behind \(lockPhrase), synced encrypted across devices",
-                    highlight: !plus.isPlus && context == .lockedFolder
-                ),
-                BenefitRow(
-                    id: "app-lock",
-                    symbol: "lock.shield.fill",
-                    title: "App Lock & stealth mode",
-                    detail: Device.isMac
-                        ? "Auto-lock Lelvo when you step away, or hide the folder from the sidebar"
-                        : "Auto-lock Lelvo when you leave, blur the app switcher, or hide the entry",
-                    highlight: false
-                ),
-                BenefitRow(
-                    id: "multiple-libraries",
-                    symbol: "photo.stack.fill",
-                    title: "Multiple libraries",
-                    detail: "Keep personal, work or family libraries separate and switch anytime",
-                    highlight: !plus.isPlus && context == .multipleLibraries
-                ),
-            ]
-        }
-        return orderedBenefits.map { feature in
-            BenefitRow(
-                id: feature.id,
-                symbol: feature.symbol,
-                title: feature.benefitTitle,
-                detail: feature.benefitDetail,
-                highlight: !plus.isPlus && context == feature
-            )
-        }
-    }
+        let biometry = BiometricGate.biometryTitle
+        let secret = Device.isMac ? "Mac password" : "passcode"
+        let lockPhrase = biometry == "Passcode" ? "your \(secret)" : "\(biometry) or your \(secret)"
 
-    private var orderedBenefits: [PlusFeature] {
-        var defaults: [PlusFeature] = []
-        if PlusReleaseFlags.multiCopy { defaults.append(.multiCopy) }
-        if PlusReleaseFlags.lockedFolder { defaults.append(.lockedFolder) }
-        if PlusReleaseFlags.smartSearch { defaults.append(.smartSearch) }
-        if PlusReleaseFlags.smartCleanup { defaults.append(.smartCleanup) }
-        if defaults.isEmpty { defaults = [.lockedFolder] }
-        guard let ctx = context else { return defaults }
-        if let idx = defaults.firstIndex(of: ctx) {
-            var list = defaults
-            list.insert(list.remove(at: idx), at: 0)
-            return list
+        var rows: [BenefitRow] = []
+        if PlusReleaseFlags.multiCopy {
+            rows.append(BenefitRow(
+                id: "multi-copy",
+                symbol: "checkmark.shield.fill",
+                title: "Second cloud copy",
+                detail: "Back up to two providers, verify every part and repair missing files",
+                highlight: !plus.isPlus && context == .multiCopy
+            ))
         }
-        return [ctx] + Array(defaults.prefix(3))
+        if PlusReleaseFlags.s3Storage || PlusReleaseFlags.webdavStorage {
+            rows.append(BenefitRow(
+                id: "byo-clouds",
+                symbol: "icloud.and.arrow.up.fill",
+                title: "More clouds & your own server",
+                detail: "Connect Dropbox, OneDrive, Cloudflare R2, Backblaze B2, S3 or WebDAV",
+                highlight: !plus.isPlus && (context == .extraClouds || context == .s3Storage)
+            ))
+        }
+        if PlusReleaseFlags.freeUpSpace {
+            rows.append(BenefitRow(
+                id: "free-up-space",
+                symbol: "internaldrive.fill",
+                title: "Free up space",
+                detail: "Verify backed-up photos and reclaim storage on this \(Device.name) in one tap",
+                highlight: !plus.isPlus && context == .freeUpSpace
+            ))
+        }
+        if PlusReleaseFlags.lockedFolder {
+            rows.append(BenefitRow(
+                id: "locked-folder",
+                symbol: "lock.fill",
+                title: "Locked Folder & App Lock",
+                detail: "Hide private photos behind \(lockPhrase), synced encrypted across devices",
+                highlight: !plus.isPlus && context == .lockedFolder
+            ))
+        }
+        if PlusReleaseFlags.multipleLibraries {
+            rows.append(BenefitRow(
+                id: "multiple-libraries",
+                symbol: "photo.stack.fill",
+                title: "Multiple libraries",
+                detail: "Keep personal, work or family libraries separate and switch anytime",
+                highlight: !plus.isPlus && context == .multipleLibraries
+            ))
+        }
+        if PlusReleaseFlags.smartSearch {
+            rows.append(BenefitRow(
+                id: "smart-search",
+                symbol: PlusFeature.smartSearch.symbol,
+                title: PlusFeature.smartSearch.benefitTitle,
+                detail: PlusFeature.smartSearch.benefitDetail,
+                highlight: !plus.isPlus && context == .smartSearch
+            ))
+        }
+        if PlusReleaseFlags.smartCleanup {
+            rows.append(BenefitRow(
+                id: "smart-cleanup",
+                symbol: PlusFeature.smartCleanup.symbol,
+                title: PlusFeature.smartCleanup.benefitTitle,
+                detail: PlusFeature.smartCleanup.benefitDetail,
+                highlight: !plus.isPlus && context == .smartCleanup
+            ))
+        }
+        if PlusReleaseFlags.people {
+            rows.append(BenefitRow(
+                id: "people",
+                symbol: PlusFeature.people.symbol,
+                title: PlusFeature.people.benefitTitle,
+                detail: PlusFeature.people.benefitDetail,
+                highlight: !plus.isPlus && context == .people
+            ))
+        }
+
+        // Bring the contextual trigger feature to the top so the paywall answers what the user tapped.
+        if let ctxIndex = rows.firstIndex(where: \.highlight), ctxIndex > 0 {
+            let item = rows.remove(at: ctxIndex)
+            rows.insert(item, at: 0)
+        }
+        return rows
     }
 
     private var benefitsSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let rows = benefitRows
+        return VStack(alignment: .leading, spacing: 8) {
             if plus.isPlus {
                 Text("Included in your plan")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
+                    .padding(.horizontal, 4)
             }
-            ForEach(benefitRows) { row in
-                HStack(alignment: .center, spacing: 14) {
-                    Image(systemName: row.symbol)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(row.highlight ? Color.white : DS.ColorToken.brand)
-                        .frame(width: 34, height: 34)
-                        .background(
-                            row.highlight ? ctaFillColor : DS.ColorToken.brandSoft,
-                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        )
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(row.title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        Text(row.detail)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: 0) {
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                    HStack(alignment: .center, spacing: 12) {
+                        Image(systemName: row.symbol)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(DS.ColorToken.brand)
+                            .frame(width: 24, height: 24)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(row.title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Text(row.detail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                        if plus.isPlus {
+                            Image(systemName: "checkmark")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(DS.ColorToken.verified)
+                                .accessibilityHidden(true)
+                        }
                     }
-                    Spacer(minLength: 0)
-                    if plus.isPlus {
-                        Image(systemName: "checkmark")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(DS.ColorToken.verified)
-                            .accessibilityHidden(true)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .accessibilityElement(children: .combine)
+
+                    if index < rows.count - 1 {
+                        Divider()
+                            .padding(.leading, 50)
                     }
                 }
-                .accessibilityElement(children: .combine)
             }
+            .background(DS.ColorToken.surface, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
+                    .strokeBorder(DS.ColorToken.hairline, lineWidth: 0.75)
+            )
         }
-        .padding(.horizontal, 4)
     }
 
     // MARK: - Plan Selector (Yearly + Monthly)
@@ -530,32 +533,41 @@ struct PlusPaywallView: View {
                         Text(title)
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(available ? .primary : .secondary)
+                            .lineLimit(1)
                         if let badge, available {
                             Text(badge)
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(DS.ColorToken.brand)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
-                                .background(ctaFillColor, in: Capsule())
+                                .background(DS.ColorToken.brand.opacity(0.14), in: Capsule())
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                     }
                     Text(subtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
 
-                Spacer(minLength: 0)
+                Spacer(minLength: 8)
 
                 VStack(alignment: .trailing, spacing: 0) {
                     Text(price)
                         .font(.headline.weight(.bold).monospacedDigit())
                         .foregroundStyle(available ? .primary : .secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                     if available {
                         Text(unit)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                 }
+                .layoutPriority(1)
             }
             .padding(.horizontal, 15)
             .padding(.vertical, 14)
@@ -618,6 +630,11 @@ struct PlusPaywallView: View {
             .foregroundStyle(.secondary)
 
             HStack(spacing: 12) {
+                Button("Why Plus is paid") {
+                    Haptics.selection()
+                    showWhyPaid = true
+                }
+                Text("·").foregroundStyle(.tertiary)
                 Link("Terms of use", destination: AppLinks.termsOfUse)
                 Text("·").foregroundStyle(.tertiary)
                 Link("Privacy policy", destination: AppLinks.privacyPolicy)
@@ -631,9 +648,7 @@ struct PlusPaywallView: View {
     // MARK: - Sticky Bottom CTA
 
     /// High-contrast violet fill for white CTA text in both light and dark modes (WCAG AA).
-    private var ctaFillColor: Color {
-        colorScheme == .dark ? Color(red: 0.43, green: 0.24, blue: 1.0) : DS.ColorToken.brand
-    }
+    private var ctaFillColor: Color { DS.ColorToken.brandFill }
 
     private var ctaDisabled: Bool {
         if plus.busy { return true }
@@ -666,8 +681,9 @@ struct PlusPaywallView: View {
                 .foregroundStyle(.white)
                 .background(
                     ctaDisabled ? ctaFillColor.opacity(0.55) : ctaFillColor,
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    in: Capsule()
                 )
+                .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .disabled(ctaDisabled)
@@ -716,14 +732,14 @@ struct PlusPaywallView: View {
         case PlusStore.yearlyId:
             let p = priceText(for: plus.yearly, id: PlusStore.yearlyId, debugFallback: "$19.99")
             if plus.yearlyTrialEligible, let trial = plus.yearlyTrialPeriodText {
-                return "\(trial) free, then \(p)/year · Renews automatically · Cancel anytime in \(cancelLocation)"
+                return "\(trial) free, then \(p)/year.\nRenews automatically. Cancel anytime in \(cancelLocation)."
             }
-            return "\(p)/year · Renews automatically · Cancel anytime in \(cancelLocation)"
+            return "\(p)/year · Renews automatically.\nCancel anytime in \(cancelLocation)."
         case PlusStore.monthlyId:
             let p = priceText(for: plus.monthly, id: PlusStore.monthlyId, debugFallback: "$2.99")
-            return "\(p)/month · Renews automatically every month · Cancel anytime in \(cancelLocation)"
+            return "\(p)/month · Renews automatically.\nCancel anytime in \(cancelLocation)."
         default:
-            return "Cancel anytime in \(cancelLocation)"
+            return "Cancel anytime in \(cancelLocation)."
         }
     }
 
@@ -780,7 +796,7 @@ struct WhyPlusIsPaidSheet: View {
                     whyRow(
                         symbol: "wrench.and.screwdriver",
                         title: "Ongoing engineering and support",
-                        detail: "Features like Second Copy, bringing your own cloud storage, Locked Folder, and Smart Cleanup take continuous development and testing across iOS, macOS, and Android as operating systems and cloud APIs change."
+                        detail: "Features like Second Copy, bringing your own cloud or server (Dropbox, OneDrive, S3, WebDAV), Locked Folder, and privacy-first on-device AI/ML tools take continuous development and testing across iOS, macOS, and Android as OS and cloud APIs evolve."
                     )
                     whyRow(
                         symbol: "hand.raised",
@@ -804,6 +820,7 @@ struct WhyPlusIsPaidSheet: View {
         }
         #if os(iOS)
         .presentationDetents([.medium, .large])
+        .presentationBackground(Color(.systemGroupedBackground))
         #else
         .frame(minWidth: 420, idealWidth: 460, minHeight: 420, idealHeight: 480)
         #endif

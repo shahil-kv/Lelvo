@@ -321,7 +321,7 @@ import Testing
         let header = rig.server.files.values.first { $0.appProperties[DriveFormat.Tag.kind] == DriveFormat.Tag.header }!.id
         rig.server.edit(header) { $0.name = "renamed.txt" }
 
-        #expect(try await DriveProvider.libraries(rig.client) == [DriveProvider.Library(folderId: lib.folderId, libraryId: lib.libraryId, title: "Our photos")])
+        #expect(try await DriveProvider.libraries(rig.client) == [DriveProvider.Library(folderId: lib.folderId, libraryId: lib.libraryId, title: "Our photos", createdTime: lib.createdTime, modifiedTime: lib.modifiedTime)])
         #expect(try await p.title() == "Our photos")
         #expect(try await p.readHeader()?.lines == ["#cloudgallery-library cg:2;e2e:1"])
         let after = try await p.put(try Self.outgoing(Data([9, 9]))) { _ in }

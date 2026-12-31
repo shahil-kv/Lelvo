@@ -57,11 +57,15 @@ public actor DriveProvider: StorageProvider {
         public let folderId: String
         public let libraryId: String
         public let title: String
+        public let createdTime: Date?
+        public let modifiedTime: Date?
 
-        public init(folderId: String, libraryId: String, title: String) {
+        public init(folderId: String, libraryId: String, title: String, createdTime: Date? = nil, modifiedTime: Date? = nil) {
             self.folderId = folderId
             self.libraryId = libraryId
             self.title = title
+            self.createdTime = createdTime
+            self.modifiedTime = modifiedTime
         }
     }
 
@@ -73,18 +77,24 @@ public actor DriveProvider: StorageProvider {
     /// Every library folder plus whether its `appProperties` already carries a valid encrypted header copy.
     /// Lets discovery verify modern Drive libraries in a single Drive API request instead of 2+ per folder.
     public static func librariesWithHeaderCopy(_ client: DriveClient) async throws -> [(library: Library, hasValidEncryptedHeader: Bool)] {
+        try await librariesWithParsedHeader(client).map { ($0.library, $0.header != nil) }
+    }
+
+    /// Every library folder plus its parsed encrypted `LibraryHeader` from `appProperties` (nil only for legacy folders
+    /// without an inline copy), allowing discovery and opening a library to skip redundant `library.cg` fetches.
+    public static func librariesWithParsedHeader(_ client: DriveClient) async throws -> [(library: Library, header: LibraryHeader?)] {
         try await client.tagged(DriveFormat.Tag.kind, DriveFormat.Tag.library).compactMap { f in
             guard let id = DriveFormat.libraryId(appProperties: f.appProperties) else { return nil }
             let copyLines = DriveFormat.HeaderCopy.lines(f.appProperties)
-            let validCopy: Bool
+            let parsed: LibraryHeader?
             if !copyLines.isEmpty,
                case .found(let h) = LibraryHeader.parseResult(copyLines.joined(separator: "\n")),
                h.encrypted {
-                validCopy = true
+                parsed = h
             } else {
-                validCopy = false
+                parsed = nil
             }
-            return (Library(folderId: f.id, libraryId: id, title: f.name), validCopy)
+            return (Library(folderId: f.id, libraryId: id, title: f.name, createdTime: f.createdTime, modifiedTime: f.modifiedTime), parsed)
         }
     }
 
@@ -92,7 +102,7 @@ public actor DriveProvider: StorageProvider {
     public static func librariesInTrash(_ client: DriveClient) async throws -> [Library] {
         try await client.tagged(DriveFormat.Tag.kind, DriveFormat.Tag.library, inTrash: true).compactMap { f in
             guard let id = DriveFormat.libraryId(appProperties: f.appProperties) else { return nil }
-            return Library(folderId: f.id, libraryId: id, title: f.name)
+            return Library(folderId: f.id, libraryId: id, title: f.name, createdTime: f.createdTime, modifiedTime: f.modifiedTime)
         }
     }
 
@@ -120,7 +130,7 @@ public actor DriveProvider: StorageProvider {
                                          description: nil, parent: folder.id, appProperties: [DriveFormat.Tag.kind: DriveFormat.Tag.readMe],
                                          sessions: nil, sessionKey: nil) { _ in }
         }
-        return Library(folderId: folder.id, libraryId: libraryId, title: folder.name)
+        return Library(folderId: folder.id, libraryId: libraryId, title: folder.name, createdTime: folder.createdTime, modifiedTime: folder.modifiedTime)
     }
 
     /// Writes `library.cg` and its copy in the folder's tags (CLOUD_FORMAT §10.1). Never replaces a header that is

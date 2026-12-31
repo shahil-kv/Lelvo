@@ -156,6 +156,42 @@ class LibraryStore(private val db: IndexDatabase) {
     /** Deletes the row only while it is still queued: an upload may have started since it was read. */
     suspend fun deleteIfQueued(id: String): Boolean = dao.deleteIfQueued(id) > 0
 
+    /**
+     * Removes duplicate `queued` rows that share a `local_id` (e.g. from concurrent manual enqueues). Keeps any
+     * row with cloud parts, prefers `chosen == true` or a stored hash, and drops stray unstarted `queued` rows
+     * whose `local_id` is already `BackedUp` or `Uploading`. Returns how many duplicate rows were removed.
+     */
+    suspend fun deduplicateQueuedItems(): Int {
+        val duplicateLocalIds = dao.duplicateQueuedLocalIds()
+        if (duplicateLocalIds.isEmpty()) return 0
+        var removed = 0
+        db.withTransaction {
+            for (localId in duplicateLocalIds) {
+                val rows = dao.allWithLocalId(localId).mapNotNull(::toItem)
+                val queued = rows.filter { it.status == ItemStatus.Queued }
+                if (queued.isEmpty()) continue
+                val hasActiveOrBackedUp = rows.any { it.status == ItemStatus.BackedUp || it.status == ItemStatus.Uploading }
+                val toDelete = if (hasActiveOrBackedUp) {
+                    queued.filter { !it.hasCloudParts }
+                } else if (queued.size > 1) {
+                    val keep = queued.minWith(
+                        compareByDescending<LibraryItem> { it.hasCloudParts }
+                            .thenByDescending { it.chosen }
+                            .thenByDescending { it.sha256.isNotEmpty() }
+                            .thenBy { it.id }
+                    )
+                    queued.filter { it.id != keep.id && !it.hasCloudParts }
+                } else {
+                    emptyList()
+                }
+                for (item in toDelete) {
+                    if (dao.deleteIfQueued(item.id) > 0) removed++
+                }
+            }
+        }
+        return removed
+    }
+
     /** Reads, changes and writes one item in a transaction; nothing when it's gone. */
     suspend fun update(id: String, change: (LibraryItem) -> LibraryItem): LibraryItem? = db.withTransaction {
         val now = dao.item(id)?.let(::toItem) ?: return@withTransaction null

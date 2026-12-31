@@ -57,6 +57,7 @@ internal object AppLinks {
     const val COMMUNITY = "https://t.me/lelvo_chat"
     /** The Lelvo community on WhatsApp. */
     const val WHATSAPP_COMMUNITY = "https://chat.whatsapp.com/D9CeS2TPXwQ5HZU4QgffXi"
+    const val DISCORD = "https://discord.gg/dGbG776T6P"
     /** Official Instagram page (tracking params stripped). */
     const val INSTAGRAM = "https://www.instagram.com/lelvo.app"
     /** Founder's X profile (tracking params stripped). */

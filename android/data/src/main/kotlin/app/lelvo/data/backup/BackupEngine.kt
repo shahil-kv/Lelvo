@@ -360,8 +360,11 @@ class BackupEngine(
         if (prefs.autoBackup) totals.uploadable else totals.chosenUploadable
     }
 
+    /** Serializes enqueue operations so concurrent manual "Back up" taps and auto-scans can't insert duplicate queued rows. */
+    private val enqueueMutex = Mutex()
+
     /** Adds phone photos the selection covers and the index doesn't know as queued items. */
-    suspend fun enqueueNew(): Int {
+    suspend fun enqueueNew(): Int = enqueueMutex.withLock {
         val known = store.knownLocalIds() + store.offBackupLocalIds()
         val freshIds = ArrayList<String>()
         phone.forEachLight { id, video, created, bucket, name, path ->
@@ -369,29 +372,33 @@ class BackupEngine(
         }
         val fresh = phone.files(freshIds).values.map(::makeItem)
         store.upsert(fresh)
-        return fresh.size
+        fresh.size
     }
 
     /** "Back up" on chosen photos: queued whatever the selection says, failed ones retried. */
     suspend fun enqueue(localIds: List<String>): Int {
-        val files = phone.files(localIds)
+        val uniqueIds = localIds.distinct()
+        if (uniqueIds.isEmpty()) return 0
         val out = ArrayList<LibraryItem>()
         var already = 0
-        for (id in localIds) {
-            store.allowBackup(id)
-            val existing = store.itemForPhone(id)
-            if (existing != null) {
-                // Never overwrite an in-flight upload, backed-up, or trashed item with a stale snapshot.
-                if (existing.status == ItemStatus.BackedUp || existing.status == ItemStatus.Trashed || existing.status == ItemStatus.Uploading) {
-                    already++
-                    continue
+        enqueueMutex.withLock {
+            val files = phone.files(uniqueIds)
+            for (id in uniqueIds) {
+                store.allowBackup(id)
+                val existing = store.itemForPhone(id)
+                if (existing != null) {
+                    // Never overwrite an in-flight upload, backed-up, or trashed item with a stale snapshot.
+                    if (existing.status == ItemStatus.BackedUp || existing.status == ItemStatus.Trashed || existing.status == ItemStatus.Uploading) {
+                        already++
+                        continue
+                    }
+                    out += (if (existing.status == ItemStatus.Failed) existing.reduced(JobEvent.Retry) else existing).copy(chosen = true)
+                } else {
+                    files[id]?.let { out += makeItem(it).copy(chosen = true) }
                 }
-                out += (if (existing.status == ItemStatus.Failed) existing.reduced(JobEvent.Retry) else existing).copy(chosen = true)
-            } else {
-                files[id]?.let { out += makeItem(it).copy(chosen = true) }
             }
+            store.upsert(out)
         }
-        store.upsert(out)
         // If a backup is already running (e.g. automatic backup), move manually chosen items to the front of its queue.
         if (out.isNotEmpty()) {
             val active = synchronized(gate) { activeQueue }
@@ -535,6 +542,8 @@ class BackupEngine(
             runCatching { scanner.scan(full = false) }.onFailure { if (it is CancellationException) throw it }
             _activity.update { it.copy(message = "Checking your photos…") }
             runCatching { linker.relink() }
+            val deduped = store.deduplicateQueuedItems()
+            if (deduped > 0) AppLog.info("Removed $deduped duplicate queued items")
             dropDeletedQueuedItems()
             if (includeNew || prefs.autoBackup) {
                 val t = System.currentTimeMillis()

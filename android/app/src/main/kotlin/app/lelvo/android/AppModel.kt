@@ -58,6 +58,9 @@ class AppModel(private val app: LelvoApp) {
     /** True once Google Drive consent succeeded in this setup flow (before a Drive library is chosen/created). */
     val driveSignedIn = MutableStateFlow(false)
 
+    /** Set once S3 or WebDAV connection verified in this setup flow (before library is chosen/created). */
+    val customStorageKind = MutableStateFlow<app.lelvo.core.onboarding.StorageKind?>(null)
+
     fun finishIntro() {
         app.prefs.introFinished = true
         introFinished.value = true
@@ -181,9 +184,21 @@ class AppModel(private val app: LelvoApp) {
         withContext(Dispatchers.IO) {
             app.library.location?.key?.let { app.choices.save(it, app.store) }
             app.store.deleteAll()
+            // Clear every decrypted media, thumbnail, search, and staging cache from the old library.
+            coil3.SingletonImageLoader.get(app).let { it.memoryCache?.clear(); it.diskCache?.clear() }
+            app.media.clear()
+            app.motion.clear()
+            app.search.clear()
+            app.semanticSearch.reset()
+            app.people.reset()
+            app.shareLinks.reset()
+            app.secrets.delete("drive-upload-sessions")
+            java.io.File(app.noBackupFilesDir, "drive-upload-sessions.json").delete()
+            java.io.File(app.noBackupFilesDir, "staging").deleteRecursively()
         }
         app.reader.forgetCaches()
         app.library.switchTo(opened)
+        app.linkedDevices.reloadForCurrentLibrary()
         app.backup.clearLastSummary()
         app.lockedFolder.reloadForLibrary(opened.location.key)
         app.lockedFolder.refreshSynced(app.store)
@@ -260,6 +275,7 @@ class AppModel(private val app: LelvoApp) {
         telegramSignInRequested.value = false
         driveSignInRequested.value = false
         driveSignedIn.value = false
+        customStorageKind.value = null
         librarySetup = newLibrarySetup()
         pendingRecoveryKey.value = null
         _sessionId.value++

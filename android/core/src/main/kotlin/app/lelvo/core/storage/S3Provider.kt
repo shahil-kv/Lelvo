@@ -211,7 +211,7 @@ class S3Provider(
         }
     }
 
-    override val kind: StorageKind = StorageKind.OwnCloud
+    override val kind: StorageKind = StorageKind.S3
 
     override val limits: ProviderLimits = ProviderLimits(
         parallelUploads = 4,

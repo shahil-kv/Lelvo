@@ -54,6 +54,8 @@ final class ScreenTourTests: XCTestCase {
         XCTAssertTrue(app.buttons["storage-telegram"].waitForExistence(timeout: 5))
         sleep(1); shot("storage-chooser")
         app.buttons["storage-telegram"].tap()
+        let cont = app.buttons["storage-continue"]
+        if cont.waitForExistence(timeout: 3) { cont.tap() }
 
         let phone = app.textFields["Phone number"]
         XCTAssertTrue(phone.waitForExistence(timeout: 15))
@@ -87,20 +89,16 @@ final class ScreenTourTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["Get started"].waitForExistence(timeout: 20))
         app.buttons["Get started"].tap()
-        app.buttons["Continue"].tap()
-        let row = app.staticTexts["Every original, backed up"]
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
-        // A finger-length swipe that starts on the row. `row.swipeLeft()` only travels the label's width (about a
-        // quarter of the page), so paging on it was hit or miss even on a settled page.
-        let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let privacyTitle = app.staticTexts["End-to-end encrypted. Always."]
+        XCTAssertTrue(privacyTitle.waitForExistence(timeout: 5))
+        let start = privacyTitle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: -300, dy: 0)),
                     withVelocity: .fast, thenHoldForDuration: 0)
         sleep(1)
-        XCTAssertFalse(row.exists && row.isHittable, "Swipe on a feature row turned the page")
-        // Now on page 4. Its questions moved into a sheet (Phase 1), so it has no rows; swiping back returns to page 3.
+        XCTAssertFalse(privacyTitle.exists && privacyTitle.isHittable, "Swipe on the privacy page turned the page")
         app.swipeRight()
         sleep(1)
-        XCTAssertTrue(row.exists && row.isHittable, "Swipe back from page 4 returned to page 3")
+        XCTAssertTrue(privacyTitle.exists && privacyTitle.isHittable, "Swipe back returned to the privacy page")
     }
 
     func testMainTabsTour() {
@@ -133,6 +131,12 @@ final class ScreenTourTests: XCTestCase {
         let gear = app.buttons.matching(NSPredicate(format: "label == 'Settings'")).firstMatch
         if gear.waitForExistence(timeout: 5) {
             gear.tap(); sleep(2); shot("settings-top")
+            let plusButton = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Lelvo Plus'")).firstMatch
+            if plusButton.waitForExistence(timeout: 2) {
+                plusButton.tap(); sleep(2); shot("paywall")
+                let close = app.buttons["Close"]
+                if close.waitForExistence(timeout: 2) { close.tap(); sleep(1) }
+            }
             app.swipeUp(); sleep(1); shot("settings-middle")
             app.swipeUp(); app.swipeUp(); sleep(1); shot("settings-bottom")
         }

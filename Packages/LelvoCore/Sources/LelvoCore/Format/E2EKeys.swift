@@ -28,6 +28,14 @@ public struct E2EKeys: Sendable {
 
     public var masterData: Data { master.withUnsafeBytes { Data($0) } }
 
+    /// Encodes the 32-byte master key for "Link another device" when this device unlocked via passphrase and doesn't
+    /// hold the 52-character recovery key. Requires `shortId` so the scanner binds it to the right library.
+    public func pairingQRPayload(shortId: String) -> String? {
+        guard let encoded = RecoveryKey(bytes: masterData)?.text,
+              let cleanId = RecoveryKey.cleanShortId(shortId) else { return nil }
+        return "\(RecoveryKey.masterKeyQRPrefixV1)\(encoded)?id=\(cleanId)"
+    }
+
     static func sealCaption(_ json: Data, key: SymmetricKey, nonce: AES.GCM.Nonce = AES.GCM.Nonce(), aad: String = "CG1E") throws -> Data {
         let box = try AES.GCM.seal(json, using: key, nonce: nonce, authenticating: Data(aad.utf8))
         guard let combined = box.combined else { throw CryptoError.badFormat }
@@ -306,6 +314,17 @@ public struct LibraryHeader: Equatable, Sendable {
         guard version == 2, let lockedByRecoveryKey else { return nil }
         return MasterKeyLock.open(lockedByRecoveryKey, with: recoveryKey.lockKey, purpose: .recovery).map(E2EKeys.init(master:))
     }
+
+    /// Verifies a 32-byte master key from a device-pairing QR (`lelvo-mk:1:`). Format 1 verifies `keyCheck`; format 2
+    /// accepts a valid 32-byte key (bound to the library by the required `shortId` in the QR).
+    public func unlock(masterKey: Data) -> E2EKeys? {
+        guard encrypted, masterKey.count == 32 else { return nil }
+        let keys = E2EKeys(master: SymmetricKey(data: masterKey))
+        if version == 1 {
+            return Self.constantTimeEquals(keys.keyCheck, keyCheck) ? keys : nil
+        }
+        return keys
+    }
 }
 
 /// The master key, locked with AES-256-GCM. The purpose is authenticated, so a passphrase-locked copy can't be passed
@@ -399,10 +418,22 @@ public struct RecoveryKey: Equatable, Sendable {
         return stride(from: 0, to: out.count, by: 4).map { String(out[$0..<min($0 + 4, out.count)]) }.joined(separator: "-")
     }
 
-    /// Reads a typed or pasted key: case, spaces, line breaks and dashes (including typographic dashes from Notes/PDF)
-    /// don't matter, and the digits 0, 1 and 8 count as the letters O, I and B they're easily mistaken for.
-    public init?(text: String) {
-        let cleaned = text.uppercased().compactMap { c -> Character? in
+    /// The 13 four-character groups in order.
+    public var groups: [String] { text.split(separator: "-").map(String.init) }
+
+    /// First and last groups (0-based): quick to verify when a user skips cloud key backup.
+    public static let confirmationIndices: [Int] = [0, 12]
+
+    /// True when `input` matches the 4-character group at `index`, using the same case and typo rules as `init(text:)`.
+    public func matchesGroup(_ input: String, at index: Int) -> Bool {
+        let all = groups
+        guard all.indices.contains(index) else { return false }
+        let cleaned = Self.cleanCharacters(input)
+        return cleaned.count == 4 && String(cleaned) == all[index]
+    }
+
+    private static func cleanCharacters(_ text: String) -> [Character] {
+        text.uppercased().compactMap { c -> Character? in
             if c.isWhitespace || c.isNewline { return nil }
             switch c {
             case "0": return "O"
@@ -412,6 +443,12 @@ public struct RecoveryKey: Equatable, Sendable {
             default: return c
             }
         }
+    }
+
+    /// Reads a typed or pasted key: case, spaces, line breaks and dashes (including typographic dashes from Notes/PDF)
+    /// don't matter, and the digits 0, 1 and 8 count as the letters O, I and B they're easily mistaken for.
+    public init?(text: String) {
+        let cleaned = Self.cleanCharacters(text)
         guard cleaned.count == 52 else { return nil }
         var bits = 0, value = 0, bytes: [UInt8] = []
         for c in cleaned {
@@ -424,5 +461,109 @@ public struct RecoveryKey: Equatable, Sendable {
             }
         }
         self.init(bytes: Data(bytes.prefix(32)))
+    }
+
+    /// Parsed pairing/recovery QR payload. Carries no personal data — only the key (either a 52-char recovery key or a
+    /// 32-byte master key from an already-unlocked device) and an optional 4-char library tag so the scanner can match
+    /// or warn when a user scans the QR code for a different library.
+    public struct QRPayload: Equatable, Sendable {
+        public enum Secret: Equatable, Sendable {
+            case recoveryKey(RecoveryKey)
+            case masterKey(Data)
+        }
+
+        public let secret: Secret
+        public let shortId: String?
+
+        public var recoveryKey: RecoveryKey? {
+            if case .recoveryKey(let key) = secret { return key }
+            return nil
+        }
+
+        public var masterKeyData: Data? {
+            if case .masterKey(let data) = secret { return data }
+            return nil
+        }
+
+        /// String accepted by `LibraryService.unlock(secret:)` and `verify(...)` for both recovery-key and master-key QRs.
+        public var unlockSecret: String {
+            switch secret {
+            case .recoveryKey(let key): return key.text
+            case .masterKey(let data):
+                return E2EKeys(master: SymmetricKey(data: data)).pairingQRPayload(shortId: shortId ?? "") ?? ""
+            }
+        }
+
+        public init(key: RecoveryKey, shortId: String? = nil) {
+            self.secret = .recoveryKey(key)
+            self.shortId = shortId
+        }
+
+        public init(masterKey: Data, shortId: String?) {
+            self.secret = .masterKey(masterKey)
+            self.shortId = shortId
+        }
+
+        /// True unless both sides know their library tag and they disagree.
+        public func matchesLibrary(shortId expected: String?) -> Bool {
+            guard let mine = shortId, !mine.isEmpty, let expected, !expected.isEmpty else { return true }
+            return mine.lowercased() == expected.lowercased()
+        }
+    }
+
+    private static let qrScheme = "lelvo-rk:"
+    private static let qrPrefixV1 = "lelvo-rk:1:"
+    private static let masterKeyQRScheme = "lelvo-mk:"
+    static let masterKeyQRPrefixV1 = "lelvo-mk:1:"
+
+    /// Encodes the recovery key for QR codes printed on the recovery sheet or shown in "Link another device".
+    public func qrPayload(shortId: String? = nil) -> String {
+        let base = Self.qrPrefixV1 + text
+        guard let cleanId = Self.cleanShortId(shortId) else { return base }
+        return "\(base)?id=\(cleanId)"
+    }
+
+    /// Reads `lelvo-rk:1:<key>[?id=<shortId>]`, `lelvo-mk:1:<key>?id=<shortId>`, or a bare 52-character recovery key.
+    public static func parseQR(_ raw: String) -> QRPayload? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix(qrScheme) {
+            guard lower.hasPrefix(qrPrefixV1) else { return nil }
+            let (key, shortId) = parsePrefixedBody(String(trimmed.dropFirst(qrPrefixV1.count)))
+            guard let key else { return nil }
+            return QRPayload(key: key, shortId: shortId)
+        }
+        if lower.hasPrefix(masterKeyQRScheme) {
+            guard lower.hasPrefix(masterKeyQRPrefixV1) else { return nil }
+            let (key, shortId) = parsePrefixedBody(String(trimmed.dropFirst(masterKeyQRPrefixV1.count)))
+            // Master-key pairing QRs must carry a library shortId so they can never be applied to the wrong library.
+            guard let key, let shortId, !shortId.isEmpty else { return nil }
+            return QRPayload(masterKey: key.bytes, shortId: shortId)
+        }
+        guard let key = RecoveryKey(text: trimmed) else { return nil }
+        return QRPayload(key: key, shortId: nil)
+    }
+
+    private static func parsePrefixedBody(_ body: String) -> (RecoveryKey?, String?) {
+        let parts = body.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let key = RecoveryKey(text: String(parts[0])) else { return (nil, nil) }
+        var shortId: String?
+        if parts.count == 2 {
+            for item in parts[1].split(separator: "&") {
+                let kv = item.split(separator: "=", maxSplits: 1)
+                if kv.count == 2, kv[0].lowercased() == "id" {
+                    shortId = cleanShortId(String(kv[1]))
+                }
+            }
+        }
+        return (key, shortId)
+    }
+
+    static func cleanShortId(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let cleaned = raw.lowercased().filter { ($0 >= "a" && $0 <= "z") || ($0 >= "0" && $0 <= "9") }
+        guard !cleaned.isEmpty, cleaned.count <= 16 else { return nil }
+        return cleaned
     }
 }

@@ -3,6 +3,7 @@ package app.lelvo.data
 import app.lelvo.core.crypto.FileCrypto
 import app.lelvo.core.format.CaptionCodec
 import app.lelvo.core.format.CloudMessage
+import app.lelvo.core.format.DeviceLog
 import app.lelvo.core.format.DriveFormat
 import app.lelvo.core.format.IndexSnapshot
 import app.lelvo.core.format.MetaLog
@@ -103,6 +104,9 @@ class LibraryScanner(
                 library.repairDriveHeaderOnce()
                 val scanned = scanDriveProvider(provider, keys.captionKey, progress, pageSize = 200, maxPages = 1)
                 if (library.location != loc) throw StorageError.NoLibrary
+                if (scanned.devices.isNotEmpty()) {
+                    onDeviceObjectsScanned?.invoke(scanned.devices, scanned.reachedEnd, loc, keys.captionKey)
+                }
                 var s = applyDriveBatch(loc, provider, keys.master, keys.captionKey, scanned, covered = scanned.reachedEnd)
                 if (scanned.reachedEnd || scanned.lastCursor == null) {
                     AppLog.info("Initial Drive restore finished in 1 page: ${s.messages} objects, ${s.items} items")
@@ -136,6 +140,9 @@ class LibraryScanner(
             )
             readTrashNotes(provider, scanned.trash, keys.master, keys.captionKey)
             val newMetaIds = readMetaNotes(provider, scanned.meta, keys.master, keys.captionKey)
+            if (scanned.devices.isNotEmpty()) {
+                onDeviceObjectsScanned?.invoke(scanned.devices, scanned.reachedEnd, loc, keys.captionKey)
+            }
             scanned.fromSnapshot?.let { snapshot ->
                 val cloud = ArrayList(scanned.cloud)
                 val read = cloud.map { it.messageId }.toHashSet()
@@ -338,6 +345,7 @@ class LibraryScanner(
         val cloud: List<CloudMessage>,
         val trash: List<FoundNote>,
         val meta: List<FoundNote>,
+        val devices: List<StoredObject> = emptyList(),
         val fromSnapshot: IndexSnapshot.Body?,
         val messages: Int,
         val snapshots: Int,
@@ -405,6 +413,7 @@ class LibraryScanner(
         val skippedBefore = skippedMetaNotes
         skippedMetaNotes = false
         val newMetaIds = readMetaNotes(provider, meta, keys.master, keys.captionKey)
+        onDeviceObjectsScanned?.invoke(scanned.devices, covered, loc, keys.captionKey)
         val readSkippedMeta = skippedMetaNotes
         // A recent scan reads only new notes: one skipped earlier is still there, unread.
         if (!full) skippedMetaNotes = skippedBefore || readSkippedMeta
@@ -482,6 +491,7 @@ class LibraryScanner(
             if (scanned.meta.isEmpty()) emptySet() else readMetaNotes(provider, scanned.meta, master, captionKey)
         } else emptySet()
         if (library.location != loc) throw StorageError.NoLibrary
+        onDeviceObjectsScanned?.invoke(scanned.devices, covered, loc, captionKey)
         if (covered) {
             // Notes no longer in Drive (removed after 30 days, compacted, or deleted while changes token was missing).
             // Only prune notes older than the newest object seen so a note sent during this scan is never dropped.
@@ -742,6 +752,9 @@ class LibraryScanner(
     /** After favorites / Locked Folder / albums notes are applied (iOS GalleryModel refreshes locked ids). */
     var onMetaApplied: (() -> Unit)? = null
 
+    /** After encrypted device presence notes (`CGD1E:`) are listed during any scan (zero extra downloads). */
+    var onDeviceObjectsScanned: ((objects: List<StoredObject>, full: Boolean, location: LibraryLocation, captionKey: ByteArray) -> Unit)? = null
+
     /** After this phone sent notes (iOS calls these on `LibraryService`): every device now uses Telegram's date. */
     suspend fun applyTrashNotesNow() = gate.withLock { applyTrashNotes(messagesSeen = false) }
 
@@ -885,6 +898,7 @@ class LibraryScanner(
             val cloud = ArrayList<CloudMessage>()
             val trash = ArrayList<FoundNote>()
             val meta = ArrayList<FoundNote>()
+            val devices = ArrayList<StoredObject>()
             var fromSnapshot: IndexSnapshot.Body? = null
             var messages = 0
             var snapshots = 0
@@ -921,6 +935,7 @@ class LibraryScanner(
                         }
                         TrashLog.isNote(caption) -> trash += FoundNote(msgId, obj.date.epochSecond, caption, obj.ref)
                         MetaLog.isNote(caption) -> meta += FoundNote(msgId, obj.date.epochSecond, caption, obj.ref)
+                        DeviceLog.isNote(caption) -> devices += obj
                         CaptionCodec.isLelvo(caption) -> try {
                             val decoded = CaptionCodec.decode(caption, captionKey)
                             cloud += CloudMessage(
@@ -956,6 +971,7 @@ class LibraryScanner(
                 cloud = cloud,
                 trash = trash,
                 meta = meta,
+                devices = devices,
                 fromSnapshot = fromSnapshot,
                 messages = messages,
                 snapshots = snapshots,
@@ -974,6 +990,7 @@ class LibraryScanner(
             val newestEpochMs: Long? = null,
             val trash: List<FoundNote> = emptyList(),
             val meta: List<FoundNote> = emptyList(),
+            val devices: List<StoredObject> = emptyList(),
             val lastCursor: ListCursor? = null,
         )
 
@@ -1023,12 +1040,14 @@ class LibraryScanner(
             val cloud = ArrayList<CloudMessage>()
             val trash = ArrayList<FoundNote>()
             val meta = ArrayList<FoundNote>()
+            val devices = ArrayList<StoredObject>()
             var unreadable = 0
             for ((key, obj) in keyed) {
                 val caption = obj.meta.caption
                 when {
                     TrashLog.isNote(caption) -> trash += FoundNote(0L, obj.date.epochSecond, caption, obj.ref, obj.ref.id, obj.date.toEpochMilli())
                     MetaLog.isNote(caption) -> meta += FoundNote(0L, obj.date.epochSecond, caption, obj.ref, obj.ref.id, obj.date.toEpochMilli())
+                    DeviceLog.isNote(caption) -> devices += obj
                     CaptionCodec.isLelvo(caption) -> try {
                         val metaDecoded = CaptionCodec.decode(caption, captionKey)
                         cloud += CloudMessage(
@@ -1054,6 +1073,7 @@ class LibraryScanner(
                 newestEpochMs = newestEpochMs,
                 trash = trash,
                 meta = meta,
+                devices = devices,
                 lastCursor = lastCursor,
             )
         }

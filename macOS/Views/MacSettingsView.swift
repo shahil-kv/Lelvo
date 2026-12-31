@@ -40,7 +40,8 @@ struct MacSettingsView: View {
                 .tabItem { Label("Logs", systemImage: "doc.text.magnifyingglass") }
                 .tag(SettingsTab.diagnostics)
         }
-        .frame(width: 680, height: 540)
+        .tint(Color.brandAccent)
+        .frame(width: 700, height: 560)
     }
 }
 
@@ -57,7 +58,7 @@ private struct MacSubTabBar<Tab: Hashable & Identifiable>: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(maxWidth: 420)
+            .frame(maxWidth: 560)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             Divider()
@@ -377,6 +378,11 @@ private struct MacGeneralSettings: View {
     @State private var confirmReset = false
     @State private var confirmSwitch = false
     @State private var deleting = false
+    @State private var showS3Setup = false
+    @State private var showWebDAVSetup = false
+    @ObservedObject private var plus = PlusStore.shared
+    @ObservedObject private var s3 = S3ConnectionService.shared
+    @ObservedObject private var webdav = WebDAVConnectionService.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openWindow) private var openWindow
     @State private var error: String?
@@ -401,13 +407,18 @@ private struct MacGeneralSettings: View {
         Form {
             if !app.onboardingComplete {
                 Section {
-                    LabeledContent("Storage", value: "Not connected")
-                    Button(OnboardingCopy.current.backupCardButton) {
-                        dismiss()
-                        openWindow(id: MacNavigation.mainWindowId)
-                        app.showStorageChooser = true
+                    LabeledContent("Storage") {
+                        HStack(spacing: 12) {
+                            Text("Not connected")
+                                .foregroundStyle(.secondary)
+                            Button(OnboardingCopy.current.backupCardButton) {
+                                dismiss()
+                                openWindow(id: MacNavigation.mainWindowId)
+                                app.showStorageChooser = true
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
                     }
-                    .buttonStyle(.borderedProminent)
                 } header: { Text("Backup") } footer: { Text(OnboardingCopy.current.noStorageBackupBody) }
             } else {
                 Section(StorageWords.current.name) {
@@ -511,6 +522,28 @@ private struct MacGeneralSettings: View {
                 }
             }
             if app.onboardingComplete {
+                if PlusStore.offered && (s3.isConfigured || webdav.isConfigured || plus.isPlus) {
+                    Section("Custom Storage") {
+                        if PlusReleaseFlags.s3Storage {
+                            LabeledContent("Cloud Storage (S3)") {
+                                HStack(spacing: 10) {
+                                    Text(s3.savedConfig?.bucket ?? "Not configured")
+                                        .foregroundStyle(.secondary)
+                                    Button(s3.isConfigured ? "Manage…" : "Set up…") { showS3Setup = true }
+                                }
+                            }
+                        }
+                        if PlusReleaseFlags.webdavStorage {
+                            LabeledContent("Personal Server (WebDAV)") {
+                                HStack(spacing: 10) {
+                                    Text(webdav.savedConfig?.displayHost ?? "Not configured")
+                                        .foregroundStyle(.secondary)
+                                    Button(webdav.isConfigured ? "Manage…" : "Set up…") { showWebDAVSetup = true }
+                                }
+                            }
+                        }
+                    }
+                }
                 Section("Account") {
                     if OnboardingCopy.current.kinds.count > 1 {
                         Button("Change Storage…") { confirmSwitch = true }
@@ -557,6 +590,12 @@ private struct MacGeneralSettings: View {
                 leave(chooseStorage: chooseStorage)
             }
             .frame(minWidth: 460, minHeight: 420)
+        }
+        .sheet(isPresented: $showS3Setup) {
+            S3SetupView()
+        }
+        .sheet(isPresented: $showWebDAVSetup) {
+            WebDAVSetupView()
         }
     }
 

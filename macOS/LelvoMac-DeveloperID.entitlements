@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.application-identifier</key>
+	<string>47PTVGK8BJ.app.lelvo.mac</string>
+	<key>com.apple.developer.associated-domains</key>
+	<array>
+		<string>webcredentials:lelvo.app</string>
+	</array>
+	<key>com.apple.developer.team-identifier</key>
+	<string>47PTVGK8BJ</string>
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.personal-information.photos-library</key>
+	<true/>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>47PTVGK8BJ.app.lelvo.shared</string>
+		<string>47PTVGK8BJ.app.lelvo.mac</string>
+	</array>
+</dict>
+</plist>

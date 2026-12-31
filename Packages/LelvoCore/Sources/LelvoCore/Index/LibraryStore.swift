@@ -68,6 +68,7 @@ public final class LibraryStore: @unchecked Sendable {
         """)
         try migrate()
         try normalizeItemIds()
+        _ = try? deduplicateQueuedItems()
         // Keep SQLite's query-planner statistics fresh for `idx_items_date` and lookup indexes; a fast no-op
         // whenever statistics are already current.
         try? exec("PRAGMA optimize;")
@@ -641,6 +642,56 @@ public final class LibraryStore: @unchecked Sendable {
         }
         if deleted { notifyChanged(ids: [id]) }
         return deleted
+    }
+
+    /// Removes duplicate `queued` rows that share a `local_id` (e.g. from concurrent manual enqueues). Keeps any
+    /// row with cloud parts, prefers `chosen == true` or a stored hash, and drops stray unstarted `queued` rows
+    /// whose `local_id` is already `backedUp` or `uploading`. Returns how many duplicate rows were removed.
+    @discardableResult
+    public func deduplicateQueuedItems() throws -> Int {
+        let duplicateLocalIds: [String] = try withReadStatement("""
+            SELECT DISTINCT q.local_id
+            FROM items q
+            WHERE q.status = 'queued' AND q.local_id IS NOT NULL
+              AND EXISTS (SELECT 1 FROM items o WHERE o.local_id = q.local_id AND o.id != q.id);
+            """) { s in
+            var out: [String] = []
+            while sqlite3_step(s) == SQLITE_ROW {
+                if let c = sqlite3_column_text(s, 0) { out.append(String(cString: c)) }
+            }
+            return out
+        }
+        guard !duplicateLocalIds.isEmpty else { return 0 }
+
+        var deletedIds = Set<String>()
+        try inWriteTransaction {
+            for localId in duplicateLocalIds {
+                let rows = try withStatement("SELECT json FROM items WHERE local_id = ?;", bind: { bindText($0, 1, localId) }, readItems)
+                let queued = rows.filter { $0.status == .queued }
+                guard !queued.isEmpty else { continue }
+                let hasActiveOrBackedUp = rows.contains { $0.status == .backedUp || $0.status == .uploading }
+                let toDelete: [MediaItem]
+                if hasActiveOrBackedUp {
+                    toDelete = queued.filter { !$0.hasCloudParts && !$0.isImportInFlight }
+                } else if queued.count > 1 {
+                    let keep = queued.min { a, b in
+                        if a.hasCloudParts != b.hasCloudParts { return a.hasCloudParts }
+                        if (a.chosen == true) != (b.chosen == true) { return a.chosen == true }
+                        if a.sha256.isEmpty != b.sha256.isEmpty { return !a.sha256.isEmpty }
+                        return a.id < b.id
+                    }
+                    toDelete = queued.filter { $0.id != keep?.id && !$0.hasCloudParts && !$0.isImportInFlight }
+                } else {
+                    toDelete = []
+                }
+                for item in toDelete {
+                    try deleteLocked(id: item.id)
+                    deletedIds.insert(item.id)
+                }
+            }
+        }
+        if !deletedIds.isEmpty { notifyChanged(ids: deletedIds) }
+        return deletedIds.count
     }
 
     public func deleteAll() throws {

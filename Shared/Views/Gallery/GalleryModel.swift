@@ -661,11 +661,26 @@ actor TimelineSource {
                 }
                 // The changed ids are used up by this refresh; if they can't be read, only a full read can recover them.
                 if let fresh = try? env.store.items(ids: changes.itemIds) {
+                    var newlyRestoredLocalIds: [String] = []
                     for item in fresh {
-                        if let lid = item.localIdentifier { affectedLocalIds.insert(lid) }
-                        else { touchesCloudOnly = true }
+                        if let lid = item.localIdentifier {
+                            affectedLocalIds.insert(lid)
+                            // Save to Photos updates `localIdentifier` in SQLite immediately after `performChanges`,
+                            // often before `PHPhotoLibraryChangeObserver` delivers the insert (or when PhotoKit omits
+                            // backdated inserts from `changeDetails`). Pull fresh assets now so the badge turns green.
+                            if cachedLocalIndex[lid] == nil {
+                                newlyRestoredLocalIds.append(lid)
+                            }
+                        } else {
+                            touchesCloudOnly = true
+                        }
                     }
                     items.update(ids: changes.itemIds, fresh: fresh)
+                    if !newlyRestoredLocalIds.isEmpty,
+                       !env.photos.assets(localIdentifiers: newlyRestoredLocalIds).isEmpty {
+                        loadAssets()
+                        needsFullMerge = true
+                    }
                 } else {
                     loaded = false
                     needsFullMerge = true

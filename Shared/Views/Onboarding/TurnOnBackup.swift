@@ -33,7 +33,7 @@ struct TurnOnBackupCard: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, DS.Spacing.md)
                     .padding(.vertical, 7)
-                    .background(DS.ColorToken.brand, in: Capsule())
+                    .background(DS.ColorToken.brandFill, in: Capsule())
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -92,7 +92,7 @@ struct TurnOnBackupCard: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity, minHeight: 42)
-                    .background(DS.ColorToken.brand, in: Capsule())
+                    .background(DS.ColorToken.brandFill, in: Capsule())
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -111,12 +111,13 @@ struct StorageChooserSheet: View {
     let choose: (StorageKind) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var selected: StorageKind?
-    @State private var showS3Setup = false
+    @State private var showOtherStorage = false
     @State private var showPlusPaywall = false
     @ObservedObject private var plus = PlusStore.shared
     /// Measured heights so the sheet opens tall enough for the whole card + button on compact screens and large fonts.
     @State private var contentHeight: CGFloat = 0
     @State private var footerHeight: CGFloat = 0
+    @State private var sheetDetent: PresentationDetent = .height(610)
     private let copy = OnboardingCopy.current
 
     private var sheetHeight: CGFloat {
@@ -142,9 +143,11 @@ struct StorageChooserSheet: View {
     private static func shortSubtitle(for kind: StorageKind) -> String {
         switch kind {
         case .drive: "Uses your Google storage"
-        case .telegram: "No storage bill"
+        case .telegram: "Private channel in your account"
         case .dropbox: "Private Apps/Lelvo folder"
         case .onedrive: "Private Apps/Lelvo folder"
+        case .s3: "Cloudflare R2, B2, S3, or MinIO"
+        case .webdav: "Nextcloud, NAS, or WebDAV"
         case .lelvoCloud: "Managed encrypted storage"
         }
     }
@@ -180,11 +183,7 @@ struct StorageChooserSheet: View {
             ScrollView {
                 VStack(spacing: DS.Spacing.lg) {
                     VStack(spacing: DS.Spacing.xs) {
-                        Image(systemName: "lock.shield.fill")
-                            .font(.system(size: 32, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .symbolRenderingMode(.hierarchical)
-                            .accessibilityHidden(true)
+                        LelvoLockMark(height: 50)
                         Text(copy.chooserTitle)
                             .font(.title2.bold())
                             .multilineTextAlignment(.center)
@@ -225,13 +224,13 @@ struct StorageChooserSheet: View {
                                     if isSelected {
                                         Image(systemName: "checkmark")
                                             .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(.primary)
+                                            .foregroundStyle(DS.ColorToken.brand)
                                             .transition(.opacity.combined(with: .scale(scale: 0.85)))
                                     }
                                 }
                                 .padding(.horizontal, DS.Spacing.md)
                                 .padding(.vertical, 13)
-                                .background(isSelected ? Color.primary.opacity(0.05) : Color.clear)
+                                .background(isSelected ? Color.primary.opacity(0.05) : Color.clear, in: Rectangle())
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -245,10 +244,10 @@ struct StorageChooserSheet: View {
                             }
                         }
 
-                        if PlusStore.offered && PlusReleaseFlags.s3Storage {
+                        if PlusStore.offered && (PlusReleaseFlags.s3Storage || PlusReleaseFlags.webdavStorage) {
                             Button {
                                 Haptics.selection()
-                                if plus.isPlus { showS3Setup = true } else { showPlusPaywall = true }
+                                if plus.isPlus { showOtherStorage = true } else { showPlusPaywall = true }
                             } label: {
                                 HStack(spacing: DS.Spacing.sm) {
                                     Image(systemName: "server.rack")
@@ -279,10 +278,11 @@ struct StorageChooserSheet: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityIdentifier("storage-s3-plus")
+                            .accessibilityIdentifier("storage-other-plus")
                         }
                     }
                     .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
                             .strokeBorder(DS.ColorToken.hairline, lineWidth: 0.75)
@@ -306,11 +306,11 @@ struct StorageChooserSheet: View {
                             Text(needsPlusUnlock
                                  ? "Unlock Plus for \(activeRow.chooserTitle)"
                                  : "Continue with \(activeRow.chooserTitle)")
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(Color.monochromeCTAText)
+                                .font(.headline.weight(.semibold))
+                                .foregroundStyle(.white)
                                 .frame(maxWidth: .infinity)
                                 .frame(minHeight: 50)
-                                .background(Color.monochromeCTABackground, in: Capsule())
+                                .background(DS.ColorToken.brandFill, in: Capsule())
                                 .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
@@ -340,19 +340,34 @@ struct StorageChooserSheet: View {
                     Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 }
             }
-            .sheet(isPresented: $showS3Setup) {
-                S3SetupView()
+            .navigationDestination(isPresented: $showOtherStorage) {
+                OtherStoragePickerView { kind in
+                    choose(kind)
+                }
             }
             .sheet(isPresented: $showPlusPaywall) {
                 PlusPaywallView(context: .extraClouds)
             }
         }
-        .presentationDetents([.height(sheetHeight), .large])
+        #if os(iOS)
+        .presentationDetents([.height(sheetHeight), .large], selection: $sheetDetent)
+        .presentationBackground(Color(.systemGroupedBackground))
+        .onChange(of: sheetHeight) { _, newHeight in
+            if !showOtherStorage && sheetDetent != .large {
+                sheetDetent = .height(newHeight)
+            }
+        }
+        .onChange(of: showOtherStorage) { _, pushed in
+            withAnimation(.easeInOut(duration: 0.22)) {
+                sheetDetent = pushed ? .large : .height(sheetHeight)
+            }
+        }
+        #endif
         .macSheetSize(width: 460, height: 500)
     }
 }
 
-private extension Color {
+extension Color {
     /// High-contrast Apple-native primary CTA surface: pure white in Dark Mode, near-black in Light Mode.
     static var monochromeCTABackground: Color {
         #if canImport(UIKit)

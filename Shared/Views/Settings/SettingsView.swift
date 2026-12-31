@@ -41,14 +41,14 @@ struct SettingsView: View {
                         Button(OnboardingCopy.current.backupCardButton) {
                             dismiss()
                             // After the sheet has gone: one sheet at a time.
-                            Task { try? await Task.sleep(for: .milliseconds(450)); app.showStorageChooser = true }
+                            Task { try? await Task.sleep(for: .milliseconds(450)); app.openStorageChooser() }
                         }
                     } header: { Text("Backup") } footer: { Text(OnboardingCopy.current.noStorageBackupBody) }
                 } else {
                     Section {
                         NavigationLink { LibrarySettingsView() } label: {
                             AccountCard(name: accountName, storage: StorageWords.current.name, library: libraryName,
-                                        isDrive: StorageWords.current.kind == .drive)
+                                        storageKind: StorageWords.current.kind ?? .telegram)
                         }
                         .onAppear { Task { libraryName = await env.library.title() } }
                         // Only when Telegram would delete the account sooner than the maximum: a fix, not a status.
@@ -144,7 +144,7 @@ struct SettingsView: View {
                                     Text(env.library.needsHeaderUpgrade ? "Add key" : "End-to-end")
                                         .foregroundStyle(env.library.needsHeaderUpgrade ? DS.ColorToken.attention : .secondary)
                                 } label: {
-                                    ToolLabel("Encryption", symbol: "lock", tint: DS.ColorToken.verified)
+                                    ToolLabel("Encryption", "Passphrase & recovery", symbol: "lock", tint: DS.ColorToken.verified)
                                 }
                             }
                         } else {
@@ -162,14 +162,14 @@ struct SettingsView: View {
 
                 Section("Photos & Data") {
                     NavigationLink { MemoriesSettingsView() } label: {
-                        ToolLabel("Memories", symbol: "photo.on.rectangle.angled", tint: DS.ColorToken.attention)
+                        ToolLabel("Memories", symbol: "photo.on.rectangle.angled", tint: .secondary)
                     }
                     NavigationLink { StorageSettingsView() } label: {
                         LabeledContent {
                             Text(usage.map { Format.bytes($0.thumbnails + $0.originals + $0.telegram) } ?? "…")
                                 .monospacedDigit()
                         } label: {
-                            ToolLabel("Storage", symbol: "internaldrive", tint: .gray)
+                            ToolLabel("Storage", symbol: "internaldrive", tint: .secondary)
                         }
                     }
                     if app.onboardingComplete {
@@ -177,39 +177,39 @@ struct SettingsView: View {
                             let caps = StorageCapabilities.forKind(AppEnvironment.shared.library.location?.kind ?? .telegram)
                             if caps.supportsPublicShareLinks || GoogleSignIn.isSignedIn || !ShareLinkService.shared.activeLinks.isEmpty {
                                 NavigationLink { ShareLinksView() } label: {
-                                    ToolLabel("Share links", symbol: "link", tint: DS.ColorToken.brand)
+                                    ToolLabel("Share links", symbol: "link", tint: .secondary)
                                 }
                             }
                             #if DEBUG
                             if caps.supportsCollaborativeAlbums || GoogleSignIn.isSignedIn {
                                 NavigationLink { SharedAlbumsView() } label: {
-                                    ToolLabel("Shared albums", symbol: "person.2.wave.2", tint: .teal)
+                                    ToolLabel("Shared albums", symbol: "person.2.wave.2", tint: .secondary)
                                 }
                             }
                             #endif
                         }
                         if PlusStore.offered && PlusReleaseFlags.people {
                             NavigationLink { PeopleView() } label: {
-                                ToolLabel("People & Pets", symbol: "person.2", tint: .purple)
+                                ToolLabel("People & Pets", symbol: "person.2", tint: .secondary)
                             }
                         }
                         if PlusStore.offered && PlusReleaseFlags.offlineTravelAndInsights {
                             NavigationLink { LibraryInsightsView() } label: {
-                                ToolLabel("Library Insights", symbol: "chart.bar.xaxis", tint: .teal)
+                                ToolLabel("Library Insights", symbol: "chart.bar.xaxis", tint: .secondary)
                             }
                         }
                         NavigationLink { ExportLibraryView() } label: {
-                            ToolLabel("Download a copy", symbol: "square.and.arrow.down", tint: .teal)
+                            ToolLabel("Download a copy", symbol: "square.and.arrow.down", tint: .secondary)
                         }
                     }
                 }
 
                 Section {
                     NavigationLink { HelpSupportView(showHowBackupWorks: $showHowBackupWorks) } label: {
-                        ToolLabel("Help & support", symbol: "questionmark.circle", tint: .teal)
+                        ToolLabel("Help & support", symbol: "questionmark.circle", tint: .secondary)
                     }
                     NavigationLink { AboutView() } label: {
-                        ToolLabel("About", symbol: "info.circle", tint: .gray)
+                        ToolLabel("About", symbol: "info.circle", tint: .secondary)
                     }
                 }
                 .foregroundStyle(.primary)
@@ -219,12 +219,12 @@ struct SettingsView: View {
                         // Only when there's another kind to move to in this build (D-009: no rows that lead nowhere).
                         if OnboardingCopy.current.kinds.count > 1 {
                             Button { confirmSwitch = true } label: {
-                                ToolLabel("Change storage", symbol: "arrow.left.arrow.right", tint: .gray)
+                                ToolLabel("Change storage", symbol: "arrow.left.arrow.right", tint: .secondary)
                             }
                             .foregroundStyle(.primary)
                         }
                         Button { confirmReset = true } label: {
-                            ToolLabel("Sign out", symbol: "rectangle.portrait.and.arrow.right", tint: .gray)
+                            ToolLabel("Sign out", symbol: "rectangle.portrait.and.arrow.right", tint: .secondary)
                         }
                         .foregroundStyle(.primary)
                         Button(role: .destructive) { deleting = true } label: {
@@ -575,36 +575,21 @@ struct HelpSupportView: View {
                 }
                 .foregroundStyle(.primary)
                 Link(destination: AppLinks.faq) {
-                    ToolLabel("Questions and answers", symbol: "questionmark.circle", tint: .teal)
+                    HStack {
+                        ToolLabel("Questions and answers", symbol: "questionmark.circle", tint: .teal)
+                        Spacer()
+                        Image(systemName: "arrow.up.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
                 }
                 .foregroundStyle(.primary)
             }
 
             Section("Community") {
-                Link(destination: AppLinks.whatsappCommunity) {
-                    HStack(spacing: 14) {
-                        WhatsAppGlyph()
-                            .fill(Color.primary.opacity(0.72), style: FillStyle(eoFill: true))
-                            .frame(width: 19, height: 19)
-                            .frame(width: 24, height: 24)
-                        Text("WhatsApp community")
-                    }
-                    .padding(.vertical, 2)
-                    .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] + 38 }
-                }
-                .foregroundStyle(.primary)
-                Link(destination: AppLinks.community) {
-                    HStack(spacing: 14) {
-                        TelegramGlyph()
-                            .fill(Color.primary.opacity(0.72), style: FillStyle(eoFill: true))
-                            .frame(width: 19, height: 19)
-                            .frame(width: 24, height: 24)
-                        Text("Telegram community")
-                    }
-                    .padding(.vertical, 2)
-                    .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] + 38 }
-                }
-                .foregroundStyle(.primary)
+                communityLink(AppLinks.discord, title: "Discord community") { DiscordGlyph() }
+                communityLink(AppLinks.whatsappCommunity, title: "WhatsApp community") { WhatsAppGlyph() }
+                communityLink(AppLinks.community, title: "Telegram community") { TelegramGlyph() }
             }
 
             Section("Contact") {
@@ -614,6 +599,25 @@ struct HelpSupportView: View {
             }
         }
         .navigationTitle("Help & support")
+    }
+
+    private func communityLink<S: Shape>(_ url: URL, title: String, @ViewBuilder glyph: () -> S) -> some View {
+        Link(destination: url) {
+            HStack(spacing: 14) {
+                glyph()
+                    .fill(Color.primary.opacity(0.72), style: FillStyle(eoFill: true))
+                    .frame(width: 19, height: 19)
+                    .frame(width: 24, height: 24)
+                Text(title)
+                Spacer()
+                Image(systemName: "arrow.up.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.vertical, 2)
+            .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] + 38 }
+        }
+        .foregroundStyle(.primary)
     }
 }
 
@@ -738,6 +742,7 @@ struct LibrarySettingsView: View {
     @State private var switchPassphrase = ""
     @State private var switchBusy = false
     @State private var switchError: String?
+    @State private var showingSwitchQR = false
     @State private var creating = false
     @State private var createBusy = false
     @State private var createError: String?
@@ -746,7 +751,9 @@ struct LibrarySettingsView: View {
     @State private var newPassphrase = ""
     @State private var newConfirm = ""
     @State private var newAcknowledged = false
+    @State private var newSaveToCloud = KeychainStore.isCloudBackupAvailable
     @State private var newRecoveryKey: RecoveryKey?
+    @State private var newRecoverySavedToCloud = false
     @State private var duplicateCount = 0
     @State private var confirmCleanDuplicates = false
     private var env: AppEnvironment { AppEnvironment.shared }
@@ -778,34 +785,38 @@ struct LibrarySettingsView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Your photos live in one library at a time. Tap another to switch; nothing is deleted from either.")
-                    .font(.subheadline).foregroundStyle(.secondary)
+        Form {
+            Section {
                 if let bucketLabel = s3BucketLabel {
-                    LibraryCard(title: bucketLabel, encrypted: true, selected: true, badge: "CURRENT")
+                    LibraryCard(title: bucketLabel, encrypted: true, selected: true, badge: "CURRENT", embeddedInForm: true)
                 } else {
                     if loading && libraries.isEmpty {
-                        HStack(spacing: 10) { ProgressView(); Text("Looking for your libraries…").foregroundStyle(.secondary) }
-                            .padding(.vertical, 20)
-                    } else if let loadError, libraries.isEmpty {
-                        SurfaceCard {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Label("Couldn't load your libraries", systemImage: "wifi.exclamationmark")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(DS.ColorToken.attention)
-                                Text(loadError)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Button("Try again") { Task { await load() } }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                            }
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Looking for your libraries…").foregroundStyle(.secondary)
                         }
+                    } else if let loadError, libraries.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("Couldn't load your libraries", systemImage: "wifi.exclamationmark")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(DS.ColorToken.attention)
+                            Text(loadError)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button("Try again") { Task { await load() } }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                        }
+                        .padding(.vertical, 4)
                     }
                     ForEach(libraries) { c in
                         let current = isCurrent(c)
                         LibraryCard(title: c.title, encrypted: c.encrypted, selected: current, badge: current ? "CURRENT" : nil,
+                                    shortId: libraries.count > 1 ? c.shortId : nil,
+                                    createdAt: c.createdAt,
+                                    modifiedAt: c.modifiedAt,
+                                    hasSavedKey: c.hasCloudRecoveryKey,
+                                    embeddedInForm: true,
                                     onRename: { renameText = c.title; renaming = c })
                             .onTapGesture {
                                 guard !current else { return }
@@ -832,62 +843,65 @@ struct LibrarySettingsView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
-                        .padding(.top, 2)
                     }
                 }
+            } footer: {
+                Text("Your photos live in one library at a time. Tap another to switch; nothing is deleted from either.")
+            }
+
+            Section("Manage") {
                 Button { rescan() } label: {
-                    Label("Re-scan the current library from \(StorageWords.current.name)", systemImage: "arrow.triangle.2.circlepath")
-                        .font(.subheadline)
+                    ToolLabel("Re-scan from \(StorageWords.current.name)", symbol: "arrow.triangle.2.circlepath", tint: DS.ColorToken.brand)
                 }
-                .padding(.top, 4)
+                .foregroundStyle(.primary)
                 if env.usesTelegram && duplicateCount > 0 {
                     Button { confirmCleanDuplicates = true } label: {
-                        Label("Remove \(duplicateCount) duplicate \(duplicateCount == 1 ? "upload" : "uploads") from \(StorageWords.current.name)",
-                              systemImage: "sparkles")
-                            .font(.subheadline)
+                        ToolLabel("Remove \(duplicateCount) duplicate \(duplicateCount == 1 ? "upload" : "uploads")",
+                                  symbol: "sparkles", tint: DS.ColorToken.attention)
                     }
+                    .foregroundStyle(.primary)
                 }
                 if env.library.isEncrypted {
                     NavigationLink { EncryptionSettingsView() } label: {
-                        Label(env.library.needsHeaderUpgrade ? "Add a recovery key" : "Passphrase and recovery key", systemImage: "key.horizontal")
-                            .font(.subheadline)
+                        ToolLabel(env.library.needsHeaderUpgrade ? "Add recovery key" : "Passphrase & recovery",
+                                  symbol: "key.horizontal", tint: DS.ColorToken.brand)
                     }
-                }
-                if !isS3 {
-                    let existingCount = max(libraries.count, env.library.location != nil ? 1 : 0)
-                    let needsPlusToCreate = PlusStore.offered && PlusReleaseFlags.multipleLibraries && !MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount: existingCount, isPlus: plus.isPlus)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Button {
-                            if needsPlusToCreate {
-                                showPlusPaywall = true
-                            } else {
-                                newName = LibraryNames.unused(LibraryService.titleDefault, taken: channels.map(\.title))
-                                newPassphrase = ""
-                                newConfirm = ""
-                                newAcknowledged = false
-                                createError = nil
-                                creating = true
-                            }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Label("New library", systemImage: "plus").font(.headline)
-                                if needsPlusToCreate { PlusBadge() }
-                            }
-                            .frame(maxWidth: .infinity).padding(.vertical, 14)
-                        }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.roundedRectangle(radius: 16))
-                        if needsPlusToCreate && libraries.count > 1 {
-                            Text("All your existing libraries stay accessible anytime. Lelvo Plus lets you create additional libraries.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.top, 6)
                 }
             }
-            .padding(16)
+
+            if !isS3 {
+                let existingCount = max(libraries.count, env.library.location != nil ? 1 : 0)
+                let needsPlusToCreate = PlusStore.offered && PlusReleaseFlags.multipleLibraries && !MultiCopyPlan.canCreateAdditionalLibrary(existingLibraryCount: existingCount, isPlus: plus.isPlus)
+                Section {
+                    Button {
+                        if needsPlusToCreate {
+                            showPlusPaywall = true
+                        } else {
+                            newName = LibraryNames.unused(LibraryService.titleDefault, taken: channels.map(\.title))
+                            newPassphrase = ""
+                            newConfirm = ""
+                            newAcknowledged = false
+                            createError = nil
+                            creating = true
+                        }
+                    } label: {
+                        HStack {
+                            ToolLabel("New library", symbol: "plus", tint: DS.ColorToken.brand)
+                            Spacer()
+                            if needsPlusToCreate { PlusBadge() }
+                        }
+                    }
+                    .foregroundStyle(.primary)
+                } footer: {
+                    if needsPlusToCreate {
+                        Text("Your existing \(libraries.count > 1 ? "libraries stay" : "library stays") accessible anytime. Lelvo Plus lets you create additional libraries.")
+                    }
+                }
+            }
         }
+        #if os(macOS)
+        .formStyle(.grouped)
+        #endif
         .navigationTitle("Libraries")
         .refreshable { await load() }
         .disabled(busy != nil)
@@ -898,9 +912,15 @@ struct LibrarySettingsView: View {
         }
         .task { await load() }
         .sheet(item: Binding(get: { newRecoveryKey.map { IdentifiedKey(key: $0) } }, set: { newRecoveryKey = $0?.key })) { k in
-            NavigationStack { RecoveryKeyView(key: k.key) { newRecoveryKey = nil }.navigationTitle("Recovery key").inlineNavigationTitle() }
-                .interactiveDismissDisabled()
-                .macSheetSize(width: 480, height: 560)
+            NavigationStack {
+                RecoveryKeyView(key: k.key, initiallySavedToCloud: newRecoverySavedToCloud, doneTitle: "Continue") {
+                    newRecoveryKey = nil
+                    newRecoverySavedToCloud = false
+                }
+                .navigationTitle("Recovery key").inlineNavigationTitle()
+            }
+            .interactiveDismissDisabled()
+            .macSheetSize(width: 480, height: 560)
         }
         .alert(item: $alert) { a in Alert(title: Text(a.title), message: Text(a.message)) }
         .alert("Rename library", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -930,15 +950,27 @@ struct LibrarySettingsView: View {
     }
 
     private func switchSheet(_ c: LibraryService.ChannelChoice) -> some View {
-        NavigationStack {
+        let useCloudButton = c.encrypted && c.hasCloudRecoveryKey && switchPassphrase.isEmpty
+        return NavigationStack {
             VStack(alignment: .leading, spacing: 16) {
-                LibraryCard(title: c.title, encrypted: c.encrypted, selected: true)
+                LibraryCard(title: c.title, encrypted: c.encrypted, selected: true,
+                            shortId: libraries.count > 1 ? c.shortId : nil,
+                            createdAt: c.createdAt,
+                            modifiedAt: c.modifiedAt,
+                            hasSavedKey: c.hasCloudRecoveryKey)
                 Text("Lelvo loads this library from \(StorageWords.current.name) and links your \(Device.name) photos to it. Backups then go here.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 if c.encrypted {
-                    OnboardingField(placeholder: "Passphrase or recovery key", text: $switchPassphrase, secure: true, content: .password, autofocus: true)
+                    OnboardingField(placeholder: c.hasCloudRecoveryKey ? "Or enter passphrase" : "Passphrase or recovery key", text: $switchPassphrase, secure: true, content: .password, autofocus: !c.hasCloudRecoveryKey)
                         .disabled(switchBusy)
                         .onChange(of: switchPassphrase) { _, _ in switchError = nil }
+                    Button {
+                        showingSwitchQR = true
+                    } label: {
+                        Label("Scan recovery QR", systemImage: "qrcode.viewfinder")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .disabled(switchBusy)
                 }
                 if let switchError {
                     Text(switchError)
@@ -948,12 +980,16 @@ struct LibrarySettingsView: View {
                 }
                 Spacer()
                 PrimaryCapsuleButton(
-                    title: "Switch to “\(c.title)”",
-                    enabled: !switchBusy && (!c.encrypted || !switchPassphrase.isEmpty),
+                    title: useCloudButton ? "Switch with \(BiometricGate.biometryTitle)" : "Switch to “\(c.title)”",
+                    enabled: !switchBusy && (!c.encrypted || useCloudButton || !switchPassphrase.isEmpty),
                     busy: switchBusy,
                     busyTitle: "Switching…"
                 ) {
-                    switchTo(c, passphrase: c.encrypted ? switchPassphrase : nil)
+                    if useCloudButton {
+                        switchWithCloudKeychain(c)
+                    } else {
+                        switchTo(c, passphrase: c.encrypted ? switchPassphrase : nil)
+                    }
                 }
             }
             .padding(20)
@@ -963,6 +999,11 @@ struct LibrarySettingsView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { switching = nil }
                         .disabled(switchBusy)
+                }
+            }
+            .sheet(isPresented: $showingSwitchQR) {
+                ScanRecoveryQRSheet(expectedShortId: c.shortId) { payload in
+                    switchTo(c, passphrase: payload.unlockSecret, scannedKey: payload.recoveryKey)
                 }
             }
         }
@@ -984,7 +1025,7 @@ struct LibrarySettingsView: View {
                     // No keyboard until a field is tapped: it would cover the warning about the passphrase before it's read.
                     OnboardingField(placeholder: "Library name", text: $newName)
                         .disabled(createBusy)
-                    PassphraseSetup(account: newName, passphrase: $newPassphrase, confirm: $newConfirm, acknowledged: $newAcknowledged)
+                    PassphraseSetup(account: "\(newName) (\(StorageWords.current.name))", passphrase: $newPassphrase, confirm: $newConfirm, acknowledged: $newAcknowledged, saveToCloud: $newSaveToCloud)
                         .disabled(createBusy)
                     if let createError {
                         Text(createError)
@@ -992,18 +1033,27 @@ struct LibrarySettingsView: View {
                             .foregroundStyle(DS.ColorToken.destructive)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    // Inside the scroll content instead of a bottom inset so it never covers the passphrase fields while the keyboard is up (I6).
-                    PrimaryCapsuleButton(
-                        title: "Create and switch",
-                        enabled: !createBusy && problem == nil && !newName.trimmingCharacters(in: .whitespaces).isEmpty,
-                        busy: createBusy,
-                        busyTitle: "Creating library…"
-                    ) { create() }
-                        .padding(.top, 8)
                 }
                 .padding(20)
             }
             .scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .bottom) {
+                PrimaryCapsuleButton(
+                    title: "Create and switch",
+                    enabled: !createBusy && problem == nil && !newName.trimmingCharacters(in: .whitespaces).isEmpty,
+                    busy: createBusy,
+                    busyTitle: "Creating library…"
+                ) { create() }
+                    .padding(.horizontal, 20).padding(.vertical, 12)
+                    .background {
+                        Color.screenBackground
+                            .overlay(alignment: .top) {
+                                LinearGradient(colors: [.clear, .screenBackground], startPoint: .top, endPoint: .bottom)
+                                    .frame(height: 24).offset(y: -24)
+                            }
+                            .ignoresSafeArea(edges: .bottom)
+                    }
+            }
             .navigationTitle("New library")
             .inlineNavigationTitle()
             .toolbar {
@@ -1041,6 +1091,10 @@ struct LibrarySettingsView: View {
                 channels = try await env.library.cloudChoices(for: .dropbox)
             case .onedrive:
                 channels = try await env.library.cloudChoices(for: .onedrive)
+            case .s3:
+                channels = try await env.library.cloudChoices(for: .s3)
+            case .webdav:
+                channels = try await env.library.cloudChoices(for: .webdav)
             case .lelvoCloud:
                 channels = []
             }
@@ -1118,7 +1172,7 @@ struct LibrarySettingsView: View {
         }
     }
 
-    private func switchTo(_ c: LibraryService.ChannelChoice, passphrase: String?) {
+    private func switchTo(_ c: LibraryService.ChannelChoice, passphrase: String?, scannedKey: RecoveryKey? = nil) {
         guard !switchBusy else { return }
         switchBusy = true
         switchError = nil
@@ -1132,6 +1186,9 @@ struct LibrarySettingsView: View {
                 } else {
                     try await env.switchLibrary(to: c.id, passphrase: passphrase)
                 }
+                if let scannedKey, KeychainStore.isCloudBackupAvailable, !env.library.hasCloudRecoveryKey {
+                    _ = env.library.saveCloudRecoveryKey(scannedKey)
+                }
                 Haptics.success()
                 switching = nil
                 await load()
@@ -1143,16 +1200,42 @@ struct LibrarySettingsView: View {
         }
     }
 
+    private func switchWithCloudKeychain(_ c: LibraryService.ChannelChoice) {
+        guard !switchBusy else { return }
+        switchError = nil
+        Task {
+            guard BiometricGate.canEvaluate else {
+                switchError = "Set a device passcode or biometric lock in Settings before using your iCloud Keychain recovery key."
+                return
+            }
+            do {
+                try await BiometricGate.unlock(reason: "Unlock “\(c.title)” with iCloud Keychain")
+            } catch BiometricGate.Failure.cancelled {
+                return
+            } catch {
+                switchError = error.localizedDescription
+                return
+            }
+            guard let key = env.library.cloudRecoveryKey(for: c.location.key) else {
+                switchError = "Couldn't read the recovery key from iCloud Keychain. Enter your passphrase instead."
+                return
+            }
+            switchTo(c, passphrase: key.text)
+        }
+    }
+
     private func create() {
         guard !createBusy else { return }
         let title = String(newName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(128))
         let passphrase = newPassphrase
+        let saveToCloud = newSaveToCloud
         createBusy = true
         createError = nil
         Task {
             defer { createBusy = false }
             do {
                 let key = try await env.createLibraryAndSwitch(title: title, passphrase: passphrase)
+                newRecoverySavedToCloud = key.map { saveToCloud && env.library.saveCloudRecoveryKey($0) } ?? false
                 Haptics.success()
                 creating = false
                 newRecoveryKey = key

@@ -24,6 +24,16 @@ class E2EKeys(master: ByteArray) {
             return mac.doFinal("CloudGallery key check v1".toByteArray(Charsets.UTF_8)).copyOf(16)
         }
 
+    /**
+     * Encodes the 32-byte master key for "Link another device" when this device unlocked via passphrase and doesn't
+     * hold the 52-character recovery key. Requires [shortId] so the scanner binds it to the right library.
+     */
+    fun pairingQrPayload(shortId: String): String? {
+        val encoded = RecoveryKey.of(master)?.text ?: return null
+        val cleanId = RecoveryKey.cleanShortId(shortId) ?: return null
+        return "${RecoveryKey.MASTER_KEY_QR_PREFIX_V1}$encoded?id=$cleanId"
+    }
+
     override fun toString(): String = "E2EKeys(hidden)"
 
     companion object {
@@ -175,23 +185,145 @@ class RecoveryKey private constructor(bytes: ByteArray) {
             return out.toString()
         }
 
+    /** The 13 four-character groups in order. */
+    val groups: List<String> get() = text.split('-')
+
+    /** True when [input] matches the 4-character group at [index], using the same case and typo rules as [parse]. */
+    fun matchesGroup(input: String, index: Int): Boolean {
+        val all = groups
+        if (index !in all.indices) return false
+        val cleaned = cleanCharacters(input)
+        return cleaned.length == 4 && cleaned == all[index]
+    }
+
+    /** Encodes the recovery key for QR codes shown in "Link another device" or printed sheets. */
+    fun qrPayload(shortId: String? = null): String {
+        val base = QR_PREFIX_V1 + text
+        val cleanId = cleanShortId(shortId) ?: return base
+        return "$base?id=$cleanId"
+    }
+
+    /**
+     * Parsed pairing/recovery QR payload. Carries no personal data — only the key (either a 52-char recovery key or a
+     * 32-byte master key from an already-unlocked device) and an optional 4-char library tag so the scanner can match
+     * or warn when a user scans the QR code for a different library.
+     */
+    class QrPayload private constructor(
+        val recoveryKey: RecoveryKey?,
+        masterKey: ByteArray?,
+        val shortId: String? = null,
+    ) {
+        val masterKey: ByteArray? = masterKey?.copyOf()
+
+        /** Convenience for existing callers when this payload holds a recovery key. */
+        val key: RecoveryKey? get() = recoveryKey
+
+        /** String accepted by `LibraryService.unlock(secret)` and `open(...)` for both recovery-key and master-key QRs. */
+        val unlockSecret: String
+            get() = recoveryKey?.text
+                ?: masterKey?.let { E2EKeys(it).pairingQrPayload(shortId ?: "") }
+                ?: ""
+
+        constructor(key: RecoveryKey, shortId: String? = null) : this(key, null, shortId)
+
+        /** True unless both sides know their library tag and they disagree. */
+        fun matchesLibrary(expectedShortId: String?): Boolean {
+            val mine = shortId?.takeIf { it.isNotEmpty() } ?: return true
+            val expected = expectedShortId?.takeIf { it.isNotEmpty() } ?: return true
+            return mine.equals(expected, ignoreCase = true)
+        }
+
+        override fun equals(other: Any?): Boolean {
+            if (other !is QrPayload) return false
+            if (recoveryKey != other.recoveryKey || shortId != other.shortId) return false
+            return when {
+                masterKey == null && other.masterKey == null -> true
+                masterKey != null && other.masterKey != null -> Bytes.constantTimeEquals(masterKey, other.masterKey)
+                else -> false
+            }
+        }
+
+        override fun hashCode(): Int {
+            var r = recoveryKey?.hashCode() ?: 0
+            r = 31 * r + (masterKey?.contentHashCode() ?: 0)
+            r = 31 * r + (shortId?.hashCode() ?: 0)
+            return r
+        }
+
+        override fun toString(): String = "QrPayload(hidden, isMasterKey=${masterKey != null}, shortId=$shortId)"
+
+        companion object {
+            fun ofMasterKey(masterKey: ByteArray, shortId: String): QrPayload = QrPayload(null, masterKey, shortId)
+        }
+    }
+
     override fun equals(other: Any?): Boolean = other is RecoveryKey && Bytes.constantTimeEquals(bytes, other.bytes)
     override fun hashCode(): Int = bytes.contentHashCode()
     override fun toString(): String = "RecoveryKey(hidden)"
 
     companion object {
         private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+        private const val QR_SCHEME = "lelvo-rk:"
+        private const val QR_PREFIX_V1 = "lelvo-rk:1:"
+        private const val MASTER_KEY_QR_SCHEME = "lelvo-mk:"
+        internal const val MASTER_KEY_QR_PREFIX_V1 = "lelvo-mk:1:"
+
+        /** First and last groups (0-based): quick to verify when a user skips on-device backup. */
+        val CONFIRMATION_INDICES: List<Int> = listOf(0, 12)
 
         fun random(): RecoveryKey = RecoveryKey(Bytes.random(32))
 
         fun of(bytes: ByteArray): RecoveryKey? = if (bytes.size == 32) RecoveryKey(bytes) else null
 
-        /**
-         * Reads a typed or pasted key: case, spaces, line breaks and dashes don't matter, and the digits 0, 1 and 8
-         * count as the letters O, I and B they're easily mistaken for.
-         */
-        fun parse(text: String): RecoveryKey? {
-            val cleaned = StringBuilder(52)
+        /** Reads `lelvo-rk:1:<key>[?id=<shortId>]`, `lelvo-mk:1:<key>?id=<shortId>`, or a bare 52-character recovery key. */
+        fun parseQr(raw: String): QrPayload? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            val lower = trimmed.lowercase(java.util.Locale.ROOT)
+            if (lower.startsWith(QR_SCHEME)) {
+                if (!lower.startsWith(QR_PREFIX_V1)) return null
+                val (key, shortId) = parsePrefixedBody(trimmed.substring(QR_PREFIX_V1.length))
+                return key?.let { QrPayload(it, shortId) }
+            }
+            if (lower.startsWith(MASTER_KEY_QR_SCHEME)) {
+                if (!lower.startsWith(MASTER_KEY_QR_PREFIX_V1)) return null
+                val (key, shortId) = parsePrefixedBody(trimmed.substring(MASTER_KEY_QR_PREFIX_V1.length))
+                if (key == null || shortId.isNullOrEmpty()) return null
+                return QrPayload.ofMasterKey(key.bytes, shortId)
+            }
+            val key = parse(trimmed) ?: return null
+            return QrPayload(key, null)
+        }
+
+        private fun parsePrefixedBody(body: String): Pair<RecoveryKey?, String?> {
+            val q = body.indexOf('?')
+            val keyPart = if (q >= 0) body.substring(0, q) else body
+            val key = parse(keyPart) ?: return null to null
+            var shortId: String? = null
+            if (q >= 0) {
+                val query = body.substring(q + 1)
+                for (item in query.split('&')) {
+                    val eq = item.indexOf('=')
+                    if (eq > 0 && item.substring(0, eq).equals("id", ignoreCase = true)) {
+                        shortId = cleanShortId(item.substring(eq + 1))
+                    }
+                }
+            }
+            return key to shortId
+        }
+
+        internal fun cleanShortId(raw: String?): String? {
+            if (raw == null) return null
+            val cleaned = buildString {
+                for (ch in raw.lowercase(java.util.Locale.ROOT)) {
+                    if (ch in 'a'..'z' || ch in '0'..'9') append(ch)
+                }
+            }
+            return cleaned.takeIf { it.isNotEmpty() && it.length <= 16 }
+        }
+
+        private fun cleanCharacters(text: String): String {
+            val cleaned = StringBuilder(text.length)
             for (raw in text) {
                 // Dashes of any kind: a keyboard or a notes app may have turned "-" into a typographic one.
                 if (raw.isWhitespace() || raw == '-' || raw in '‐'..'―' || raw == '−') continue
@@ -204,8 +336,16 @@ class RecoveryKey private constructor(bytes: ByteArray) {
                         else -> c
                     },
                 )
-                if (cleaned.length > 52) return null
             }
+            return cleaned.toString()
+        }
+
+        /**
+         * Reads a typed or pasted key: case, spaces, line breaks and dashes don't matter, and the digits 0, 1 and 8
+         * count as the letters O, I and B they're easily mistaken for.
+         */
+        fun parse(text: String): RecoveryKey? {
+            val cleaned = cleanCharacters(text)
             if (cleaned.length != 52) return null
             val out = ByteArray(32)
             var filled = 0

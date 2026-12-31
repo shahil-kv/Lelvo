@@ -94,7 +94,8 @@ class MultiCopyService(
     private val store: LibraryStore,
     private val plus: PlusStore,
     private val drive: DriveBridge,
-    private val s3Provider: () -> StorageProvider? = { null },
+    private val s3Provider: () -> app.lelvo.core.storage.S3Provider? = { null },
+    private val webdavProvider: () -> app.lelvo.core.storage.WebDAVProvider? = { null },
     private val primaryProvider: () -> StorageProvider?,
 ) {
     private val appContext = context.applicationContext
@@ -122,7 +123,8 @@ class MultiCopyService(
         val name = when (loc) {
             is LibraryLocation.Telegram -> "Telegram Library"
             is LibraryLocation.Drive -> "Google Drive"
-            is LibraryLocation.S3 -> if (loc.bucket.isBlank()) "S3 Storage" else "S3 · ${loc.bucket}"
+            is LibraryLocation.S3 -> if (loc.bucket.isBlank()) "Cloud Storage (S3)" else "S3 · ${loc.bucket}"
+            is LibraryLocation.WebDAV -> "Server · ${loc.folder}"
         }
         return CopyDestination(loc, name, CopyRole.PRIMARY, CopyDestinationState.ACTIVE)
     }
@@ -253,6 +255,87 @@ class MultiCopyService(
             if (report != null && report.repairActions.isNotEmpty()) {
                 repairMissingParts()
             }
+        }
+    }
+
+    /** Connects the configured S3 bucket or WebDAV server as Copy 2 using the exact same primary recovery key. */
+    suspend fun connectCustomSecondCopy(kind: StorageKind, startMirroring: Boolean = true): Boolean = withContext(Dispatchers.IO) {
+        _state.value = _state.value.copy(errorMessage = null, statusMessage = null)
+        if (!plus.isPlus.value) {
+            _state.value = _state.value.copy(errorMessage = "Lelvo Plus is required to add a second copy.")
+            return@withContext false
+        }
+        val primary = library.location
+        val header = library.header as? LibraryHeader.V2
+        if (primary == null || !library.isEncrypted || !library.isUnlocked || library.keys == null || header == null) {
+            _state.value = _state.value.copy(errorMessage = "Unlock an end-to-end encrypted primary library first.")
+            return@withContext false
+        }
+        if (primary.kind == kind) {
+            _state.value = _state.value.copy(errorMessage = "Choose a different storage provider from your primary library.")
+            return@withContext false
+        }
+        if (_state.value.isConnecting) return@withContext false
+        _state.value = _state.value.copy(isConnecting = true)
+
+        return@withContext try {
+            val lines = header.messageText.lines().filter { it.isNotBlank() }
+            val dest: CopyDestination
+            when (kind) {
+                StorageKind.S3 -> {
+                    val provider = s3Provider() ?: run {
+                        _state.value = _state.value.copy(isConnecting = false, errorMessage = "Set up Cloud Storage (S3) first.")
+                        return@withContext false
+                    }
+                    val existing = runCatching { provider.readHeader() }.getOrNull()
+                    if (existing?.lines?.firstOrNull() != header.line) {
+                        provider.writeHeader(lines)
+                    }
+                    val loc = LibraryLocation.S3(provider.config.cleanBucket, provider.config.cleanPrefix)
+                    dest = CopyDestination(loc, "${provider.config.preset.title} · ${provider.config.cleanBucket}", CopyRole.SECONDARY, CopyDestinationState.ACTIVE)
+                }
+                StorageKind.WebDAV -> {
+                    val provider = webdavProvider() ?: run {
+                        _state.value = _state.value.copy(isConnecting = false, errorMessage = "Set up your Personal Server (WebDAV) first.")
+                        return@withContext false
+                    }
+                    val existing = runCatching { provider.readHeader() }.getOrNull()
+                    if (existing?.lines?.firstOrNull() != header.line) {
+                        provider.writeHeader(lines)
+                    }
+                    val loc = LibraryLocation.WebDAV(provider.config.cleanServerURL, provider.config.cleanFolder)
+                    dest = CopyDestination(loc, "${provider.config.preset.title} · ${provider.config.displayHost}", CopyRole.SECONDARY, CopyDestinationState.ACTIVE)
+                }
+                else -> {
+                    _state.value = _state.value.copy(isConnecting = false)
+                    return@withContext false
+                }
+            }
+            saveSecondary(primary.key, dest)
+            _state.value = _state.value.copy(
+                secondary = dest,
+                isConnecting = false,
+                statusMessage = "${dest.displayName} connected as your second copy.",
+                errorMessage = null,
+            )
+            if (startMirroring) {
+                scope.launch {
+                    runIntegrityAudit()
+                    val report = _state.value.lastAuditReport
+                    if (report != null && report.repairActions.isNotEmpty()) {
+                        repairMissingParts()
+                    }
+                }
+            }
+            true
+        } catch (e: StorageError) {
+            _state.value = _state.value.copy(isConnecting = false, errorMessage = e.userMessage)
+            false
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            AppLog.warn("MultiCopy: connect custom second copy failed (${e::class.simpleName})")
+            _state.value = _state.value.copy(isConnecting = false, errorMessage = "Couldn't connect second copy. Check your server and try again.")
+            false
         }
     }
 
@@ -775,6 +858,7 @@ class MultiCopyService(
             drive.provider(location.folderId) { _state.value.confirmedPartsByItem.isNotEmpty() }
         } else null
         is LibraryLocation.S3 -> s3Provider()
+        is LibraryLocation.WebDAV -> webdavProvider()
         is LibraryLocation.Telegram -> null
     }
 
@@ -791,6 +875,7 @@ class MultiCopyService(
             is LibraryLocation.Telegram -> loc.chatId.toString()
             is LibraryLocation.Drive -> "${loc.folderId}|${loc.libraryId}"
             is LibraryLocation.S3 -> "${loc.bucket}|${loc.prefix}"
+            is LibraryLocation.WebDAV -> "${loc.endpoint}|${loc.folder}"
         }
         prefs.edit()
             .putString(KEY_DEST_KIND_PREFIX + primaryKey, dest.location.kind.name)
@@ -814,6 +899,14 @@ class MultiCopyService(
                 if (parts.size == 2 && parts[0] != "pending-drive-mirror") {
                     LibraryLocation.Drive(parts[0], parts[1])
                 } else null
+            }
+            StorageKind.S3 -> {
+                val parts = rawId.split("|", limit = 2)
+                if (parts.size == 2 && parts[0].isNotBlank()) LibraryLocation.S3(parts[0], parts[1]) else null
+            }
+            StorageKind.WebDAV -> {
+                val parts = rawId.split("|", limit = 2)
+                if (parts.size == 2 && parts[0].isNotBlank()) LibraryLocation.WebDAV(parts[0], parts[1]) else null
             }
             else -> null
         } ?: return null

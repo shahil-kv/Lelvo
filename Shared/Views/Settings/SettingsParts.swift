@@ -1,21 +1,19 @@
 import SwiftUI
+import LelvoCore
 
 /// The top of Settings: who is signed in and which library is open, modeled on Apple Settings' account header.
 struct AccountCard: View {
     let name: String
     let storage: String
     let library: String
-    let isDrive: Bool
+    let storageKind: StorageKind
 
     @ScaledMetric(relativeTo: .title2) private var avatar: CGFloat = 48
 
     var body: some View {
         HStack(spacing: 13) {
-            Image(systemName: isDrive ? "externaldrive.fill" : "paperplane.fill")
-                .font(.system(size: avatar * 0.40, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: avatar, height: avatar)
-                .background((isDrive ? Color.green : Color(red: 0.16, green: 0.63, blue: 0.87)).gradient, in: Circle())
+            StorageProviderIcon(kind: storageKind, size: avatar)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(name)
                     .font(.headline)
@@ -44,7 +42,8 @@ struct SettingsFooter: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                socialLink(AppLinks.discord, label: "Discord") { DiscordGlyph() }
                 socialLink(AppLinks.community, label: "Telegram") { TelegramGlyph() }
                 socialLink(AppLinks.whatsappCommunity, label: "WhatsApp") { WhatsAppGlyph() }
                 socialLink(AppLinks.instagram, label: "Instagram") { InstagramGlyph() }
@@ -229,6 +228,37 @@ private struct GitHubGlyph: Shape {
         p.addCurve(to: pt(22.0, 12.2), control1: pt(19.13, 20.52), control2: pt(22.0, 16.7))
         p.addCurve(to: pt(12.0, 2.0), control1: pt(22.0, 6.58), control2: pt(17.52, 2.0))
         p.closeSubpath()
+        return p
+    }
+}
+
+struct DiscordGlyph: Shape {
+    func path(in rect: CGRect) -> Path {
+        let sx = rect.width / 24, sy = rect.height / 24
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + x * sx, y: rect.minY + y * sy) }
+        var p = Path()
+        // Outer Clyde silhouette (24×24 viewBox)
+        p.move(to: pt(20.32, 4.37))
+        p.addCurve(to: pt(15.43, 2.85), control1: pt(18.79, 3.67), control2: pt(17.15, 3.16))
+        p.addCurve(to: pt(14.77, 4.19), control1: pt(15.22, 3.23), control2: pt(14.97, 3.74))
+        p.addCurve(to: pt(9.24, 4.19), control1: pt(12.93, 3.92), control2: pt(11.08, 3.92))
+        p.addCurve(to: pt(8.57, 2.85), control1: pt(9.03, 3.74), control2: pt(8.78, 3.23))
+        p.addCurve(to: pt(3.68, 4.37), control1: pt(6.85, 3.16), control2: pt(5.21, 3.67))
+        p.addCurve(to: pt(1.5, 17.64), control1: pt(0.56, 9.04), control2: pt(-0.28, 13.59))
+        p.addCurve(to: pt(7.49, 20.66), control1: pt(3.56, 19.16), control2: pt(5.56, 20.08))
+        p.addCurve(to: pt(8.77, 18.59), control1: pt(7.95, 20.03), control2: pt(8.36, 19.36))
+        p.addCurve(to: pt(6.75, 17.63), control1: pt(8.06, 18.32), control2: pt(7.39, 17.99))
+        p.addCurve(to: pt(7.25, 17.24), control1: pt(6.92, 17.51), control2: pt(7.09, 17.38))
+        p.addCurve(to: pt(16.75, 17.24), control1: pt(10.39, 18.69), control2: pt(13.62, 18.69))
+        p.addCurve(to: pt(17.25, 17.63), control1: pt(16.92, 17.38), control2: pt(17.08, 17.51))
+        p.addCurve(to: pt(15.23, 18.59), control1: pt(16.61, 17.99), control2: pt(15.94, 18.32))
+        p.addCurve(to: pt(16.51, 20.66), control1: pt(15.64, 19.36), control2: pt(16.05, 20.03))
+        p.addCurve(to: pt(22.5, 17.64), control1: pt(18.44, 20.08), control2: pt(20.44, 19.16))
+        p.addCurve(to: pt(20.32, 4.37), control1: pt(24.08, 12.95), control2: pt(23.16, 8.44))
+        p.closeSubpath()
+        // Left & right eye cutouts (even-odd filled)
+        p.addEllipse(in: CGRect(x: rect.minX + 6.9 * sx, y: rect.minY + 11.4 * sy, width: 3.1 * sx, height: 3.4 * sy))
+        p.addEllipse(in: CGRect(x: rect.minX + 14.0 * sx, y: rect.minY + 11.4 * sy, width: 3.1 * sx, height: 3.4 * sy))
         return p
     }
 }

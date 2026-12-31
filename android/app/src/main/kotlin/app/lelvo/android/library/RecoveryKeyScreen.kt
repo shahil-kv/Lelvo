@@ -26,15 +26,20 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,11 +75,14 @@ import app.lelvo.core.crypto.RecoveryKey
 fun RecoveryKeyScreen(
     key: RecoveryKey,
     initiallySaved: Boolean = false,
-    onSaveOnDevice: (() -> Boolean)? = null,
+    cloudBackupSupported: Boolean = false,
+    doneTitle: String? = null,
+    onSaveOnDevice: (suspend () -> Boolean)? = null,
     onDone: () -> Unit,
 ) {
     BackHandler(enabled = !initiallySaved) {}
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     // Prevent screenshots and Recents snapshots while the recovery key is on screen.
     androidx.compose.runtime.DisposableEffect(context) {
         val window = (context as? android.app.Activity)?.window
@@ -85,9 +93,11 @@ fun RecoveryKeyScreen(
     var copied by rememberSaveable { mutableStateOf(false) }
     var savedOnDevice by rememberSaveable { mutableStateOf(initiallySaved) }
     var saveFailed by rememberSaveable { mutableStateOf(false) }
+    var confirmingCopy by rememberSaveable { mutableStateOf(false) }
     // Groups of four, in rows of four: easy to copy onto paper without losing your place.
-    val groups = key.text.split("-")
+    val groups = key.groups
     val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+    val primaryLabel = doneTitle ?: if (initiallySaved) "Done" else if (savedOnDevice) "Continue" else "I've saved it"
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
@@ -158,11 +168,13 @@ fun RecoveryKeyScreen(
                                     .background(if (savedOnDevice) Lelvo.colors.green.copy(alpha = 0.12f) else Lelvo.colors.accentSoft)
                                     .clickable(enabled = !savedOnDevice && onSaveOnDevice != null, role = Role.Button) {
                                         saveFailed = false
-                                        if (onSaveOnDevice?.invoke() == true) {
-                                            savedOnDevice = true
-                                            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                                        } else {
-                                            saveFailed = true
+                                        scope.launch {
+                                            if (onSaveOnDevice?.invoke() == true) {
+                                                savedOnDevice = true
+                                                haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                                            } else {
+                                                saveFailed = true
+                                            }
                                         }
                                     }
                                     .padding(vertical = 11.dp),
@@ -172,13 +184,18 @@ fun RecoveryKeyScreen(
                                 Icon(painterResource(if (savedOnDevice) R.drawable.ic_check_circle else R.drawable.ic_lock), null, Modifier.size(18.dp), tint = tint)
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    if (savedOnDevice) "Saved on this phone" else "Save on this phone",
+                                    if (savedOnDevice) {
+                                        if (cloudBackupSupported) "Saved in Google Backup" else "Saved on this phone"
+                                    } else {
+                                        if (cloudBackupSupported) "Save to Google Backup" else "Save on this phone"
+                                    },
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = tint,
                                 )
                             }
                             Text(
                                 if (saveFailed) "Couldn't save on this phone. Copy the recovery key above instead."
+                                else if (cloudBackupSupported) "End-to-end encrypted by your Android lock screen so it restores automatically on a new Android phone."
                                 else "Optional: keeps an encrypted copy locked behind your screen lock so you can view it in Settings to unlock another device.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (saveFailed) MaterialTheme.colorScheme.error else secondary,
@@ -204,10 +221,95 @@ fun RecoveryKeyScreen(
                 }
             }
             Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).padding(20.dp), contentAlignment = Alignment.Center) {
-                PrimaryCapsuleButton(if (initiallySaved) "Done" else "I've saved it", run = onDone)
+                PrimaryCapsuleButton(primaryLabel) {
+                    if (savedOnDevice || initiallySaved) onDone() else confirmingCopy = true
+                }
             }
         }
     }
+
+    if (confirmingCopy) {
+        ConfirmRecoveryKeyDialog(
+            key = key,
+            canSaveOnDevice = !savedOnDevice && onSaveOnDevice != null,
+            onSaveOnDevice = {
+                saveFailed = false
+                scope.launch {
+                    if (onSaveOnDevice?.invoke() == true) {
+                        savedOnDevice = true
+                        confirmingCopy = false
+                        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                        onDone()
+                    } else {
+                        saveFailed = true
+                        confirmingCopy = false
+                    }
+                }
+            },
+            onDismiss = { confirmingCopy = false },
+            onConfirmed = {
+                confirmingCopy = false
+                haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                onDone()
+            },
+        )
+    }
+}
+
+@Composable
+private fun ConfirmRecoveryKeyDialog(
+    key: RecoveryKey,
+    canSaveOnDevice: Boolean,
+    onSaveOnDevice: () -> Unit,
+    onDismiss: () -> Unit,
+    onConfirmed: () -> Unit,
+) {
+    val firstIndex = RecoveryKey.CONFIRMATION_INDICES[0]
+    val lastIndex = RecoveryKey.CONFIRMATION_INDICES[1]
+    var first by rememberSaveable { mutableStateOf("") }
+    var last by rememberSaveable { mutableStateOf("") }
+    val firstOk = key.matchesGroup(first, firstIndex)
+    val lastOk = key.matchesGroup(last, lastIndex)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Confirm recovery key") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "Enter the first and last 4-character groups from your saved recovery key to make sure you have a working copy.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = first,
+                    onValueChange = { first = it },
+                    singleLine = true,
+                    label = { Text("Group ${firstIndex + 1} (first 4 characters)") },
+                    isError = first.trim().length >= 4 && !firstOk,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = last,
+                    onValueChange = { last = it },
+                    singleLine = true,
+                    label = { Text("Group ${lastIndex + 1} (last 4 characters)") },
+                    isError = last.trim().length >= 4 && !lastOk,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (canSaveOnDevice) {
+                    TextButton(onClick = onSaveOnDevice, modifier = Modifier.fillMaxWidth()) {
+                        Text("Save on this phone instead", color = Lelvo.colors.accent)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirmed, enabled = firstOk && lastOk) { Text("Confirm & continue") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Go back") }
+        },
+    )
 }
 
 /** Copies without showing it in the clipboard preview or keyboard suggestions (Android 13+ reads the sensitive flag). */

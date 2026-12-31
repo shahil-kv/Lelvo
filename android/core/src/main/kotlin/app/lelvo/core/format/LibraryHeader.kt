@@ -78,6 +78,13 @@ sealed class LibraryHeader {
             return locking(keys, passphrase, argon2, recovery, argon) to recovery
         }
 
+        /** Verifies a 32-byte master key from a device-pairing QR against `keyCheck`. */
+        fun unlock(masterKey: ByteArray): E2EKeys? {
+            if (masterKey.size != 32) return null
+            val keys = E2EKeys(masterKey)
+            return if (Bytes.constantTimeEquals(keys.keyCheck, keyCheck)) keys else null
+        }
+
         override fun equals(other: Any?): Boolean =
             other is V1 && iterations == other.iterations && salt.contentEquals(other.salt) && keyCheck.contentEquals(other.keyCheck)
         override fun hashCode(): Int = salt.contentHashCode()
@@ -122,6 +129,10 @@ sealed class LibraryHeader {
         /** The keys for this recovery key, or null when it doesn't belong to this library. */
         fun unlock(recoveryKey: RecoveryKey): E2EKeys? =
             MasterKeyLock.open(lockedByRecoveryKey, recoveryKey.lockKey, MasterKeyLock.Purpose.RECOVERY)?.let { E2EKeys(it) }
+
+        /** Accepts a 32-byte master key from a device-pairing QR (bound to the library by the QR's required `shortId`). */
+        fun unlock(masterKey: ByteArray): E2EKeys? =
+            if (masterKey.size == 32) E2EKeys(masterKey) else null
 
         /** The same library with a new passphrase; the recovery key keeps working. */
         fun changingPassphrase(keys: E2EKeys, passphrase: String, argon2: Argon2id): V2 {

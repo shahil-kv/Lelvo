@@ -47,14 +47,6 @@ class DiskCache(private val dir: File, private val capacity: () -> Long) {
     val totalBytes: Long @Synchronized get() = dir.listFiles()?.sumOf { it.length() } ?: 0L
 
     @Synchronized
-    fun removeByPrefix(prefix: String) {
-        val safePrefix = prefix.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        dir.listFiles()?.forEach { f ->
-            if (f.name.startsWith(safePrefix)) f.delete()
-        }
-    }
-
-    @Synchronized
     fun clear() { dir.listFiles()?.forEach { it.delete() } }
 
     /** Removes every cached file whose sanitized key starts with [prefix] (e.g. evicting newly locked items). */

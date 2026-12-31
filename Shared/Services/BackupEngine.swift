@@ -299,6 +299,8 @@ final class BackupEngine: @unchecked Sendable {
 
     private var uploadSlots = UploadSlots(limit: BackupEngine.maxDriveUploads)
     private var uploadPacing = UploadPacing()
+    /// Serializes enqueue operations so concurrent manual "Back up" taps and auto-scans can't insert duplicate queued rows.
+    private let enqueueLock = NSLock()
 
     /// True when the device is noticeably hot (.serious or .critical): skip optional video/DNG transcoding and scale
     /// back parallel upload lanes so the phone cools down while originals still back up safely.
@@ -315,6 +317,7 @@ final class BackupEngine: @unchecked Sendable {
         case .telegram: Self.maxConcurrentUploads
         case .dropbox: DropboxProvider.parallelUploads
         case .onedrive: OneDriveProvider.parallelUploads
+        case .webdav: WebDAVProvider.parallelUploads
         default: Self.maxDriveUploads
         }
     }
@@ -611,14 +614,16 @@ final class BackupEngine: @unchecked Sendable {
     @discardableResult
     func enqueueNewAssets(force: Bool = false, among ids: Set<String>? = nil) -> Int {
         guard force || Prefs.autoBackup else { return 0 }
-        // Deleted from the cloud on purpose while still on this device: on the phone only until the user backs it up.
-        let known = ((try? env.store.knownLocalIdentifiers()) ?? []).union((try? env.store.offBackupLocalIdentifiers()) ?? [])
-        let fresh = env.photos.backupCandidates(among: ids).filter { !known.contains($0.localIdentifier) }
-        // Never block "Checking your photos…" with per-asset PHAssetResource XPC round-trips; `process` sets the real
-        // `primaryFilename` right before uploading each item.
-        let items = fresh.map { makeItem($0, lookupFilename: false) }
-        try? env.store.upsert(items)
-        return items.count
+        return enqueueLock.withLock {
+            // Deleted from the cloud on purpose while still on this device: on the phone only until the user backs it up.
+            let known = ((try? env.store.knownLocalIdentifiers()) ?? []).union((try? env.store.offBackupLocalIdentifiers()) ?? [])
+            let fresh = env.photos.backupCandidates(among: ids).filter { !known.contains($0.localIdentifier) }
+            // Never block "Checking your photos…" with per-asset PHAssetResource XPC round-trips; `process` sets the real
+            // `primaryFilename` right before uploading each item.
+            let items = fresh.map { makeItem($0, lookupFilename: false) }
+            try? env.store.upsert(items)
+            return items.count
+        }
     }
 
     /// Removes queued items whose photo was deleted from the phone before it was uploaded (see
@@ -816,27 +821,7 @@ final class BackupEngine: @unchecked Sendable {
     /// of being falsely marked backed up.
     @discardableResult
     func enqueue(localIdentifiers: [String]) -> Int {
-        var items: [MediaItem] = []
-        var trashed: [MediaItem] = []
-        for id in localIdentifiers {
-            try? env.store.allowBackup(localIdentifier: id)
-            if var existing = try? env.store.item(localIdentifier: id) {
-                // Never overwrite an in-flight upload or already backed-up item with a stale snapshot.
-                guard existing.status != .backedUp, existing.status != .uploading else { continue }
-                if existing.status == .trashed {
-                    trashed.append(existing)
-                    continue
-                }
-                if existing.status == .failed { existing.job = JobMachine.reduce(existing.job, .retry) }
-                existing.chosen = true
-                items.append(existing)
-            } else if let asset = env.photos.asset(localIdentifier: id) {
-                var item = makeItem(asset)
-                item.chosen = true
-                items.append(item)
-            }
-        }
-        try? env.store.upsert(items)
+        let (items, trashed) = prepareManualEnqueue(localIdentifiers: localIdentifiers)
         prioritizeIfRunning(items)
         if !trashed.isEmpty {
             Task.detached(priority: .userInitiated) { [weak self] in
@@ -849,29 +834,52 @@ final class BackupEngine: @unchecked Sendable {
     /// Async version of `enqueue` that awaits cloud-verified recovery of any trashed items before returning.
     @discardableResult
     func enqueueAndRecover(localIdentifiers: [String]) async -> (queued: Int, recovered: Int) {
-        var items: [MediaItem] = []
-        var trashed: [MediaItem] = []
-        for id in localIdentifiers {
-            try? env.store.allowBackup(localIdentifier: id)
-            if var existing = try? env.store.item(localIdentifier: id) {
-                guard existing.status != .backedUp, existing.status != .uploading else { continue }
-                if existing.status == .trashed {
-                    trashed.append(existing)
-                    continue
-                }
-                if existing.status == .failed { existing.job = JobMachine.reduce(existing.job, .retry) }
-                existing.chosen = true
-                items.append(existing)
-            } else if let asset = env.photos.asset(localIdentifier: id) {
-                var item = makeItem(asset)
-                item.chosen = true
-                items.append(item)
-            }
-        }
-        try? env.store.upsert(items)
+        let (items, trashed) = prepareManualEnqueue(localIdentifiers: localIdentifiers)
         prioritizeIfRunning(items)
         let outcome = await recoverOrRequeue(trashed)
         return (items.count + outcome.requeued, outcome.recovered)
+    }
+
+    /// Serialized, deduplicated manual enqueue. Uses batch PHAsset fetch and skips slow per-asset `PHAssetResource`
+    /// filename lookups on large selections so "Select All → Back up" finishes in milliseconds without racing.
+    private func prepareManualEnqueue(localIdentifiers: [String]) -> (items: [MediaItem], trashed: [MediaItem]) {
+        var seen = Set<String>()
+        let uniqueIds = localIdentifiers.filter { seen.insert($0).inserted }
+        guard !uniqueIds.isEmpty else { return ([], []) }
+
+        return enqueueLock.withLock {
+            let lookupNames = uniqueIds.count <= 200
+            var items: [MediaItem] = []
+            var trashed: [MediaItem] = []
+            var missingIds: [String] = []
+            for id in uniqueIds {
+                try? env.store.allowBackup(localIdentifier: id)
+                if var existing = try? env.store.item(localIdentifier: id) {
+                    // Never overwrite an in-flight upload or already backed-up item with a stale snapshot.
+                    guard existing.status != .backedUp, existing.status != .uploading else { continue }
+                    if existing.status == .trashed {
+                        trashed.append(existing)
+                        continue
+                    }
+                    if existing.status == .failed { existing.job = JobMachine.reduce(existing.job, .retry) }
+                    existing.chosen = true
+                    items.append(existing)
+                } else {
+                    missingIds.append(id)
+                }
+            }
+            if !missingIds.isEmpty {
+                let assets = env.photos.assets(localIdentifiers: missingIds)
+                for id in missingIds {
+                    guard let asset = assets[id] else { continue }
+                    var item = makeItem(asset, lookupFilename: lookupNames)
+                    item.chosen = true
+                    items.append(item)
+                }
+            }
+            try? env.store.upsert(items)
+            return (items, trashed)
+        }
     }
 
     /// Verifies trashed items still exist in the cloud before recovering them. Any whose cloud objects were
@@ -1080,6 +1088,11 @@ final class BackupEngine: @unchecked Sendable {
         }
         await publish { $0.message = "Checking your photos…" }
         relinkRestoredItems()
+        if !isCancelled() {
+            if let removed = try? env.store.deduplicateQueuedItems(), removed > 0 {
+                appLog("Removed \(removed) duplicate queued items")
+            }
+        }
         if !isCancelled() { dropDeletedQueuedItems() }
         if !isCancelled() { dropExcludedQueuedItems() }
         if !isCancelled(), includeNew || Prefs.autoBackup { queueNewPhotos(isCancelled: isCancelled) }
@@ -1239,9 +1252,12 @@ final class BackupEngine: @unchecked Sendable {
                         let videoDuration = item.duration
                         let wasUploaded = outcome == .uploaded
                         await publish { a in
-                            a.done = done; a.uploaded = snap.uploaded + snap.duplicate; a.failed = snap.failed
+                            // Two lanes publish concurrently; keep counters monotonic if an earlier lane lands on MainActor second.
+                            a.done = max(a.done, done)
+                            a.uploaded = max(a.uploaded, snap.uploaded + snap.duplicate)
+                            a.failed = max(a.failed, snap.failed)
                             a.recordEstimateCompletion(isVideo: isVideo, videoDuration: videoDuration, uploaded: wasUploaded)
-                            if let landed { a.landed = BackupActivity.Landed(localIdentifier: landed, sequence: done) }
+                            if let landed { a.landed = BackupActivity.Landed(localIdentifier: landed, sequence: a.done) }
                         }
                         // Pipelined Multi-Copy: feed each confirmed upload straight to Step 2 in parallel
                         // so the second cloud starts copying immediately (with zero Drive re-download via handoff).

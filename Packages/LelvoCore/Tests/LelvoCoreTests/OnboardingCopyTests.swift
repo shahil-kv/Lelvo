@@ -67,7 +67,7 @@ import LelvoCore
         #expect(withDrive.providers[1].detail == "Not affiliated with or endorsed by Google.")
         #expect(withDrive.compareGroups[1].rows[0].detail == "An account you already have or your own cloud")
         let cost = withDrive.questions.first { $0.question == "What does storage cost?" }?.answer ?? ""
-        #expect(cost.contains("no storage bill") && cost.contains("your own cloud"))
+        #expect(cost.contains("private channel") && cost.contains("your own cloud"))
         #expect(!cost.contains("Lelvo Cloud"))
         #expect(!joined(withDrive).contains("lelvo cloud"))
     }
@@ -77,7 +77,7 @@ import LelvoCore
         #expect(withDrive.everythingFootnote == nil)
         let selling = OnboardingCopy(kinds: [.telegram, .drive, .lelvoCloud], deviceName: "iPhone", isMac: false,
                                      plusOnSale: true, proOnSale: true)
-        #expect(selling.storageRows.map(\.badge) == ["No storage bill", "Plus", "Pro"])
+        #expect(selling.storageRows.map(\.badge) == ["Private channel", "Plus", "Pro"])
         #expect(selling.everythingFootnote == "Plus features have a Plus tag.")
         #expect(selling.compareGroups[1].rows[0].detail == "An account you already have, your own cloud, or Lelvo Cloud")
     }

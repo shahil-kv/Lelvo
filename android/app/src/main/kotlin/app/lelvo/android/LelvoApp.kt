@@ -47,6 +47,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
     lateinit var semanticSearch: app.lelvo.data.SemanticSearchService private set
     lateinit var shareLinks: app.lelvo.data.ShareLinkService private set
     lateinit var s3: app.lelvo.data.S3ConnectionService private set
+    lateinit var webdav: app.lelvo.data.WebDAVConnectionService private set
     lateinit var lockedFolder: app.lelvo.data.LockedFolderStore private set
     lateinit var people: app.lelvo.data.PeopleStore private set
     lateinit var files: TdFiles private set
@@ -71,6 +72,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
     lateinit var smartCleanup: app.lelvo.data.backup.SmartCleanupService private set
     lateinit var secondCopy: app.lelvo.data.backup.SecondCopyService private set
     lateinit var sync: app.lelvo.data.sync.NoteSync private set
+    lateinit var linkedDevices: app.lelvo.data.LinkedDevicesService private set
     lateinit var choices: app.lelvo.data.sync.LibraryChoices private set
     /** Monotonic start time of `onCreate`, for cold-start timing logs across devices. */
     var processStartMs: Long = 0L
@@ -119,7 +121,15 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         telegram = TdClient(config, secrets.telegramDatabaseKeys())
         drive = app.lelvo.data.storage.DriveBridgeFactory.create(this, noBackupFilesDir, secrets)
         s3 = app.lelvo.data.S3ConnectionService(this)
-        library = LibraryService(this, telegram, secrets, drive, s3Provider = { s3.provider() })
+        webdav = app.lelvo.data.WebDAVConnectionService(this)
+        library = LibraryService(
+            this,
+            telegram,
+            secrets,
+            drive,
+            s3Provider = { s3.provider() },
+            webdavProvider = { webdav.provider() },
+        )
         // Nothing talks to Telegram before a Telegram library is set up (D-008, bug #2).
         if (library.isConfigured && library.usesTelegram) telegram.start()
         val tStorage = android.os.SystemClock.elapsedRealtime()
@@ -148,20 +158,50 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             pacer = pacer,
             drive = drive,
             s3Provider = { s3.provider() },
+            webdavProvider = { webdav.provider() },
             // Bug #9: one COUNT query; if the index can't say, assume it had items so an empty listing never wipes it.
             hadItems = { kotlinx.coroutines.runBlocking { runCatching { store.hasBackedUpOrTrashed() }.getOrDefault(true) } },
         )
-        multiCopy = app.lelvo.data.MultiCopyService(this, library, store, plus, drive, s3Provider = { s3.provider() }) { storage.current() }
+        multiCopy = app.lelvo.data.MultiCopyService(
+            this,
+            library,
+            store,
+            plus,
+            drive,
+            s3Provider = { s3.provider() },
+            webdavProvider = { webdav.provider() },
+        ) { storage.current() }
         semanticSearch = app.lelvo.data.SemanticSearchService(this, store, plus)
         shareLinks = app.lelvo.data.ShareLinkService(this, plus, drive)
+        linkedDevices = app.lelvo.data.LinkedDevicesService(
+            context = this,
+            library = library,
+            storage = storage,
+            appVersion = BuildConfig.VERSION_NAME,
+            onRevokedCurrentDevice = {
+                kotlinx.coroutines.MainScope().launch {
+                    app.lelvo.android.shell.Messages.show(
+                        app.lelvo.android.shell.Messages.Style.Failure,
+                        "Signed out",
+                        "This device was removed from your library.",
+                    )
+                    model.reset()
+                }
+            },
+        )
+        library.onLibraryUnlocked = { loc -> linkedDevices.recordLocalUnlock(loc) }
         scanner = LibraryScanner(files, library, store, telegram, storage).also { scanner ->
             scanner.onMetaApplied = {
                 kotlinx.coroutines.MainScope().launch(Dispatchers.IO) {
                     lockedFolder.refreshSynced(store)
                 }
             }
+            scanner.onDeviceObjectsScanned = { objs, full, loc, key ->
+                linkedDevices.ingest(objs, full, loc, key)
+            }
             scanner.follow()
         }
+        linkedDevices.reloadForCurrentLibrary()
         kotlinx.coroutines.MainScope().launch(Dispatchers.IO) {
             lockedFolder.refreshSynced(store)
         }
@@ -180,7 +220,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             SingletonImageLoader.get(this).memoryCache?.clear()
         }
         positions = app.lelvo.data.media.PlaybackPositions(this)
-        saver = app.lelvo.data.media.PhoneSaver(this, reader, store)
+        saver = app.lelvo.data.media.PhoneSaver(this, reader, store) { photos.notifyChanged() }
         details = app.lelvo.data.media.MediaDetailsReader(this)
         motion = app.lelvo.data.media.MotionVideos(this)
         search = app.lelvo.data.search.SearchService(this, store, photos)
@@ -299,6 +339,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
         // Waiting changes get a moment (iOS `sendBeforeLeaving`); after a sign out the photos stay normal backups on
         // the other devices, which keeps data.
         if (!keepingChoices) sync.sendBeforeLeaving()
+        linkedDevices.removeCurrentDeviceBeforeLeaving()
         sync.resetState()
         BackupScheduler.cancelAll(this)
         backup.stopForSwitch()
@@ -316,6 +357,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             if (keepingChoices && key != null) choices.save(key, store) else if (!keepingChoices) choices.removeAll()
             store.deleteAll()
             library.forget()
+            linkedDevices.reloadForCurrentLibrary()
             prefs.reset()
             SingletonImageLoader.get(this@LelvoApp).let { it.memoryCache?.clear(); it.diskCache?.clear() }
             media.clear()
@@ -325,6 +367,7 @@ class LelvoApp : Application(), SingletonImageLoader.Factory {
             people.reset()
             shareLinks.reset()
             s3.clear()
+            webdav.clear()
             app.lelvo.android.search.forgetSearchIndex()
             app.lelvo.android.collections.forgetCollectionsCache()
             positions.clear()

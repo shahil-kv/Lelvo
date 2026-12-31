@@ -462,4 +462,43 @@ import LelvoCore
         #expect(store.thumbHash(itemId: cloud.id) == nil)
         #expect(try store.hasAnyCloudParts() == false)
     }
+
+    @Test func deduplicateQueuedItemsRemovesDuplicateRowsSafely() throws {
+        let store = try LibraryStore(url: nil)
+
+        var q1a = MediaItem(localIdentifier: "L1", sha256: "", filename: "IMG_1.HEIC", kind: .photo, creationDate: Date(timeIntervalSince1970: 100), fileSize: 0, status: .queued)
+        var q1b = MediaItem(localIdentifier: "L1", sha256: "abc", filename: "IMG_1.HEIC", kind: .photo, creationDate: Date(timeIntervalSince1970: 100), fileSize: 0, status: .queued)
+        q1b.chosen = true
+        let q1c = MediaItem(localIdentifier: "L1", sha256: "", filename: "IMG_1.HEIC", kind: .photo, creationDate: Date(timeIntervalSince1970: 100), fileSize: 0, status: .queued)
+        q1a.chosen = false
+
+        let b2 = MediaItem(localIdentifier: "L2", sha256: "h2", filename: "IMG_2.HEIC", kind: .photo, creationDate: Date(timeIntervalSince1970: 200), fileSize: 10, status: .backedUp)
+        let q2Stray = MediaItem(localIdentifier: "L2", sha256: "", filename: "IMG_2.HEIC", kind: .photo, creationDate: Date(timeIntervalSince1970: 200), fileSize: 0, status: .queued)
+        var q2Partial = MediaItem(localIdentifier: "L2", sha256: "h2b", filename: "IMG_2.HEIC", kind: .photo, creationDate: Date(timeIntervalSince1970: 200), fileSize: 10, status: .queued)
+        q2Partial.cloudParts = ["o": [RemoteFile(messageId: 42, fileId: "f", fileUniqueId: "u", size: 10)]]
+
+        let q3 = MediaItem(localIdentifier: "L3", sha256: "", filename: "IMG_3.HEIC", kind: .photo, creationDate: Date(timeIntervalSince1970: 300), fileSize: 0, status: .queued)
+
+        try store.upsert([q1a, q1b, q1c, b2, q2Stray, q2Partial, q3])
+
+        let removed = try store.deduplicateQueuedItems()
+        #expect(removed == 3)
+        #expect(try store.deduplicateQueuedItems() == 0)
+
+        let remainingIds = Set(try store.allItems().map(\.id))
+        #expect(remainingIds == Set([q1b.id, b2.id, q2Partial.id, q3.id]))
+    }
+
+    @Test func reopeningStoreHealsExistingDuplicateQueuedRows() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("lelvo-dedupe-\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = try LibraryStore(url: url)
+        let a = MediaItem(localIdentifier: "DUP-1", sha256: "", filename: "a.heic", kind: .photo, creationDate: Date(timeIntervalSince1970: 10), fileSize: 0, status: .queued)
+        let b = MediaItem(localIdentifier: "DUP-1", sha256: "", filename: "a.heic", kind: .photo, creationDate: Date(timeIntervalSince1970: 10), fileSize: 0, status: .queued)
+        try store.upsert([a, b])
+        #expect(try store.counts()[.queued] == 2)
+
+        let reopened = try LibraryStore(url: url)
+        #expect(try reopened.counts()[.queued] == 1)
+    }
 }

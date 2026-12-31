@@ -104,14 +104,14 @@ internal class DebugDriveBridge(
     override suspend fun signOutDeviceOnly() = auth.signOut()
 
     override suspend fun libraries(): List<DriveLibraryChoice> =
-        DriveProvider.libraries(http).map { DriveLibraryChoice(it.folderId, it.libraryId, it.title) }
+        DriveProvider.libraries(http).map { DriveLibraryChoice(it.folderId, it.libraryId, it.title, it.createdTime, it.modifiedTime) }
 
     override suspend fun librariesInTrash(): List<DriveLibraryChoice> =
-        DriveProvider.librariesInTrash(http).map { DriveLibraryChoice(it.folderId, it.libraryId, it.title) }
+        DriveProvider.librariesInTrash(http).map { DriveLibraryChoice(it.folderId, it.libraryId, it.title, it.createdTime, it.modifiedTime) }
 
     override suspend fun createLibrary(title: String, staging: File): DriveLibraryChoice {
         val lib = DriveProvider.createLibrary(http, title, staging)
-        return DriveLibraryChoice(lib.folderId, lib.libraryId, lib.title)
+        return DriveLibraryChoice(lib.folderId, lib.libraryId, lib.title, lib.createdTime, lib.modifiedTime)
     }
 
     override suspend fun writeHeader(folderId: String, lines: List<String>, staging: File) {

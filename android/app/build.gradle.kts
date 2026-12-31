@@ -112,6 +112,7 @@ dependencies {
     implementation(libs.telephoto.coil3)
     implementation(libs.maplibre)
     implementation(libs.work.runtime)
+    implementation(libs.play.services.code.scanner)
     debugImplementation(libs.compose.ui.tooling)
     debugImplementation(libs.compose.ui.test.manifest)
 

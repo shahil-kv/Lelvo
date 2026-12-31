@@ -32,10 +32,10 @@ public struct StorageCapabilities: Equatable, Sendable {
                 supportsSystemBackgroundUploads: true,
                 supportsMultiCopy: true
             )
-        case .dropbox, .onedrive:
+        case .dropbox, .onedrive, .s3, .webdav:
             return StorageCapabilities(
                 kind: kind,
-                supportsPublicShareLinks: false,
+                supportsPublicShareLinks: kind == .s3,
                 supportsCollaborativeAlbums: false,
                 supportsSystemBackgroundUploads: true,
                 supportsMultiCopy: true

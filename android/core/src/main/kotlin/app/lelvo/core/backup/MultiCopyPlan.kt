@@ -203,7 +203,14 @@ object MultiCopyPlan {
 
     /** Whether this build supports setting up automatic second-copy cloud mirroring from [primaryKind]. */
     fun supportsAutomaticSecondCopy(primaryKind: StorageKind): Boolean =
-        primaryKind == StorageKind.Telegram || primaryKind == StorageKind.OwnCloud
+        primaryKind == StorageKind.Telegram ||
+            primaryKind == StorageKind.OwnCloud ||
+            primaryKind == StorageKind.S3 ||
+            primaryKind == StorageKind.WebDAV
+
+    /** Returns eligible secondary storage kinds (excluding [primaryKind] and non-automatic kinds). */
+    fun candidateSecondaryKinds(primaryKind: StorageKind, available: List<StorageKind>): List<StorageKind> =
+        available.distinct().filter { it != primaryKind && supportsAutomaticSecondCopy(it) }
 
     /**
      * Enforces D-010 (end-to-end encryption on every non-Telegram provider) and prevents mirroring

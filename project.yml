@@ -87,9 +87,13 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        NSPhotoLibraryUsageDescription: Lelvo backs up your photos and videos to your own Telegram or Google Drive library and shows them in one timeline.
+        NSPhotoLibraryUsageDescription: Lelvo backs up your photos and videos to your own cloud library and shows them in one timeline.
         NSPhotoLibraryAddUsageDescription: Lelvo saves photos you download from your cloud library back into your Photos library.
         NSFaceIDUsageDescription: Lelvo uses Face ID to unlock your Locked Folder, access your saved recovery key, and confirm before deleting a library.
+        NSCameraUsageDescription: Lelvo uses the camera to scan your recovery key QR code when linking another device or restoring from a recovery sheet.
+        NSLocalNetworkUsageDescription: Lelvo connects to your local server or NAS when you back up to a server on your home network.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         PHPhotoLibraryPreventAutomaticLimitedAccessAlert: true
         UIBackgroundModes:
           - fetch
@@ -104,10 +108,13 @@ targets:
       path: iOS/Lelvo.entitlements
       properties:
         # Lets iOS save a library's passphrase in the Passwords app and fill it in on a new device (served by
-        # website-worker.js). Not on the Mac yet: its release is signed without a provisioning profile, and this
-        # entitlement needs one (docs/RELEASING.md).
+        # website-worker.js). macOS Developer ID builds mirror this via macOS/LelvoMac-DeveloperID.entitlements.
         com.apple.developer.associated-domains:
           - webcredentials:lelvo.app
+        # Shared iCloud Keychain access group so iPhone and notarized macOS builds sync opt-in recovery keys.
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)app.lelvo.shared
+          - $(AppIdentifierPrefix)app.lelvo.ios
 
   LelvoMac:
     type: application
@@ -157,6 +164,8 @@ targets:
         NSHumanReadableCopyright: "© 2026 Lelvo contributors. Free software under the GPL-3.0."
         NSPhotoLibraryUsageDescription: Lelvo backs up the photos and videos in your Photos library to your own Telegram or Google Drive library and shows them in one timeline.
         NSPhotoLibraryAddUsageDescription: Lelvo saves photos you download from your cloud library back into your Photos library.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
     entitlements:
       path: macOS/LelvoMac.entitlements
       properties:

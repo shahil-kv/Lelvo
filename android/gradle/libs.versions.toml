@@ -24,6 +24,9 @@ maplibre = "13.7.1"
 mlkitLabeling = "17.0.9"
 # Issue #148: Google Play services Authorization API for Drive (drive.file), Debug only until 3.9.
 playServicesAuth = "21.3.0"
+# Approved recovery upgrades: Google Block Store (E2EE cloud key backup) and Code Scanner (QR without CAMERA permission).
+playServicesBlockstore = "16.4.0"
+playServicesCodeScanner = "16.1.0"
 # Lelvo Plus (phase2_plus Step 0): Play Billing Library 8+ required for Play Store subscriptions/IAP.
 playBilling = "8.3.0"
 androidxTestJunit = "1.2.1"
@@ -67,6 +70,8 @@ telephoto-coil3 = { module = "me.saket.telephoto:zoomable-image-coil3", version.
 maplibre = { module = "org.maplibre.gl:android-sdk-opengl", version.ref = "maplibre" }
 mlkit-labeling = { module = "com.google.mlkit:image-labeling", version.ref = "mlkitLabeling" }
 play-services-auth = { module = "com.google.android.gms:play-services-auth", version.ref = "playServicesAuth" }
+play-services-blockstore = { module = "com.google.android.gms:play-services-auth-blockstore", version.ref = "playServicesBlockstore" }
+play-services-code-scanner = { module = "com.google.android.gms:play-services-code-scanner", version.ref = "playServicesCodeScanner" }
 play-billing = { module = "com.android.billingclient:billing-ktx", version.ref = "playBilling" }
 
 [plugins]
