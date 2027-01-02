@@ -32,6 +32,8 @@ final class CloudVideoSession: ObservableObject {
     private var playingLogged = false
     /// The viewer is closing or closed: nothing here may start the player again (a quality switch, the early start).
     private var held = false
+    /// This video's entry in `StartingVideos`, one per opened player.
+    private let startId = UUID().uuidString
 
     var hasCopy: Bool { item.hasStreamingCopy }
 
@@ -45,6 +47,7 @@ final class CloudVideoSession: ObservableObject {
         let (first, stream) = Self.playerItem(item, quality, reader)
         self.stream = stream
         player = AVPlayer(playerItem: first)
+        if stream != nil { AppEnvironment.shared.startingVideos.opened(startId) }
         if item.hasStreamingCopy { appLog("Video quality: \(item.filename) opens \(Self.name(quality))") }
         statusObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in self?.timeControlChanged() }
@@ -169,6 +172,7 @@ final class CloudVideoSession: ObservableObject {
             appLog("Video speed: \(provider) delivered about \(Format.bytes(Int64(speed)))/s while \(item.filename) played")
         }
         held = true
+        AppEnvironment.shared.startingVideos.settled(startId)
         stallTask?.cancel()
         startTask?.cancel()
         watchdog?.cancel()
@@ -182,6 +186,7 @@ final class CloudVideoSession: ObservableObject {
     /// The viewer started closing: stop now, and stay stopped unless the close is cancelled.
     func hold() {
         held = true
+        AppEnvironment.shared.startingVideos.settled(startId)
         player.pause()
     }
 
@@ -246,6 +251,7 @@ final class CloudVideoSession: ObservableObject {
         }
         if player.timeControlStatus == .playing, !playingLogged {
             playingLogged = true
+            AppEnvironment.shared.startingVideos.settled(startId)
             appLog(String(format: "Video timing: %@: playing after %.2f s", item.filename, Date().timeIntervalSince(opened)))
         }
         // Only boost initial startup; forcing resume at 0.5 s during mid-playback stalls causes micro-stutter

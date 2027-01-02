@@ -8,6 +8,7 @@ from [GitHub Releases](https://github.com/shahil-kv/Lelvo/releases).
 
 - **Faster start for videos on Google Drive (iPhone, iPad & Mac):** opening a fast version uses the whole first megabyte it downloads instead of a quarter of it, so the player needs fewer requests before it can play.
 - **Videos on Google Drive start from this device the next time (iPhone, iPad & Mac):** keeps the encrypted first megabyte of videos you opened, or that the grid loaded ahead, in a cache of up to 150 MB. Settings → Storage shows and clears it. Locked Folder videos are left out.
+- **Cloud videos start first while a Google Drive backup runs (iPhone, iPad & Mac):** the backup starts no new upload request while a video you opened waits to play, for a few seconds at most.
 
 ## 1.5.8, 2026-12-26
 

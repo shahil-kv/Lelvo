@@ -54,6 +54,25 @@ import Testing
         }
     }
 
+    // MARK: - Giving way to a video that is starting
+
+    /// Without errors, asked once for each chunk and once for a small file.
+    @Test func eachDataRequestAsksFirst() async throws {
+        let rig = Rig()
+        let asked = Sleeps()
+        let client = DriveClient(transport: rig.server, tokens: rig.server, base: URL(string: "https://fake.test")!,
+                                 chunkSize: 4, jitter: { 0 }, sleep: { _ in }, beforeSending: { asked.add(0) })
+        let file = try Self.temp(Self.bytes)
+        let chunked = try await client.upload(file: file, size: 23, name: "a.cg", description: nil, parent: rig.folder,
+                                              sessions: nil, sessionKey: nil) { _ in }
+        #expect(chunked.size == 23)
+        #expect(asked.all.count == 6)
+        let small = try await client.upload(file: try Self.temp(Data([1, 2, 3])), size: 3, name: "b.cg", description: nil,
+                                            parent: rig.folder, sessions: nil, sessionKey: nil) { _ in }
+        #expect(small.size == 3)
+        #expect(asked.all.count == 7)
+    }
+
     // MARK: - Confirmation (size + SHA-256)
 
     @Test func shortStoreIsRefusedAndRemoved() async throws {

@@ -142,12 +142,16 @@ public struct DriveClient: Sendable {
     let chunkSize: Int
     let jitter: @Sendable () -> Double
     let sleep: @Sendable (Double) async throws -> Void
+    /// Awaited before a small file is sent and before each chunk of a bigger one, so uploads can give way to something
+    /// more urgent. A retry inside one request doesn't ask again.
+    let beforeSending: (@Sendable () async throws -> Void)?
     private let idPool = IdPool()
 
     public init(transport: DriveTransport, tokens: DriveTokenSource, base: URL = DriveClient.apiBase,
                 maxRetries: Int = 8, chunkSize: Int = DriveClient.chunkSize,
                 jitter: @escaping @Sendable () -> Double = { Double.random(in: 0...1) },
-                sleep: @escaping @Sendable (Double) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) }) {
+                sleep: @escaping @Sendable (Double) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) },
+                beforeSending: (@Sendable () async throws -> Void)? = nil) {
         self.transport = transport
         self.tokens = tokens
         self.base = base
@@ -155,6 +159,7 @@ public struct DriveClient: Sendable {
         self.chunkSize = chunkSize
         self.jitter = jitter
         self.sleep = sleep
+        self.beforeSending = beforeSending
     }
 
     // MARK: - Calls
@@ -436,6 +441,7 @@ public struct DriveClient: Sendable {
                                  progress: @escaping @Sendable (Int64) -> Void) async throws -> DriveFile {
         // Reserve the file id up front so a retry after a lost response hits 409 Conflict instead of creating an orphan.
         let id = try await nextFileId()
+        try await beforeSending?()
         var meta: [String: Any] = ["id": id, "name": name, "parents": [parent]]
         if let description { meta["description"] = description }
         if !appProperties.isEmpty { meta["appProperties"] = appProperties }
@@ -515,6 +521,7 @@ public struct DriveClient: Sendable {
             return try Self.file(Self.object(r.body))
         }
         while true {
+            try await beforeSending?()
             try Task.checkCancellation()
             if offset >= size {
                 switch try await probe(session, size: size) {

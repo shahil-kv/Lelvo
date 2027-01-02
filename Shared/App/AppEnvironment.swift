@@ -13,6 +13,8 @@ final class AppEnvironment: @unchecked Sendable {
     let videoStarts: LRUDiskCache
     let photos = PhotoLibraryService()
     let td = TDService.shared
+    /// Videos waiting for their first frame; Drive uploads let them go first.
+    let startingVideos = StartingVideos()
     let stagingDirectory: URL
 
     // Created at the end of init so access from any thread is safe.
@@ -64,7 +66,8 @@ final class AppEnvironment: @unchecked Sendable {
     /// A Drive client for this device's Google sign-in; nil when not signed in or the build has no client id.
     func driveClient() -> DriveClient? {
         guard let tokens = GoogleSignIn.tokenSource() else { return nil }
-        return DriveClient(transport: GoogleSignIn.transport, tokens: tokens)
+        return DriveClient(transport: GoogleSignIn.transport, tokens: tokens,
+                           beforeSending: { [startingVideos] in try await startingVideos.waitUntilSettled() })
     }
 
     /// A provider for a Drive library folder that may not be the current library (setup, verify). For the current
