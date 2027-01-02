@@ -132,6 +132,8 @@ class LibrarySetup(
         private set
     var busy by mutableStateOf(false)
         private set
+    var busyStatus by mutableStateOf<String?>(null)
+        private set
     var error by mutableStateOf<String?>(null)
     var selectedId by mutableStateOf<Long?>(null)
     var newName by mutableStateOf(LibraryNames.DEFAULT)
@@ -232,9 +234,10 @@ class LibrarySetup(
     private fun run(work: suspend () -> Unit) {
         if (busy) return
         busy = true
+        busyStatus = null
         error = null
         scope.launch {
-            try { work() } catch (e: Exception) { error = e.sentence() } finally { busy = false }
+            try { work() } catch (e: Exception) { error = e.sentence() } finally { busy = false; busyStatus = null }
         }
     }
 
@@ -279,10 +282,21 @@ class LibrarySetup(
         val name = newName.trim().take(128).ifEmpty { LibraryNames.DEFAULT }
         val key = when {
             library == null -> RecoveryKey.random().also { delay(1_500) }
-            storageKind == StorageKind.OwnCloud -> library.createDriveLibrary(name, passphrase, staging)
-            storageKind == StorageKind.S3 -> library.createS3Library(passphrase)
-            storageKind == StorageKind.WebDAV -> library.createWebDAVLibrary(passphrase)
-            else -> library.createLibrary(name, passphrase)
+            storageKind == StorageKind.OwnCloud -> library.createDriveLibrary(name, passphrase, staging) { stage ->
+                busyStatus = stage
+            }
+            storageKind == StorageKind.S3 -> {
+                busyStatus = "Creating library…"
+                library.createS3Library(passphrase)
+            }
+            storageKind == StorageKind.WebDAV -> {
+                busyStatus = "Creating library…"
+                library.createWebDAVLibrary(passphrase)
+            }
+            else -> {
+                busyStatus = "Creating library…"
+                library.createLibrary(name, passphrase)
+            }
         }
         if (saveKeyOnDevice) library?.saveRecoveryKeyWithCloud(key)
         hasSavedRecoveryKey = library?.hasSavedRecoveryKey == true
@@ -521,14 +535,16 @@ fun LibraryScreen(
         }
         // First time: one library is made for you. Every new library is end-to-end encrypted.
         else -> {
+            BackHandler(enabled = setup.busy) {}
             val autofillManager = LocalAutofillManager.current
             OnboardingPage(
                 icon = R.drawable.ic_verified_user, title = "Your library",
                 subtitle = setup.words.createLibraryDescription,
                 error = setup.error, busy = setup.busy,
+                busyHint = if (setup.busyStatus != null) "Keep Lelvo open — this only takes a few seconds." else null,
                 button = PrimaryButton(
                     "Create my library", enabled = setup.newPassphraseProblem == null && setup.newName.isNotBlank(),
-                    busyTitle = "Locking your library…",
+                    busyTitle = setup.busyStatus ?: "Creating library…",
                 ) { setup.create { autofillManager?.commit(); onCreated(it) } },
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
@@ -560,15 +576,17 @@ fun LibraryScreen(
 /** iOS shows a sheet over "Welcome back"; here it's a page of its own, and Back closes it. */
 @Composable
 internal fun NewLibraryPage(setup: LibrarySetup, onBack: () -> Unit, onCreated: (RecoveryKey) -> Unit) {
+    BackHandler(enabled = setup.busy) {}
     BackHandler(enabled = !setup.busy, onBack = onBack)
     val autofillManager = LocalAutofillManager.current
     OnboardingPage(
         icon = R.drawable.ic_add_circle, title = "New library",
         subtitle = "Most people only need one library. Create a new, empty library only if you want a separate photo collection next to your current one.",
         onBack = onBack, error = setup.error, busy = setup.busy,
+        busyHint = if (setup.busyStatus != null) "Keep Lelvo open — this only takes a few seconds." else null,
         button = PrimaryButton(
             "Create library", enabled = setup.newPassphraseProblem == null && setup.newName.isNotBlank(),
-            busyTitle = "Locking your library…",
+            busyTitle = setup.busyStatus ?: "Creating library…",
         ) { setup.create { autofillManager?.commit(); onCreated(it) } },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {

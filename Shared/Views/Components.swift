@@ -184,6 +184,35 @@ struct ActivityView: UIViewControllerRepresentable {
     }
     func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
 }
+
+/// Presents `UIActivityViewController` directly from UIKit's topmost view controller so the iOS share sheet uses
+/// its native spring slide-up instead of jumping inside a SwiftUI `.sheet` with competing `.presentationDetents`.
+@MainActor
+enum NativeSharePresenter {
+    static func present(_ share: ShareItems) {
+        guard !share.urls.isEmpty else { share.cleanup?(); return }
+        guard let window = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow),
+              let root = window.rootViewController else {
+            share.cleanup?()
+            return
+        }
+        var presenter = root
+        while let next = presenter.presentedViewController, !next.isBeingDismissed {
+            presenter = next
+        }
+        let vc = UIActivityViewController(activityItems: share.urls, applicationActivities: nil)
+        vc.completionWithItemsHandler = { _, _, _, _ in share.cleanup?() }
+        if let pop = vc.popoverPresentationController {
+            pop.sourceView = presenter.view
+            pop.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.maxY - 64, width: 1, height: 1)
+            pop.permittedArrowDirections = [.down]
+        }
+        presenter.present(vc, animated: true)
+    }
+}
 #endif
 
 struct GalleryAlert: Identifiable {

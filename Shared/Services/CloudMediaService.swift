@@ -9,8 +9,11 @@ final class CloudMediaService: @unchecked Sendable {
     private unowned let env: AppEnvironment
     private let memory = NSCache<NSString, PlatformImage>()
     /// Thumbnails are small; more in parallel fills the grid faster without starving full-size downloads.
-    /// Thumbnails being downloaded: 12 at a time, tiles on screen first (`PriorityGate`).
-    private let gate = PriorityGate(limit: 12)
+    /// Thumbnails being downloaded: up to 16 at once, with at least 12 slots reserved exclusively for visible
+    /// on-screen tiles so off-screen prefetches never stall what the user is looking at (`PriorityGate`).
+    private let gate = PriorityGate(limit: 16, backgroundLimit: 4)
+    /// True while visible on-screen thumbnails are still being fetched (used so video preloading waits its turn).
+    var isLoadingVisibleThumbnails: Bool { get async { await gate.hasUrgentWork } }
     private let inflight = InflightRegistry()
     private let originals = SharedWork<URL>()
 

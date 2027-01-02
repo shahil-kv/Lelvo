@@ -26,6 +26,10 @@ final class MemoriesModel: ObservableObject {
     private var generation = 0
     private var lastEntries: [GalleryEntry] = []
     private var observers: [NSObjectProtocol] = []
+    /// While false (e.g. user is on Photos or Backup tab), `SearchService.didIndex` notifications are coalesced into a
+    /// single deferred rebuild when Collections becomes visible.
+    private var isVisible = true
+    private var needsDeferredRefresh = false
 
     init() {
         // Place names, labels and scores arrive while photos are read for search, and memory types can be turned off:
@@ -34,9 +38,23 @@ final class MemoriesModel: ObservableObject {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in
                     guard let self, self.loaded else { return }
+                    guard self.isVisible else {
+                        self.needsDeferredRefresh = true
+                        return
+                    }
                     await self.refresh(entries: self.lastEntries, revision: self.wanted, force: true)
                 }
             })
+        }
+    }
+
+    func setVisible(_ visible: Bool) {
+        isVisible = visible
+        if visible, needsDeferredRefresh, loaded {
+            needsDeferredRefresh = false
+            Task { @MainActor in
+                await self.refresh(entries: self.lastEntries, revision: self.wanted, force: true)
+            }
         }
     }
 

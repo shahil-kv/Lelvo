@@ -80,8 +80,20 @@ internal fun BadgeMark(badge: BackupBadge, side: Dp, modifier: Modifier = Modifi
         val angle by t.animateFloat(0f, 360f, infiniteRepeatable(tween(1_200, easing = LinearEasing), RepeatMode.Restart), label = "angle")
         angle
     } else 0f
-    Box(modifier.size(size + 4.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.5f)), contentAlignment = Alignment.Center) {
-        Icon(painterResource(badge.icon), null, Modifier.size(size).graphicsLayer { rotationZ = -spin }, tint = badge.tint())
+    val passive = badge == BackupBadge.CloudOnly || badge == BackupBadge.BackedUp
+    Box(
+        modifier
+            .size(size + 4.dp)
+            .clip(CircleShape)
+            .then(if (passive) Modifier else Modifier.background(Color.Black.copy(alpha = 0.5f))),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painterResource(badge.icon),
+            null,
+            Modifier.size(size).graphicsLayer { rotationZ = -spin },
+            tint = if (passive) Color.White.copy(alpha = 0.78f) else badge.tint(),
+        )
     }
 }
 

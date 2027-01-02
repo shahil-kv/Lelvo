@@ -243,9 +243,11 @@ class PhotoAccess(context: Context) {
         LongArray(rows.size) { rows[it].date }
     }
 
+    private val rankLock = Any()
+
     /** One pass over id and date, kept until the gallery changes. */
-    private fun ranks(): List<Ranked> {
-        rankCache?.let { return it }
+    private fun ranks(): List<Ranked> = synchronized(rankLock) {
+        rankCache?.let { return@synchronized it }
         val rows = ArrayList<Ranked>(256)
         val uri = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
         runCatching {
@@ -269,7 +271,7 @@ class PhotoAccess(context: Context) {
         rankCache = rows
         idCache = null
         AppLog.info("Photos: ranked ${rows.size}")
-        return rows
+        rows
     }
 
     /** [only] null reads every photo. Otherwise just those MediaStore ids. */
@@ -463,7 +465,10 @@ class PhotoAccess(context: Context) {
                 trySend(Unit)
             }
         }
-        app.contentResolver.registerContentObserver(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL), true, observer)
+        // Observe Images and Videos (not `MediaStore.Files`), so non-media file writes (downloads, logs, other apps'
+        // caches) never invalidate `rankCache` and force a 50k-photo re-rank.
+        app.contentResolver.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, observer)
+        app.contentResolver.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer)
         val manualJob = launch { manualChanges.collect { trySend(Unit) } }
         trySend(Unit)
         awaitClose {

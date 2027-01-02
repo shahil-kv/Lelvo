@@ -14,6 +14,8 @@ final class SearchService: @unchecked Sendable {
     private let media: () -> CloudMediaService
     private let lock = NSLock()
     private var running = false
+    /// True after a full pass found zero unindexed photos and zero remaining places; cleared on any timeline change or reset.
+    private var upToDate = false
     private var places: [String: String]?
     private var _status: (indexed: Int, total: Int) = (0, 0)
     /// (read, to read) of the last indexing pass, for Search's footer.
@@ -195,10 +197,23 @@ final class SearchService: @unchecked Sendable {
         }
         status = (work.count - todo.count + done, work.count - missing)
         if Task.isCancelled { places.cancel() }
-        await places.value
-        NotificationCenter.default.post(name: Self.didIndex, object: nil)
-        appLog(String(format: "Search index: read %d of %d new photos (%d of %d indexed, %d without an image yet) in %.0f s",
-                      done, todo.count, status.indexed, status.total, missing, Date().timeIntervalSince(started)))
+        let placesResult = await places.value
+        let finishedCleanly = !Task.isCancelled && !isCancelled() && !Self.isTooHot
+        if finishedCleanly && todo.count == done && missing == 0 && placesResult.remaining == 0 {
+            lock.withLock { upToDate = true }
+        }
+        if done > 0 || placesResult.found > 0 {
+            NotificationCenter.default.post(name: Self.didIndex, object: nil)
+        }
+        if done > 0 || !todo.isEmpty || placesResult.found > 0 {
+            appLog(String(format: "Search index: read %d of %d new photos (%d of %d indexed, %d without an image yet) in %.0f s",
+                          done, todo.count, status.indexed, status.total, missing, Date().timeIntervalSince(started)))
+        }
+    }
+
+    /// Marks the search index dirty after a photo library or cloud index change so the next foreground pass runs.
+    func markDirty() {
+        lock.withLock { upToDate = false }
     }
 
     /// Stops any running search pass and wipes cached status and geocoded places (called on sign-out / reset).
@@ -206,6 +221,7 @@ final class SearchService: @unchecked Sendable {
         stopForeground()
         lock.withLock {
             _status = (0, 0)
+            upToDate = false
             places = nil
         }
         try? FileManager.default.removeItem(at: placesURL)
@@ -257,6 +273,7 @@ final class SearchService: @unchecked Sendable {
     /// when not charging, and not at all in Low Power Mode, when the device is hot, while the viewer is open, or while
     /// a backup run is actively uploading (avoids competing for CPU and Drive connections).
     func indexInForeground(delay: TimeInterval = 0) {
+        if lock.withLock({ upToDate }) { return }
         guard !ProcessInfo.processInfo.isLowPowerModeEnabled, !Self.isTooHot, !Self.isBackupBusy, !isViewerOpen else {
             if isViewerOpen { lock.withLock { resumeAfterViewer = true } }
             return
@@ -300,27 +317,29 @@ final class SearchService: @unchecked Sendable {
     /// Text in the photo, the things and scenes Vision recognises, and (iOS 18 and macOS 15 on) how good it looks and
     /// whether it's a screenshot or document, all on the device.
     private static func read(_ image: CGImage) -> (words: String, things: [String], score: Double?, utility: Bool) {
-        let text = VNRecognizeTextRequest()
-        text.recognitionLevel = .accurate
-        text.usesLanguageCorrection = true
-        text.automaticallyDetectsLanguage = true
-        let things = VNClassifyImageRequest()
-        var requests: [VNRequest] = [text, things]
-        var aesthetics: VNRequest?
-        if #available(iOS 18.0, macOS 15.0, *) {
-            let r = VNCalculateImageAestheticsScoresRequest()
-            aesthetics = r
-            requests.append(r)
+        autoreleasepool {
+            let text = VNRecognizeTextRequest()
+            text.recognitionLevel = .accurate
+            text.usesLanguageCorrection = true
+            text.automaticallyDetectsLanguage = true
+            let things = VNClassifyImageRequest()
+            var requests: [VNRequest] = [text, things]
+            var aesthetics: VNRequest?
+            if #available(iOS 18.0, macOS 15.0, *) {
+                let r = VNCalculateImageAestheticsScoresRequest()
+                aesthetics = r
+                requests.append(r)
+            }
+            try? VNImageRequestHandler(cgImage: image).perform(requests)
+            let lines = (text.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+            let labels = Array((things.results ?? []).filter { $0.confidence >= 0.35 }.prefix(10).map(\.identifier))
+            var score: Double?, utility = false
+            if #available(iOS 18.0, macOS 15.0, *), let r = (aesthetics as? VNCalculateImageAestheticsScoresRequest)?.results?.first {
+                score = Double(r.overallScore)
+                utility = r.isUtility
+            }
+            return (SearchMatcher.storedWords(text: lines, things: labels), labels, score, utility)
         }
-        try? VNImageRequestHandler(cgImage: image).perform(requests)
-        let lines = (text.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-        let labels = Array((things.results ?? []).filter { $0.confidence >= 0.35 }.prefix(10).map(\.identifier))
-        var score: Double?, utility = false
-        if #available(iOS 18.0, macOS 15.0, *), let r = (aesthetics as? VNCalculateImageAestheticsScoresRequest)?.results?.first {
-            score = Double(r.overallScore)
-            utility = r.isUtility
-        }
-        return (SearchMatcher.storedWords(text: lines, things: labels), labels, score, utility)
     }
 
     /// Big enough to read text in, from what's on the device (nothing is downloaded from iCloud Photos for this).
@@ -354,7 +373,7 @@ final class SearchService: @unchecked Sendable {
     }
 
     /// Names for areas not looked up yet, one request at a time with a pause between, as Apple's geocoder asks.
-    private func lookUpPlaces(isCancelled: @escaping @Sendable () -> Bool) async {
+    private func lookUpPlaces(isCancelled: @escaping @Sendable () -> Bool) async -> (found: Int, remaining: Int) {
         var cells = Set<String>()
         var coords: [String: CLLocation] = [:]
         func add(_ lat: Double, _ lon: Double) {
@@ -376,7 +395,8 @@ final class SearchService: @unchecked Sendable {
         }
         var known = loadPlaces()
         let missing = cells.filter { known[$0] == nil }
-        guard !missing.isEmpty, NetworkStatus.shared.isOnline else { return }
+        guard !missing.isEmpty else { return (0, 0) }
+        guard NetworkStatus.shared.isOnline else { return (0, missing.count) }
         let geocoder = CLGeocoder()
         var found = 0
         var flushed = 0
@@ -405,5 +425,6 @@ final class SearchService: @unchecked Sendable {
         }
         if found > flushed { publishPlaces() }
         if found > 0 { appLog("Search index: named \(found) of \(missing.count) new places") }
+        return (found, max(0, missing.count - found))
     }
 }

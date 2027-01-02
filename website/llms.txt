@@ -1,8 +1,8 @@
 # Lelvo
 
-> Lelvo is a free, open source app for iPhone, Mac (native Swift) and Android (native Kotlin) that backs up photos and videos, in original quality and end-to-end encrypted, to your own Google Drive or Telegram account. It has no servers, no subscriptions, no analytics and no ads.
+> Lelvo is a free, open source app for iPhone, Mac (native Swift) and Android (native Kotlin) that backs up photos and videos, in original quality and end-to-end encrypted, to your own cloud storage — Google Drive, Dropbox, Microsoft OneDrive, S3-compatible buckets (R2, B2, AWS, MinIO), WebDAV/NAS (Nextcloud, Synology, QNAP, Hetzner), or Telegram. It has no servers, no analytics and no ads.
 
-Lelvo shows device and cloud items in one timeline, and encrypts every file end to end on the device before upload. It is made by its founder, Shahil (https://shahilkv.in), and licensed under the GPL-3.0. It uses the Google Drive API (`drive.file` scope) and the Telegram API, and is not made or endorsed by Google or Telegram.
+Lelvo shows device and cloud items in one timeline, and encrypts every file end to end on the device before upload. It is made by its founder, Shahil (https://shahilkv.in), and licensed under the GPL-3.0. It connects directly to the storage APIs the user chooses (Google Drive `drive.file`, Dropbox and OneDrive App Folder, S3, WebDAV, and the Telegram API) and is not made or endorsed by any of them.
 
 ## Pages
 
@@ -10,5 +10,5 @@ Lelvo shows device and cloud items in one timeline, and encrypts every file end 
 - [Privacy policy](https://lelvo.app/privacy): what happens to your data
 - [Terms of use](https://lelvo.app/terms): open-source license, third-party storage responsibility and limitation of liability
 - [Changelog](https://lelvo.app/changelog): what changed in each version
-- [FAQ](https://github.com/shahil-kv/Lelvo/blob/main/docs/FAQ.md): answers about Telegram, encryption and storage
+- [FAQ](https://github.com/shahil-kv/Lelvo/blob/main/docs/FAQ.md): answers about encryption, storage providers and recovery
 - [Source code](https://github.com/shahil-kv/Lelvo)

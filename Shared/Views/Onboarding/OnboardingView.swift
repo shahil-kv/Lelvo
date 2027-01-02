@@ -59,6 +59,8 @@ final class OnboardingModel: ObservableObject {
     @Published var acknowledgedRisk = false
     @Published var scanned = 0
     @Published var busy = false
+    /// Live stage label shown in the primary button during multi-step work (e.g. creating a library).
+    @Published var busyStatus: String?
     @Published var error: String?
     @Published var info: String?
     @Published var photoStatus = PhotoLibraryService.authorizationStatus
@@ -192,9 +194,11 @@ final class OnboardingModel: ObservableObject {
         if step != previousStep { error = nil }
     }
 
-    func run(_ label: String = #function, _ work: @escaping () async throws -> Void) {
+    func run(_ label: String = #function, allowReentry: Bool = false, _ work: @escaping () async throws -> Void) {
+        guard allowReentry || !busy else { return }
         error = nil
         info = nil
+        busyStatus = nil
         busy = true
         runGeneration += 1
         let gen = runGeneration
@@ -216,7 +220,10 @@ final class OnboardingModel: ObservableObject {
                 self.error = error.localizedDescription
                 Haptics.error()
             }
-            if self.runGeneration == gen { busy = false }
+            if self.runGeneration == gen {
+                busy = false
+                busyStatus = nil
+            }
         }
     }
 
@@ -453,7 +460,9 @@ final class OnboardingModel: ObservableObject {
         let kind = storageKind
         channelsTask = Task {
             // Right after sign-in Telegram may still be syncing the chat list: retry before concluding there's no library.
-            for attempt in 0..<3 {
+            // Cloud storage providers (Drive, Dropbox, OneDrive, S3, WebDAV) return the authoritative list on the first call.
+            let maxAttempts = (kind == .telegram) ? 3 : 1
+            for attempt in 0..<maxAttempts {
                 if Task.isCancelled { return }
                 do {
                     let found: [LibraryService.ChannelChoice] = try await withDeadline(seconds: 20) {
@@ -466,7 +475,7 @@ final class OnboardingModel: ObservableObject {
                     if Task.isCancelled { return }
                     channels = found
                     error = nil
-                    if channels.contains(where: \.isLibrary) || attempt == 2 { break }
+                    if channels.contains(where: \.isLibrary) || attempt + 1 >= maxAttempts { break }
                 } catch is DeadlineExceeded {
                     if Task.isCancelled { return }
                     self.error = "Checking your library took too long. Check your connection and try again."
@@ -474,7 +483,7 @@ final class OnboardingModel: ObservableObject {
                     if Task.isCancelled { return }
                     self.error = error.localizedDescription
                 }
-                if attempt < 2 {
+                if attempt + 1 < maxAttempts {
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
                 }
             }
@@ -516,8 +525,12 @@ final class OnboardingModel: ObservableObject {
         run {
             let name = self.newLibraryName.trimmingCharacters(in: .whitespacesAndNewlines)
             if self.storageKind == .drive {
-                let made = try await self.env.library.createDriveLibrary(title: name.isEmpty ? LibraryService.titleDefault : String(name.prefix(128)),
-                                                                          passphrase: self.passphrase)
+                let made = try await self.env.library.createDriveLibrary(
+                    title: name.isEmpty ? LibraryService.titleDefault : String(name.prefix(128)),
+                    passphrase: self.passphrase
+                ) { [weak self] stage in
+                    self?.busyStatus = stage
+                }
                 Haptics.success()
                 if let key = made.1 {
                     self.recoveryKeySavedToCloud = self.saveRecoveryToCloud && self.env.library.saveCloudRecoveryKey(key)
@@ -529,9 +542,13 @@ final class OnboardingModel: ObservableObject {
                 return
             }
             if self.storageKind == .dropbox || self.storageKind == .onedrive || self.storageKind == .s3 || self.storageKind == .webdav {
-                let made = try await self.env.library.createCloudLibrary(kind: self.storageKind,
-                                                                         title: name.isEmpty ? LibraryService.titleDefault : String(name.prefix(128)),
-                                                                         passphrase: self.passphrase)
+                let made = try await self.env.library.createCloudLibrary(
+                    kind: self.storageKind,
+                    title: name.isEmpty ? LibraryService.titleDefault : String(name.prefix(128)),
+                    passphrase: self.passphrase
+                ) { [weak self] stage in
+                    self?.busyStatus = stage
+                }
                 Haptics.success()
                 if let key = made.1 {
                     self.recoveryKeySavedToCloud = self.saveRecoveryToCloud && self.env.library.saveCloudRecoveryKey(key)
@@ -542,6 +559,7 @@ final class OnboardingModel: ObservableObject {
                 }
                 return
             }
+            self.busyStatus = "Creating library…"
             let created = try await self.env.library.createLibrary(title: name.isEmpty ? LibraryService.titleDefault : String(name.prefix(128)),
                                                                    passphrase: self.passphrase)
             Haptics.success()
@@ -702,7 +720,7 @@ final class OnboardingModel: ObservableObject {
 
     func scan() {
         scanned = env.library.pendingRestoreCount
-        run {
+        run(allowReentry: true) {
             let result = try await self.env.library.scanInitial { n in
                 Task { @MainActor in self.scanned = n }
             }
@@ -854,6 +872,7 @@ struct OnboardingView: View {
         .textFieldStyle(.plain)
         .focusEffectDisabled()
         .macBorderlessButtons()
+        .interactiveDismissDisabled(m.busy)
     }
 
     // MARK: - Steps
@@ -1195,8 +1214,8 @@ private struct LibraryScreen: View {
                                    showCreateValidation = false
                                    m.createLibrary()
                                },
-                               art: AnyView(LelvoLockMark(height: 48))) {
-                    VStack(alignment: .leading, spacing: 18) {
+                               art: AnyView(LelvoLockMark(height: 44))) {
+                    VStack(alignment: .leading, spacing: 14) {
                         nameRow
                         PassphraseSetup(account: "\(m.newLibraryName) (\(words.name))", passphrase: $m.passphrase, confirm: $m.passphraseConfirm, acknowledged: $m.acknowledgedRisk, showValidation: showCreateValidation, saveToCloud: $m.saveRecoveryToCloud)
                         secondaryLinks(showCreate: false, emphasizeWrongAccount: true)
@@ -1540,8 +1559,10 @@ struct PassphraseSetup: View {
                                     .font(.caption)
                                     .foregroundStyle(on ? AnyShapeStyle(.secondary) : AnyShapeStyle(DS.ColorToken.destructive))
                             }
+                            Spacer(minLength: 8)
                         }
                     }
+                    .toggleStyle(.switch)
                     .tint(DS.ColorToken.verified)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
@@ -1663,18 +1684,28 @@ private struct OnboardingPage<Content: View>: View {
                             .frame(width: 40, height: 40).background(Color.primary.opacity(0.1), in: Circle())
                     }
                     .foregroundStyle(.primary)
+                    .disabled(m.busy)
+                    .opacity(m.busy ? 0.35 : 1)
                     .accessibilityLabel("Back")
                 }
                 Spacer()
             }
             .frame(height: 44)
             .padding(.horizontal, 20)
+            .background(Color.screenBackground)
+            .overlay(alignment: .bottom) {
+                LinearGradient(colors: [.screenBackground, .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 18)
+                    .offset(y: 18)
+                    .allowsHitTesting(false)
+            }
+            .zIndex(1)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 10) {
                         if let art {
-                            art.padding(.bottom, 6)
+                            art.padding(.bottom, 4)
                         } else {
                             Image(systemName: icon)
                                 .font(.system(size: 36, weight: .medium))
@@ -1684,11 +1715,11 @@ private struct OnboardingPage<Content: View>: View {
                                 .accessibilityHidden(true)
                         }
                         Text(title)
-                            .font(.system(size: 30, weight: .bold))
+                            .font(.system(size: 28, weight: .bold))
                             .tracking(-0.3)
                             .fixedSize(horizontal: false, vertical: true)
                         Text(richSubtitle ?? AttributedString(subtitle))
-                            .font(.body)
+                            .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -1698,7 +1729,7 @@ private struct OnboardingPage<Content: View>: View {
                 }
                 .padding(.horizontal, 24)
                 .padding(.top, 8)
-                .padding(.bottom, 24)
+                .padding(.bottom, 40)
                 .frame(maxWidth: 560, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
@@ -1706,17 +1737,28 @@ private struct OnboardingPage<Content: View>: View {
         }
         .safeAreaInset(edge: .bottom) {
             if let button {
-                PrimaryCapsuleButton(title: button.title, enabled: button.enabled, busy: m.busy, busyTitle: button.busyTitle, action: button.run)
-                    .padding(.horizontal, 24).padding(.vertical, 12)
-                    // Solid behind the button so fields scrolling under it never show through.
-                    .background {
-                        Color.screenBackground
-                            .overlay(alignment: .top) {
-                                LinearGradient(colors: [.clear, .screenBackground], startPoint: .top, endPoint: .bottom)
-                                    .frame(height: 28).offset(y: -28)
-                            }
-                            .ignoresSafeArea(edges: .bottom)
+                VStack(spacing: 8) {
+                    PrimaryCapsuleButton(title: button.title, enabled: button.enabled, busy: m.busy, busyTitle: m.busyStatus ?? button.busyTitle, action: button.run)
+                    if m.busy, m.busyStatus != nil {
+                        Text("Keep Lelvo open — this only takes a few seconds.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .transition(.opacity)
                     }
+                }
+                .animation(.easeInOut(duration: 0.2), value: m.busyStatus)
+                .padding(.horizontal, 24).padding(.vertical, 12)
+                .frame(maxWidth: 560)
+                .frame(maxWidth: .infinity)
+                // Solid behind the button so fields scrolling under it never show through.
+                .background {
+                    Color.screenBackground
+                        .overlay(alignment: .top) {
+                            LinearGradient(colors: [.clear, .screenBackground], startPoint: .top, endPoint: .bottom)
+                                .frame(height: 28).offset(y: -28)
+                        }
+                        .ignoresSafeArea(edges: .bottom)
+                }
             }
         }
     }
@@ -1740,7 +1782,11 @@ struct PrimaryCapsuleButton: View {
                 if busy {
                     HStack(spacing: 10) {
                         ProgressView().tint(.white)
-                        if let busyTitle { Text(busyTitle) }
+                        if let busyTitle {
+                            Text(busyTitle)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
                     }
                     .foregroundStyle(.white)
                 }
@@ -1977,9 +2023,9 @@ struct OnboardingField: View {
         HStack(spacing: 10) {
             Group {
                 if secure && !revealed {
-                    SecureField("", text: $text, prompt: Text(placeholder).foregroundStyle(.secondary))
+                    SecureField("", text: $text, prompt: Text(placeholder).foregroundStyle(Color.primary.opacity(0.45)))
                 } else {
-                    TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(.secondary))
+                    TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(Color.primary.opacity(0.45)))
                         .platformKeyboard(keyboard)
                 }
             }
@@ -2126,8 +2172,13 @@ private struct CountryPicker: View {
 
 private struct CodeScreen: View {
     @ObservedObject var m: OnboardingModel
+    @Environment(\.scenePhase) private var scenePhase
     @FocusState private var focused: Bool
     @State private var shake = 0
+    @State private var showTelegramSheet = false
+    @State private var sheetShownForTelegram = false
+    @State private var openedTelegram = false
+    @State private var telegramSheetHeight: CGFloat = 376
     /// Digits Telegram sent; 0 when the code is a word or phrase (typed into a plain field instead of boxes).
     private var length: Int { m.codeLength }
 
@@ -2164,16 +2215,26 @@ private struct CodeScreen: View {
     var body: some View {
         OnboardingPage(icon: "message.fill", title: title, subtitle: subtitle,
                        m: m, button: .init(title: "Continue", enabled: length > 0 ? m.code.count >= length : !m.code.trimmingCharacters(in: .whitespaces).isEmpty) { m.submitCode() },
-                       art: m.codeDelivery == .other ? nil : AnyView(CodeSentCard(delivery: m.codeDelivery, open: m.codeDelivery == .telegram ? openTelegram : nil).id(m.codeDelivery)),
+                       art: m.codeDelivery == .sms
+                           ? AnyView(CodeSentCard(delivery: .sms).id(m.codeDelivery))
+                           : (m.codeDelivery == .telegram ? AnyView(TelegramCodeBadge(baseSize: 48).frame(maxWidth: .infinity, alignment: .leading)) : nil),
                        richSubtitle: richSubtitle) {
             VStack(alignment: .leading, spacing: 18) {
                 if length > 0 { digitBoxes } else {
-                    OnboardingField(placeholder: "Code", text: $m.code, autofocus: true) {
+                    OnboardingField(placeholder: "Code", text: $m.code, autofocus: m.codeDelivery != .telegram) {
                         if !m.code.isEmpty { m.submitCode() }
                     }
                 }
-                if m.codeDelivery == .telegram && !focused && m.code.isEmpty {
-                    Text("Tap the box when the code arrives.").font(.footnote).foregroundStyle(.secondary)
+                if m.codeDelivery == .telegram {
+                    Button {
+                        openedTelegram = true
+                        openTelegram()
+                    } label: {
+                        Label("Open Telegram", systemImage: "paperplane.fill")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(DS.ColorToken.brand)
+                    }
+                    .buttonStyle(.plain)
                 }
                 if m.codeDelivery == .telegram && telegramMissing {
                     Text("Telegram isn't on this \(Device.name). Open it on the phone or computer where you use it.")
@@ -2188,10 +2249,66 @@ private struct CodeScreen: View {
                 .font(.subheadline)
             }
         }
-        // Found on device: a field already active when Telegram's notification arrived showed "From Telegram 12345"
-        // above the keyboard but got nothing on tap; a field tapped after the code arrived filled at once. So for a
-        // code in Telegram the keyboard waits for a tap. SMS codes fill an active field fine, so those open at once.
-        .onAppear { if m.codeDelivery != .telegram { focused = true } }
+        // For Telegram codes, present the opening sheet first so the code box stays unfocused while the notification
+        // arrives (found on device: an already-focused field ignores iOS's "From Telegram 12345" autofill tap).
+        // Dismissing the sheet or returning from Telegram focuses the box cleanly.
+        .onAppear {
+            if m.codeDelivery == .telegram {
+                if !sheetShownForTelegram && m.code.isEmpty {
+                    sheetShownForTelegram = true
+                    showTelegramSheet = true
+                }
+            } else {
+                focused = true
+            }
+        }
+        .onChange(of: m.codeDelivery) { _, delivery in
+            if delivery == .telegram {
+                if !sheetShownForTelegram && m.code.isEmpty {
+                    sheetShownForTelegram = true
+                    showTelegramSheet = true
+                }
+            } else {
+                showTelegramSheet = false
+                focused = true
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && openedTelegram && m.code.isEmpty {
+                openedTelegram = false
+                focused = true
+            }
+        }
+        .sheet(isPresented: $showTelegramSheet, onDismiss: {
+            if !openedTelegram && m.code.isEmpty {
+                focused = true
+            }
+        }) {
+            TelegramCodeSheet(
+                phone: m.phone,
+                onOpenTelegram: {
+                    openedTelegram = true
+                    showTelegramSheet = false
+                    openTelegram()
+                },
+                onTypeCode: {
+                    openedTelegram = false
+                    showTelegramSheet = false
+                }
+            )
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.height
+            } action: { h in
+                if h > 200 { telegramSheetHeight = h }
+            }
+            #if os(iOS)
+            .presentationDetents([.height(telegramSheetHeight), .large])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(32)
+            #else
+            .frame(minWidth: 380, idealWidth: 420)
+            #endif
+        }
         .onChange(of: focused) { _, f in AppLog.shared.log("Code screen: field \(f ? "focused" : "unfocused")") }
         .onChange(of: m.error) { _, e in
             if e != nil { withAnimation(.default) { shake += 1 }; m.code = "" }
@@ -2203,7 +2320,13 @@ private struct CodeScreen: View {
         // on another device.
         PlatformActions.open(AppLinks.telegramCodeChat) { opened in
             if opened { return }
-            PlatformActions.open(URL.literal("tg://")) { telegramMissing = !$0 }
+            PlatformActions.open(URL.literal("tg://")) { ok in
+                if !ok {
+                    telegramMissing = true
+                    openedTelegram = false
+                    focused = true
+                }
+            }
         }
     }
 
@@ -2254,6 +2377,72 @@ private struct CodeScreen: View {
                 if digits.count == length && !m.busy { m.submitCode() }
             }
             .modifier(Shake(trigger: shake))
+    }
+}
+
+/// Opening sheet for Telegram login codes: plays the animated service-notification preview so people immediately
+/// see where the code landed, then lets them jump straight to Telegram or dismiss to type the code.
+private struct TelegramCodeSheet: View {
+    let phone: String
+    let onOpenTelegram: () -> Void
+    let onTypeCode: () -> Void
+
+    private var phoneLine: AttributedString {
+        var num = AttributedString(phone)
+        num.foregroundColor = .primary
+        return AttributedString("Sent to ") + num + AttributedString(" in the Telegram app.")
+    }
+
+    var body: some View {
+        VStack(spacing: 20) {
+            CodeSentCard(delivery: .telegram, open: nil, startDelay: .milliseconds(340), loopGlow: true)
+                .padding(.top, 14)
+
+            VStack(spacing: 6) {
+                Text("Code sent to Telegram")
+                    .font(.title2.bold())
+                    .multilineTextAlignment(.center)
+                Text(phoneLine)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Text("Check Telegram, not your SMS.")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary.opacity(0.85))
+                    .multilineTextAlignment(.center)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+
+            VStack(spacing: 8) {
+                Button(action: onOpenTelegram) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "paperplane.fill")
+                            .font(.subheadline.weight(.semibold))
+                        Text("Open Telegram")
+                            .font(.headline)
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 52)
+                    .background(DS.ColorToken.brandFill, in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button(action: onTypeCode) {
+                    Text("Type in the code")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.top, 2)
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, 12)
+        .padding(.bottom, 16)
     }
 }
 

@@ -83,6 +83,12 @@ public actor DriveProvider: StorageProvider {
     /// Every library folder plus its parsed encrypted `LibraryHeader` from `appProperties` (nil only for legacy folders
     /// without an inline copy), allowing discovery and opening a library to skip redundant `library.cg` fetches.
     public static func librariesWithParsedHeader(_ client: DriveClient) async throws -> [(library: Library, header: LibraryHeader?)] {
+        try await librariesWithDiscoveryInfo(client).map { ($0.library, $0.header) }
+    }
+
+    /// Same as `librariesWithParsedHeader` plus each folder's `appProperties`, so fallback `readHeader` checks on
+    /// legacy or incomplete folders skip an extra `GET /files/{folderId}` round-trip.
+    public static func librariesWithDiscoveryInfo(_ client: DriveClient) async throws -> [(library: Library, header: LibraryHeader?, appProperties: [String: String])] {
         try await client.tagged(DriveFormat.Tag.kind, DriveFormat.Tag.library).compactMap { f in
             guard let id = DriveFormat.libraryId(appProperties: f.appProperties) else { return nil }
             let copyLines = DriveFormat.HeaderCopy.lines(f.appProperties)
@@ -94,7 +100,7 @@ public actor DriveProvider: StorageProvider {
             } else {
                 parsed = nil
             }
-            return (Library(folderId: f.id, libraryId: id, title: f.name, createdTime: f.createdTime, modifiedTime: f.modifiedTime), parsed)
+            return (Library(folderId: f.id, libraryId: id, title: f.name, createdTime: f.createdTime, modifiedTime: f.modifiedTime), parsed, f.appProperties)
         }
     }
 
@@ -106,9 +112,9 @@ public actor DriveProvider: StorageProvider {
         }
     }
 
-    /// Makes a library folder inside the "Lelvo" folder (made too, the first time) with a read-me. The header is
-    /// written next, by `writeHeader`, once the keys exist. Never touches an existing library.
-    public static func createLibrary(_ client: DriveClient, title: String, staging: URL) async throws -> Library {
+    /// Makes a library folder inside the "Lelvo" folder (made too, the first time) with an optional read-me. The header
+    /// is written next, by `writeHeader` or `writeInitialHeader`, once the keys exist. Never touches an existing library.
+    public static func createLibrary(_ client: DriveClient, title: String, staging: URL, writeReadMe: Bool = true) async throws -> Library {
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let root: DriveFile
         if let found = try await client.tagged(DriveFormat.Tag.kind, DriveFormat.Tag.root).first {
@@ -122,15 +128,35 @@ public actor DriveProvider: StorageProvider {
                                                    appProperties: [DriveFormat.Tag.kind: DriveFormat.Tag.library,
                                                                    DriveFormat.Tag.libraryId: libraryId],
                                                    colorRgb: DriveFormat.folderColor)
-        // The read-me is a courtesy: a library works without it, so a failure here never stops setup.
+        if writeReadMe {
+            await Self.writeReadMe(client, folderId: folder.id, staging: staging)
+        }
+        return Library(folderId: folder.id, libraryId: libraryId, title: folder.name, createdTime: folder.createdTime, modifiedTime: folder.modifiedTime)
+    }
+
+    /// Uploads the courtesy read-me file into a library folder. A library works without it, so failures are ignored.
+    public static func writeReadMe(_ client: DriveClient, folderId: String, staging: URL) async {
         let note = staging.appendingPathComponent("readme-\(UUID().uuidString).txt")
         if (try? Data(DriveFormat.readMeText.utf8).write(to: note)) != nil {
             defer { try? FileManager.default.removeItem(at: note) }
             _ = try? await client.upload(file: note, size: Int64(DriveFormat.readMeText.utf8.count), name: DriveFormat.readMeName,
-                                         description: nil, parent: folder.id, appProperties: [DriveFormat.Tag.kind: DriveFormat.Tag.readMe],
+                                         description: nil, parent: folderId, appProperties: [DriveFormat.Tag.kind: DriveFormat.Tag.readMe],
                                          sessions: nil, sessionKey: nil) { _ in }
         }
-        return Library(folderId: folder.id, libraryId: libraryId, title: folder.name, createdTime: folder.createdTime, modifiedTime: folder.modifiedTime)
+    }
+
+    /// Writes `library.cg` and its `appProperties` copy to a freshly created folder in parallel, skipping the
+    /// `ensureFolderUsable()` and `readHeader()` round-trips needed only when targeting an existing folder.
+    public func writeInitialHeader(_ lines: [String], staging: URL) async throws {
+        folderCheckedAt = Date()
+        let client = self.client
+        let folderId = self.folderId
+        let tags = DriveFormat.HeaderCopy.tags(lines)
+        async let copyWrite: Void = {
+            if let tags { try? await client.setAppProperties(folderId, tags) }
+        }()
+        try await uploadHeaderFile(lines, staging: staging)
+        await copyWrite
     }
 
     /// Writes `library.cg` and its copy in the folder's tags (CLOUD_FORMAT §10.1). Never replaces a header that is
@@ -237,13 +263,23 @@ public actor DriveProvider: StorageProvider {
     // MARK: - Contract
 
     public func readHeader() async throws -> LibraryHeaderRecord? {
+        try await readHeader(knownAppProperties: nil)
+    }
+
+    public func readHeader(knownAppProperties: [String: String]?) async throws -> LibraryHeaderRecord? {
         let file = try await headerFileLines()
         if !file.isEmpty {
             switch LibraryHeader.parseResult(file.joined(separator: "\n")) {
             case .found, .newer:
                 return LibraryHeaderRecord(lines: file)
             case .missing, .damaged:
-                let copy = DriveFormat.HeaderCopy.lines(try await client.file(folderId)?.appProperties ?? [:])
+                let props: [String: String]
+                if let knownAppProperties {
+                    props = knownAppProperties
+                } else {
+                    props = try await client.file(folderId)?.appProperties ?? [:]
+                }
+                let copy = DriveFormat.HeaderCopy.lines(props)
                 if !copy.isEmpty {
                     switch LibraryHeader.parseResult(copy.joined(separator: "\n")) {
                     case .found, .newer: return LibraryHeaderRecord(lines: copy)
@@ -254,16 +290,25 @@ public actor DriveProvider: StorageProvider {
             }
         }
         // `library.cg` wins; the folder's copy is read when the file is gone or damaged (§10.1).
-        let copy = DriveFormat.HeaderCopy.lines(try await client.file(folderId)?.appProperties ?? [:])
+        let props: [String: String]
+        if let knownAppProperties {
+            props = knownAppProperties
+        } else {
+            props = try await client.file(folderId)?.appProperties ?? [:]
+        }
+        let copy = DriveFormat.HeaderCopy.lines(props)
         let lines = DriveFormat.chosenHeader(file: file, copy: copy)
         return lines.isEmpty ? nil : LibraryHeaderRecord(lines: lines)
     }
 
     /// `library.cg`'s lines; empty when there is no such file (deleted or in Drive's trash).
     private func headerFileLines() async throws -> [String] {
-        // By its tag, then by name (a header written before tags). The oldest wins, like the lowest message id.
-        let tagged = try await client.tagged(DriveFormat.Tag.kind, DriveFormat.Tag.header, in: folderId)
-        let found = (tagged.isEmpty ? try await client.files(named: Self.headerName, in: folderId) : tagged)
+        // Single request matching either the hidden header tag or the legacy filename. Tagged files win over untagged;
+        // oldest wins within each group, like the lowest message id.
+        let all = try await client.headerFiles(named: Self.headerName, tagKey: DriveFormat.Tag.kind,
+                                               tagValue: DriveFormat.Tag.header, in: folderId)
+        let tagged = all.filter { $0.appProperties[DriveFormat.Tag.kind] == DriveFormat.Tag.header }
+        let found = (tagged.isEmpty ? all : tagged)
             .sorted { DriveFormat.OrderKey(created: $0.createdTime ?? .distantPast, fileId: $0.id) < DriveFormat.OrderKey(created: $1.createdTime ?? .distantPast, fileId: $1.id) }
         guard let header = found.first, let size = header.size, size > 0 else { return [] }
         return DriveFormat.headerLines(try await client.read(header.id, range: 0..<size))

@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -237,20 +238,15 @@ fun TimelineScreen(
         if (!b.running) Messages.show(Messages.Style.Success, if (b.total == 0) "Everything is backed up" else "Backed up ${b.done} item${if (b.done == 1) "" else "s"}")
     }
 
+    Box(modifier = modifier) {
     Scaffold(
         // Embedded there's no bar to collapse. Material's enterAlways behaviour only learns how far it may move from
         // its TopAppBar; without one the limit stays unbounded and it eats every upward drag, so the grid never scrolls.
-        modifier = if (embedded) modifier else modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        modifier = if (embedded) Modifier.fillMaxSize() else Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
         // Embedded, the screen around it already pads for the status bar.
         contentWindowInsets = if (embedded) androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0) else androidx.compose.material3.ScaffoldDefaults.contentWindowInsets,
         topBar = {
-            if (selecting) TopAppBar(
-                navigationIcon = { IconButton(onClick = { selection = emptySet() }) { Icon(painterResource(R.drawable.ic_close), "Clear selection") } },
-                title = { Text("${selection.size} selected") },
-                actions = {
-                    TextButton(onClick = { selection = sections.orEmpty().flatMap { s -> s.items.map { it.id } }.toSet() }) { Text("Select all") }
-                },
-            ) else if (embedded) Unit
+            if (embedded) Unit
             else if (collection != null) TopAppBar(
                 navigationIcon = { IconButton(onClick = onBack) { Icon(painterResource(R.drawable.ic_arrow_back), "Back") } },
                 // With the album header, its name is in the header until that scrolls away.
@@ -423,6 +419,20 @@ fun TimelineScreen(
                 )
             }
         }
+    }
+    // Float the selection TopAppBar over the Scaffold so entering/leaving selection while scrolled down (when the
+    // normal enterAlways TopAppBar is collapsed to 0 dp) never changes Scaffold top padding or shifts the grid down.
+    if (selecting) {
+        TopAppBar(
+            modifier = Modifier.align(Alignment.TopCenter),
+            windowInsets = if (embedded) androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0) else TopAppBarDefaults.windowInsets,
+            navigationIcon = { IconButton(onClick = { selection = emptySet() }) { Icon(painterResource(R.drawable.ic_close), "Clear selection") } },
+            title = { Text("${selection.size} selected") },
+            actions = {
+                TextButton(onClick = { selection = sections.orEmpty().flatMap { s -> s.items.map { it.id } }.toSet() }) { Text("Select all") }
+            },
+        )
+    }
     }
     // Photos that went (deleted, filtered out) leave the selection.
     LaunchedEffect(sections) {
@@ -766,14 +776,25 @@ private fun Cell(
         )
         BadgeMark(entry.badge, side, Modifier.align(Alignment.TopEnd).padding(if (side > 60.dp) 4.dp else 2.dp))
         if (side < 40.dp) return@Box
+        val durationText = if (entry.isVideo) formatDuration(entry.duration) else ""
+        val hasBottomMeta = entry.isFavorite || durationText.isNotEmpty() || (!entry.isVideo && entry.isLive)
+        if (hasBottomMeta) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(26.dp)
+                    .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.42f)))),
+            )
+        }
         Row(Modifier.align(Alignment.BottomStart).padding(start = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (entry.isFavorite) {
                 Icon(painterResource(R.drawable.ic_favorite), null, Modifier.size(14.dp), tint = Color.White)
                 Spacer(Modifier.width(4.dp))
             }
-            if (entry.isVideo) Text(
-                formatDuration(entry.duration), color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold,
-            ) else if (entry.isLive) Icon(painterResource(R.drawable.ic_motion_photos), null, Modifier.size(14.dp), tint = Color.White)
+            if (durationText.isNotEmpty()) Text(
+                durationText, color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold,
+            ) else if (!entry.isVideo && entry.isLive) Icon(painterResource(R.drawable.ic_motion_photos), null, Modifier.size(14.dp), tint = Color.White)
         }
     }
 }
@@ -800,7 +821,9 @@ private fun Modifier.pinchToZoom(onZoom: (Int) -> Unit): Modifier = pointerInput
 }
 
 internal fun formatDuration(seconds: Double?): String {
-    val s = (seconds ?: 0.0).toLong()
+    val raw = seconds ?: return ""
+    if (raw <= 0.0) return ""
+    val s = maxOf(1L, Math.round(raw))
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 }
 

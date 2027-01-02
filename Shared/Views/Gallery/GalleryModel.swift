@@ -154,7 +154,7 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     private var availabilityObserver: NSObjectProtocol?
     private var activeObserver: NSObjectProtocol?
-    private var registered = false
+    private nonisolated(unsafe) var registered = false
 
     override init() {
         super.init()
@@ -190,6 +190,7 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     deinit {
+        if registered { PHPhotoLibrary.shared().unregisterChangeObserver(self) }
         if let observer { NotificationCenter.default.removeObserver(observer) }
         if let lockedObserver { NotificationCenter.default.removeObserver(lockedObserver) }
         if let availabilityObserver { NotificationCenter.default.removeObserver(availabilityObserver) }
@@ -286,9 +287,15 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     private var lastReload = Date.distantPast
+    private var lastFullRefreshStart = Date.distantPast
 
     /// Reads the whole photo library and store again (first load, photo access changed, pull to refresh).
-    func reload() async {
+    func reload(force: Bool = false) async {
+        reloadTask?.cancel()
+        reloadTask = nil
+        if !force, loaded, !refreshing, pending.isEmpty, Date().timeIntervalSince(lastFullRefreshStart) < 0.35 {
+            return
+        }
         pending.everything = true
         await refresh()
     }
@@ -337,6 +344,9 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 revision += 1
                 loaded = true
             }
+        }
+        if changes.everything {
+            lastFullRefreshStart = Date()
         }
         let old = loaded ? (entries: self.entries, allEntries: self.allEntries, sections: self.sections) : nil
         let started = Date()
@@ -409,12 +419,14 @@ final class GalleryModel: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         let took = finished.timeIntervalSince(started)
         lastReload = finished
         lastRefreshDuration = took
+        if changes.everything { lastFullRefreshStart = finished }
         // Slow refreshes are what made the timeline stutter during backups in large libraries (#25).
         if changes.everything || took > 0.1 {
             appLog(String(format: "Timeline refresh (%@) took %.0f ms for %d entries", changes.everything ? "full" : "changes",
                           took * 1000, result?.visible.count ?? self.entries.count))
         }
         guard let (all, visible, sections, patched) = result else { return }
+        AppEnvironment.shared.search?.markDirty()
         self.allEntries = all
         // A fresh timeline may hold locks from another device: re-read them in the background (it posts `didChange`,
         // which only refilters, when the set changed).

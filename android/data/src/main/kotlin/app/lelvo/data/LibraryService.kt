@@ -19,8 +19,14 @@ import app.lelvo.telegram.TelegramException
 import com.lambdapioneer.argon2kt.Argon2Kt
 import com.lambdapioneer.argon2kt.Argon2Mode
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.drinkless.tdlib.TdApi
 import java.io.File
@@ -152,20 +158,31 @@ class LibraryService(
         }
         val restoredInCloud = blockStore.existingKeys(secretNamesByLoc.values)
         cloudKnownKeys.addAll(restoredInCloud)
+        val verifiedHeaders = coroutineScope {
+            libs.mapIndexed { i, lib ->
+                if (lib.cachedHeader != null) {
+                    CompletableDeferred(i to (lib.cachedHeader as LibraryHeader?))
+                } else {
+                    async {
+                        val lines = d.readHeaderLines(lib.folderId, lib.appProperties)
+                        val parsed = lines?.let { LibraryHeader.parse(it.joinToString("\n")) }
+                        val header = (parsed as? HeaderResult.Found)?.header
+                        i to header
+                    }
+                }
+            }.map { it.await() }.toMap()
+        }
         val out = ArrayList<ChannelChoice>()
         for ((i, lib) in libs.withIndex()) {
-            val lines = d.readHeaderLines(lib.folderId) ?: continue
-            val parsed = LibraryHeader.parse(lines.joinToString("\n"))
-            if (parsed is HeaderResult.Missing) continue
-            val h = (parsed as? HeaderResult.Found)?.header
+            val h = verifiedHeaders[i] ?: continue
             val locKey = LibraryLocation.Drive(lib.folderId, lib.libraryId).key
-            val enc = h?.encrypted == true
+            val enc = h.encrypted
             out += ChannelChoice(
                 id = (i + 1).toLong(),
                 title = lib.title,
                 isLibrary = true,
                 encrypted = enc,
-                drive = lib,
+                drive = if (lib.cachedHeader != null) lib else lib.copy(cachedHeader = h),
                 hasSavedKey = enc && hasSavedRecoveryKey(locKey),
             )
         }
@@ -269,14 +286,28 @@ class LibraryService(
     }
 
     /** Creates a new E2E library in Google Drive (My Drive -> Lelvo -> [title]) and makes it current. */
-    suspend fun createDriveLibrary(title: String, passphrase: String, staging: File): RecoveryKey {
+    suspend fun createDriveLibrary(
+        title: String,
+        passphrase: String,
+        staging: File,
+        onStage: ((String) -> Unit)? = null,
+    ): RecoveryKey = coroutineScope {
         val d = drive?.takeIf { it.isAvailable } ?: throw StorageError.Refused
-        val made = withContext(Dispatchers.Default) { LibraryHeader.newLibrary(passphrase, argon2) }
-        return withContext(Dispatchers.IO) {
-            val clean = LibraryNames.plain(title).trim()
-            val lib = d.createLibrary(clean, staging)
+        val clean = LibraryNames.plain(title).trim()
+        onStage?.invoke("Creating library…")
+        // Derive Argon2id keys on Default in parallel with creating the Drive folders on IO.
+        val madeDeferred = async(Dispatchers.Default) { LibraryHeader.newLibrary(passphrase, argon2) }
+        val libDeferred = async(Dispatchers.IO) { d.createLibrary(clean, staging, writeReadMe = false) }
+        val made = madeDeferred.await()
+        val lib = libDeferred.await()
+        withContext(Dispatchers.IO) {
+            onStage?.invoke("Securing library…")
             val lines = made.header.messageText.lines().filter { it.isNotBlank() }
-            d.writeHeader(lib.folderId, lines, staging)
+            d.writeInitialHeader(lib.folderId, lines, staging)
+            // Courtesy README never blocks setup.
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                runCatching { d.writeReadMe(lib.folderId, staging) }
+            }
             val loc = LibraryLocation.Drive(folderId = lib.folderId, libraryId = lib.libraryId)
             saveLocation(loc, made.header, setupFinished = false)
             storeKeys(made.keys)
@@ -320,12 +351,14 @@ class LibraryService(
 
     suspend fun useExistingDrive(lib: DriveLibraryChoice): LibraryHeader = withContext(Dispatchers.IO) {
         val d = drive?.takeIf { it.isAvailable } ?: throw StorageError.Refused
-        val lines = d.readHeaderLines(lib.folderId) ?: throw LibraryException.notALibrary
-        val header = when (val r = LibraryHeader.parse(lines.joinToString("\n"))) {
-            is HeaderResult.Found -> r.header
-            is HeaderResult.Newer -> throw LibraryException.newerVersion
-            HeaderResult.Damaged -> throw LibraryException.damaged
-            HeaderResult.Missing -> throw LibraryException.notALibrary
+        val header = lib.cachedHeader ?: run {
+            val lines = d.readHeaderLines(lib.folderId, lib.appProperties.ifEmpty { null }) ?: throw LibraryException.notALibrary
+            when (val r = LibraryHeader.parse(lines.joinToString("\n"))) {
+                is HeaderResult.Found -> r.header
+                is HeaderResult.Newer -> throw LibraryException.newerVersion
+                HeaderResult.Damaged -> throw LibraryException.damaged
+                HeaderResult.Missing -> throw LibraryException.notALibrary
+            }
         }
         if (!header.encrypted) throw LibraryException.notEncrypted
         val loc = LibraryLocation.Drive(folderId = lib.folderId, libraryId = lib.libraryId)

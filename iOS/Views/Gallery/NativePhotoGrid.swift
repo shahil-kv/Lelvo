@@ -1187,6 +1187,8 @@ extension Array {
 final class PhotoCell: UICollectionViewCell {
     private let imageView = UIImageView()
     var currentImage: UIImage? { imageView.image }
+    private let shimmerView = UIView()
+    private let bottomScrim = CAGradientLayer()
     private let duration = UILabel()
     private let live = UIImageView(image: UIImage(systemName: "livephoto"))
     /// White heart in the bottom-left corner, as Photos marks favorites.
@@ -1209,11 +1211,17 @@ final class PhotoCell: UICollectionViewCell {
         contentView.clipsToBounds = true
         imageView.contentMode = .scaleAspectFill
         imageView.clipsToBounds = true
+        shimmerView.backgroundColor = UIColor.label.withAlphaComponent(0.06)
+        shimmerView.isHidden = true
+        shimmerView.isUserInteractionEnabled = false
+        bottomScrim.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.42).cgColor]
+        bottomScrim.locations = [0.0, 1.0]
+        bottomScrim.isHidden = true
         duration.font = .monospacedDigitSystemFont(ofSize: 11, weight: .bold)
         duration.textColor = .white
-        for v in [duration, live, heart] as [UIView] {
+        for v in [duration, live, heart, badge] as [UIView] {
             v.layer.shadowColor = UIColor.black.cgColor
-            v.layer.shadowOpacity = 0.6
+            v.layer.shadowOpacity = 0.55
             v.layer.shadowRadius = 2
             v.layer.shadowOffset = .zero
         }
@@ -1226,11 +1234,31 @@ final class PhotoCell: UICollectionViewCell {
         ring.layer.borderColor = UIColor.tintColor.cgColor
         ring.layer.borderWidth = 3
         ring.isUserInteractionEnabled = false
-        for v in [imageView, heart, duration, live, badgeBackground, badge, ring, check] as [UIView] { contentView.addSubview(v) }
+        for v in [imageView, shimmerView, heart, duration, live, badgeBackground, badge, ring, check] as [UIView] { contentView.addSubview(v) }
+        contentView.layer.insertSublayer(bottomScrim, above: imageView.layer)
         isAccessibilityElement = true
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    private func setLoadingShimmer(_ active: Bool) {
+        if active && !UIAccessibility.isReduceMotionEnabled {
+            shimmerView.isHidden = false
+            if shimmerView.layer.animation(forKey: "pulse") == nil {
+                let pulse = CABasicAnimation(keyPath: "opacity")
+                pulse.fromValue = 0.25
+                pulse.toValue = 1.0
+                pulse.duration = 0.95
+                pulse.autoreverses = true
+                pulse.repeatCount = .infinity
+                pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                shimmerView.layer.add(pulse, forKey: "pulse")
+            }
+        } else {
+            shimmerView.layer.removeAnimation(forKey: "pulse")
+            shimmerView.isHidden = true
+        }
+    }
 
     override func prepareForReuse() {
         super.prepareForReuse()
@@ -1239,6 +1267,7 @@ final class PhotoCell: UICollectionViewCell {
         placeholderTask?.cancel()
         placeholderTask = nil
         showingPlaceholder = false
+        setLoadingShimmer(false)
         entryId = nil
         loadedPixels = 0
         imageView.image = nil
@@ -1277,12 +1306,14 @@ final class PhotoCell: UICollectionViewCell {
                 }
             }
         }
+        setLoadingShimmer(imageView.image == nil && entry.isCloudOnly)
         if loadedPixels < pixels && task == nil {
             task = Task { [weak self] in
                 var gotImage = false
                 for await img in ThumbnailPipeline.shared.images(for: entry, pixels: pixels) {
                     guard let self, self.entryId == entry.id else { return }
                     gotImage = true
+                    self.setLoadingShimmer(false)
                     let first = self.imageView.image == nil
                     if self.showingPlaceholder {
                         self.showingPlaceholder = false
@@ -1304,13 +1335,15 @@ final class PhotoCell: UICollectionViewCell {
                     }
                 }
                 guard let self, self.entryId == entry.id else { return }
+                self.setLoadingShimmer(false)
                 if gotImage { self.loadedPixels = max(self.loadedPixels, pixels) }
                 self.task = nil
             }
         }
 
-        if entry.isVideo, let d = entry.duration {
-            duration.text = Duration.seconds(d).formatted(.time(pattern: .minuteSecond))
+        if entry.isVideo, let d = entry.duration, d > 0 {
+            let whole = max(1, Int(d.rounded()))
+            duration.text = Duration.seconds(whole).formatted(.time(pattern: .minuteSecond))
             duration.isHidden = side < 40
             live.isHidden = true
         } else {
@@ -1318,13 +1351,18 @@ final class PhotoCell: UICollectionViewCell {
             live.isHidden = !entry.isLive || side < 40
         }
         heart.isHidden = !entry.isFavorite || side < 40
+        bottomScrim.isHidden = duration.isHidden && live.isHidden && heart.isHidden
 
         let size = min(10, max(7, side * 0.065))
         if badgeSymbol != entry.badge.symbol + "\(size)" {
             badgeSymbol = entry.badge.symbol + "\(size)"
             badge.image = UIImage(systemName: entry.badge.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: .bold))
         }
-        badge.tintColor = UIColor(entry.badge.tint)
+        // Calm passive badges (backedUp / cloudOnly) sit softly without a dark pill so a grid of cloud items stays
+        // clean like Apple Photos; actionable states (uploading, failed, waiting, phoneOnly) keep the high-contrast pill.
+        let passiveBadge = entry.badge == .cloudOnly || entry.badge == .backedUp
+        badgeBackground.isHidden = passiveBadge
+        badge.tintColor = passiveBadge ? UIColor.white.withAlphaComponent(0.75) : UIColor(entry.badge.tint)
         if entry.badge == .uploading {
             if badge.layer.animation(forKey: "spin") == nil {
                 let spin = CABasicAnimation(keyPath: "transform.rotation.z")
@@ -1351,7 +1389,13 @@ final class PhotoCell: UICollectionViewCell {
         super.layoutSubviews()
         let b = contentView.bounds
         imageView.frame = b
+        shimmerView.frame = b
         ring.frame = b
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let scrimH = min(28, b.height * 0.35)
+        bottomScrim.frame = CGRect(x: 0, y: b.height - scrimH, width: b.width, height: scrimH)
+        CATransaction.commit()
         heart.sizeToFit()
         heart.frame.origin = CGPoint(x: 4, y: b.height - heart.frame.height - 4)
         // Duration and the Live mark sit after the heart when both show.

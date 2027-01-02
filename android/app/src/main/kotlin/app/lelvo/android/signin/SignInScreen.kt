@@ -12,23 +12,31 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -39,8 +47,11 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -62,6 +73,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
@@ -336,7 +350,8 @@ private fun DemoCodeStep(demo: DemoMode, phone: String, onBack: () -> Unit) {
         submit = { submit() }, busy = false, error = error, onBack = onBack, open = {}, telegramMissing = false, resend = null, resendKey = Unit)
 }
 
-/** The iPhone's `CodeScreen`: where the code went (card), where to look (title and line), digit boxes, resend, wrong number. */
+/** The iPhone's `CodeScreen`: where the code went (sheet for Telegram, card for SMS), digit boxes, resend, wrong number. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CodeLayout(
     delivery: CodeDelivery, info: String, phone: String, length: Int, code: String, onCode: (String) -> Unit, submit: () -> Unit,
@@ -360,6 +375,28 @@ private fun CodeLayout(
         }
         CodeDelivery.Other -> null
     }
+    var showTelegramSheet by rememberSaveable(delivery) { mutableStateOf(delivery == CodeDelivery.Telegram && code.isEmpty()) }
+    var openedTelegram by remember { mutableStateOf(false) }
+    var focusTrigger by remember(delivery) { mutableIntStateOf(if (delivery == CodeDelivery.Telegram) 0 else 1) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && openedTelegram && code.isEmpty()) {
+                openedTelegram = false
+                focusTrigger++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(telegramMissing) {
+        if (telegramMissing && openedTelegram) {
+            openedTelegram = false
+            focusTrigger++
+        }
+    }
+
     val shake = remember { Animatable(0f) }
     LaunchedEffect(error) {
         if (error != null) for (x in listOf(10f, -10f, 7f, -7f, 3f, 0f)) shake.animateTo(x, tween(45))
@@ -368,16 +405,29 @@ private fun CodeLayout(
     OnboardingPage(
         R.drawable.ic_chat, title, info.ifBlank { "We sent a code to your Telegram app." }, onBack = onBack,
         button = PrimaryButton("Continue", ready) { submit() }, busy = busy, error = error, richSubtitle = rich,
-        art = if (delivery == CodeDelivery.Other) null else ({ key(delivery) { CodeSentCard(delivery, if (delivery == CodeDelivery.Telegram) open else null) } }),
+        art = if (delivery == CodeDelivery.Sms) ({ key(delivery) { CodeSentCard(delivery, null) } }) else null,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
             Box(Modifier.graphicsLayer { translationX = shake.value.dp.toPx() }) {
-                if (length > 0) DigitBoxes(length, code, error != null) { v ->
+                if (length > 0) DigitBoxes(length, code, error != null, focusTrigger) { v ->
                     val d = v.filter { it.isDigit() }.take(length)
                     onCode(d)
                     // Codes of any length: submit when Telegram's length is reached (iOS fixed a 5-digit-only bug).
                     if (d.length == length && !busy) submit()
-                } else OnboardingField("Code", code, onCode, autofocus = true, onSubmit = { if (code.isNotEmpty()) submit() })
+                } else OnboardingField("Code", code, onCode, autofocus = delivery != CodeDelivery.Telegram, onSubmit = { if (code.isNotEmpty()) submit() })
+            }
+            if (delivery == CodeDelivery.Telegram) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.clickable {
+                        openedTelegram = true
+                        open()
+                    },
+                ) {
+                    Icon(painterResource(R.drawable.ic_send), contentDescription = null, modifier = Modifier.size(16.dp), tint = Lelvo.colors.accent)
+                    Text("Open Telegram", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = Lelvo.colors.accent)
+                }
             }
             if (delivery == CodeDelivery.Telegram && telegramMissing) {
                 Text("Telegram isn't on this phone. Open it on the phone or computer where you use it.",
@@ -390,14 +440,100 @@ private fun CodeLayout(
             }, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.clickable(onClick = onBack))
         }
     }
+
+    if (showTelegramSheet && delivery == CodeDelivery.Telegram) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = {
+                showTelegramSheet = false
+                if (!openedTelegram && code.isEmpty()) focusTrigger++
+            },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            dragHandle = { BottomSheetDefaults.DragHandle() },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                CodeSentCard(CodeDelivery.Telegram, open = null, startDelayMs = 340L, loopGlow = true)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(top = 2.dp),
+                ) {
+                    Text(
+                        "Code sent to Telegram",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        buildAnnotatedString {
+                            append("Sent to ")
+                            withStyle(strong) { append(phone) }
+                            append(" in the Telegram app.")
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        "Check Telegram, not your SMS.",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Button(
+                        onClick = {
+                            openedTelegram = true
+                            showTelegramSheet = false
+                            open()
+                        },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isSystemInDarkTheme()) Color(0xFF7B5CFF) else Lelvo.colors.accent,
+                            contentColor = Color.White,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                    ) {
+                        Icon(painterResource(R.drawable.ic_send), contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Open Telegram", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                    }
+                    TextButton(
+                        onClick = {
+                            openedTelegram = false
+                            showTelegramSheet = false
+                            if (code.isEmpty()) focusTrigger++
+                        },
+                    ) {
+                        Text("Type in the code", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+    }
 }
 
 /** One box per digit over a hidden field, so the system's one-time-code autofill and paste still work. */
 @Composable
-private fun DigitBoxes(length: Int, code: String, failed: Boolean, onCode: (String) -> Unit) {
+private fun DigitBoxes(length: Int, code: String, failed: Boolean, focusTrigger: Int, onCode: (String) -> Unit) {
     val focus = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    LaunchedEffect(focusTrigger) { if (focusTrigger > 0) focus.requestFocus() }
     Box(Modifier.fillMaxWidth().clickable(remember { MutableInteractionSource() }, indication = null) { focus.requestFocus() }) {
         BasicTextField(code, onCode, singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),

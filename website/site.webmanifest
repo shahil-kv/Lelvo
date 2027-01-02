@@ -1,7 +1,7 @@
 {
   "name": "Lelvo",
   "short_name": "Lelvo",
-  "description": "End-to-end encrypted photo and video backup to your own storage provider (Google Drive or Telegram).",
+  "description": "End-to-end encrypted photo and video backup to your own cloud storage — Google Drive, Dropbox, OneDrive, S3, WebDAV/NAS or Telegram.",
   "start_url": "/",
   "display": "browser",
   "background_color": "#F4F5F7",

@@ -190,7 +190,9 @@ class DriveProviderTest {
                 }
 
                 method == "GET" && path == "/drive/v3/files/generateIds" -> {
-                    replyJson(ex, 200, """{"kind":"drive#generatedIds","space":"drive","ids":["gen-${UUID.randomUUID()}"]}""")
+                    val count = query["count"]?.toIntOrNull()?.coerceIn(1, 100) ?: 1
+                    val ids = (0 until count).joinToString(",") { "\"gen-${UUID.randomUUID()}\"" }
+                    replyJson(ex, 200, """{"kind":"drive#generatedIds","space":"drive","ids":[$ids]}""")
                 }
 
                 method == "POST" && path == "/drive/v3/files" -> {
@@ -354,13 +356,17 @@ class DriveProviderTest {
                         synchronized(files) {
                             files.values.filter { f ->
                                 val parentOk = parentFilter == null || f.parentId == parentFilter
-                                val nameOk = nameFilter == null || f.name == nameFilter
                                 val trashedOk = wantTrashed == null || f.trashed == wantTrashed
-                                val propOk = propKey == null || f.appProperties[propKey] == propVal
+                                val matchOk = if (" or name = '" in q && nameFilter != null && propKey != null) {
+                                    f.appProperties[propKey] == propVal || f.name == nameFilter
+                                } else {
+                                    (nameFilter == null || f.name == nameFilter) &&
+                                        (propKey == null || f.appProperties[propKey] == propVal)
+                                }
                                 // If parent folder itself is trashed, Drive hides its children from trashed=false listings.
                                 val parentTrashed = f.parentId?.let { files[it]?.trashed } == true
                                 val effectiveTrashedOk = if (wantTrashed == false && parentFilter != null && parentTrashed) false else trashedOk
-                                parentOk && nameOk && effectiveTrashedOk && propOk
+                                parentOk && matchOk && effectiveTrashedOk
                             }.sortedBy { DriveFormat.date(it.createdTime) ?: Instant.EPOCH }
                         }
                     }
@@ -1112,6 +1118,39 @@ class DriveProviderTest {
             provider.signOut()
             assertEquals(1, auth.signOutCount)
             assertFalse(auth.token != null)
+        }
+    }
+
+    @Test
+    fun writeInitialHeaderAndFastDiscoveryMinimizeRoundTrips() = runBlocking {
+        FakeDriveServer().use { server ->
+            val auth = FakeDriveAuth()
+            val http = DriveHttp(auth, apiBaseUrl = server.baseUrl, uploadBaseUrl = server.baseUrl, maxRetries = 0)
+            val staging = tempDir.resolve("staging-fast").toFile()
+
+            val lib = DriveProvider.createLibrary(http, "FastCreate", staging, writeReadMe = false)
+            // Pooled generateIds: 1 call covers both root and library folder creation.
+            assertEquals(1, server.requests.count { it == "GET /drive/v3/files/generateIds" })
+
+            val provider = DriveProvider(http, auth, folderId = lib.folderId)
+            val f1Lines = listOf("#cloudgallery-library cg:1;e2e:1;it:600000;s:AAAAAAAAAAAAAAAAAAAAAA==;kc:BBBBBBBBBBBBBBBBBBBBBB==")
+            server.requests.clear()
+            provider.writeInitialHeader(f1Lines, staging)
+            // Skips ensureFolderUsable() and readHeader(): only upload + PATCH appProperties.
+            assertTrue(server.requests.none { it.startsWith("GET /drive/v3/files") })
+            assertEquals(1, server.requests.count { it == "POST /upload/drive/v3/files" })
+            assertEquals(1, server.requests.count { it.startsWith("POST /drive/v3/files/") })
+
+            val discovered = DriveProvider.librariesWithDiscoveryInfo(http)
+            assertEquals(1, discovered.size)
+            assertEquals(true, discovered.first().header?.encrypted)
+
+            // Empty/orphan folder checked with knownAppProperties makes only 1 combined header query.
+            val orphan = DriveProvider.createLibrary(http, "Orphan", staging, writeReadMe = false)
+            val orphanProvider = DriveProvider(http, auth, folderId = orphan.folderId)
+            server.requests.clear()
+            assertNull(orphanProvider.readHeader(knownAppProperties = emptyMap()))
+            assertEquals(listOf("GET /drive/v3/files"), server.requests)
         }
     }
 }

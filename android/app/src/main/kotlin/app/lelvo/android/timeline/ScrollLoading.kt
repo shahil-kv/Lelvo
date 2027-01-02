@@ -135,14 +135,16 @@ fun PreloadVisibleVideos(state: LazyGridState, entryAt: (Int) -> GalleryEntry?) 
             else state.layoutInfo.visibleItemsInfo.map { it.index }
         }.collectLatest { indices ->
             if (indices.isEmpty() || app.isMetered()) return@collectLatest
-            delay(400)
+            // Wait long enough for visible grid thumbnails to finish fetching first so video preloading never
+            // steals bandwidth from the screenful of tiles (matches iOS `VisibleVideoPreloader`).
+            delay(900)
             if (app.isMetered()) return@collectLatest
             val targets = indices.mapNotNull { currentEntryAt(it) }
                 .filter { it.asset == null }
                 .mapNotNull { it.item }
                 .filter { it.kind == ItemKind.Video && it.hasFastVersion }
                 .distinctBy { it.id }
-                .take(6)
+                .take(2)
             for (item in targets) {
                 app.reader.prefetch(item, "sp", 512L shl 10)
             }

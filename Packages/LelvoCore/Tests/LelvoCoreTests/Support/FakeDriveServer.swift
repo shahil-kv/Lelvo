@@ -250,10 +250,16 @@ final class FakeDriveServer: DriveTransport, DriveTokenSource, @unchecked Sendab
         let query = q["q"] ?? ""
         let list = files.values.filter { f in
             if let parent = Self.capture(query, #"'([^']+)' in parents"#), !f.parents.contains(parent) { return false }
-            if let name = Self.capture(query, #"name = '([^']+)'"#), f.name != name { return false }
             if query.contains("mimeType = 'application/vnd.google-apps.folder'"), f.mime != DriveClient.folderMime { return false }
-            if let k = Self.capture(query, #"key='([^']+)'"#), let v = Self.capture(query, #"value='([^']+)'"#),
-               f.appProperties[k] != v { return false }
+            let name = Self.capture(query, #"name = '([^']+)'"#)
+            let k = Self.capture(query, #"key='([^']+)'"#)
+            let v = Self.capture(query, #"value='([^']+)'"#)
+            if query.contains(" or name = '"), let name, let k, let v {
+                if f.appProperties[k] != v && f.name != name { return false }
+            } else {
+                if let name, f.name != name { return false }
+                if let k, let v, f.appProperties[k] != v { return false }
+            }
             if let after = Self.capture(query, #"createdTime > '([^']+)'"#).flatMap(DriveFormat.date), f.created <= after { return false }
             // A file inside a trashed folder counts as trashed, as on Drive.
             let inTrash = f.trashed || f.parents.contains { files[$0]?.trashed == true }

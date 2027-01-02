@@ -181,7 +181,7 @@ public struct DriveClient: Sendable {
         // The id is ours before the create: when the answer is lost (network drop) and the create is sent again, Drive
         // refuses the second one instead of making a duplicate folder (rclone: duplicate folders on Drive), and the
         // folder the first one made is looked up by that id.
-        let id = try await generateId()
+        let id = try await nextFileId()
         var meta: [String: Any] = ["id": id, "name": name, "mimeType": Self.folderMime]
         if let parent { meta["parents"] = [parent] }
         if !appProperties.isEmpty { meta["appProperties"] = appProperties }
@@ -259,6 +259,11 @@ public struct DriveClient: Sendable {
 
     public func files(named name: String, in folder: String) async throws -> [DriveFile] {
         try await search("name = '\(Self.quoted(name))' and '\(Self.quoted(folder))' in parents and trashed = false")
+    }
+
+    /// Files in `folder` matching either the hidden header tag or the legacy header filename, in one request.
+    public func headerFiles(named name: String, tagKey: String, tagValue: String, in folder: String) async throws -> [DriveFile] {
+        try await search("(appProperties has { key='\(Self.quoted(tagKey))' and value='\(Self.quoted(tagValue))' } or name = '\(Self.quoted(name))') and '\(Self.quoted(folder))' in parents and trashed = false")
     }
 
     private func search(_ q: String) async throws -> [DriveFile] {

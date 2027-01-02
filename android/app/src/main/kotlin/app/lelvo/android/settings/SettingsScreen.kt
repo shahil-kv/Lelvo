@@ -130,7 +130,12 @@ fun SettingsScreen(
                         onBack = back,
                     )
                     is Page.Feedback -> FeedbackScreen(page.kind, onLogs = { open(Page.Logs) }, onBack = back)
-                    Page.About -> AboutScreen(onFeedback = { open(Page.Feedback(it)) }, onAcknowledgements = { open(Page.Acknowledgements) }, onBack = back)
+                    Page.About -> AboutScreen(
+                        onFeedback = { open(Page.Feedback(it)) },
+                        onLogs = { open(Page.Logs) },
+                        onAcknowledgements = { open(Page.Acknowledgements) },
+                        onBack = back,
+                    )
                     Page.Acknowledgements -> AcknowledgementsScreen(onBack = back)
                 }
             }

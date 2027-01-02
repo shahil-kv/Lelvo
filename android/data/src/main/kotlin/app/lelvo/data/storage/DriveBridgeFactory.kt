@@ -104,13 +104,26 @@ internal class DebugDriveBridge(
     override suspend fun signOutDeviceOnly() = auth.signOut()
 
     override suspend fun libraries(): List<DriveLibraryChoice> =
-        DriveProvider.libraries(http).map { DriveLibraryChoice(it.folderId, it.libraryId, it.title, it.createdTime, it.modifiedTime) }
+        DriveProvider.librariesWithDiscoveryInfo(http).map { entry ->
+            DriveLibraryChoice(
+                folderId = entry.library.folderId,
+                libraryId = entry.library.libraryId,
+                title = entry.library.title,
+                createdTime = entry.library.createdTime,
+                modifiedTime = entry.library.modifiedTime,
+                cachedHeader = entry.header,
+                appProperties = entry.appProperties,
+            )
+        }
 
     override suspend fun librariesInTrash(): List<DriveLibraryChoice> =
         DriveProvider.librariesInTrash(http).map { DriveLibraryChoice(it.folderId, it.libraryId, it.title, it.createdTime, it.modifiedTime) }
 
-    override suspend fun createLibrary(title: String, staging: File): DriveLibraryChoice {
-        val lib = DriveProvider.createLibrary(http, title, staging)
+    override suspend fun createLibrary(title: String, staging: File): DriveLibraryChoice =
+        createLibrary(title, staging, writeReadMe = true)
+
+    override suspend fun createLibrary(title: String, staging: File, writeReadMe: Boolean): DriveLibraryChoice {
+        val lib = DriveProvider.createLibrary(http, title, staging, writeReadMe = writeReadMe)
         return DriveLibraryChoice(lib.folderId, lib.libraryId, lib.title, lib.createdTime, lib.modifiedTime)
     }
 
@@ -119,14 +132,26 @@ internal class DebugDriveBridge(
             .writeHeader(lines, staging)
     }
 
+    override suspend fun writeInitialHeader(folderId: String, lines: List<String>, staging: File) {
+        DriveProvider(http = http, auth = auth, folderId = folderId, sessionStore = sessionStore)
+            .writeInitialHeader(lines, staging)
+    }
+
+    override suspend fun writeReadMe(folderId: String, staging: File) {
+        DriveProvider.writeReadMe(http, folderId, staging)
+    }
+
     override suspend fun replaceHeader(folderId: String, lines: List<String>, staging: File) {
         DriveProvider(http = http, auth = auth, folderId = folderId, sessionStore = sessionStore)
             .replaceHeader(lines, staging)
     }
 
     override suspend fun readHeaderLines(folderId: String): List<String>? =
+        readHeaderLines(folderId, knownAppProperties = null)
+
+    override suspend fun readHeaderLines(folderId: String, knownAppProperties: Map<String, String>?): List<String>? =
         DriveProvider(http = http, auth = auth, folderId = folderId, sessionStore = sessionStore)
-            .readHeader()?.lines
+            .readHeader(knownAppProperties)?.lines
 
     override suspend fun repairHeader(folderId: String, lines: List<String>, staging: File): Boolean {
         val done = DriveProvider(http = http, auth = auth, folderId = folderId, sessionStore = sessionStore)

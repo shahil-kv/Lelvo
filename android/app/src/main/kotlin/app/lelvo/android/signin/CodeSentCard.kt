@@ -74,7 +74,7 @@ private val BubbleShape = RoundedCornerShape(17.dp, 17.dp, 17.dp, 5.dp)
  * Remove animations shows it at rest. Dark in both themes, like the chat it pictures.
  */
 @Composable
-fun CodeSentCard(delivery: CodeDelivery, open: (() -> Unit)?) {
+fun CodeSentCard(delivery: CodeDelivery, open: (() -> Unit)?, startDelayMs: Long = 80L, loopGlow: Boolean = false) {
     val telegram = delivery == CodeDelivery.Telegram
     val brand = if (telegram) TelegramBlue else MessagesBlue
     val bubble = if (telegram) Color(0xFF212B3B) else Color(0xFF2B2B2B)
@@ -86,12 +86,16 @@ fun CodeSentCard(delivery: CodeDelivery, open: (() -> Unit)?) {
     LaunchedEffect(run) {
         if (reduce) return@LaunchedEffect
         glow = false; phase = 0
-        delay(80); phase = 1
-        delay(280); phase = 2
+        delay(startDelayMs); phase = 1
+        delay(260); phase = 2
         delay(750); phase = 3
-        // A light runs across the code once, so the eye lands on it.
-        delay(380); glow = true
-        delay(520); glow = false
+        // A light runs across the code so the eye lands on it; loops gently inside the opening sheet.
+        while (true) {
+            delay(380); glow = true
+            delay(560); glow = false
+            if (!loopGlow) break
+            delay(2600)
+        }
     }
     val shown by animateFloatAsState(if (phase == 0) 0f else 1f, spring(dampingRatio = 0.85f, stiffness = 300f), label = "card")
     Column(

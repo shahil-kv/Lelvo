@@ -359,23 +359,23 @@ final class LibraryService: @unchecked Sendable {
     func driveChoices() async throws -> [ChannelChoice] {
         let started = Date()
         guard let client = AppEnvironment.shared.driveClient() else { throw StorageError.authExpired }
-        let entries = try await DriveProvider.librariesWithParsedHeader(client)
+        let entries = try await DriveProvider.librariesWithDiscoveryInfo(client)
 
         var validByIndex: [Int: (DriveProvider.Library, LibraryHeader)] = [:]
-        var needsHeaderCheck: [(Int, DriveProvider.Library)] = []
+        var needsHeaderCheck: [(Int, DriveProvider.Library, [String: String])] = []
         for (i, entry) in entries.enumerated() {
             if let header = entry.header {
                 validByIndex[i] = (entry.library, header)
             } else {
-                needsHeaderCheck.append((i, entry.library))
+                needsHeaderCheck.append((i, entry.library, entry.appProperties))
             }
         }
 
         if !needsHeaderCheck.isEmpty {
             try await withThrowingTaskGroup(of: (Int, DriveProvider.Library, LibraryHeader?).self) { group in
-                for (i, lib) in needsHeaderCheck {
+                for (i, lib, props) in needsHeaderCheck {
                     group.addTask { [self] in
-                        let header = try await self.readDriveHeader(lib)
+                        let header = try await self.readDriveHeader(lib, knownAppProperties: props)
                         return (i, lib, header)
                     }
                 }
@@ -564,7 +564,7 @@ final class LibraryService: @unchecked Sendable {
         var keys: E2EKeys?
         var recovery: RecoveryKey?
         if let passphrase {
-            (header, keys, recovery) = try LibraryHeader.newLibrary(passphrase: passphrase)
+            (header, keys, recovery) = try await Self.makeEncryptedHeader(passphrase: passphrase)
         } else {
             header = .plain
         }
@@ -802,9 +802,9 @@ final class LibraryService: @unchecked Sendable {
 
     /// Reads a Drive library's header (§10.1). Drive libraries are end-to-end encrypted only: one without `e2e:1` is
     /// treated like a newer version, never read or repaired.
-    func readDriveHeader(_ library: DriveProvider.Library) async throws -> LibraryHeader? {
+    func readDriveHeader(_ library: DriveProvider.Library, knownAppProperties: [String: String]? = nil) async throws -> LibraryHeader? {
         guard let provider = AppEnvironment.shared.driveProvider(folderId: library.folderId) else { throw StorageError.authExpired }
-        guard let record = try await provider.readHeader() else { return nil }
+        guard let record = try await provider.readHeader(knownAppProperties: knownAppProperties) else { return nil }
         let header: LibraryHeader
         switch LibraryHeader.parseResult(record.lines.joined(separator: "\n")) {
         case .found(let h): header = h
@@ -865,17 +865,37 @@ final class LibraryService: @unchecked Sendable {
         if case .drive(_, let currentId)? = location, currentId == library.libraryId { saveTitle(clipped) }
     }
 
+    /// Derives a new library's Argon2id-locked header off the main thread so UI spinners stay smooth.
+    private static func makeEncryptedHeader(passphrase: String) async throws -> (LibraryHeader, E2EKeys, RecoveryKey) {
+        try await Task.detached(priority: .userInitiated) {
+            try LibraryHeader.newLibrary(passphrase: passphrase)
+        }.value
+    }
+
     /// Makes a new end-to-end encrypted library in Drive (My Drive → Lelvo → `title`) and makes it the current one.
     /// Returns the recovery key, to show once. A failure after the folder exists leaves an empty folder with no header,
     /// which is never listed as a library to open (no header) and never deleted by Lelvo.
-    func createDriveLibrary(title: String = titleDefault, passphrase: String) async throws -> (LibraryLocation, RecoveryKey?) {
+    func createDriveLibrary(
+        title: String = titleDefault,
+        passphrase: String,
+        onStage: (@MainActor @Sendable (String) -> Void)? = nil
+    ) async throws -> (LibraryLocation, RecoveryKey?) {
         guard let client = AppEnvironment.shared.driveClient() else { throw StorageError.authExpired }
-        let (header, keys, recovery) = try LibraryHeader.newLibrary(passphrase: passphrase)
         let staging = AppEnvironment.shared.stagingDirectory
-        let made = try await DriveProvider.createLibrary(client, title: LibraryNames.plain(title), staging: staging)
+        let plainTitle = LibraryNames.plain(title)
+        await onStage?("Creating library…")
+        // Derive Argon2id keys off the main thread in parallel with creating the Drive folders.
+        async let derivedHeader = Self.makeEncryptedHeader(passphrase: passphrase)
+        async let createdFolder = DriveProvider.createLibrary(client, title: plainTitle, staging: staging, writeReadMe: false)
+        let ((header, keys, recovery), made) = try await (derivedHeader, createdFolder)
         guard let provider = AppEnvironment.shared.driveProvider(folderId: made.folderId) else { throw StorageError.authExpired }
+        await onStage?("Securing library…")
         let lines = header.messageText.split(whereSeparator: \.isNewline).map(String.init)
-        try await provider.writeHeader(lines, staging: staging)
+        try await provider.writeInitialHeader(lines, staging: staging)
+        // Courtesy README never blocks setup.
+        Task.detached(priority: .utility) {
+            await DriveProvider.writeReadMe(client, folderId: made.folderId, staging: staging)
+        }
         let location = LibraryLocation.drive(folderId: made.folderId, libraryId: made.libraryId)
         clearIndexIfFromAnotherLibrary(becoming: location)
         forget()
@@ -925,9 +945,16 @@ final class LibraryService: @unchecked Sendable {
         return header
     }
 
-    func createCloudLibrary(kind: StorageKind, title: String = titleDefault, passphrase: String) async throws -> (LibraryLocation, RecoveryKey?) {
-        let (header, keys, recovery) = try LibraryHeader.newLibrary(passphrase: passphrase)
+    func createCloudLibrary(
+        kind: StorageKind,
+        title: String = titleDefault,
+        passphrase: String,
+        onStage: (@MainActor @Sendable (String) -> Void)? = nil
+    ) async throws -> (LibraryLocation, RecoveryKey?) {
+        await onStage?("Securing key…")
+        let (header, keys, recovery) = try await Self.makeEncryptedHeader(passphrase: passphrase)
         let lines = header.messageText.split(whereSeparator: \.isNewline).map(String.init)
+        await onStage?("Creating library…")
         let location: LibraryLocation
         switch kind {
         case .dropbox:

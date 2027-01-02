@@ -144,8 +144,8 @@ struct StorageChooserSheet: View {
         switch kind {
         case .drive: "Uses your Google storage"
         case .telegram: "Private channel in your account"
-        case .dropbox: "Private Apps/Lelvo folder"
-        case .onedrive: "Private Apps/Lelvo folder"
+        case .dropbox: "Uses your Dropbox storage"
+        case .onedrive: "Uses your OneDrive storage"
         case .s3: "Cloudflare R2, B2, S3, or MinIO"
         case .webdav: "Nextcloud, NAS, or WebDAV"
         case .lelvoCloud: "Managed encrypted storage"
@@ -230,7 +230,7 @@ struct StorageChooserSheet: View {
                                 }
                                 .padding(.horizontal, DS.Spacing.md)
                                 .padding(.vertical, 13)
-                                .background(isSelected ? Color.primary.opacity(0.05) : Color.clear, in: Rectangle())
+                                .background(isSelected ? DS.ColorToken.brandSoft.opacity(0.65) : Color.clear, in: Rectangle())
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)

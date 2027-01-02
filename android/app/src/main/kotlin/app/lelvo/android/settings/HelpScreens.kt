@@ -7,18 +7,31 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -28,10 +41,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import app.lelvo.android.BuildConfig
@@ -86,8 +101,9 @@ private fun copy(context: Context, label: String, text: String) {
 }
 
 /**
- * Logs (iOS `LogsView`): what Lelvo wrote, newest at the bottom, to share with the developer or clear. Secrets are
- * removed as each line is written, so what shows here is what a share sends.
+ * Logs (iOS `LogsView`): what Lelvo wrote, newest at the bottom, kept for [AppLog.RETENTION_DAYS] days. Secrets are
+ * removed as each line is written, so what shows here is what a share sends. Sharing always exports all retained days
+ * in one tap, matching iOS.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -95,40 +111,153 @@ internal fun LogsScreen(onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var days by remember { mutableStateOf<List<AppLog.LogDay>>(emptyList()) }
+    var selectedDay by remember { mutableStateOf<String?>(null) }
+    var initialized by remember { mutableStateOf(false) }
     var lines by remember { mutableStateOf<List<String>?>(null) }
-    LaunchedEffect(Unit) { lines = withContext(Dispatchers.IO) { AppLog.contents().lines().filter { it.isNotBlank() } } }
+    var menuOpen by remember { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        val found = withContext(Dispatchers.IO) { AppLog.availableDays() }
+        days = found
+        selectedDay = found.firstOrNull()?.dateString
+        initialized = true
+    }
+    LaunchedEffect(initialized, selectedDay) {
+        if (!initialized) return@LaunchedEffect
+        val day = selectedDay
+        lines = withContext(Dispatchers.IO) {
+            AppLog.contents(day = day).lines().filter { it.isNotBlank() }
+        }
+    }
     val list = rememberLazyListState()
     LaunchedEffect(lines) { lines?.let { if (it.isNotEmpty()) list.scrollToItem(it.lastIndex) } }
+    val hasLogs = days.isNotEmpty() || !lines.isNullOrEmpty()
+    val selectedLabel = remember(days, selectedDay) {
+        val picked = selectedDay?.let { d -> days.firstOrNull { it.dateString == d } }
+        if (picked != null) {
+            "${picked.dateString} · ${Formatter.formatShortFileSize(context, picked.bytes)}"
+        } else {
+            val total = days.sumOf { it.bytes }
+            val unit = if (days.size == 1) "day" else "days"
+            "All (${days.size} $unit) · ${Formatter.formatShortFileSize(context, total)}"
+        }
+    }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Logs") },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = "Back") } },
                 actions = {
-                    IconButton(onClick = { scope.launch { shareLogs(context) } }) {
-                        Icon(painterResource(R.drawable.ic_send), contentDescription = "Share logs")
+                    IconButton(
+                        enabled = !exporting && hasLogs,
+                        onClick = {
+                            if (exporting) return@IconButton
+                            exporting = true
+                            scope.launch {
+                                try {
+                                    shareLogs(context)
+                                } finally {
+                                    exporting = false
+                                }
+                            }
+                        },
+                    ) {
+                        Icon(painterResource(R.drawable.ic_send), contentDescription = "Share all logs")
                     }
-                    IconButton(onClick = {
-                        AppLog.clear()
-                        lines = emptyList()
-                        Messages.show(Messages.Style.Success, "Logs cleared")
-                    }) { Icon(painterResource(R.drawable.ic_delete), contentDescription = "Clear logs") }
+                    IconButton(
+                        enabled = hasLogs,
+                        onClick = {
+                            AppLog.clear()
+                            days = emptyList()
+                            selectedDay = null
+                            lines = emptyList()
+                            Messages.show(Messages.Style.Success, "Logs cleared")
+                        },
+                    ) { Icon(painterResource(R.drawable.ic_delete), contentDescription = "Clear logs") }
                 },
             )
         },
     ) { padding ->
-        SelectionContainer(Modifier.fillMaxSize().padding(padding)) {
-            LazyColumn(state = list, modifier = Modifier.fillMaxSize()) {
-                item {
-                    Footnote(Feedback.LOG_PRIVACY_NOTE)
-                }
-                val shown = lines
-                if (shown != null && shown.isEmpty()) item { Footnote("No log entries yet.") }
-                if (shown != null) itemsIndexed(shown, key = { i, _ -> i }) { _, line ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            Surface(tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (days.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box {
+                                FilterChip(
+                                    selected = true,
+                                    onClick = { menuOpen = true },
+                                    label = {
+                                        Text(selectedLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    },
+                                    trailingIcon = {
+                                        Icon(
+                                            painterResource(R.drawable.ic_expand_more),
+                                            contentDescription = "Select log day",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                )
+                                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                    days.forEach { day ->
+                                        val size = Formatter.formatShortFileSize(context, day.bytes)
+                                        DropdownMenuItem(
+                                            text = { Text("${day.dateString} ($size)") },
+                                            trailingIcon = if (selectedDay == day.dateString) {
+                                                { Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(18.dp)) }
+                                            } else null,
+                                            onClick = {
+                                                selectedDay = day.dateString
+                                                menuOpen = false
+                                            },
+                                        )
+                                    }
+                                    if (days.size > 1) {
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = { Text("All (${days.size} days)") },
+                                            trailingIcon = if (selectedDay == null) {
+                                                { Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(18.dp)) }
+                                            } else null,
+                                            onClick = {
+                                                selectedDay = null
+                                                menuOpen = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                "Kept for ${AppLog.RETENTION_DAYS} days",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                     Text(
-                        line, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 1.dp),
+                        Feedback.LOG_PRIVACY_NOTE,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+            HorizontalDivider()
+            SelectionContainer(Modifier.fillMaxSize()) {
+                LazyColumn(state = list, modifier = Modifier.fillMaxSize()) {
+                    val shown = lines
+                    if (shown != null && shown.isEmpty()) item { Footnote("No log entries yet.") }
+                    if (shown != null) itemsIndexed(shown, key = { i, _ -> i }) { _, line ->
+                        Text(
+                            line, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 1.dp),
+                        )
+                    }
                 }
             }
         }
@@ -263,7 +392,12 @@ internal fun FeedbackScreen(kind: Feedback.Kind, onLogs: () -> Unit, onBack: () 
 
 /** About (iOS `AboutView`). */
 @Composable
-internal fun AboutScreen(onFeedback: (Feedback.Kind) -> Unit, onAcknowledgements: () -> Unit, onBack: () -> Unit) {
+internal fun AboutScreen(
+    onFeedback: (Feedback.Kind) -> Unit,
+    onLogs: () -> Unit,
+    onAcknowledgements: () -> Unit,
+    onBack: () -> Unit,
+) {
     val context = LocalContext.current
     SettingsPage("About", onBack) {
         SettingRow("Version", displayVersion)
@@ -272,9 +406,10 @@ internal fun AboutScreen(onFeedback: (Feedback.Kind) -> Unit, onAcknowledgements
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
         SectionDivider()
-        SectionHeader("Legal")
+        SectionHeader("Legal and diagnostics")
         SettingRow("Privacy policy", icon = R.drawable.ic_lock) { openLink(context, AppLinks.PRIVACY) }
         SettingRow("Terms of use", icon = R.drawable.ic_description) { openLink(context, AppLinks.TERMS) }
+        SettingRow("Logs", icon = R.drawable.ic_description, showChevron = true, onClick = onLogs)
         SectionDivider()
         SectionHeader("Free and open source")
         Text(

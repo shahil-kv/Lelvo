@@ -1,8 +1,9 @@
 # Questions and answers
 
-Plain answers to what people ask before and after trusting Lelvo with their photos. Where the answer depends
-on Telegram, it links to Telegram's own page, because Telegram's rules are Telegram's to set. Last checked against
-those pages in October 2026.
+Plain answers to what people ask before and after trusting Lelvo with their photos. Lelvo connects directly from your
+device to your own cloud storage provider — **Google Drive**, **Dropbox**, **Microsoft OneDrive**, any **S3-compatible
+bucket** (Cloudflare R2, Backblaze B2, AWS S3, Wasabi, MinIO), your own **WebDAV server or NAS** (Nextcloud, Synology,
+QNAP, Hetzner Storage Box), or a private channel in your own **Telegram** account.
 
 - [How it works](#how-it-works)
 - [Signing in](#signing-in)
@@ -21,29 +22,41 @@ those pages in October 2026.
 ## How it works
 
 **Where are my photos stored?**
-In a private channel in your own Telegram account, called "Lelvo Library" unless you renamed it. Each photo
-or video is one file message in that channel, with a short machine-readable caption (date, place, album, size,
-checksum). The format is documented in [CLOUD_FORMAT.md](CLOUD_FORMAT.md), so your library isn't tied to this app.
+In the cloud storage provider you choose:
+- **Google Drive**: a private `Lelvo` folder in your own Drive (using only the restricted `drive.file` scope).
+- **Dropbox / Microsoft OneDrive**: a private `Apps/Lelvo` App Folder (restricted to Lelvo's own files).
+- **S3-compatible storage / WebDAV / NAS**: your own bucket or folder (Cloudflare R2, Backblaze B2, AWS S3, Wasabi,
+  MinIO, Nextcloud, Synology, QNAP, Hetzner Storage Box, etc.).
+- **Telegram**: a private channel in your own Telegram account ("Lelvo Library" unless you renamed it).
+
+Every file is end-to-end encrypted on your device before upload. The storage format is documented in
+[CLOUD_FORMAT.md](CLOUD_FORMAT.md), so your library isn't tied to this app.
 
 **Does Lelvo have servers? Does it see my photos?**
-No servers, and no. The app talks only to Telegram, as you, the same way the official Telegram apps do. The project
-has no way to see your library, your account or anything else.
+No servers, and no. The app talks directly from your device to the storage provider you choose. The project has no way
+to see your library, your encryption keys, your accounts or anything else.
 
-**Is it allowed by Telegram?**
-Yes. Telegram lets third-party apps use its API under the [Telegram API Terms of Service](https://core.telegram.org/api/terms).
-Lelvo follows them: its own `api_id` (§2.1), a clear note that it uses the Telegram API (§2.2), no "Telegram"
-in its name (§2.3), no Telegram logo (§2.4), and nothing that changes how Telegram works for other people (§1.4). It
-doesn't use your data for anything, including AI training (§1.5).
+**What happens if Lelvo stops being maintained? Can I still open my encrypted photos?**
+Yes — your photos are never trapped in Lelvo. We plan to keep maintaining Lelvo for the long term, and because there
+are no Lelvo servers, the app keeps working even if our website goes offline. If Lelvo ever stopped being developed,
+both the app and its [storage format](CLOUD_FORMAT.md) are open source, and our standalone offline decryptor
+([lelvo-decrypt](https://github.com/shahil-kv/lelvo-decrypt)) lets you decrypt every original photo and video on your
+own computer using your passphrase or recovery key — no Lelvo servers needed.
 
-**Is the storage really unlimited and free?**
-Telegram describes its cloud storage as unlimited, with files up to 2 GB each, or 4 GB with Telegram Premium
-([Terms of Service](https://telegram.org/tos), [FAQ](https://telegram.org/faq)). That is Telegram's offer, not a
-promise Lelvo can make, and Telegram can change it. Files larger than your limit are split into parts
-automatically and joined again on download.
+**Is this allowed by my storage providers?**
+Yes. Lelvo uses each provider's official API with minimal scopes: Google Drive's non-sensitive `drive.file` scope,
+Dropbox and OneDrive's restricted App Folder scopes, standard S3 and WebDAV protocols, and Telegram's
+[API Terms of Service](https://core.telegram.org/api/terms) (with its own `api_id`, rate-limit pacing, and no AI
+training or data collection).
 
-**Why "Not affiliated with Telegram"?**
-Because it isn't. Lelvo is an independent, community project. Telegram doesn't make, review or support it.
-Questions about your Telegram account itself go to Telegram; questions about the app come here.
+**How does storage space work?**
+You use the storage quota of the provider you connect (for example your Google One, Dropbox, OneDrive, S3/R2/B2,
+home NAS, or Telegram account). Lelvo never charges you for storage space. Large videos are split into encrypted parts
+automatically when needed and joined seamlessly on playback.
+
+**Why "Not affiliated with Google, Dropbox, Microsoft, or Telegram"?**
+Because it isn't. Lelvo is an independent open-source project. None of those providers make, review or support Lelvo.
+Questions about your storage account go to your provider; questions about Lelvo come here.
 
 ---
 

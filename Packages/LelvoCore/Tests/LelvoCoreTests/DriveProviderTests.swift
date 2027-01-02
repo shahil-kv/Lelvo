@@ -644,6 +644,39 @@ import Testing
         #expect(rig.server.requests.filter { $0.hasPrefix("PUT /upload/session/") }.isEmpty)
     }
 
+    @Test func writeInitialHeaderAndFastDiscoveryMinimizeRoundTrips() async throws {
+        let rig = Rig(chunk: DriveClient.chunkSize)
+        let staging = FileManager.default.temporaryDirectory
+        let lib = try await DriveProvider.createLibrary(rig.client, title: "FastCreate", staging: staging, writeReadMe: false)
+        // Only one generateIds pool call was needed across root + library folder creation.
+        #expect(rig.server.requests.filter { $0 == "GET /drive/v3/files/generateIds" }.count == 1)
+
+        let p = DriveProvider(client: rig.client, folderId: lib.folderId, sessions: InMemoryDriveUploadSessions(),
+                              hadItems: { false }, forgetSignIn: {})
+        let (header, _, _) = try LibraryHeader.newLibrary(passphrase: "correct horse battery staple",
+                                                          argon: .init(iterations: 1, memoryKiB: 19 * 1024, parallelism: 1))
+        let lines = header.messageText.split(whereSeparator: \.isNewline).map(String.init)
+        rig.server.requests.removeAll()
+        try await p.writeInitialHeader(lines, staging: staging)
+        // Initial header write skips ensureFolderUsable() and readHeader(): only upload + PATCH appProperties.
+        #expect(rig.server.requests.filter { $0.hasPrefix("GET /drive/v3/files") }.isEmpty)
+        #expect(rig.server.requests.filter { $0 == "POST /upload/drive/v3/files" }.count == 1)
+        #expect(rig.server.requests.filter { $0.hasPrefix("PATCH /drive/v3/files/") }.count == 1)
+
+        let discovered = try await DriveProvider.librariesWithDiscoveryInfo(rig.client)
+        #expect(discovered.count == 1)
+        #expect(discovered.first?.header?.encrypted == true)
+
+        // An empty/incomplete folder checked with knownAppProperties makes only 1 header query and never re-fetches the folder.
+        let orphan = try await DriveProvider.createLibrary(rig.client, title: "Orphan", staging: staging, writeReadMe: false)
+        let orphanProvider = DriveProvider(client: rig.client, folderId: orphan.folderId, sessions: InMemoryDriveUploadSessions(),
+                                           hadItems: { false }, forgetSignIn: {})
+        rig.server.requests.removeAll()
+        #expect(try await orphanProvider.readHeader(knownAppProperties: [:]) == nil)
+        #expect(rig.server.requests.count == 1)
+        #expect(rig.server.requests.first == "GET /drive/v3/files")
+    }
+
     @Test func redactsGoogleSecrets() {
         let line = "token ya29.a0AfH6SMBx-abc_def refresh 1//0gAbCdEfGhIjKlMn code 4/0AY0e-g7abcdefghij session https://x/upload?upload_id=ADPycdv_123"
         let out = Redactor.redact(line)

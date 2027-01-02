@@ -415,7 +415,7 @@ private fun BottomBar(
             isVideo && controlsHeight > 0 -> Spacer(Modifier.height(with(density) { controlsHeight.toDp() }))
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            if (!locked) BarAction(R.drawable.ic_send, "Share", enabled = !busy, onShare)
+            if (!locked) BarAction(R.drawable.ic_send, "Share", enabled = !busy, onClick = onShare, loading = busy)
             // Slides in and out between a cloud item and a phone one, rather than the other buttons jumping sideways.
             AnimatedVisibility(canSave, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
                 BarAction(R.drawable.ic_download, "Save", enabled = !busy, onSave)
@@ -427,11 +427,19 @@ private fun BottomBar(
 }
 
 @Composable
-private fun BarAction(icon: Int, label: String, enabled: Boolean, onClick: () -> Unit) {
+private fun BarAction(icon: Int, label: String, enabled: Boolean, onClick: () -> Unit, loading: Boolean = false) {
     TextButton(onClick = onClick, enabled = enabled, modifier = Modifier.widthIn(min = 72.dp)) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             val color = if (enabled) Color.White else Color.White.copy(alpha = 0.4f)
-            Icon(painterResource(icon), null, tint = color)
+            if (loading) {
+                androidx.compose.material3.CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp),
+                    color = Color.White,
+                    strokeWidth = 2.dp,
+                )
+            } else {
+                Icon(painterResource(icon), null, tint = color)
+            }
             Text(label, style = MaterialTheme.typography.labelMedium, color = color)
         }
     }

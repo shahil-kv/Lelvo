@@ -4,7 +4,7 @@
 </h1>
 
 <p align="center">
-  Your photos, end-to-end encrypted in your own cloud — Google Drive or Telegram.
+  Your photos, end-to-end encrypted in your own cloud — Google Drive, Dropbox, OneDrive, S3, WebDAV/NAS or Telegram.
 </p>
 
 <p align="center">
@@ -30,14 +30,14 @@
 
 <img src="docs/images/readme-hero.jpg" alt="Lelvo on iPhone: the photo timeline, a photo open full screen, Collections, and the Backup tab">
 
-Lelvo backs up every photo and video, in original quality and end-to-end encrypted, to **your own cloud storage provider** — a private `Lelvo` folder in your own **Google Drive** (using only the restricted `drive.file` scope) or a private channel in your own **Telegram** account. Phone and cloud photos sit together in one fast, native timeline on iPhone, Mac (Swift) and Android (Kotlin). There are no Lelvo servers, no account, no subscription, no ads and no tracking, and the code is open source under GPL-3.0.
+Lelvo backs up every photo and video, in original quality and end-to-end encrypted, to **your own cloud storage** — **Google Drive**, **Dropbox**, **Microsoft OneDrive**, any **S3-compatible bucket** (Cloudflare R2, Backblaze B2, AWS S3, Wasabi, MinIO), your own **WebDAV server or NAS** (Nextcloud, Synology, QNAP, Hetzner Storage Box), or a private channel in your own **Telegram** account. Phone and cloud photos sit together in one fast, native timeline on iPhone, Mac (Swift) and Android (Kotlin). There are no Lelvo servers, no account, no ads and no tracking, and the code is open source under GPL-3.0.
 
-Your storage provider can't read your photos, and neither can we. Restore a whole library by signing in on a new device, free up space safely, and leave any time: the [storage format](docs/CLOUD_FORMAT.md) is public, and [lelvo-decrypt](https://github.com/shahil-kv/lelvo-decrypt) can decrypt a Telegram Desktop export offline with your passphrase or recovery key, even without Lelvo or a Telegram API key.
+Your storage provider can't read your photos, and neither can we. Restore a whole library in seconds on a new device (1-tap iCloud Keychain / Google Block Store or 1 QR scan), free up space safely, and leave any time: the [storage format](docs/CLOUD_FORMAT.md) is public, and [lelvo-decrypt](https://github.com/shahil-kv/lelvo-decrypt) can decrypt exported libraries offline with your passphrase or recovery key.
 
 [Explore all features →](docs/FEATURES.md)
 
 > [!NOTE]
-> Lelvo connects directly to your own Google Drive (via the `drive.file` scope) or Telegram account (via the Telegram API). It is an independent app, not made, endorsed or supported by Google or Telegram.
+> Lelvo connects directly to the storage providers you choose (Google Drive `drive.file`, Dropbox and OneDrive App Folder, S3, WebDAV, or the Telegram API). It is an independent app, not made, endorsed or supported by any of those providers.
 
 ## Install
 

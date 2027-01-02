@@ -69,9 +69,7 @@ struct StorageProviderIcon: View {
 
     private var tileBackground: Color {
         switch kind {
-        case .telegram:
-            return Color(red: 0.16, green: 0.67, blue: 0.93)
-        case .drive, .dropbox, .onedrive:
+        case .drive, .telegram, .dropbox, .onedrive:
             return colorScheme == .dark ? Color.white.opacity(0.11) : Color.white
         case .s3, .webdav:
             return Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.07)
@@ -169,7 +167,7 @@ private struct GoogleDriveMark: View {
     }
 }
 
-/// Telegram white paper-plane mark on its sky-blue tile.
+/// Telegram sky-blue paper-plane mark on the shared neutral provider tile.
 private struct TelegramMark: View {
     var body: some View {
         GeometryReader { geo in
@@ -189,7 +187,7 @@ private struct TelegramMark: View {
                 p.addLine(to: CGPoint(x: px(18.4), y: py(19.7)))
                 p.closeSubpath()
             }
-            .fill(.white)
+            .fill(Color(red: 0.16, green: 0.67, blue: 0.93))
         }
     }
 }

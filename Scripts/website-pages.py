@@ -32,7 +32,7 @@ PAGES = [
     ("docs/CHANGELOG.md", "changelog", "Lelvo changelog: what's new for iPhone, Mac and Android",
      "What's new in each version of Lelvo for iPhone, Mac and Android: new features and fixes in the free photo backup to your own storage provider."),
     ("docs/ABOUT.md", "about", "About Lelvo: encrypted photo backup to your own provider",
-     "Lelvo is a free, open source photo backup for iPhone, Mac and Android, made by Shahil. Your originals go encrypted to your own Google Drive or Telegram."),
+     "Lelvo is a free, open source photo backup for iPhone, Mac and Android, made by Shahil. Your originals go encrypted to your own cloud storage or NAS."),
 ]
 
 

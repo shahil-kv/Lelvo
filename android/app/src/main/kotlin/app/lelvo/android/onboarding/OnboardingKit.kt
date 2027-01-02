@@ -86,6 +86,7 @@ fun OnboardingPage(
     onBack: (() -> Unit)? = null,
     button: PrimaryButton? = null,
     busy: Boolean = false,
+    busyHint: String? = null,
     error: String? = null,
     info: String? = null,
     art: (@Composable () -> Unit)? = null,
@@ -95,7 +96,7 @@ fun OnboardingPage(
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().statusBarsPadding().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
             Box(Modifier.height(56.dp).padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
-                if (onBack != null) BackCircle(onBack)
+                if (onBack != null) BackCircle(onBack, enabled = !busy)
             }
             Column(
                 Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
@@ -117,8 +118,15 @@ fun OnboardingPage(
                 }
             }
             if (button != null) {
-                Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).padding(horizontal = 24.dp, vertical = 12.dp)) {
+                Column(
+                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).padding(horizontal = 24.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     PrimaryCapsuleButton(button.title, button.enabled, busy, button.busyTitle, button.run)
+                    if (busy && busyHint != null) {
+                        Text(busyHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }
@@ -128,8 +136,12 @@ fun OnboardingPage(
 class PrimaryButton(val title: String, val enabled: Boolean, val busyTitle: String? = null, val run: () -> Unit)
 
 @Composable
-fun BackCircle(onBack: () -> Unit) {
-    IconButton(onClick = onBack, modifier = Modifier.size(40.dp).clip(CircleShape).background(Lelvo.colors.fill)) {
+fun BackCircle(onBack: () -> Unit, enabled: Boolean = true) {
+    IconButton(
+        onClick = onBack,
+        enabled = enabled,
+        modifier = Modifier.size(40.dp).clip(CircleShape).background(Lelvo.colors.fill).graphicsLayer { alpha = if (enabled) 1f else 0.35f },
+    ) {
         Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = "Back", modifier = Modifier.size(20.dp))
     }
 }
@@ -166,7 +178,16 @@ fun PrimaryCapsuleButton(title: String, enabled: Boolean = true, busy: Boolean =
     ) {
         if (busy) Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(Modifier.size(20.dp), color = bg, strokeWidth = 2.dp)
-            if (busyTitle != null) { Spacer(Modifier.width(10.dp)); Text(busyTitle, style = MaterialTheme.typography.titleMedium, color = bg) }
+            if (busyTitle != null) {
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    busyTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = bg,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+            }
         } else Text(title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
             color = if (enabled) bg else MaterialTheme.colorScheme.onSurfaceVariant)
     }

@@ -4,25 +4,25 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Lelvo: free, open-source photo backup to your own storage provider</title>
-  <meta name="description" content="Back up every photo and video from your iPhone, Mac or Android phone, in original quality and end-to-end encrypted, to your own storage provider (Google Drive or Telegram). Free, open source, no subscription, no servers.">
+  <meta name="description" content="Back up every photo and video from your iPhone, Mac or Android phone, in original quality and end-to-end encrypted, to your own cloud storage — Google Drive, Dropbox, OneDrive, S3, WebDAV/NAS or Telegram. Free, open source, no servers.">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <meta name="author" content="Shahil">
   <link rel="canonical" href="https://lelvo.app/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://lelvo.app/">
   <meta property="og:title" content="Lelvo: free, open-source photo backup to your own storage provider">
-  <meta property="og:description" content="Original-quality, end-to-end encrypted photo and video backup to your own storage provider (Google Drive or Telegram). Free, open source, native Swift on iPhone and Mac, plus Android.">
+  <meta property="og:description" content="Original-quality, end-to-end encrypted photo and video backup to your own cloud storage — Google Drive, Dropbox, OneDrive, S3, WebDAV/NAS or Telegram. Free, open source, native Swift on iPhone and Mac, plus Android.">
   <meta property="og:image" content="https://lelvo.app/og.png">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Lelvo: free, open-source photo backup to your own storage provider">
-  <meta name="twitter:description" content="Original-quality, end-to-end encrypted photo and video backup to your own storage provider (Google Drive or Telegram). Free, open source, native Swift on iPhone and Mac, plus Android.">
+  <meta name="twitter:description" content="Original-quality, end-to-end encrypted photo and video backup to your own cloud storage — Google Drive, Dropbox, OneDrive, S3, WebDAV/NAS or Telegram. Free, open source, native Swift on iPhone and Mac, plus Android.">
   <meta name="twitter:image" content="https://lelvo.app/og.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="All the privacy. Your own storage. Lelvo encrypts photos on your device and backs them up to your own Google Drive or Telegram.">
+  <meta property="og:image:alt" content="All the privacy. Your own storage. Lelvo encrypts photos on your device and backs them up to your own cloud storage.">
   <meta property="og:site_name" content="Lelvo">
   <script type="application/ld+json">
-  {"@context": "https://schema.org", "@graph": [{"@type": "WebSite", "@id": "https://lelvo.app/#website", "url": "https://lelvo.app/", "name": "Lelvo", "inLanguage": "en", "publisher": {"@id": "https://lelvo.app/#org"}}, {"@type": "Organization", "@id": "https://lelvo.app/#org", "name": "Lelvo", "url": "https://lelvo.app/", "logo": "https://lelvo.app/icon-512.png", "founder": {"@id": "https://lelvo.app/#founder"}, "sameAs": ["https://github.com/shahil-kv/Lelvo"]}, {"@type": "Person", "@id": "https://lelvo.app/#founder", "name": "Shahil", "jobTitle": "Founder", "url": "https://shahilkv.in", "worksFor": {"@id": "https://lelvo.app/#org"}, "sameAs": ["https://shahilkv.in", "https://github.com/shahil-kv"]}, {"@type": "SoftwareApplication", "@id": "https://lelvo.app/#app", "name": "Lelvo", "description": "Backs up every photo and video, in original quality and end-to-end encrypted, to your own Google Drive or Telegram account.", "url": "https://lelvo.app/", "applicationCategory": "UtilitiesApplication", "operatingSystem": "iOS 17 or later, macOS 15 or later, Android 10 or later", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "isAccessibleForFree": true, "image": "https://lelvo.app/og.png", "license": "https://www.gnu.org/licenses/gpl-3.0.html", "author": {"@id": "https://lelvo.app/#founder"}, "publisher": {"@id": "https://lelvo.app/#org"}, "featureList": ["Original-quality photo and video backup", "Connect your own Google Drive or Telegram account", "Client-side end-to-end encryption", "One native timeline for device and cloud items", "Restore on a new device", "Free up space on your phone"], "sameAs": ["https://github.com/shahil-kv/Lelvo", "https://apps.apple.com/app/lelvo-photo-backup/id6831005023"]}, {"@type": "FAQPage", "@id": "https://lelvo.app/#faq", "mainEntity": [{"@type": "Question", "name": "Can Google Drive or Telegram see my photos?", "acceptedAnswer": {"@type": "Answer", "text": "No. Every Lelvo library is end-to-end encrypted: Lelvo encrypts every file and its details on your device first, so your storage provider only ever holds files it can't open. On Google Drive, Lelvo also uses only the restricted drive.file scope so it can only see files it creates."}}, {"@type": "Question", "name": "Which storage providers can I use?", "acceptedAnswer": {"@type": "Answer", "text": "Today you can connect your own Google Drive (a private Lelvo folder using the non-sensitive drive.file scope) or a private channel in your own Telegram account. You aren't locked into Telegram or any Lelvo server."}}, {"@type": "Question", "name": "What should I do before trusting it with my only copy?", "acceptedAnswer": {"@type": "Answer", "text": "Keep your passphrase and recovery key somewhere safe, because nobody can recover them for you. Keep your Google or Telegram account active, and don't delete the Lelvo folder or library channel by hand. For photos you can't replace, keep a second copy on a drive too: Lelvo on a Mac can do that for you."}}, {"@type": "Question", "name": "Is this allowed by Google Drive and Telegram?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. On Google Drive, Lelvo uses the official Drive API with the minimal drive.file scope. On Telegram, Lelvo follows the Telegram API Terms of Service: it uses its own app key, says clearly that it uses the Telegram API, uploads at most two files at a time with pacing, and respects rate limits."}}, {"@type": "Question", "name": "How do I restore on a new phone?", "acceptedAnswer": {"@type": "Answer", "text": "Install Lelvo, sign in with the same Google Drive or Telegram account and pick your library. Dates, places, albums and Live Photos come back, and photos already on the phone aren't uploaded again."}}, {"@type": "Question", "name": "What if I delete the folder, channel, or files in it?", "acceptedAnswer": {"@type": "Answer", "text": "Deleting your Lelvo folder or library channel removes the cloud copies in it, and they can't be restored by Lelvo. Photos still on your phone are safe: after a re-scan they show as not backed up, and Retry uploads them again. Please don't delete or edit files inside the library by hand."}}, {"@type": "Question", "name": "Can Lelvo delete photos from my phone?", "acceptedAnswer": {"@type": "Answer", "text": "Only when you ask, and iOS always asks you to confirm. Free up space offers only photos that Lelvo has just checked are complete in your cloud library and unchanged since their backup."}}, {"@type": "Question", "name": "Is it really free? Who pays for it?", "acceptedAnswer": {"@type": "Answer", "text": "Lelvo is free and open source under the GPL-3.0, and every feature stays free. Because you bring your own storage provider, there's no Lelvo subscription to buy. Making Lelvo isn't free, though: the Apple developer membership costs $99 a year, plus test devices, the website and a lot of evenings. If Lelvo saves you a subscription, a small contribution keeps it going."}}]}]}
+  {"@context": "https://schema.org", "@graph": [{"@type": "WebSite", "@id": "https://lelvo.app/#website", "url": "https://lelvo.app/", "name": "Lelvo", "inLanguage": "en", "publisher": {"@id": "https://lelvo.app/#org"}}, {"@type": "Organization", "@id": "https://lelvo.app/#org", "name": "Lelvo", "url": "https://lelvo.app/", "logo": "https://lelvo.app/icon-512.png", "founder": {"@id": "https://lelvo.app/#founder"}, "sameAs": ["https://github.com/shahil-kv/Lelvo"]}, {"@type": "Person", "@id": "https://lelvo.app/#founder", "name": "Shahil", "jobTitle": "Founder", "url": "https://shahilkv.in", "worksFor": {"@id": "https://lelvo.app/#org"}, "sameAs": ["https://shahilkv.in", "https://github.com/shahil-kv"]}, {"@type": "SoftwareApplication", "@id": "https://lelvo.app/#app", "name": "Lelvo", "description": "Backs up every photo and video, in original quality and end-to-end encrypted, to your own cloud storage — Google Drive, Dropbox, OneDrive, S3, WebDAV/NAS or Telegram.", "url": "https://lelvo.app/", "applicationCategory": "UtilitiesApplication", "operatingSystem": "iOS 17 or later, macOS 15 or later, Android 10 or later", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "isAccessibleForFree": true, "image": "https://lelvo.app/og.png", "license": "https://www.gnu.org/licenses/gpl-3.0.html", "author": {"@id": "https://lelvo.app/#founder"}, "publisher": {"@id": "https://lelvo.app/#org"}, "featureList": ["Original-quality photo and video backup", "Connect your own Google Drive, Dropbox, OneDrive, S3, WebDAV/NAS or Telegram", "Client-side end-to-end encryption", "One native timeline for device and cloud items", "Restore on a new device", "Free up space on your phone"], "sameAs": ["https://github.com/shahil-kv/Lelvo", "https://apps.apple.com/app/lelvo-photo-backup/id6831005023"]}, {"@type": "FAQPage", "@id": "https://lelvo.app/#faq", "mainEntity": [{"@type": "Question", "name": "Can my storage provider see my photos?", "acceptedAnswer": {"@type": "Answer", "text": "No. Every Lelvo library is end-to-end encrypted: Lelvo encrypts every file and its details on your device first, so your storage provider only ever holds files it can't open. On Google Drive, Dropbox and OneDrive, Lelvo also uses restricted app-folder scopes so it can only see its own folder."}}, {"@type": "Question", "name": "Which storage providers can I use?", "acceptedAnswer": {"@type": "Answer", "text": "You can connect your own Google Drive, Dropbox, Microsoft OneDrive, any S3-compatible bucket (Cloudflare R2, Backblaze B2, AWS S3, Wasabi, MinIO), your own WebDAV server or NAS (Nextcloud, Synology, QNAP, Hetzner Storage Box), or a private channel in your own Telegram account."}}, {"@type": "Question", "name": "What should I do before trusting it with my only copy?", "acceptedAnswer": {"@type": "Answer", "text": "Keep your passphrase and recovery key somewhere safe, because nobody can recover them for you. Keep your storage account active, and don't delete the Lelvo folder, bucket or channel by hand. For photos you can't replace, keep a second copy on a second cloud or an external drive."}}, {"@type": "Question", "name": "Is this allowed by my storage providers?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. Lelvo uses each provider's official API with minimal scopes (Google Drive drive.file, Dropbox and OneDrive App Folder, standard S3 and WebDAV, and Telegram's official API Terms of Service with rate-limit pacing)."}}, {"@type": "Question", "name": "How do I restore on a new phone?", "acceptedAnswer": {"@type": "Answer", "text": "Install Lelvo, sign in with the same storage provider and pick your library, or scan a QR code from your other device. Dates, places, albums and Live Photos come back, and photos already on the phone aren't uploaded again."}}, {"@type": "Question", "name": "What if I delete the folder, channel, or files in it?", "acceptedAnswer": {"@type": "Answer", "text": "Deleting your Lelvo folder, bucket or library channel removes the cloud copies in it, and they can't be restored by Lelvo. Photos still on your phone are safe: after a re-scan they show as not backed up, and Retry uploads them again. Please don't delete or edit files inside the library by hand."}}, {"@type": "Question", "name": "Can Lelvo delete photos from my phone?", "acceptedAnswer": {"@type": "Answer", "text": "Only when you ask, and iOS always asks you to confirm. Free up space offers only photos that Lelvo has just checked are complete in your cloud library and unchanged since their backup."}}, {"@type": "Question", "name": "What happens if Lelvo stops being maintained? Can I still open my encrypted photos?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. We plan to keep maintaining Lelvo for the long term, and because there are no Lelvo servers, the app keeps working even if our website goes offline. If Lelvo ever stopped being developed, both the app and its storage format are open source, and our standalone offline decryptor (lelvo-decrypt) lets you decrypt every original photo and video on your own computer using your passphrase or recovery key."}}, {"@type": "Question", "name": "Is it really free? Who pays for it?", "acceptedAnswer": {"@type": "Answer", "text": "Lelvo is free and open source under the GPL-3.0, and core backup stays free. Because you bring your own storage provider, you never pay Lelvo for cloud storage. Optional Lelvo Plus and small contributions help cover Apple's developer membership, test devices and development."}}]}]}
   </script>
   <meta name="theme-color" content="#FFFFFF">
   <link rel="preload" href="fonts/Outfit-variable.woff2" as="font" type="font/woff2" crossorigin>
@@ -55,7 +55,7 @@
         <button class="icon-btn menu-btn" type="button" aria-label="Menu" aria-expanded="false" aria-controls="mobile-nav"><svg class="open" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16M4 16h16"/></svg><svg class="close" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
     </div>
-    <nav class="mobile-nav" id="mobile-nav" aria-label="Main">
+    <nav class="mobile-nav" id="mobile-nav" aria-label="Mobile">
       <a href="./#features">Features</a>
       <a href="./#security">Security</a>
       <a href="./#how">How it works</a>
@@ -67,9 +67,9 @@
 
   <main id="main">
     <section class="wrap hero-center" aria-labelledby="hero-title">
-      <a class="chip hero-in" style="--d:0" href="changelog"><b data-latest-version>1.5.8</b>Google Drive backup is live alongside Telegram</a>
+      <a class="chip hero-in" style="--d:0" href="changelog"><b data-latest-version>1.5.8</b>New: Dropbox, OneDrive, S3 &amp; WebDAV / NAS coming next</a>
       <h1 id="hero-title" class="hero-words"><span class="w" style="--i:0">All</span> <span class="w" style="--i:1">the</span> <span class="w" style="--i:2">privacy.</span><br><span class="w" style="--i:3">Your</span> <em><span class="w" style="--i:4">own</span> <span class="w" style="--i:5">storage</span></em><span class="w" style="--i:6">.</span></h1>
-      <p class="lede hero-in" style="--d:1">Back up every original photo and video from your iPhone, Mac or Android phone to your own Google Drive or Telegram — encrypted on your device before it leaves. No servers, no monthly bill.</p>
+      <p class="lede hero-in" style="--d:1">Back up every original photo and video from your iPhone, Mac or Android phone to your own Google Drive, Dropbox, OneDrive, S3 bucket, WebDAV NAS or Telegram — encrypted on your device before it leaves. No Lelvo servers.</p>
       <div class="cta-row hero-in" style="--d:2">
         <a class="button primary" href="#get"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></svg>Get Lelvo</a>
         <a class="button quiet" href="#security">See how it stays private</a>
@@ -81,8 +81,8 @@
       <div class="ticker-track">
         <div class="ticker-set">
           <span>Private by default</span>
-          <span>Works with Google Drive &amp; Telegram</span>
-          <span>No monthly bill</span>
+          <span>Google Drive, Dropbox &amp; OneDrive</span>
+          <span>S3, R2, B2 &amp; WebDAV / NAS</span>
           <span>No Lelvo servers</span>
           <span>Original quality photos &amp; 4K video</span>
           <span>iPhone, iPad, Mac &amp; Android</span>
@@ -92,8 +92,8 @@
         </div>
         <div class="ticker-set" aria-hidden="true">
           <span>Private by default</span>
-          <span>Works with Google Drive &amp; Telegram</span>
-          <span>No monthly bill</span>
+          <span>Google Drive, Dropbox &amp; OneDrive</span>
+          <span>S3, R2, B2 &amp; WebDAV / NAS</span>
           <span>No Lelvo servers</span>
           <span>Original quality photos &amp; 4K video</span>
           <span>iPhone, iPad, Mac &amp; Android</span>
@@ -109,8 +109,8 @@
         <div class="showcase-copy">
           <span class="showcase-badge"><img src="favicon.svg" alt="" width="22" height="22">Lelvo Photos</span>
           <h2>A private home for your photos.</h2>
-          <span class="tilt-pill">No subscription</span>
-          <p>Original quality, bit for bit. Locked with your passphrase on your device, stored straight in your own Google Drive or Telegram account.</p>
+          <span class="tilt-pill">No storage fees</span>
+          <p>Original quality, bit for bit. Locked with your passphrase on your device, stored straight in your own cloud storage or NAS.</p>
           <div class="cta-row">
             <a class="button showcase-solid" href="#get">Download</a>
             <a class="button showcase-ghost" href="#how">How it works</a>
@@ -138,8 +138,8 @@
       <div class="bento-duo">
         <article class="bento-card bento-indigo" data-reveal>
           <span class="bento-pill">Your own cloud</span>
-          <h3>Google Drive or Telegram. Your call.</h3>
-          <p>No Lelvo account to make and no Lelvo servers holding your memories. On Google Drive, Lelvo only touches its own private folder — never the rest of your files.</p>
+          <h3>Google Drive, Dropbox, OneDrive, S3 or NAS. Your call.</h3>
+          <p>No Lelvo account to make and no Lelvo servers holding your memories. Connect Google Drive, Dropbox, Microsoft OneDrive, S3-compatible buckets (R2, B2, AWS, MinIO), WebDAV/NAS, or Telegram — using minimal app-folder scopes.</p>
           <div class="bento-chips">
             <span><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 018 0v2.5"/></svg>Locked before upload</span>
             <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg>Export anytime, never locked in</span>
@@ -161,13 +161,13 @@
     <section class="wrap section why" aria-labelledby="why-title">
       <div class="section-head" data-reveal>
         <p class="eyebrow">Why Lelvo</p>
-        <h2 id="why-title">Keep your privacy. Skip the monthly bill.</h2>
+        <h2 id="why-title">Keep your privacy. Own your storage.</h2>
         <p class="lede">Most private photo apps tie you to their own subscription or ask you to run a server. Lelvo connects straight to the storage provider you already have — encrypted so only you can open it.</p>
       </div>
       <div class="compare-wrap" data-reveal>
         <div class="compare" role="table" aria-label="Typical photo backup apps compared with Lelvo">
           <div class="compare-row compare-head" role="row"><span class="k" role="columnheader"><span class="visually-hidden">Question</span></span><span class="them" role="columnheader">Other backup apps</span><span class="us" role="columnheader"><img src="favicon.svg" alt="" width="20" height="20">Lelvo</span></div>
-          <div class="compare-row" role="row"><span class="k" role="rowheader">Where photos live</span><span class="them" role="cell"><span class="them-label">Other backup apps: </span>Their servers, or unencrypted in Telegram</span><span class="us" role="cell"><span class="tick" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>Your own Google Drive or Telegram</span></div>
+          <div class="compare-row" role="row"><span class="k" role="rowheader">Where photos live</span><span class="them" role="cell"><span class="them-label">Other backup apps: </span>Their servers, or unencrypted cloud folders</span><span class="us" role="cell"><span class="tick" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>Your own cloud storage, S3 bucket, NAS or Telegram</span></div>
           <div class="compare-row" role="row"><span class="k" role="rowheader">Privacy</span><span class="them" role="cell"><span class="them-label">Other backup apps: </span>Often readable by the provider</span><span class="us" role="cell"><span class="tick" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>Always locked on your device before upload</span></div>
           <div class="compare-row" role="row"><span class="k" role="rowheader">Ads &amp; tracking</span><span class="them" role="cell"><span class="them-label">Other backup apps: </span>Ads, tracking or monthly lock-in</span><span class="us" role="cell"><span class="tick" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>Zero ads, zero trackers, no servers</span></div>
           <div class="compare-row" role="row"><span class="k" role="rowheader">Quality</span><span class="them" role="cell"><span class="them-label">Other backup apps: </span>Compressed, or capped at 2 GB</span><span class="us" role="cell"><span class="tick" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>Full originals, Live Photos, RAW &amp; large 4K videos</span></div>
@@ -241,7 +241,7 @@
           <div class="sec-copy">
             <p class="eyebrow">Privacy &amp; Security</p>
             <h2 id="security-title">Locked on your phone. Unreadable in the cloud.</h2>
-            <p class="lede">Before any photo or video leaves your device, Lelvo scrambles it with your private passphrase. Google Drive and Telegram only store locked files they can't open, preview, or scan.</p>
+            <p class="lede">Before any photo or video leaves your device, Lelvo scrambles it with your private passphrase. Your storage provider only ever stores locked files it can't open, preview, or scan.</p>
             <p class="tech"><span>Locked on your device</span><span>Only you hold the key</span><span>Recovery key backup</span></p>
             <p class="sec-links"><a href="privacy">Privacy policy</a><a href="https://github.com/shahil-kv/Lelvo/blob/main/docs/CLOUD_FORMAT.md">Technical encryption details</a></p>
           </div>
@@ -267,7 +267,7 @@
                   <li class="file"><span class="file-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 018 0v2.5"/></svg></span><span class="file-main"><span class="file-name">Locked thumbnail</span><span class="file-cipher">Scrambled · 8FZmxjQ1…XIlbX05n (unreadable)</span></span><span class="file-size">34 KB</span></li>
                   <li class="file"><span class="file-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 018 0v2.5"/></svg></span><span class="file-main"><span class="file-name">Locked photo #2</span><span class="file-cipher">Scrambled · mX+jCHPo…qyzK0AfN (unreadable)</span></span><span class="file-size">1.5 MB</span></li>
                 </ul>
-                <p class="vault-verdict"><span>Can Google Drive or Telegram open this?</span><strong>No — locked with your key</strong></p>
+                <p class="vault-verdict"><span>Can your storage provider open this?</span><strong>No — locked with your key</strong></p>
               </div>
               <div class="vault-view is-off" id="view-seen" role="tabpanel" aria-labelledby="tab-seen">
                 <div class="seen">
@@ -283,7 +283,7 @@
               </div>
               </div>
             </div>
-            <figcaption class="visually-hidden">Lelvo encrypts each photo on your phone and sends it straight to your own Google Drive or Telegram account, with no Lelvo server in between. Your provider stores only scrambled files; Lelvo shows you the photo.</figcaption>
+            <figcaption class="visually-hidden">Lelvo encrypts each photo on your phone and sends it straight to your own cloud storage provider, with no Lelvo server in between. Your provider stores only scrambled files; Lelvo shows you the photo.</figcaption>
           </figure>
         </div>
       </div>
@@ -296,12 +296,12 @@
         <p class="lede">The things you only notice when a backup gets them wrong.</p>
       </div>
       <dl class="grid-details" data-reveal>
-        <div><span class="icon-badge" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M6 16l4-4.5 3 3 2-2 3 3.5"/></svg></span><dt>Originals, bit for bit</dt><dd>HEIC, ProRAW, ProRes, 4K, HDR and Dolby Vision, with the file name, date and place intact.</dd></div>
-        <div><span class="icon-badge" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="11" height="11" rx="2"/><rect x="9" y="9" width="11" height="11" rx="2"/></svg></span><dt>Never twice</dt><dd>Every photo is matched by its fingerprint, so nothing uploads twice, even after a reinstall or from another device.</dd></div>
-        <div><span class="icon-badge" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 01-14.3 4.9M4 12a8 8 0 0114.3-4.9"/><path d="M18.5 3.5v4h-4M5.5 20.5v-4h4"/></svg></span><dt>Backs up on its own</dt><dd>New photos go up without opening Lelvo: within a minute on a Mac, and in the background on iPhone and Android.</dd></div>
-        <div><span class="icon-badge" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg></span><dt>Files of any size</dt><dd>Up to 2 GB in one go, 4 GB with Telegram Premium. Bigger videos are split into parts and joined again when you open them.</dd></div>
-        <div><span class="icon-badge" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 4v10M8 10l4 4 4-4"/><path d="M4 15v3a2 2 0 002 2h12a2 2 0 002-2v-3"/></svg></span><dt>Import from drives &amp; Google</dt><dd>Bring in photos from a folder, external hard drive, SD card or Google Takeout — keeping dates, places, albums and favourites.</dd></div>
-        <div><span class="icon-badge" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 14h.01M10 14h7"/></svg></span><dt>A second copy, if you want</dt><dd>On a Mac, pick an external drive or a NAS once, and Lelvo keeps a copy there in Year and Month folders.</dd></div>
+        <div><dt><span class="icon-badge" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M6 16l4-4.5 3 3 2-2 3 3.5"/></svg></span>Originals, bit for bit</dt><dd>HEIC, ProRAW, ProRes, 4K, HDR and Dolby Vision, with the file name, date and place intact.</dd></div>
+        <div><dt><span class="icon-badge" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="11" height="11" rx="2"/><rect x="9" y="9" width="11" height="11" rx="2"/></svg></span>Never twice</dt><dd>Every photo is matched by its fingerprint, so nothing uploads twice, even after a reinstall or from another device.</dd></div>
+        <div><dt><span class="icon-badge" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 01-14.3 4.9M4 12a8 8 0 0114.3-4.9"/><path d="M18.5 3.5v4h-4M5.5 20.5v-4h4"/></svg></span>Backs up on its own</dt><dd>New photos go up without opening Lelvo: within a minute on a Mac, and in the background on iPhone and Android.</dd></div>
+        <div><dt><span class="icon-badge" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg></span>Files of any size</dt><dd>Large 4K videos and ProRes clips upload reliably across every provider — split into encrypted parts when needed and joined seamlessly on playback.</dd></div>
+        <div><dt><span class="icon-badge" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 4v10M8 10l4 4 4-4"/><path d="M4 15v3a2 2 0 002 2h12a2 2 0 002-2v-3"/></svg></span>Import from drives &amp; Google</dt><dd>Bring in photos from a folder, external hard drive, SD card or Google Takeout — keeping dates, places, albums and favourites.</dd></div>
+        <div><dt><span class="icon-badge" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 14h.01M10 14h7"/></svg></span>A second copy, if you want</dt><dd>On a Mac, pick an external drive or a NAS once, and Lelvo keeps a copy there in Year and Month folders.</dd></div>
       </dl>
     </section>
 
@@ -311,8 +311,8 @@
         <h2 id="how-title">Set up in a minute.</h2>
       </div>
       <ol class="steps">
-        <li data-reveal><h3>Pick your provider</h3><p>Connect your own Google Drive or Telegram account. There's no Lelvo account to make.</p><div class="shot"><div class="phone"><img src="img/welcome.webp" alt="Lelvo's welcome screen" loading="lazy" width="607" height="1320"></div></div></li>
-        <li data-reveal><h3>Sign in directly</h3><p>Sign in with Google (restricted to Lelvo's own folder) or with Telegram on your device.</p><div class="shot"><div class="phone"><img src="img/signin.webp" alt="Signing in to your storage provider" loading="lazy" width="607" height="1320"></div></div></li>
+        <li data-reveal><h3>Pick your provider</h3><p>Connect your own Google Drive, Dropbox, OneDrive, S3 bucket, WebDAV NAS or Telegram. No Lelvo account needed.</p><div class="shot"><div class="phone"><img src="img/welcome.webp" alt="Lelvo's welcome screen" loading="lazy" width="607" height="1320"></div></div></li>
+        <li data-reveal><h3>Sign in directly</h3><p>Sign in straight from your device with restricted app-folder permissions — nothing ever passes through a Lelvo server.</p><div class="shot"><div class="phone"><img src="img/signin.webp" alt="Signing in to your storage provider" loading="lazy" width="607" height="1320"></div></div></li>
         <li data-reveal><h3>Choose and back up</h3><p>Set your passphrase, keep your recovery key, pick what to include, then tap Back up now.</p><div class="shot"><div class="phone"><img src="img/backup-options.webp" alt="Backup options: what to back up and when" loading="lazy" width="607" height="1320"></div></div></li>
       </ol>
     </section>
@@ -363,32 +363,32 @@
       <div class="faq-side">
         <p class="eyebrow">Questions</p>
         <h2 id="faq-title">Before you trust it with your photos.</h2>
-        <p>Plain answers about encryption, Google Drive, Telegram and owning your library. More in the <a href="https://github.com/shahil-kv/Lelvo/blob/main/docs/FAQ.md">full FAQ</a>.</p>
+        <p>Plain answers about encryption, storage providers and owning your library. More in the <a href="https://github.com/shahil-kv/Lelvo/blob/main/docs/FAQ.md">full FAQ</a>.</p>
       </div>
       <div>
         <details>
-          <summary>How is Lelvo different from other Telegram photo backup apps?</summary>
-          <div class="answer"><p>Many Telegram backup apps upload photos <strong>unencrypted</strong> (so every image and thumbnail is visible in Telegram), include <strong>ads and tracking SDKs</strong>, work only on phones, and use a closed format. Lelvo encrypts every photo, video, thumbnail and caption on your device before upload, has <strong>zero ads and zero servers</strong>, preserves Live Photos, RAW files and videos over 2 GB, supports <strong>Google Drive</strong> alongside Telegram, runs natively on iPhone, iPad, Mac and Android, and publishes both its <a href="https://github.com/shahil-kv/Lelvo/blob/main/docs/CLOUD_FORMAT.md">open storage format</a> and an offline decryptor (<a href="https://github.com/shahil-kv/lelvo-decrypt">lelvo-decrypt</a>) so you are never locked in.</p></div>
+          <summary>How is Lelvo different from other photo backup apps?</summary>
+          <div class="answer"><p>Most photo backup apps lock you into their own paid cloud servers, compress your originals, or upload files unencrypted with ads and trackers. Lelvo encrypts every photo, video, thumbnail and caption on your device before upload, has <strong>zero ads and zero servers</strong>, preserves Live Photos, RAW files and large 4K videos, lets you bring your own storage (<strong>Google Drive, Dropbox, OneDrive, S3, WebDAV/NAS or Telegram</strong>), runs natively on iPhone, iPad, Mac and Android, and publishes both its <a href="https://github.com/shahil-kv/Lelvo/blob/main/docs/CLOUD_FORMAT.md">open storage format</a> and an offline decryptor (<a href="https://github.com/shahil-kv/lelvo-decrypt">lelvo-decrypt</a>) so you are never locked in.</p></div>
         </details>
         <details>
-          <summary>Can Google Drive or Telegram see my photos?</summary>
-          <div class="answer"><p>No. Every Lelvo library is end-to-end encrypted on your device before upload, so your storage provider only ever holds files it can't open. On Google Drive, Lelvo also uses only the restricted <code>drive.file</code> scope, so it can only see the private <code>Lelvo</code> folder it creates.</p></div>
+          <summary>Can my storage provider see my photos?</summary>
+          <div class="answer"><p>No. Every Lelvo library is end-to-end encrypted on your device before upload, so your storage provider only ever holds files it can't open. On Google Drive, Dropbox and OneDrive, Lelvo also uses restricted app-folder scopes (such as <code>drive.file</code>), so it can only see its own private <code>Lelvo</code> folder.</p></div>
         </details>
         <details>
           <summary>Which storage providers can I use?</summary>
-          <div class="answer"><p>You can connect your own <strong>Google Drive</strong> or your own <strong>Telegram</strong> account today — Lelvo isn't Telegram-only and has no servers of its own. More bring-your-own storage backends (such as S3, WebDAV and NAS) are planned next.</p></div>
+          <div class="answer"><p>Today you can connect your own <strong>Google Drive</strong> or <strong>Telegram</strong> account, with <strong>Dropbox</strong>, <strong>Microsoft OneDrive</strong>, <strong>S3-compatible buckets</strong> (Cloudflare R2, Backblaze B2, AWS S3, Wasabi, MinIO), and <strong>WebDAV / NAS</strong> (Nextcloud, Synology, QNAP, Hetzner Storage Box) arriving in the next release — all with zero Lelvo servers in between.</p></div>
         </details>
         <details>
           <summary>What should I do before trusting it with my only copy?</summary>
-          <div class="answer"><p>Keep your passphrase and recovery key somewhere safe, because nobody can recover them for you. Keep your Google or Telegram account active, and don't delete the Lelvo folder or library channel by hand. For photos you can't replace, keep a second copy on a drive too: Lelvo on a Mac can do that for you.</p></div>
+          <div class="answer"><p>Keep your passphrase and recovery key somewhere safe, because nobody can recover them for you. Keep your storage account active, and don't delete the Lelvo folder, bucket or library channel by hand. For photos you can't replace, keep a second copy on a second cloud provider or an external drive.</p></div>
         </details>
         <details>
-          <summary>Is this allowed by Google Drive and Telegram?</summary>
-          <div class="answer"><p>Yes. On Google Drive, Lelvo uses the official Drive API with the minimal <code>drive.file</code> scope. On Telegram, Lelvo follows the <a href="https://core.telegram.org/api/terms">Telegram API Terms of Service</a>: it uses its own app key, says clearly that it uses the Telegram API, uploads at most two files at a time with pacing, and respects rate limits.</p></div>
+          <summary>Is this allowed by my storage providers?</summary>
+          <div class="answer"><p>Yes. Lelvo uses each provider's official API with minimal scopes (Google Drive <code>drive.file</code>, Dropbox and OneDrive App Folder, standard S3 and WebDAV, and the <a href="https://core.telegram.org/api/terms">Telegram API Terms of Service</a> with rate-limit pacing).</p></div>
         </details>
         <details>
           <summary>How do I restore on a new phone?</summary>
-          <div class="answer"><p>Install Lelvo, sign in with the same Google Drive or Telegram account and pick your library. Dates, places, albums and Live Photos come back, and photos already on the phone aren't uploaded again.</p></div>
+          <div class="answer"><p>Install Lelvo, sign in with the same storage provider and pick your library — or scan a QR code from your other device to unlock in one second. Dates, places, albums and Live Photos come back, and photos already on the phone aren't uploaded again.</p></div>
         </details>
         <details>
           <summary>What if I delete the folder, channel, or files in it?</summary>
@@ -399,8 +399,12 @@
           <div class="answer"><p>Only when you ask, and iOS always asks you to confirm. Free up space offers only photos that Lelvo has just checked are complete in your cloud library and unchanged since their backup.</p></div>
         </details>
         <details>
-          <summary>Is it really free? Who pays for it?</summary>
-          <div class="answer"><p>Lelvo is free and open source under the GPL-3.0, and every feature stays free. Because you bring your own storage provider, there's no Lelvo subscription to buy. Making Lelvo isn't free, though: the Apple developer membership costs $99 a year, plus test devices, the website and a lot of evenings. If Lelvo saves you a subscription, <a href="support">a small contribution</a> keeps it going.</p></div>
+          <summary>What happens if Lelvo stops being maintained? Can I still open my encrypted photos?</summary>
+          <div class="answer"><p>Yes — your photos are never trapped in Lelvo. We plan to keep maintaining Lelvo for the long term, and because there are no Lelvo servers, the app keeps working even if our website goes offline. If Lelvo ever stopped being developed, both the app and its <a href="https://github.com/shahil-kv/Lelvo/blob/main/docs/CLOUD_FORMAT.md">storage format</a> are open source, and our standalone offline decryptor (<a href="https://github.com/shahil-kv/lelvo-decrypt">lelvo-decrypt</a>) lets you decrypt every original photo and video on your own computer with your passphrase or recovery key — no Lelvo servers needed.</p></div>
+        </details>
+        <details>
+          <summary>Is it free? What about Lelvo Plus?</summary>
+          <div class="answer"><p>Lelvo is open source under the GPL-3.0, and core original-quality backup, restore and end-to-end encryption are free forever. Because you bring your own storage provider, you never pay Lelvo for cloud storage. Optional <strong>Lelvo Plus</strong> (for power features like automatic Second Copy, multiple libraries, Locked Folder, and S3/WebDAV) and <a href="support">voluntary contributions</a> help cover Apple's developer membership, test devices and ongoing development.</p></div>
         </details>
       </div>
     </section>
@@ -411,7 +415,7 @@
       <div class="footer-brand">
         <a class="wordmark" href="./" aria-label="Lelvo home"><img class="mark" src="favicon.svg" alt="" width="28" height="28">Lelvo</a>
         <p class="footer-tagline">Own your memories.</p>
-        <p>Your photos, locked on your device and backed up to your own Google Drive or Telegram. Free and open source.</p>
+        <p>Your photos, locked on your device and backed up to your own cloud storage or NAS. Free and open source.</p>
       </div>
       <nav class="footer-links" aria-label="Footer">
         <div>
@@ -446,7 +450,7 @@
           </ul>
         </div>
       </nav>
-      <p class="footer-legal">Made by <a rel="author" href="https://shahilkv.in">Shahil</a>. Lelvo is free software under the <a href="https://github.com/shahil-kv/Lelvo/blob/main/LICENSE">GPL-3.0</a>. It uses the Google Drive API and the Telegram API, and isn't made or endorsed by Google or Telegram. Sample photos from <a href="https://unsplash.com">Unsplash</a>.<br>Lelvo (including <a href="https://studio.lelvo.app">Lelvo Studio</a>) · Door No: 1415, Tower-1, Phase 1, 4th Floor, Poovangal, Pantheeramkavu, Kozhikode, Kerala 673014, India · <a href="mailto:support@lelvo.app">support@lelvo.app</a> · +91 70123 26928.</p>
+      <p class="footer-legal">Made by <a rel="author" href="https://shahilkv.in">Shahil</a>. Lelvo is free software under the <a href="https://github.com/shahil-kv/Lelvo/blob/main/LICENSE">GPL-3.0</a>. Lelvo connects to third-party storage APIs you choose (Google Drive, Dropbox, OneDrive, S3, WebDAV and Telegram) and isn't made or endorsed by any of them. Sample photos from <a href="https://unsplash.com">Unsplash</a>.<br>Lelvo (including <a href="https://studio.lelvo.app">Lelvo Studio</a>) · Door No: 1415, Tower-1, Phase 1, 4th Floor, Poovangal, Pantheeramkavu, Kozhikode, Kerala 673014, India · <a href="mailto:support@lelvo.app">support@lelvo.app</a> · +91 70123 26928.</p>
     </div>
   </footer>
 </body>

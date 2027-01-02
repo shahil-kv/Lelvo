@@ -143,8 +143,9 @@ struct GalleryView: View {
         .navigationTitle(selecting ? selectionTitle : (albumFacts != nil && !headerAway ? "" : (activeFilter?.title ?? "Photos")))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
-        // Like Photos: once something is picked, the tabs make way for the selection buttons.
-        .toolbar(hasSelection ? .hidden : .visible, for: .tabBar)
+        // Like Photos: entering selection mode hides the tab bar once so picking/unpicking individual items never
+        // toggles tab-bar insets and shifts the grid vertically.
+        .toolbar(selecting ? .hidden : .visible, for: .tabBar)
         .sheet(isPresented: $showLegend) { HowBackupWorksSheet() }
         .sheet(isPresented: $showSaveAll) {
             NavigationStack {
@@ -159,10 +160,14 @@ struct GalleryView: View {
                 scrubToken += 1
             }
         }
-        .safeAreaInset(edge: .bottom) {
-            if hasSelection { selectionBar.transition(.move(edge: .bottom).combined(with: .opacity)) }
+        // Float the selection bar over the grid (instead of `.safeAreaInset(edge: .bottom)`) so selecting or
+        // deselecting items never changes the collection view's safe area insets or shifts tiles vertically.
+        .overlay(alignment: .bottom) {
+            if hasSelection {
+                selectionBar
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
-        .motion(Motion.standard, value: hasSelection)
         .onChange(of: hasSelection) { _, picked in if !picked { shown = nil } }
         .overlay {
             if let busyMessage {
@@ -260,7 +265,11 @@ struct GalleryView: View {
             if let list = shown?.entries { showOnly(list) }
         }
         .onAppear { model.setGrouping(grouping) }
-        .sheet(item: $share) { ActivityView(items: $0.urls).presentationDetents([.medium, .large]) }
+        .onChange(of: share?.id) { _, _ in
+            guard let item = share else { return }
+            share = nil
+            NativeSharePresenter.present(item)
+        }
         .alert(item: $alert) { a in Alert(title: Text(a.title), message: Text(a.message)) }
         .task(id: filter?.title) {
             guard case .album(let title, _, let cloudKey, let albumId)? = filter else { removableAlbum = nil; return }
@@ -531,6 +540,13 @@ struct GalleryView: View {
             }
         }
         if !selecting {
+            if #available(iOS 26.0, *) {
+                // Separate `Select` and the Settings gear into distinct Liquid Glass capsules on iOS 26+,
+                // matching the symmetry of the circular grid menu on the leading side.
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            }
+        }
+        if !selecting {
             ToolbarItem(placement: .topBarLeading) {
                 Menu {
                     if filter == nil {
@@ -604,13 +620,23 @@ struct GalleryView: View {
                 Color.clear.frame(width: 50, height: 50)
             } else {
                 Button {
-                    busyTask?.cancel()
+                    guard busyTask == nil else { return }
+                    Haptics.selection()
+                    busyMessage = chosen.count == 1 ? "Preparing to share…" : "Preparing 1 of \(chosen.count)…"
                     busyTask = Task { await shareSelection(chosen) }
                 } label: {
-                    Image(systemName: "square.and.arrow.up").frame(width: 50, height: 50)
+                    Group {
+                        if busyMessage != nil {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "square.and.arrow.up")
+                        }
+                    }
+                    .frame(width: 50, height: 50)
                 }
+                .disabled(busyMessage != nil)
                 .glassBackground(Circle())
-                .accessibilityLabel("Share")
+                .accessibilityLabel(busyMessage != nil ? "Preparing to share" : "Share")
                 Spacer(minLength: 12)
                 if notBackedUp.isEmpty {
                     Label("Backed Up", systemImage: "checkmark.icloud")
@@ -876,6 +902,7 @@ struct GalleryView: View {
     }
 
     private func shareSelection(_ entries: [GalleryEntry], stripLocation: Bool = false) async {
+        Haptics.selection()
         busyMessage = stripLocation ? "Removing location (1 of \(entries.count))…" : "Preparing 1 of \(entries.count)…"
         defer { busyMessage = nil; busyTask = nil }
         var urls: [URL] = []

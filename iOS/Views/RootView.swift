@@ -53,6 +53,7 @@ struct RootView: View {
                 .environmentObject(search)
                 .onChange(of: model.selectedTab, initial: true) { _, tab in
                     gallery.setTimelineVisible(tab != .backup && scenePhase == .active)
+                    memories.setVisible(tab == .collections)
                 }
                 .onChange(of: scenePhase, initial: true) { _, phase in
                     gallery.setTimelineVisible(model.selectedTab != .backup && phase == .active)
@@ -150,6 +151,15 @@ struct RootView: View {
                 signInAfterChooser = kind != .lelvoCloud
                 model.showStorageChooser = false
             }
+        }
+        // Separate container node from `showStorageChooser` so the two `.sheet` modifiers never collide in SwiftUI,
+        // and outside `GalleryView`'s 7 stacked sheets so the Settings gear is always tappable from every tab.
+        .overlay {
+            Color.clear
+                .allowsHitTesting(false)
+                .sheet(isPresented: $model.showSettings) {
+                    SettingsView().toastHost()
+                }
         }
 
         // Keep the screen awake anywhere in the app while a backup is actively running; when paused or finished,

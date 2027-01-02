@@ -17,8 +17,26 @@ final class AppModel: ObservableObject {
     @Published var turningOnBackup = false
     /// "Choose where to back up" is on screen.
     @Published var showStorageChooser = false
+    /// Settings sheet is on screen (iOS). Owned here instead of per-tab `@State` so stacked `.sheet` modifiers on
+    /// `GalleryView` never drop presentations or leave a local boolean stuck at `true`.
+    @Published var showSettings = false
     /// The storage picked in the chooser, for the sign-in that follows.
     @Published var chosenStorage: StorageKind = .telegram
+
+    /// Opens Settings. If a prior presentation was dropped during a sheet or session transition, resetting
+    /// `false → true` guarantees SwiftUI presents the sheet instead of ignoring a `true → true` write.
+    func openSettings() {
+        appLog("UI: openSettings() (alreadyShown=\(showSettings))")
+        if showSettings {
+            showSettings = false
+            Task { @MainActor in
+                await Task.yield()
+                self.showSettings = true
+            }
+        } else {
+            showSettings = true
+        }
+    }
 
     /// Opens "Choose where to back up". If a prior presentation was dropped during a sheet or session transition,
     /// resetting `false → true` guarantees SwiftUI presents the sheet instead of ignoring a `true → true` write.
@@ -50,6 +68,17 @@ final class AppModel: ObservableObject {
     private var deviceRevokeObserver: NSObjectProtocol?
 
     init() {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-UITestTab"), i + 1 < args.count {
+            switch args[i + 1] {
+            case "collections": selectedTab = .collections
+            case "search": selectedTab = .search
+            case "backup": selectedTab = .backup
+            default: selectedTab = .gallery
+            }
+        }
+        #endif
         // Without a session nothing here can reach the library, so this works like Sign out and reset. The channel and the
         // photos on this device aren't touched; signing in again brings the library back, with the photos deleted from it.
         sessionEndObserver = NotificationCenter.default.addObserver(forName: TDService.sessionEndedElsewhere, object: nil, queue: .main) { _ in
@@ -162,20 +191,28 @@ final class AppModel: ObservableObject {
         // Persist signed-out state synchronously so force-quitting during the async wipe never leaves the user signed in.
         UserDefaults.standard.set(false, forKey: Prefs.Key.onboardingComplete)
         LockedFolderStore.shared.lockSession()
+        let wasShowingSettings = showSettings
+        if wasShowingSettings { showSettings = false }
         let keepIntro = introDone
         let previous = resetTask
         resetTask = Task {
             await previous?.value
-            if afterSheetDismissal {
-                // Let the Settings sheet complete its native iOS slide-down before tearing down the root TabView.
-                try? await Task.sleep(for: .milliseconds(280))
+            if afterSheetDismissal || wasShowingSettings {
+                // Let the Settings sheet finish its native UIKit slide-down (~350–400 ms) before replacing RootView.
+                try? await Task.sleep(for: .milliseconds(450))
             }
             await AppEnvironment.shared.resetEverything(
                 keepingChoices: keepingChoices,
                 preserveIntroDone: keepIntro
             ) { [weak self] in
                 guard let self else { return }
-                withAnimation(.easeInOut(duration: 0.22)) {
+                // Never animate `.id(sessionId)` on the root TabView: on iOS 26/27, an animated identity swap keeps
+                // two UITabBarController + UICollectionView + sheet-host hierarchies alive at once and crashes when
+                // the old tree tears down.
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                withTransaction(tx) {
+                    self.showSettings = false
                     self.onboardingComplete = false
                     self.needsSignIn = false
                     self.turningOnBackup = false

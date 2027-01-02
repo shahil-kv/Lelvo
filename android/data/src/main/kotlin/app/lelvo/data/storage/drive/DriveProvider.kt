@@ -18,6 +18,8 @@ import app.lelvo.core.storage.StorageProvider
 import app.lelvo.core.storage.StoredObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -111,10 +113,17 @@ class DriveProvider(
         }
     }
 
-    override suspend fun readHeader(): LibraryHeaderRecord? {
+    override suspend fun readHeader(): LibraryHeaderRecord? = readHeader(knownAppProperties = null)
+
+    suspend fun readHeader(knownAppProperties: Map<String, String>?): LibraryHeaderRecord? {
         val file = headerFileLines()
         // `library.cg` wins; the folder's copy is read only when the file is gone (§10.1).
-        val copy = if (file.isEmpty()) DriveFormat.HeaderCopy.lines(http.getFileMeta(requireFolder())?.appProperties.orEmpty()) else emptyList()
+        val copy = if (file.isEmpty()) {
+            val props = knownAppProperties ?: http.getFileMeta(requireFolder())?.appProperties.orEmpty()
+            DriveFormat.HeaderCopy.lines(props)
+        } else {
+            emptyList()
+        }
         val lines = DriveFormat.chosenHeader(file, copy)
         return if (lines.isEmpty()) null else LibraryHeaderRecord(lines)
     }
@@ -122,9 +131,10 @@ class DriveProvider(
     /** `library.cg`'s lines; empty when there is no such file (deleted or in Drive's trash). */
     private suspend fun headerFileLines(): List<String> {
         val folder = requireFolder()
-        // By its tag first, then by name only if no file has the tag (§10.1). First in object order (§10.4) wins.
-        val tagged = http.findTagged(DriveFormat.Tag.KIND, DriveFormat.Tag.HEADER, parentId = folder)
-        val candidates = tagged.ifEmpty { http.findFilesByName(folder, DriveFormat.HEADER_FILE_NAME) }
+        // Single request matching either the hidden header tag or the legacy filename (§10.1). Tagged files win.
+        val all = http.findHeaderFiles(folder, DriveFormat.HEADER_FILE_NAME, DriveFormat.Tag.KIND, DriveFormat.Tag.HEADER)
+        val tagged = all.filter { it.appProperties[DriveFormat.Tag.KIND] == DriveFormat.Tag.HEADER }
+        val candidates = tagged.ifEmpty { all }
         val headerFile = candidates
             .sortedBy { DriveFormat.OrderKey(it.createdTime ?: Instant.EPOCH, it.id) }
             .firstOrNull()
@@ -147,6 +157,23 @@ class DriveProvider(
             runCatching { http.setAppProperties(requireFolder(), tags) }.onFailure { if (it is CancellationException) throw it }
         }
         return stored
+    }
+
+    /**
+     * Fast setup helper for a freshly created folder: skips `ensureFolderUsable()` and `readHeader()` and writes
+     * `library.cg` and the folder's `appProperties` header copy concurrently.
+     */
+    suspend fun writeInitialHeader(lines: List<String>, tempDir: File): DriveFileMeta = coroutineScope {
+        val folder = requireFolder()
+        folderCheckedAt = Instant.now()
+        val copyJob = async {
+            DriveFormat.HeaderCopy.tags(lines)?.let { tags ->
+                runCatching { http.setAppProperties(folder, tags) }.onFailure { if (it is CancellationException) throw it }
+            }
+        }
+        val stored = uploadHeaderFile(lines, tempDir)
+        copyJob.await()
+        stored
     }
 
     /**
@@ -491,15 +518,41 @@ class DriveProvider(
         const val PARALLEL_UPLOADS: Int = 4
         private const val FOLDER_CHECK_TTL_SECONDS: Long = 60L
 
+        /** One discovered library folder plus its inline verified encrypted header (if present in `appProperties`). */
+        data class LibraryDiscovery(
+            val library: Library,
+            val header: LibraryHeader?,
+            val appProperties: Map<String, String>,
+        )
+
         /**
          * Every library this app made, oldest first, wherever the user moved them and whatever they are named now
          * (§10.1). Untagged folders or folders without a valid `lelvoLibraryId` are ignored.
          */
         suspend fun libraries(http: DriveHttp): List<Library> =
+            librariesWithDiscoveryInfo(http).map { it.library }
+
+        /**
+         * Same as [libraries], plus each folder's parsed encrypted `LibraryHeader` from `appProperties` (allowing
+         * discovery and opening modern libraries to skip per-folder `library.cg` requests).
+         */
+        suspend fun librariesWithDiscoveryInfo(http: DriveHttp): List<LibraryDiscovery> =
             http.findTagged(DriveFormat.Tag.KIND, DriveFormat.Tag.LIBRARY)
                 .mapNotNull { f ->
                     val id = DriveFormat.libraryId(f.appProperties) ?: return@mapNotNull null
-                    Library(folderId = f.id, libraryId = id, title = f.name, createdTime = f.createdTime, modifiedTime = f.modifiedTime)
+                    val copyLines = DriveFormat.HeaderCopy.lines(f.appProperties)
+                    val parsed = if (copyLines.isNotEmpty()) {
+                        (LibraryHeader.parse(copyLines.joinToString("\n")) as? HeaderResult.Found)
+                            ?.header
+                            ?.takeIf { it.encrypted }
+                    } else {
+                        null
+                    }
+                    LibraryDiscovery(
+                        library = Library(folderId = f.id, libraryId = id, title = f.name, createdTime = f.createdTime, modifiedTime = f.modifiedTime),
+                        header = parsed,
+                        appProperties = f.appProperties,
+                    )
                 }
 
         /**
@@ -515,12 +568,13 @@ class DriveProvider(
 
         /**
          * Creates a new library folder inside the `Lelvo` root folder (creating `Lelvo` the first time) with
-         * `#4E01F1` colour and `Read me - Lelvo.txt` (§10.1). Never modifies or deletes an existing library.
+         * `#4E01F1` colour and optional `Read me - Lelvo.txt` (§10.1). Never modifies or deletes an existing library.
          */
         suspend fun createLibrary(
             http: DriveHttp,
             title: String = DriveFormat.DEFAULT_LIBRARY_TITLE,
             staging: File,
+            writeReadMe: Boolean = true,
         ): Library {
             val trimmed = title.trim().ifEmpty { DriveFormat.DEFAULT_LIBRARY_TITLE }
             val root = http.findTagged(DriveFormat.Tag.KIND, DriveFormat.Tag.ROOT).firstOrNull()
@@ -539,14 +593,21 @@ class DriveProvider(
                 ),
                 colorRgb = DriveFormat.FOLDER_COLOR,
             )
-            // The read-me is a courtesy: a library works without it, so a failure here never stops setup.
+            if (writeReadMe) {
+                writeReadMe(http, folder.id, staging)
+            }
+            return Library(folderId = folder.id, libraryId = libraryId, title = folder.name, createdTime = folder.createdTime, modifiedTime = folder.modifiedTime)
+        }
+
+        /** Uploads the courtesy read-me file into [folderId]. A library works without it, so failures are ignored. */
+        suspend fun writeReadMe(http: DriveHttp, folderId: String, staging: File) {
             staging.mkdirs()
             val note = File(staging, "readme-${UUID.randomUUID()}.txt")
             try {
                 note.writeText(DriveFormat.READ_ME_TEXT, Charsets.UTF_8)
                 runCatching {
                     http.uploadResumable(
-                        folderId = folder.id,
+                        folderId = folderId,
                         name = DriveFormat.READ_ME_NAME,
                         description = null,
                         file = note,
@@ -556,7 +617,6 @@ class DriveProvider(
             } finally {
                 note.delete()
             }
-            return Library(folderId = folder.id, libraryId = libraryId, title = folder.name, createdTime = folder.createdTime, modifiedTime = folder.modifiedTime)
         }
 
         /** Same library header: the line readers use, not the text (the decoy line is random on every write). */

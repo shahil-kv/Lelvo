@@ -584,6 +584,7 @@ final class ThumbnailView: NSView {
     weak var coordinator: MacPhotoGrid.Coordinator?
 
     private let imageLayer = CALayer()
+    private let bottomScrim = CAGradientLayer()
     private let hoverLayer = CALayer()
     private let ringLayer = CALayer()
     private let duration = NSTextField(labelWithString: "")
@@ -611,6 +612,10 @@ final class ThumbnailView: NSView {
         imageLayer.contentsGravity = .resizeAspectFill
         imageLayer.masksToBounds = true
         imageLayer.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
+        bottomScrim.colors = [NSColor.clear.cgColor, NSColor.black.withAlphaComponent(0.42).cgColor]
+        bottomScrim.locations = [0.0, 1.0]
+        bottomScrim.isHidden = true
+        bottomScrim.actions = ["hidden": NSNull(), "bounds": NSNull(), "position": NSNull()]
         hoverLayer.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
         hoverLayer.isHidden = true
         hoverLayer.actions = ["hidden": NSNull(), "bounds": NSNull(), "position": NSNull()]
@@ -618,6 +623,7 @@ final class ThumbnailView: NSView {
         ringLayer.cornerRadius = 3
         ringLayer.actions = ["borderWidth": NSNull(), "bounds": NSNull(), "position": NSNull()]
         layer?.addSublayer(imageLayer)
+        layer?.addSublayer(bottomScrim)
         layer?.addSublayer(hoverLayer)
 
         duration.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
@@ -672,14 +678,16 @@ final class ThumbnailView: NSView {
         if !hasImage, placeholderTask == nil, let hash = entry.placeholderHash { showPlaceholder(hash, for: entry.id) }
         if loadedPixels < pixels && loadTask == nil { load(entry, pixels: pixels) }
 
-        if entry.isVideo, let d = entry.duration, side >= 56 {
-            duration.stringValue = Duration.seconds(d).formatted(.time(pattern: .minuteSecond))
+        if entry.isVideo, let d = entry.duration, d > 0, side >= 56 {
+            let whole = max(1, Int(d.rounded()))
+            duration.stringValue = Duration.seconds(whole).formatted(.time(pattern: .minuteSecond))
             duration.isHidden = false
         } else {
             duration.isHidden = true
         }
         live.isHidden = !(entry.isLive && !entry.isVideo && side >= 56)
         heart.isHidden = !entry.isFavorite || side < 44
+        bottomScrim.isHidden = duration.isHidden && live.isHidden && heart.isHidden
         badge.configure(entry.badge, side: side)
         check.isHidden = !selecting || side < 44
         if selecting {
@@ -744,6 +752,8 @@ final class ThumbnailView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         imageLayer.frame = b
+        let scrimH = min(28, b.height * 0.35)
+        bottomScrim.frame = CGRect(x: 0, y: b.height - scrimH, width: b.width, height: scrimH)
         hoverLayer.frame = b
         ringLayer.frame = b
         CATransaction.commit()

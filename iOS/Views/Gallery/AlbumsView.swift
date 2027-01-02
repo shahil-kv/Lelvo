@@ -487,19 +487,24 @@ struct AlbumsView: View {
                 SuggestionCover(entry: cover, symbol: symbol, points: 90)
                     .aspectRatio(1, contentMode: .fit)
                     .overlay {
-                        // On a photo the symbol sits on a soft shade; without one it is the tile's own icon.
+                        // On a photo the symbol sits on a soft shade; without one it uses a consistent primary-tinted icon.
                         if cover != nil {
-                            Color.black.opacity(0.22)
+                            Color.black.opacity(0.24)
                             Image(systemName: symbol).font(.title3.weight(.semibold)).foregroundStyle(.white)
+                        } else {
+                            Color.cardBackground
+                            Image(systemName: symbol).font(.title3.weight(.semibold)).foregroundStyle(.primary.opacity(0.85))
                         }
                     }
                     .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                 Text(title)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .contentShape(Rectangle())
         }
         .buttonStyle(TilePressStyle())
@@ -509,7 +514,8 @@ struct AlbumsView: View {
     /// Memories as large cards that snap into place, the next one peeking in, like Photos and Google Photos; tap plays,
     /// See All lists them.
     private var memoriesRow: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let single = memories.cards.count == 1
+        return VStack(alignment: .leading, spacing: 12) {
             sectionHeader("Memories") { MemoriesView(model: memories) { f in GalleryView(filter: f, embedInNavigation: false) } }
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 12) {
@@ -527,7 +533,7 @@ struct AlbumsView: View {
                                 }
                         }
                         .buttonStyle(TilePressStyle())
-                        .containerRelativeFrame(.horizontal) { width, _ in (width * 0.8).rounded() }
+                        .containerRelativeFrame(.horizontal) { width, _ in single ? width : (width * 0.84).rounded() }
                         .frame(height: 230)
                         .accessibilityLabel("\(card.title), \(card.subtitle)")
                         .accessibilityHint("Plays the memory")
@@ -561,6 +567,8 @@ struct AlbumsView: View {
                     }
                 }
             }
+            .contentMargins(.horizontal, 16, for: .scrollContent)
+            .padding(.horizontal, -16)
         }
     }
 
@@ -593,19 +601,6 @@ struct AlbumsView: View {
             .buttonStyle(TilePressStyle())
             .accessibilityLabel("Map")
             .accessibilityHint("Shows your photos on a map")
-        }
-    }
-
-    /// Cloud backup status right at the top of Collections so users can immediately see what's only in the cloud
-    /// (safe on their library, not taking space on this iPhone) and what still needs backing up.
-    private var cloudSection: some View {
-        groupedSection("Cloud Library") {
-            ForEach(Array(content.cloud.enumerated()), id: \.element.id) { index, row in
-                if index > 0 { Divider().padding(.leading, 52) }
-                linkRow(row.filter.title, symbol: row.symbol, count: row.count) {
-                    GalleryView(filter: row.filter, embedInNavigation: false)
-                }
-            }
         }
     }
 
@@ -653,7 +648,8 @@ struct AlbumsView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
             VStack(spacing: 0) { content() }
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
     }
 

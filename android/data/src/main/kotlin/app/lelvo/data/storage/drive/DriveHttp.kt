@@ -153,7 +153,7 @@ class DriveHttp(
         // The id is ours before the create: when the answer is lost (network drop) and the create is sent again, Drive
         // refuses the second one instead of making a duplicate folder (rclone: duplicate folders on Drive), and the
         // folder the first one made is looked up by that id. Same as iOS `DriveClient.createFolder`.
-        val id = generateId()
+        val id = nextFileId()
         val fields = linkedMapOf<String, JsonElement>(
             "id" to JsonPrimitive(id),
             "name" to JsonPrimitive(name),
@@ -284,6 +284,12 @@ class DriveHttp(
     /** Finds non-trashed files with [name] inside [folderId] (fallback for untagged `library.cg`, §10.1). */
     suspend fun findFilesByName(folderId: String, name: String): List<DriveFileMeta> {
         val q = "name = '${quoted(name)}' and '${quoted(folderId)}' in parents and trashed = false"
+        return searchAll(q)
+    }
+
+    /** Finds header files in [folderId] matching either the hidden header tag or the legacy filename in one request. */
+    suspend fun findHeaderFiles(folderId: String, name: String, tagKey: String, tagValue: String): List<DriveFileMeta> {
+        val q = "(appProperties has { key='${quoted(tagKey)}' and value='${quoted(tagValue)}' } or name = '${quoted(name)}') and '${quoted(folderId)}' in parents and trashed = false"
         return searchAll(q)
     }
 

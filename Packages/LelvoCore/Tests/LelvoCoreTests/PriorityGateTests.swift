@@ -61,4 +61,39 @@ import LelvoCore
         }
         #expect(await count.most == 3)
     }
+
+    @Test func backgroundPrefetchesNeverStarveUrgentSlots() async throws {
+        let gate = PriorityGate(limit: 3, backgroundLimit: 1)
+        let blocker = Blocker()
+        let bg1 = Task { try await gate.run(key: "bg1", urgent: false) { await blocker.wait() } }
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        // Second background job must wait even though 2 urgent slots remain free.
+        let bg2Started = Recorder()
+        let bg2 = Task { try await gate.run(key: "bg2", urgent: false) { await bg2Started.add("bg2") } }
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        #expect(await bg2Started.order.isEmpty)
+        // An urgent visible tile runs immediately without waiting for bg1.
+        let urgentRan = try await gate.run(key: "visible", urgent: true) { true }
+        #expect(urgentRan)
+        await blocker.release()
+        _ = try? await bg1.value
+        _ = try? await bg2.value
+        #expect(await bg2Started.order == ["bg2"])
+    }
+
+    @Test func cancelledWaiterDoesNotRunBody() async {
+        let gate = PriorityGate(limit: 1)
+        let blocker = Blocker()
+        let recorder = Recorder()
+        let holder = Task { try await gate.run(key: "hold", urgent: true) { await blocker.wait() } }
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        let cancelled = Task { try await gate.run(key: "stale", urgent: false) { await recorder.add("stale") } }
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        cancelled.cancel()
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        await blocker.release()
+        _ = try? await holder.value
+        _ = try? await cancelled.value
+        #expect(await recorder.order.isEmpty)
+    }
 }

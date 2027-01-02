@@ -8,6 +8,10 @@ struct CodeSentCard: View {
     let delivery: TDService.CodeDelivery
     /// Shows an Open button in the header, which stays above the keyboard.
     var open: (() -> Void)? = nil
+    /// Delay before the entrance plays (set longer inside a sheet so it runs after the slide-up lands).
+    var startDelay: Duration = .milliseconds(80)
+    /// Gently sweeps a highlight across the 5 code blocks periodically so the sheet feels alive.
+    var loopGlow: Bool = false
 
     private enum Phase: Int { case hidden, card, typing, message }
     @State private var phase = Phase.hidden
@@ -24,15 +28,15 @@ struct CodeSentCard: View {
         VStack(alignment: .leading, spacing: 12) {
             header
             ZStack(alignment: .bottomLeading) {
-                Color.clear
                 if phase == .typing { TypingDots(color: bubble) }
                 if phase == .message {
                     message.transition(.asymmetric(insertion: .scale(scale: 0.88, anchor: .bottomLeading).combined(with: .opacity),
                                                    removal: .opacity))
                 }
             }
-            .frame(minHeight: 46)
+            .frame(maxWidth: .infinity, minHeight: 54, alignment: .bottomLeading)
         }
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 14)
         .background {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -57,7 +61,7 @@ struct CodeSentCard: View {
         HStack(spacing: 10) {
             HStack(spacing: 10) {
                 if telegram {
-                    TelegramMark()
+                    TelegramCodeBadge()
                 } else {
                     Image(systemName: "message.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
                         .frame(width: 24, height: 24).background(brand, in: Circle())
@@ -129,18 +133,26 @@ struct CodeSentCard: View {
         }
         glow = false
         phase = .hidden
-        try? await Task.sleep(for: .milliseconds(80))
+        try? await Task.sleep(for: startDelay)
+        guard !Task.isCancelled else { return }
         withAnimation(Motion.standard) { phase = .card }
-        try? await Task.sleep(for: .milliseconds(280))
+        try? await Task.sleep(for: .milliseconds(260))
+        guard !Task.isCancelled else { return }
         withAnimation(Motion.tap) { phase = .typing }
         try? await Task.sleep(for: .milliseconds(750))
         guard !Task.isCancelled else { return }
         withAnimation(Motion.emphasis) { phase = .message }
-        // A light runs across the code once, so the eye lands on it.
-        try? await Task.sleep(for: .milliseconds(380))
-        glow = true
-        try? await Task.sleep(for: .milliseconds(520))
-        glow = false
+        // A light runs across the code so the eye lands on it; loops gently when inside the opening sheet.
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(380))
+            guard !Task.isCancelled else { return }
+            glow = true
+            try? await Task.sleep(for: .milliseconds(560))
+            guard !Task.isCancelled else { return }
+            glow = false
+            guard loopGlow else { return }
+            try? await Task.sleep(for: .milliseconds(2600))
+        }
     }
 }
 
@@ -168,8 +180,11 @@ private struct TypingDots: View {
 
 // Drawn rather than an image asset: SF Symbols has no brand logos, and shapes stay sharp at every Dynamic Type size.
 /// Telegram's mark: a white paper plane on the blue circle.
-private struct TelegramMark: View {
-    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 24
+struct TelegramCodeBadge: View {
+    var baseSize: CGFloat = 24
+    @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+
+    private var size: CGFloat { baseSize * scale }
 
     var body: some View {
         Circle()

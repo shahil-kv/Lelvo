@@ -186,7 +186,11 @@ struct ViewerView: View {
                 )
             }
         }
-        .sheet(item: $share) { ActivityView(items: $0.urls, onComplete: $0.cleanup).presentationDetents([.medium, .large]) }
+        .onChange(of: share?.id) { _, _ in
+            guard let item = share else { return }
+            share = nil
+            NativeSharePresenter.present(item)
+        }
         .alert(item: $message) { a in Alert(title: Text(a.title), message: Text(a.message)) }
     }
 
@@ -316,13 +320,18 @@ struct ViewerView: View {
             HStack {
                 if !locked {
                     Button { transferTask = Task { await shareCurrent() } } label: {
-                        Image(systemName: "square.and.arrow.up")
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
+                        Group {
+                            if transfer != nil {
+                                ProgressView().tint(.white)
+                            } else {
+                                Image(systemName: "square.and.arrow.up")
+                            }
+                        }
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                     }
-                    .opacity(transfer != nil ? 0.35 : 1)
                     .disabled(transfer != nil)
-                    .accessibilityLabel("Share")
+                    .accessibilityLabel(transfer != nil ? "Preparing to share" : "Share")
                     Spacer()
                 }
                 if !locked, let current {
@@ -500,6 +509,7 @@ struct ViewerView: View {
 
     private func shareCurrent(original: Bool = false, stripLocation: Bool = false) async {
         guard let current else { return }
+        Haptics.selection()
         if stripLocation && current.isVideo {
             message = GalleryAlert(title: "Can't share without location", message: LocationStripError.unsupportedVideo.localizedDescription)
             return

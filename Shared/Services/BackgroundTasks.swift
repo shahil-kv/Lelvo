@@ -507,6 +507,10 @@ enum ContinuedBackup {
             let summary = await AppEnvironment.shared.engine.run(userStarted: true, includeNew: includeNew, isCancelled: { flag.isCancelled })
             recordRun(.app, started: started, summary: summary)
             if summary.remaining > 0 { BackgroundTasks.scheduleAll() }
+            if flag.isCancelled, !Prefs.backupPaused, summary.remaining > 0 {
+                resumePending = true
+                resumeIfPending()
+            }
             if !flag.isCancelled, summary.error == nil {
                 await MultiCopyService.shared.awaitCurrentMirrorIfRunning()
                 if !flag.isCancelled, summary.uploaded > 0, MultiCopyService.shared.shouldAutoMirrorNow {

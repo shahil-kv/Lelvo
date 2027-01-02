@@ -2,6 +2,7 @@ package app.lelvo.data.storage
 
 import android.content.Intent
 import android.content.IntentSender
+import app.lelvo.core.format.LibraryHeader
 import app.lelvo.core.storage.StorageProvider
 import java.io.File
 import java.time.Instant
@@ -13,6 +14,8 @@ data class DriveLibraryChoice(
     val title: String,
     val createdTime: Instant? = null,
     val modifiedTime: Instant? = null,
+    val cachedHeader: LibraryHeader? = null,
+    val appProperties: Map<String, String> = emptyMap(),
 )
 
 sealed interface DriveSignInStep {
@@ -32,9 +35,16 @@ interface DriveBridge {
     suspend fun libraries(): List<DriveLibraryChoice>
     suspend fun librariesInTrash(): List<DriveLibraryChoice>
     suspend fun createLibrary(title: String, staging: File): DriveLibraryChoice
+    suspend fun createLibrary(title: String, staging: File, writeReadMe: Boolean): DriveLibraryChoice =
+        createLibrary(title, staging)
     suspend fun writeHeader(folderId: String, lines: List<String>, staging: File)
+    suspend fun writeInitialHeader(folderId: String, lines: List<String>, staging: File) =
+        writeHeader(folderId, lines, staging)
+    suspend fun writeReadMe(folderId: String, staging: File) {}
     suspend fun replaceHeader(folderId: String, lines: List<String>, staging: File)
     suspend fun readHeaderLines(folderId: String): List<String>?
+    suspend fun readHeaderLines(folderId: String, knownAppProperties: Map<String, String>?): List<String>? =
+        readHeaderLines(folderId)
     /** Puts back a deleted `library.cg` or its copy (§10.1) from the header this unlocked device holds. True if it wrote. */
     suspend fun repairHeader(folderId: String, lines: List<String>, staging: File): Boolean
     suspend fun renameFolder(folderId: String, newTitle: String)
